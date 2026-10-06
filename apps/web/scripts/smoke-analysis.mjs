@@ -1,3 +1,4 @@
+import { openView } from './smoke-navigation.mjs';
 import { chromium, expect } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 
@@ -35,7 +36,7 @@ try {
   ).toBeVisible();
   await page.screenshot({ path: 'test-results/local-analysis-general-line.png', fullPage: true });
 
-  await page.getByRole('link', { name: 'Salidas por componente' }).click();
+  await openView(page, 'Salidas por componente');
   await expect(
     page.getByRole('heading', { name: 'Selecciona qué componente quieres analizar' }),
   ).toBeVisible();

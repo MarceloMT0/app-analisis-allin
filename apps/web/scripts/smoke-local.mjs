@@ -1,3 +1,4 @@
+import { openView } from './smoke-navigation.mjs';
 import { chromium, expect } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 
@@ -22,9 +23,9 @@ try {
   await expect(page.getByText('Historial de mantenimientos', { exact: true })).toBeVisible();
   await page.screenshot({ path: 'test-results/local-detail.png' });
   await page.keyboard.press('Escape');
-  await page.getByRole('link', { name: 'Alertas', exact: true }).click();
+  await openView(page, 'Alertas');
   await expect(page.locator('.alert-card').first()).toBeVisible();
-  await page.getByRole('link', { name: 'Importar archivos', exact: true }).click();
+  await openView(page, 'Importar archivos');
   await expect(page.getByText('Publicado', { exact: true }).first()).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Actualizar desde Excel' })).toBeVisible();
   await expect(page.getByLabel('Elegir Excel actualizados')).toBeVisible();

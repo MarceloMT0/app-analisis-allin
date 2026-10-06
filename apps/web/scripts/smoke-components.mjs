@@ -1,3 +1,4 @@
+import { openView } from './smoke-navigation.mjs';
 import { chromium, expect } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 
@@ -20,19 +21,12 @@ try {
   expect(detail.item.status).toBe('pending');
   expect(detail.erp_descriptions.length).toBeGreaterThan(0);
   expect(detail.erp_descriptions[0].description).toContain('ACEITE');
-  const noMovementResponse = await page.request.get(
-    'http://127.0.0.1:8002/preventivos/componentes/0101.0001.N',
-  );
-  expect(noMovementResponse.ok()).toBeTruthy();
-  const noMovementDetail = await noMovementResponse.json();
-  expect(noMovementDetail.item.erp_name).toBe('NO TOCAR');
-  expect(noMovementDetail.erp_descriptions).toEqual([]);
 
   await page.goto('http://127.0.0.1:8002/app/componentes/controlados');
   await expect(
-    page.getByRole('heading', { name: 'Componentes controlados', exact: true, level: 2 }),
+    page.getByRole('heading', { name: 'Componentes controlados', exact: true, level: 1 }),
   ).toBeVisible();
-  await page.getByRole('link', { name: 'Planes por familia', exact: true }).click();
+  await openView(page, 'Planes por familia');
   await expect(page.getByRole('heading', { name: 'Cómo avanza el plan' })).toBeVisible();
   await expect(page.getByText('15,000 km').first()).toBeVisible();
   await page.screenshot({ path: 'test-results/local-family-plan.png', fullPage: true });
@@ -40,7 +34,7 @@ try {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: 'test-results/local-family-plan-mobile.png', fullPage: true });
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.getByRole('link', { name: 'Códigos ERP', exact: true }).click();
+  await openView(page, 'Códigos ERP');
   await page.getByLabel('Buscar componente por código o descripción ERP').fill('2801.0011.N');
   await expect(page.getByText('2801.0011.N', { exact: true })).toBeVisible({ timeout: 30_000 });
   await page.screenshot({ path: 'test-results/local-components-catalog.png' });
@@ -64,12 +58,9 @@ try {
   expect(groupedResponse.ok()).toBeTruthy();
   const grouped = await groupedResponse.json();
   expect(grouped.items.some((value) => value.component === 'ACEITE MOTOR')).toBeTruthy();
-  await page.getByRole('link', { name: 'Componentes controlados', exact: true }).click();
+  await openView(page, 'Componentes controlados');
   await page.getByLabel('Buscar componente controlado o código').fill('ACEITE MOTOR');
-  await page
-    .getByRole('row', { name: /ACEITE MOTOR/ })
-    .getByRole('cell', { name: 'SISTEMAS GENERALES' })
-    .click();
+  await page.getByRole('button', { name: 'Abrir componente ACEITE MOTOR', exact: true }).click();
   const groupedDialog = page.getByRole('dialog');
   await expect(groupedDialog.getByRole('heading', { name: 'ACEITE MOTOR' })).toBeVisible();
   await expect(groupedDialog.getByLabel('Nombre')).toBeVisible();

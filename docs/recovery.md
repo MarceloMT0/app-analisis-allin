@@ -18,10 +18,13 @@ Se creo un repositorio Git propio, sin remoto, con rama `codex/analisis-base`.
 La etiqueta `recuperacion-cinco-modulos-20261005` conserva el codigo recuperado
 antes de adaptar los servicios para uso simultaneo. No usar esa etiqueta para iniciar
 servicios sin configurar sus puertos, pues el corte original usaba 8000.
-El commit posterior incorpora el aislamiento y esta guia.
+Los commits posteriores incorporan el aislamiento, esta guia y las comprobaciones.
 
 Las adaptaciones no cambian el diseno ni las reglas de negocio. Configuran puertos,
-Compose, proxy Vite, comandos de prueba y cierre de servicios propios. La prueba de
+Compose, proxy Vite, comandos de prueba y cierre de servicios propios. Los smoke
+tests abren la navegacion antes de seguir enlaces y usan los controles actuales
+de la ficha modular; se retiro una dependencia de un codigo sintetico inexistente
+en el lote real. La prueba de
 salud fija su entorno de prueba para no depender del `.env` local. Las referencias
 legacy se copiaron del original solo cuando sus bytes coincidieron con SHA256SUMS;
 asi se recuperan los finales de linea normalizados por el checkpoint. Git conserva
@@ -109,3 +112,18 @@ npm run format:check
 
 Con esta copia encendida, `npm run smoke:local`, `smoke:ficha`, `smoke:analysis`
 y `smoke:components` verifican consultas reales. Sus capturas quedan fuera de Git.
+
+## Resultado de la recuperacion: 2026-10-06
+
+- La etiqueta de recuperacion conserva exactamente el arbol Git original indicado.
+- 193 pruebas Python y 46 pruebas de navegador aprobadas.
+- Ruff, build, formato web y `alembic check` aprobados; esquema 0017.
+- Un calculo publicado para 309 vehiculos, con 267 alertas.
+- Consultas de los cinco apartados devuelven HTTP 200 tanto en la API 8002
+  como mediante el proxy de desarrollo 5174.
+- Smoke tests reales de Preventivos, Ficha, Componentes, Analisis y Vida historica
+  aprobados, con escrituras bloqueadas. Proyeccion verificada en navegador y API.
+- Cierre de API/worker/PostgreSQL propios probado: la app actual 8000 y su
+  PostgreSQL 5433 siguieron saludables. La copia se volvio a iniciar con sus datos.
+- 296 archivos existentes del proyecto original verificados sin cambios por SHA-256.
+- Datos, credenciales, dependencias, capturas y logs excluidos del nuevo Git.
