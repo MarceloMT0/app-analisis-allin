@@ -1,0 +1,63 @@
+# Entornos y dependencias
+.venv/
+venv/
+node_modules/
+dist/
+build/
+.vite/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Configuracion privada
+.env
+.env.*
+!.env.example
+*.local
+
+# Bases, datos y archivos operativos
+data/local/*
+!data/local/.gitkeep
+!data/local/README.md
+fixtures/private/*
+!fixtures/private/README.md
+*.db
+*.sqlite
+*.sqlite3
+*.bak
+*.backup
+*.dump
+*.log
+
+# Excel, Power BI y artefactos binarios
+*.xls
+*.xlsx
+*.xlsm
+*.xlsb
+*.pbix
+*.pbit
+*.zip
+
+# Temporales
+tmp/
+temp/
+*.tmp
+~$*
+
+# Editores y sistema
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Playwright
+.playwright-cli/
+playwright-report/
+test-results/
+blob-report/

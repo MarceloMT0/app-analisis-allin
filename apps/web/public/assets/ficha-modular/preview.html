@@ -1,0 +1,935 @@
+<!doctype html>
+<html lang="es">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>Allin · Kit visual de Ficha modular</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f8f9f8;
+      color: #24342f;
+      font:
+        15px/1.5 system-ui,
+        sans-serif;
+    }
+    main {
+      max-width: 1180px;
+      margin: auto;
+      padding: 32px;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 24px;
+    }
+    header img {
+      width: 280px;
+      height: auto;
+    }
+    header span {
+      color: #78847f;
+      font-size: 13px;
+    }
+    h1 {
+      font-size: 28px;
+      margin: 26px 0 4px;
+    }
+    h2 {
+      font-size: 18px;
+      margin: 24px 0 12px;
+    }
+    p {
+      color: #718078;
+      margin: 0 0 20px;
+    }
+    .identity {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      padding: 12px 24px;
+      background: white;
+      border: 1px solid #e1e6e2;
+      border-radius: 12px;
+    }
+    .identity img {
+      width: 240px;
+      height: 150px;
+      object-fit: contain;
+    }
+    .identity strong {
+      display: block;
+      font-size: 22px;
+    }
+    .tiles {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+    }
+    .tile {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      background: white;
+      border: 1px solid #dde4df;
+      padding: 22px;
+      border-radius: 12px;
+    }
+    .tile .symbol {
+      width: 68px;
+      height: 68px;
+      display: grid;
+      place-items: center;
+      background: #fff1e9;
+      color: #bd4c26;
+      border-radius: 10px;
+    }
+    .tile .symbol svg {
+      width: 40px;
+      height: 40px;
+    }
+    .tile strong {
+      font-size: 18px;
+    }
+    .tile small {
+      display: block;
+      color: #78847f;
+    }
+    .tile > svg {
+      margin-left: auto;
+      width: 18px;
+      color: #78847f;
+    }
+    .gallery {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 10px;
+    }
+    .sample {
+      padding: 14px 8px;
+      background: white;
+      border: 1px solid #e1e6e2;
+      border-radius: 9px;
+      text-align: center;
+      display: flex;
+      align-items: center;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 12px;
+      color: #56685e;
+    }
+    .sample svg {
+      width: 26px;
+      height: 26px;
+      color: #bd4c26;
+    }
+    .states {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .state {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 13px;
+    }
+    .state svg {
+      width: 16px;
+      height: 16px;
+    }
+    .red {
+      color: #b9332e;
+      background: #fdebe8;
+    }
+    .amber {
+      color: #a55124;
+      background: #fff1e3;
+    }
+    .green {
+      color: #486c44;
+      background: #edf4e8;
+    }
+    .neutral {
+      color: #637369;
+      background: #eff2ef;
+    }
+    footer {
+      font-size: 12px;
+      color: #718078;
+      margin-top: 24px;
+    }
+    @media (max-width: 650px) {
+      main {
+        padding: 20px;
+      }
+      header img {
+        width: 190px;
+      }
+      header span {
+        display: none;
+      }
+      .identity {
+        flex-wrap: wrap;
+        padding: 16px;
+      }
+      .tiles {
+        grid-template-columns: 1fr;
+      }
+      .gallery {
+        grid-template-columns: repeat(3, 1fr);
+      }
+    }
+  </style>
+  <main>
+    <header>
+      <img src="logo-allin-group.png" alt="AllinGroup Javier Prado" /><span
+        >Kit de recursos · Opción 4</span
+      >
+    </header>
+    <h1>Ficha modular</h1>
+    <p>Recursos preparados para el diseño por sistemas.</p>
+    <section class="identity">
+      <img src="bus-urbano.png" alt="Ilustración de bus urbano rojo y gris" />
+      <div>
+        <strong>Bus urbano</strong>
+        <p>Ilustración decorativa · fondo transparente</p>
+        <span>Rojo, gris y ventanas oscuras</span>
+      </div>
+    </section>
+    <h2>Iconos de los módulos</h2>
+    <section class="tiles">
+      <div class="tile">
+        <span class="symbol"
+          ><svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="24"
+            height="24"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="M4 9h3l2-3h7l2 3h3v9h-5l-2-3H7v-3H4zM10 3h5M12.5 3v3M1 8v6M1 11h3M21 11h2v5h-2"
+            /></svg
+        ></span>
+        <div><strong>Motor</strong><small>Acceso a sus componentes</small></div>
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-chevron-right"
+          aria-hidden="true"
+        >
+          <path d="m9 18 6-6-6-6"></path>
+        </svg>
+      </div>
+      <div class="tile">
+        <span class="symbol"
+          ><svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="24"
+            height="24"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="9" />
+            <circle cx="12" cy="12" r="2" />
+            <path d="M12 10V3M10.4 13.2l-5.7 4.1M13.6 13.2l5.7 4.1" /></svg
+        ></span>
+        <div><strong>Dirección</strong><small>Acceso a sus componentes</small></div>
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-chevron-right"
+          aria-hidden="true"
+        >
+          <path d="m9 18 6-6-6-6"></path>
+        </svg>
+      </div>
+      <div class="tile">
+        <span class="symbol"
+          ><svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="24"
+            height="24"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            class="lucide lucide-disc3"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="10"></circle>
+            <path d="M6 12c0-1.7.7-3.2 1.8-4.2"></path>
+            <circle cx="12" cy="12" r="2"></circle>
+            <path d="M18 12c0 1.7-.7 3.2-1.8 4.2"></path></svg
+        ></span>
+        <div><strong>Frenos</strong><small>Acceso a sus componentes</small></div>
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-chevron-right"
+          aria-hidden="true"
+        >
+          <path d="m9 18 6-6-6-6"></path>
+        </svg>
+      </div>
+      <div class="tile">
+        <span class="symbol"
+          ><svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="24"
+            height="24"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            class="lucide lucide-wind"
+            aria-hidden="true"
+          >
+            <path d="M12.8 19.6A2 2 0 1 0 14 16H2"></path>
+            <path d="M17.5 8a2.5 2.5 0 1 1 2 4H2"></path>
+            <path d="M9.8 4.4A2 2 0 1 1 11 8H2"></path></svg
+        ></span>
+        <div><strong>Neumático</strong><small>Acceso a sus componentes</small></div>
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-chevron-right"
+          aria-hidden="true"
+        >
+          <path d="m9 18 6-6-6-6"></path>
+        </svg>
+      </div>
+      <div class="tile">
+        <span class="symbol"
+          ><svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="24"
+            height="24"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            class="lucide lucide-circle-dot"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="10"></circle>
+            <circle cx="12" cy="12" r="1"></circle></svg
+        ></span>
+        <div><strong>Embrague</strong><small>Acceso a sus componentes</small></div>
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-chevron-right"
+          aria-hidden="true"
+        >
+          <path d="m9 18 6-6-6-6"></path>
+        </svg>
+      </div>
+      <div class="tile">
+        <span class="symbol"
+          ><svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="24"
+            height="24"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            class="lucide lucide-thermometer"
+            aria-hidden="true"
+          >
+            <path d="M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"></path></svg
+        ></span>
+        <div><strong>Refrigeración</strong><small>Acceso a sus componentes</small></div>
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-chevron-right"
+          aria-hidden="true"
+        >
+          <path d="m9 18 6-6-6-6"></path>
+        </svg>
+      </div>
+    </section>
+    <h2>Sistemas adicionales</h2>
+    <section class="gallery">
+      <div class="sample">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-zap"
+          aria-hidden="true"
+        >
+          <path
+            d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"
+          ></path></svg
+        ><span>Eléctrico</span>
+      </div>
+      <div class="sample">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-droplets"
+          aria-hidden="true"
+        >
+          <path
+            d="M7 16.3c2.2 0 4-1.83 4-4.05 0-1.16-.57-2.26-1.71-3.19S7.29 6.75 7 5.3c-.29 1.45-1.14 2.84-2.29 3.76S3 11.1 3 12.25c0 2.22 1.8 4.05 4 4.05z"
+          ></path>
+          <path
+            d="M12.56 6.6A10.97 10.97 0 0 0 14 3.02c.5 2.5 2 4.9 4 6.5s3 3.5 3 5.5a6.98 6.98 0 0 1-11.91 4.97"
+          ></path></svg
+        ><span>Hidráulico / lubricación</span>
+      </div>
+      <div class="sample">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-wrench"
+          aria-hidden="true"
+        >
+          <path
+            d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"
+          ></path></svg
+        ><span>Otros sistemas</span>
+      </div>
+      <div class="sample">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="7" cy="12" r="3" />
+          <circle cx="17" cy="12" r="3" />
+          <path d="M7 9h10M7 15h10" /></svg
+        ><span>Poleas y fajas</span>
+      </div>
+    </section>
+    <h2>Acciones y datos</h2>
+    <section class="gallery">
+      <div class="sample">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-bus-front"
+          aria-hidden="true"
+        >
+          <path d="M4 6 2 7"></path>
+          <path d="M10 6h4"></path>
+          <path d="m22 7-2-1"></path>
+          <rect width="16" height="16" x="4" y="3" rx="2"></rect>
+          <path d="M4 11h16"></path>
+          <path d="M8 15h.01"></path>
+          <path d="M16 15h.01"></path>
+          <path d="M6 19v2"></path>
+          <path d="M18 21v-2"></path></svg
+        ><span>Vehículo</span>
+      </div>
+      <div class="sample">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-gauge"
+          aria-hidden="true"
+        >
+          <path d="m12 14 4-4"></path>
+          <path d="M3.34 19a10 10 0 1 1 17.32 0"></path></svg
+        ><span>Kilometraje</span>
+      </div>
+      <div class="sample">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-fuel"
+          aria-hidden="true"
+        >
+          <line x1="3" x2="15" y1="22" y2="22"></line>
+          <line x1="4" x2="14" y1="9" y2="9"></line>
+          <path d="M14 22V4a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v18"></path>
+          <path
+            d="M14 13h2a2 2 0 0 1 2 2v2a2 2 0 0 0 2 2a2 2 0 0 0 2-2V9.83a2 2 0 0 0-.59-1.42L18 5"
+          ></path></svg
+        ><span>Combustible</span>
+      </div>
+      <div class="sample">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-calendar-days"
+          aria-hidden="true"
+        >
+          <path d="M8 2v4"></path>
+          <path d="M16 2v4"></path>
+          <rect width="18" height="18" x="3" y="4" rx="2"></rect>
+          <path d="M3 10h18"></path>
+          <path d="M8 14h.01"></path>
+          <path d="M12 14h.01"></path>
+          <path d="M16 14h.01"></path>
+          <path d="M8 18h.01"></path>
+          <path d="M12 18h.01"></path>
+          <path d="M16 18h.01"></path></svg
+        ><span>Fecha de corte</span>
+      </div>
+      <div class="sample">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-wrench"
+          aria-hidden="true"
+        >
+          <path
+            d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"
+          ></path></svg
+        ><span>Mantenimiento</span>
+      </div>
+      <div class="sample">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-search"
+          aria-hidden="true"
+        >
+          <circle cx="11" cy="11" r="8"></circle>
+          <path d="m21 21-4.3-4.3"></path></svg
+        ><span>Buscar</span>
+      </div>
+      <div class="sample">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-list-filter"
+          aria-hidden="true"
+        >
+          <path d="M3 6h18"></path>
+          <path d="M7 12h10"></path>
+          <path d="M10 18h4"></path></svg
+        ><span>Filtros</span>
+      </div>
+      <div class="sample">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-chevron-right"
+          aria-hidden="true"
+        >
+          <path d="m9 18 6-6-6-6"></path></svg
+        ><span>Entrar / evidencia</span>
+      </div>
+      <div class="sample">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-chevron-down"
+          aria-hidden="true"
+        >
+          <path d="m6 9 6 6 6-6"></path></svg
+        ><span>Desplegar</span>
+      </div>
+      <div class="sample">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-arrow-left"
+          aria-hidden="true"
+        >
+          <path d="m12 19-7-7 7-7"></path>
+          <path d="M19 12H5"></path></svg
+        ><span>Volver</span>
+      </div>
+      <div class="sample">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-list"
+          aria-hidden="true"
+        >
+          <path d="M3 12h.01"></path>
+          <path d="M3 18h.01"></path>
+          <path d="M3 6h.01"></path>
+          <path d="M8 12h13"></path>
+          <path d="M8 18h13"></path>
+          <path d="M8 6h13"></path></svg
+        ><span>Ver lista</span>
+      </div>
+      <div class="sample">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-refresh-cw"
+          aria-hidden="true"
+        >
+          <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path>
+          <path d="M21 3v5h-5"></path>
+          <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path>
+          <path d="M8 16H3v5"></path></svg
+        ><span>Actualizar</span>
+      </div>
+      <div class="sample">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-check"
+          aria-hidden="true"
+        >
+          <path d="M20 6 9 17l-5-5"></path></svg
+        ><span>Seleccionar</span>
+      </div>
+      <div class="sample">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-x"
+          aria-hidden="true"
+        >
+          <path d="M18 6 6 18"></path>
+          <path d="m6 6 12 12"></path></svg
+        ><span>Cerrar / limpiar</span>
+      </div>
+      <div class="sample">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-layout-grid"
+          aria-hidden="true"
+        >
+          <rect width="7" height="7" x="3" y="3" rx="1"></rect>
+          <rect width="7" height="7" x="14" y="3" rx="1"></rect>
+          <rect width="7" height="7" x="14" y="14" rx="1"></rect>
+          <rect width="7" height="7" x="3" y="14" rx="1"></rect></svg
+        ><span>Cambiar módulo</span>
+      </div>
+      <div class="sample">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-file-text"
+          aria-hidden="true"
+        >
+          <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path>
+          <path d="M14 2v4a2 2 0 0 0 2 2h4"></path>
+          <path d="M10 9H8"></path>
+          <path d="M16 13H8"></path>
+          <path d="M16 17H8"></path></svg
+        ><span>Evidencia</span>
+      </div>
+    </section>
+    <h2>Estados</h2>
+    <section class="states">
+      <span class="state red"
+        ><svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-triangle-alert"
+          aria-hidden="true"
+        >
+          <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path>
+          <path d="M12 9v4"></path>
+          <path d="M12 17h.01"></path></svg
+        >Vencido</span
+      ><span class="state amber"
+        ><svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-clock3"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="10"></circle>
+          <polyline points="12 6 12 12 16.5 12"></polyline></svg
+        >Próximo</span
+      ><span class="state neutral"
+        ><svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-info"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="10"></circle>
+          <path d="M12 16v-4"></path>
+          <path d="M12 8h.01"></path></svg
+        >Revisar</span
+      ><span class="state green"
+        ><svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-check"
+          aria-hidden="true"
+        >
+          <path d="M20 6 9 17l-5-5"></path></svg
+        >Vigente</span
+      ><span class="state neutral"
+        ><svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-circle-help"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="10"></circle>
+          <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+          <path d="M12 17h.01"></path></svg
+        >Sin registro</span
+      ><span class="state neutral"
+        ><svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="lucide lucide-circle-slash"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="10"></circle>
+          <line x1="9" x2="15" y1="15" y2="9"></line></svg
+        >Sin referencia</span
+      >
+    </section>
+    <footer>
+      Vista previa de recursos, sin datos operativos. Los estados se distinguen por texto además de
+      color. SVG: Lucide y tres vectores propios; bus: image_gen; logo: archivo oficial.
+    </footer>
+  </main>
+</html>

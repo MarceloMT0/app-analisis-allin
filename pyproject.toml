@@ -1,0 +1,54 @@
+[project]
+name = "app-allin-workspace"
+version = "0.1.0"
+description = "Workspace local de appAllin"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "allin-api",
+  "allin-contracts",
+  "allin-core",
+  "allin-imports",
+  "allin-persistence",
+  "allin-worker",
+]
+
+[dependency-groups]
+dev = [
+  "httpx>=0.28,<1",
+  "pytest>=8.3,<9",
+  "pytest-cov>=6,<7",
+  "ruff>=0.12,<1",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = [
+  "apps/api",
+  "apps/worker",
+  "packages/allin_contracts",
+  "packages/allin_core",
+  "packages/allin_imports",
+  "packages/allin_persistence",
+]
+
+[tool.uv.sources]
+allin-api = { workspace = true }
+allin-contracts = { workspace = true }
+allin-core = { workspace = true }
+allin-imports = { workspace = true }
+allin-persistence = { workspace = true }
+allin-worker = { workspace = true }
+
+[tool.pytest.ini_options]
+addopts = "-ra"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["legacy", "data/local", "fixtures/private"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

@@ -1,0 +1,371 @@
+"""Read-only Ficha module over published, versioned vehicle results."""
+
+from typing import Annotated
+from uuid import UUID
+
+from allin_contracts import (
+    FichaComponentDetailRead,
+    FichaComponentPanelRead,
+    FichaCriticalComparisonRead,
+    FichaPanelRead,
+    FichaVehicleDetailRead,
+    FichaVehicleRead,
+    VehicleComponentSheetRead,
+)
+from allin_core import (
+    CRITICAL_SORT_LABELS,
+    CRITICAL_STATE_LABELS,
+    CriticalComponentSort,
+    CriticalComponentState,
+    build_component_fleet_detail,
+    build_component_fleet_index,
+    build_critical_component_comparison,
+    normalize_identifier,
+)
+from allin_persistence import DerivedPreventiveStatus, ImportedVehicle
+from fastapi import APIRouter, HTTPException, Query, status
+from pydantic import Field
+from sqlalchemy import func, select
+
+from allin_api.routes.preventivos import (
+    DatabaseSession,
+    _latest_batch,
+    _latest_calculation_run,
+    _preventive_status_read,
+    _rounded_optional,
+)
+
+router = APIRouter(prefix="/ficha", tags=["ficha"])
+
+
+def _fleet_source_rows(session: DatabaseSession, batch_id: UUID, run_id: UUID) -> list[dict]:
+    rows = session.execute(
+        select(ImportedVehicle, DerivedPreventiveStatus)
+        .outerjoin(
+            DerivedPreventiveStatus,
+            (DerivedPreventiveStatus.padron == ImportedVehicle.padron)
+            & (DerivedPreventiveStatus.calculation_run_id == run_id),
+        )
+        .where(ImportedVehicle.batch_id == batch_id)
+        .order_by(ImportedVehicle.padron)
+    )
+    return [
+        {
+            "padron": vehicle.padron,
+            "plate": vehicle.plate,
+            "family": vehicle.family,
+            "operational_status": vehicle.operational_status,
+            "sheet": result.vehicle_component_sheet if result else None,
+        }
+        for vehicle, result in rows
+        if result and result.vehicle_component_sheet
+    ]
+
+
+def _attention_count(sheet: dict | None) -> int:
+    counts = (sheet or {}).get("state_counts", {})
+    return sum(int(counts.get(state, 0)) for state in ("Vencido", "Proximo", "Revisar"))
+
+
+def _vehicle_read(
+    vehicle: ImportedVehicle,
+    result: DerivedPreventiveStatus | None,
+) -> FichaVehicleRead:
+    return FichaVehicleRead(
+        padron=vehicle.padron,
+        plate=vehicle.plate,
+        operational_status=vehicle.operational_status,
+        family=vehicle.family,
+        brand=vehicle.brand,
+        manufacture_year=vehicle.manufacture_year,
+        fuel=vehicle.fuel,
+        preventive_state=result.display_state if result else None,
+        next_maintenance_type=result.next_maintenance_type if result else None,
+        remaining_km=_rounded_optional(result.remaining_km) if result else None,
+        component_attention_count=(
+            _attention_count(result.vehicle_component_sheet) if result else 0
+        ),
+    )
+
+
+@router.get("/componentes", response_model=FichaComponentPanelRead)
+def list_ficha_components(
+    session: DatabaseSession,
+    query: Annotated[str, Query(max_length=100)] = "",
+    system: Annotated[
+        list[Annotated[str, Field(max_length=200)]] | None, Query(max_length=500)
+    ] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+) -> FichaComponentPanelRead:
+    batch = _latest_batch(session)
+    run = _latest_calculation_run(session, batch.id)
+    index = (
+        build_component_fleet_index(_fleet_source_rows(session, batch.id, run.id)) if run else []
+    )
+    systems = sorted({item["system"] for item in index if item["system"]})
+    needle = normalize_identifier(query).upper()
+    system_key = {
+        normalize_identifier(value).upper() for value in system or [] if normalize_identifier(value)
+    }
+    filtered = [
+        item
+        for item in index
+        if (not needle or needle in f"{item['component']} {item['system']}".upper())
+        and (not system_key or item["system"].upper() in system_key)
+    ]
+    return FichaComponentPanelRead(
+        items=filtered[offset : offset + limit],
+        total=len(filtered),
+        offset=offset,
+        limit=limit,
+        systems=systems,
+        batch_key=batch.batch_key,
+        calculated_at=run.published_at if run else None,
+        calculation_id=run.id if run else None,
+    )
+
+
+@router.get("/componentes/comparacion", response_model=FichaCriticalComparisonRead)
+def compare_ficha_components(
+    session: DatabaseSession,
+    components: Annotated[list[str] | None, Query(alias="component", max_length=20)] = None,
+    systems: Annotated[list[str] | None, Query(alias="system", max_length=20)] = None,
+    states: Annotated[
+        list[CriticalComponentState] | None,
+        Query(max_length=3),
+    ] = None,
+    family: Annotated[
+        list[Annotated[str, Field(max_length=200)]] | None, Query(max_length=500)
+    ] = None,
+    operational_status: Annotated[
+        list[Annotated[str, Field(max_length=100)]] | None, Query(max_length=500)
+    ] = None,
+    sort: CriticalComponentSort = CriticalComponentSort.PRIORITY,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+) -> FichaCriticalComparisonRead:
+    selected_components = components or []
+    selected_systems = systems or []
+    if not selected_components:
+        raise HTTPException(422, "Selecciona al menos un componente.")
+    if len(selected_components) != len(selected_systems):
+        raise HTTPException(422, "Cada componente debe incluir su sistema.")
+    if any(len(value) > 200 for value in [*selected_components, *selected_systems]):
+        raise HTTPException(422, "El nombre del componente o sistema es demasiado largo.")
+
+    batch = _latest_batch(session)
+    run = _latest_calculation_run(session, batch.id)
+    source_rows = _fleet_source_rows(session, batch.id, run.id) if run else []
+    comparison = build_critical_component_comparison(
+        source_rows,
+        selections=list(zip(selected_components, selected_systems, strict=True)),
+        included_states=states,
+        sort=sort,
+    )
+    family_key = {
+        normalize_identifier(value).upper() for value in family or [] if normalize_identifier(value)
+    }
+    status_key = {
+        normalize_identifier(value).upper()
+        for value in operational_status or []
+        if normalize_identifier(value)
+    }
+    filtered = [
+        item
+        for item in comparison["items"]
+        if (not family_key or (item["family"] or "").upper() in family_key)
+        and (not status_key or (item["operational_status"] or "").upper() in status_key)
+    ]
+    return FichaCriticalComparisonRead(
+        **{key: value for key, value in comparison.items() if key != "items"},
+        items=filtered[offset : offset + limit],
+        total=len(filtered),
+        offset=offset,
+        limit=limit,
+        families=sorted(
+            {
+                normalize_identifier(item.get("family"))
+                for item in source_rows
+                if normalize_identifier(item.get("family"))
+            }
+        ),
+        operational_statuses=sorted(
+            {
+                normalize_identifier(item.get("operational_status"))
+                for item in source_rows
+                if normalize_identifier(item.get("operational_status"))
+            }
+        ),
+        state_options=[
+            {"value": value.value, "label": label} for value, label in CRITICAL_STATE_LABELS.items()
+        ],
+        sort_options=[
+            {"value": value.value, "label": label} for value, label in CRITICAL_SORT_LABELS.items()
+        ],
+        batch_key=batch.batch_key,
+        calculated_at=run.published_at if run else None,
+        calculation_id=run.id if run else None,
+    )
+
+
+@router.get("/componentes/detalle", response_model=FichaComponentDetailRead)
+def get_ficha_component(
+    session: DatabaseSession,
+    component: Annotated[str, Query(min_length=1, max_length=200)],
+    system: Annotated[str, Query(max_length=200)] = "",
+    family: Annotated[
+        list[Annotated[str, Field(max_length=200)]] | None, Query(max_length=500)
+    ] = None,
+    component_state: Annotated[
+        list[Annotated[str, Field(max_length=100)]] | None, Query(alias="state", max_length=500)
+    ] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+) -> FichaComponentDetailRead:
+    batch = _latest_batch(session)
+    run = _latest_calculation_run(session, batch.id)
+    detail = (
+        build_component_fleet_detail(
+            _fleet_source_rows(session, batch.id, run.id),
+            component=component,
+            system=system,
+        )
+        if run
+        else None
+    )
+    if detail is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Componente no encontrado en la ficha publicada.",
+        )
+    family_key = {
+        normalize_identifier(value).upper() for value in family or [] if normalize_identifier(value)
+    }
+    state_key = {
+        normalize_identifier(value).upper()
+        for value in component_state or []
+        if normalize_identifier(value)
+    }
+    filtered = [
+        item
+        for item in detail["items"]
+        if (not family_key or (item["family"] or "").upper() in family_key)
+        and (not state_key or item["state"].upper() in state_key)
+    ]
+    return FichaComponentDetailRead(
+        **{key: value for key, value in detail.items() if key != "items"},
+        items=filtered[offset : offset + limit],
+        total=len(filtered),
+        offset=offset,
+        limit=limit,
+        batch_key=batch.batch_key,
+        calculated_at=run.published_at,
+        calculation_id=run.id,
+    )
+
+
+@router.get("/padrones", response_model=FichaPanelRead)
+def list_ficha_vehicles(
+    session: DatabaseSession,
+    query: Annotated[str, Query(max_length=100)] = "",
+    family: Annotated[
+        list[Annotated[str, Field(max_length=200)]] | None, Query(max_length=500)
+    ] = None,
+    operational_status: Annotated[
+        list[Annotated[str, Field(max_length=100)]] | None, Query(max_length=500)
+    ] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+) -> FichaPanelRead:
+    batch = _latest_batch(session)
+    run = _latest_calculation_run(session, batch.id)
+    run_id = run.id if run else UUID(int=0)
+    statement = (
+        select(ImportedVehicle, DerivedPreventiveStatus)
+        .outerjoin(
+            DerivedPreventiveStatus,
+            (DerivedPreventiveStatus.padron == ImportedVehicle.padron)
+            & (DerivedPreventiveStatus.calculation_run_id == run_id),
+        )
+        .where(ImportedVehicle.batch_id == batch.id)
+    )
+    if query.strip():
+        statement = statement.where(ImportedVehicle.padron == normalize_identifier(query))
+    if family and any(family):
+        statement = statement.where(ImportedVehicle.family.in_(family))
+    if operational_status and any(operational_status):
+        statement = statement.where(ImportedVehicle.operational_status.in_(operational_status))
+    total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
+    rows = session.execute(statement.order_by(ImportedVehicle.padron).offset(offset).limit(limit))
+    return FichaPanelRead(
+        items=[_vehicle_read(vehicle, result) for vehicle, result in rows],
+        total=total,
+        offset=offset,
+        limit=limit,
+        families=list(
+            session.scalars(
+                select(ImportedVehicle.family)
+                .where(
+                    ImportedVehicle.batch_id == batch.id,
+                    ImportedVehicle.family.is_not(None),
+                    ImportedVehicle.family != "",
+                )
+                .distinct()
+                .order_by(ImportedVehicle.family)
+            )
+        ),
+        operational_statuses=list(
+            session.scalars(
+                select(ImportedVehicle.operational_status)
+                .where(
+                    ImportedVehicle.batch_id == batch.id,
+                    ImportedVehicle.operational_status.is_not(None),
+                    ImportedVehicle.operational_status != "",
+                )
+                .distinct()
+                .order_by(ImportedVehicle.operational_status)
+            )
+        ),
+        batch_key=batch.batch_key,
+        calculated_at=run.published_at if run else None,
+        calculation_id=run.id if run else None,
+    )
+
+
+@router.get("/padrones/{padron}", response_model=FichaVehicleDetailRead)
+def get_ficha_vehicle(padron: str, session: DatabaseSession) -> FichaVehicleDetailRead:
+    batch = _latest_batch(session)
+    normalized_padron = normalize_identifier(padron)
+    vehicle = session.scalar(
+        select(ImportedVehicle).where(
+            ImportedVehicle.batch_id == batch.id,
+            ImportedVehicle.padron == normalized_padron,
+        )
+    )
+    if vehicle is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Padron no encontrado.")
+    run = _latest_calculation_run(session, batch.id)
+    result = (
+        session.scalar(
+            select(DerivedPreventiveStatus).where(
+                DerivedPreventiveStatus.calculation_run_id == run.id,
+                DerivedPreventiveStatus.padron == normalized_padron,
+            )
+        )
+        if run
+        else None
+    )
+    sheet = (
+        VehicleComponentSheetRead.model_validate(result.vehicle_component_sheet)
+        if result and result.vehicle_component_sheet
+        else None
+    )
+    return FichaVehicleDetailRead(
+        vehicle=_vehicle_read(vehicle, result),
+        preventive_status=(_preventive_status_read(run, result) if run and result else None),
+        component_sheet=sheet,
+        batch_key=batch.batch_key,
+        calculation_id=run.id if run else None,
+        calculated_at=run.published_at if run else None,
+    )

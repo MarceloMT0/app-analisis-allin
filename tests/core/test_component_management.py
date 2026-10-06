@@ -1,0 +1,542 @@
+import pytest
+from allin_core import (
+    ComponentClassificationOverride,
+    ComponentCodeFamilies,
+    ComponentFrequencyOverride,
+    ComponentOverrideConflict,
+    IndependentComponentPolicy,
+    IndependentFrequencyRule,
+    PlanSequenceOverride,
+    apply_component_overrides,
+    build_component_catalog,
+    build_controlled_component_groups,
+    build_family_plan_component_activities,
+    build_family_plan_structures,
+    infer_independent_policy_from_master,
+    infer_plan_component_frequencies,
+    normalize_independent_component_policy,
+    resolve_independent_component_frequency,
+    summarize_erp_descriptions,
+)
+from allin_core.maintenance_package import PlanSourceRow
+
+
+def test_independent_policy_resolves_base_and_code_family_exception():
+    policy = normalize_independent_component_policy(
+        IndependentComponentPolicy(
+            component="Alternador",
+            default_frequency_km=180000,
+            vary_by_code=True,
+            vary_by_family=True,
+            restrict_codes_by_family=True,
+            frequency_rules=(
+                IndependentFrequencyRule(
+                    code="ALT-B.N", family="FAMILIA B", frequency_km=150000
+                ),
+            ),
+            code_families=(
+                ComponentCodeFamilies(code="ALT-A.N", families=("FAMILIA A",)),
+                ComponentCodeFamilies(code="ALT-B.N", families=("FAMILIA A", "FAMILIA B")),
+            ),
+        ),
+        codes={"ALT-A.N", "ALT-B.N"},
+        families={"FAMILIA A", "FAMILIA B"},
+    )
+    assert resolve_independent_component_frequency(
+        policy, code="ALT-B.N", family="FAMILIA B"
+    ) == (150000, "Control independiente")
+    assert resolve_independent_component_frequency(
+        policy, code="ALT-B.N", family="FAMILIA A"
+    ) == (180000, "Control independiente")
+    assert resolve_independent_component_frequency(
+        policy, code="ALT-A.N", family="FAMILIA B"
+    ) == (None, "Código no válido para la familia del vehículo.")
+
+
+def test_independent_policy_requires_compatibility_for_every_code():
+    with pytest.raises(ComponentOverrideConflict, match="todos los códigos"):
+        normalize_independent_component_policy(
+            IndependentComponentPolicy(
+                component="Alternador",
+                default_frequency_km=180000,
+                restrict_codes_by_family=True,
+                code_families=(
+                    ComponentCodeFamilies(code="ALT-A.N", families=("FAMILIA A",)),
+                ),
+            ),
+            codes={"ALT-A.N", "ALT-B.N"},
+            families={"FAMILIA A"},
+        )
+
+
+def test_master_seed_uses_uniform_frequency_as_base():
+    policy = infer_independent_policy_from_master(
+        "Alternador",
+        ("ALT-A.N", "ALT-B.N"),
+        {"ALT-A.N": (120000,), "ALT-B.N": (120000,)},
+    )
+
+    assert policy is not None
+    assert policy.default_frequency_km == 120000
+    assert policy.vary_by_code is False
+    assert policy.frequency_rules == ()
+
+
+def test_master_seed_preserves_code_variations_and_uses_shorter_tie():
+    policy = infer_independent_policy_from_master(
+        "Alternador",
+        ("ALT-A.N", "ALT-B.N", "ALT-C.N"),
+        {
+            "ALT-A.N": (60000,),
+            "ALT-B.N": (120000,),
+            "ALT-C.N": (180000,),
+        },
+    )
+
+    assert policy is not None
+    assert policy.default_frequency_km == 60000
+    assert policy.vary_by_code is True
+    assert {(rule.code, rule.frequency_km) for rule in policy.frequency_rules} == {
+        ("ALT-B.N", 120000),
+        ("ALT-C.N", 180000),
+    }
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"ALT-A.N": (120000,), "ALT-B.N": ()},
+        {"ALT-A.N": (120000,), "ALT-B.N": (None,)},
+        {"ALT-A.N": (120000,), "ALT-B.N": (60000, 120000)},
+    ],
+)
+def test_master_seed_rejects_missing_or_conflicting_code_frequency(values):
+    assert (
+        infer_independent_policy_from_master(
+            "Alternador",
+            ("ALT-A.N", "ALT-B.N"),
+            values,
+        )
+        is None
+    )
+
+
+def sources():
+    plan = [
+        PlanSourceRow(
+            33,
+            {
+                "FAMILIA": "VW 17210 CUMMINS BGAS",
+                "ACTIVO_PLAN": "SI",
+                "CODIGO_PRODUCTO": "0109.0012.N",
+                "DESCRIPCION_ERP": "Aceite de transmisión",
+                "TIPOS_ACTIVIDAD": "CAMBIO",
+                "ACTIVIDADES": "CAMBIAR ACEITE DE CAJA",
+                "FRECUENCIA_KM": 40000,
+                "MP_APLICA": "MP4",
+            },
+        ),
+        PlanSourceRow(
+            34,
+            {
+                "FAMILIA": "VW 17210 CUMMINS BGAS",
+                "ACTIVO_PLAN": "SI",
+                "CODIGO_PRODUCTO": "2801.0011.N",
+                "DESCRIPCION_ERP": "Aceite SAE 50",
+                "TIPOS_ACTIVIDAD": "CAMBIO",
+                "ACTIVIDADES": "CAMBIAR ACEITE DE CAJA",
+                "FRECUENCIA_KM": 60000,
+                "MP_APLICA": "MP4",
+            },
+        ),
+    ]
+    master = [
+        PlanSourceRow(
+            10,
+            {
+                "Codigo Producto": "0109.0012.N",
+                "Descripcion ERP": "Aceite de transmisión",
+                "Componente Controlado": "ACEITE CAJA",
+                "Sistema": "TRANSMISION",
+                "Activo en Ficha": "SI",
+            },
+        ),
+        PlanSourceRow(
+            11,
+            {
+                "Codigo Producto": "2801.0011.N",
+                "Descripcion ERP": "Aceite SAE 50",
+                "Componente Controlado": "ACEITE MOTOR",
+                "Sistema": "SISTEMAS GENERALES",
+                "Activo en Ficha": "SI",
+            },
+        ),
+    ]
+    return plan, master
+
+
+def test_catalog_flags_plan_activity_mismatch_and_accepts_correction():
+    plan, master = sources()
+    before = {item.code: item for item in build_component_catalog(plan, master)}
+    assert before["2801.0011.N"].status == "pending"
+    assert "no coincide" in before["2801.0011.N"].issues[0]
+
+    correction = ComponentClassificationOverride(
+        code="2801.0011.n",
+        component="Aceite caja",
+        system="Transmision",
+        equivalent_codes=("0109.0012.n",),
+        version=2,
+    )
+    after = {item.code: item for item in build_component_catalog(plan, master, [correction])}
+    assert after["2801.0011.N"].effective_component == "ACEITE CAJA"
+    assert after["2801.0011.N"].status == "corrected"
+    assert after["2801.0011.N"].classification_version == 2
+
+
+def test_family_frequency_overrides_effective_plan_without_mutating_imports():
+    plan, master = sources()
+    effective_plan, effective_master = apply_component_overrides(
+        plan,
+        master,
+        [
+            ComponentClassificationOverride(
+                code="2801.0011.N",
+                component="ACEITE CAJA",
+                system="TRANSMISION",
+                equivalent_codes=("0109.0012.N",),
+            )
+        ],
+        [
+            ComponentFrequencyOverride(
+                component="ACEITE CAJA",
+                family="VW 17210 CUMMINS BGAS",
+                frequency_km=45000,
+            )
+        ],
+    )
+    assert {row.values["FRECUENCIA_KM"] for row in effective_plan} == {45000.0}
+    corrected = next(
+        row for row in effective_master if row.values["Codigo Producto"] == "2801.0011.N"
+    )
+    assert corrected.values["Componente Controlado"] == "ACEITE CAJA"
+    assert master[1].values["Componente Controlado"] == "ACEITE MOTOR"
+    assert plan[0].values["FRECUENCIA_KM"] == 40000
+
+
+def test_initial_plan_frequency_is_inferred_only_when_source_is_unambiguous():
+    plan, master = sources()
+    inferred = infer_plan_component_frequencies(plan, master)
+
+    assert {(value.component, value.frequency_km) for value in inferred} == {
+        ("ACEITE CAJA", 40000.0),
+        ("ACEITE MOTOR", 60000.0),
+    }
+
+    conflicting = [
+        *plan,
+        PlanSourceRow(99, {**plan[0].values, "FRECUENCIA_KM": 45000}),
+    ]
+    assert {
+        (value.component, value.frequency_km)
+        for value in infer_plan_component_frequencies(conflicting, master)
+    } == {("ACEITE MOTOR", 60000.0)}
+
+
+def test_calculation_can_require_the_single_current_frequency():
+    plan, master = sources()
+    effective, _ = apply_component_overrides(
+        plan,
+        master,
+        require_current_frequencies=True,
+    )
+    assert {row.values["FRECUENCIA_KM"] for row in effective} == {None}
+
+
+def test_overlapping_equivalence_groups_are_rejected():
+    plan, master = sources()
+    with pytest.raises(ComponentOverrideConflict, match="incompatibles"):
+        apply_component_overrides(
+            plan,
+            master,
+            [
+                ComponentClassificationOverride(
+                    code="A.N",
+                    component="FILTRO",
+                    system="MOTOR",
+                    equivalent_codes=("SHARED.N",),
+                ),
+                ComponentClassificationOverride(
+                    code="B.N",
+                    component="ACEITE",
+                    system="MOTOR",
+                    equivalent_codes=("SHARED.N",),
+                ),
+            ],
+        )
+
+
+def test_erp_descriptions_are_grouped_as_evidence_without_classifying():
+    descriptions = summarize_erp_descriptions(
+        [
+            PlanSourceRow(
+                2,
+                {
+                    "Codigo Producto": "2801.0011.N",
+                    "Descripcion": "Aceite de transmisión",
+                    "Fecha Movimiento": "2026-08-20T00:00:00",
+                },
+            ),
+            PlanSourceRow(
+                3,
+                {
+                    "Codigo Producto": "2801.0011.n",
+                    "Descripcion": " ACEITE DE TRANSMISIÓN ",
+                    "Fecha Movimiento": "2026-08-28T00:00:00",
+                },
+            ),
+            PlanSourceRow(
+                4,
+                {
+                    "Codigo Producto": "2801.0011.N",
+                    "Descripcion": "ACEITE\u00a0DE\u00a0TRANSMISIÓN",
+                    "Fecha Movimiento": "2026-08-27T00:00:00",
+                },
+            ),
+            PlanSourceRow(
+                5,
+                {
+                    "Codigo Producto": "OTRO.N",
+                    "Descripcion": "No corresponde",
+                    "Fecha Movimiento": "2026-08-29T00:00:00",
+                },
+            ),
+        ],
+        "2801.0011.N",
+    )
+
+    assert len(descriptions) == 1
+    assert descriptions[0].description == "Aceite de transmisión"
+    assert descriptions[0].movement_count == 3
+    assert descriptions[0].last_movement_date.isoformat() == "2026-08-28"
+
+
+def test_catalog_can_be_grouped_by_controlled_component():
+    plan, master = sources()
+    groups = build_controlled_component_groups(build_component_catalog(plan, master))
+
+    aceite_motor = next(group for group in groups if group.component == "ACEITE MOTOR")
+    assert aceite_motor.system == "SISTEMAS GENERALES"
+    assert aceite_motor.codes == ("2801.0011.N",)
+    assert aceite_motor.families == ("VW 17210 CUMMINS BGAS",)
+
+
+def test_family_plan_groups_codes_and_keeps_mp_membership():
+    plan, master = sources()
+    master.append(
+        PlanSourceRow(12, {
+            "Codigo Producto": "0109.0013.N",
+            "Componente Controlado": "ACEITE CAJA",
+            "Sistema": "TRANSMISION",
+            "Activo en Ficha": "SI",
+        })
+    )
+    plan[0].values.update({"CANTIDAD": 1, "CANTIDAD_POR_MP": "MP4: 2,5", "UNIDAD": "L"})
+    activities = build_family_plan_component_activities(build_component_catalog(plan, master))
+
+    aceite_caja = next(value for value in activities if value.component == "ACEITE CAJA")
+    assert aceite_caja.family == "VW 17210 CUMMINS BGAS"
+    assert aceite_caja.maintenance_types == ("MP4",)
+    assert aceite_caja.codes == ("0109.0012.N",)
+    assert aceite_caja.frequency_km == 40000
+    assert aceite_caja.frequency_role == "unresolved"
+    assert aceite_caja.activity_role == "change"
+    assert aceite_caja.conflicting is False
+    assert aceite_caja.parts[0]["description"] == "Aceite de transmisión"
+    assert aceite_caja.parts[0]["quantity_by_mp"] == {"MP4": 2.5}
+    assert aceite_caja.parts[0]["unit"] == "L"
+    assert aceite_caja.parts[0]["associated_codes"] == ("0109.0013.N",)
+
+
+def test_family_plan_classifies_reviews_and_keeps_mixed_activities_as_changes():
+    plan, master = sources()
+    plan.extend(
+        [
+            PlanSourceRow(
+                35,
+                {
+                    "FAMILIA": "VW 17210 CUMMINS BGAS",
+                    "ACTIVO_PLAN": "SI",
+                    "CODIGO_PRODUCTO": "2202.0005.N",
+                    "DESCRIPCION_ERP": "Soporte de motor",
+                    "TIPOS_ACTIVIDAD": "INSPECCION",
+                    "ACTIVIDADES": "REVISAR SOPORTES DE MOTOR",
+                    "FRECUENCIA_KM": 60000,
+                    "MP_APLICA": "MP4",
+                },
+            ),
+            PlanSourceRow(
+                36,
+                {
+                    "FAMILIA": "VW 17210 CUMMINS BGAS",
+                    "ACTIVO_PLAN": "SI",
+                    "CODIGO_PRODUCTO": "0204.5605.N",
+                    "DESCRIPCION_ERP": "Turbo",
+                    "TIPOS_ACTIVIDAD": "INSPECCION | CAMBIO",
+                    "ACTIVIDADES": "REVISAR TURBO Y CAMBIAR SI CORRESPONDE",
+                    "FRECUENCIA_KM": 60000,
+                    "MP_APLICA": "MP4",
+                },
+            ),
+            PlanSourceRow(
+                37,
+                {
+                    "FAMILIA": "VW 17210 CUMMINS BGAS",
+                    "ACTIVO_PLAN": "SI",
+                    "CODIGO_PRODUCTO": "9900.0001.N",
+                    "DESCRIPCION_ERP": "Grasa multipropósito",
+                    "TIPOS_ACTIVIDAD": "ENGRASE",
+                    "ACTIVIDADES": "ENGRASAR CRUCETAS",
+                    "FRECUENCIA_KM": 15000,
+                    "MP_APLICA": "MP4",
+                },
+            ),
+        ]
+    )
+    master.extend(
+        [
+            PlanSourceRow(
+                12,
+                {
+                    "Codigo Producto": "2202.0005.N",
+                    "Descripcion ERP": "Soporte de motor",
+                    "Componente Controlado": "SOPORTE MOTOR",
+                    "Sistema": "MOTOR",
+                    "Activo en Ficha": "SI",
+                },
+            ),
+            PlanSourceRow(
+                13,
+                {
+                    "Codigo Producto": "0204.5605.N",
+                    "Descripcion ERP": "Turbo",
+                    "Componente Controlado": "TURBO",
+                    "Sistema": "SISTEMAS GENERALES",
+                    "Activo en Ficha": "SI",
+                },
+            ),
+            PlanSourceRow(
+                14,
+                {
+                    "Codigo Producto": "9900.0001.N",
+                    "Descripcion ERP": "Grasa multipropósito",
+                    "Componente Controlado": "CRUCETAS",
+                    "Sistema": "TRANSMISION",
+                    "Activo en Ficha": "SI",
+                },
+            ),
+        ]
+    )
+
+    activities = build_family_plan_component_activities(build_component_catalog(plan, master))
+    by_component = {activity.component: activity for activity in activities}
+
+    assert by_component["SOPORTE MOTOR"].activity_role == "review"
+    assert by_component["TURBO"].activity_role == "change"
+    assert by_component["TURBO"].activity_types == ("CAMBIO", "INSPECCION")
+    assert by_component["CRUCETAS"].activity_role == "other"
+
+
+def test_family_plan_separates_sequence_from_specials_and_component_intervals():
+    structures = build_family_plan_structures(
+        [
+            PlanSourceRow(
+                row,
+                {
+                    "FAMILIA": "FAMILIA A",
+                    "MP_ACTUAL": current,
+                    "MP_SIGUIENTE_BASE": following,
+                    "INTERVALO_KM": 15000,
+                    "ACTIVO": "SI",
+                },
+            )
+            for row, (current, following) in enumerate(
+                [("MP1", "MP2"), ("MP2", "MP3"), ("MP3", "MP4"), ("MP4", "MP1")],
+                start=2,
+            )
+        ],
+        [
+            PlanSourceRow(
+                2,
+                {
+                    "FAMILIA": "FAMILIA A",
+                    "MP_BASE": "MP4",
+                    "MP_ESPECIAL": "MP5",
+                    "KM_HITO_ESPECIAL": 120000,
+                    "MULTIPLO_REPETICION_KM": 240000,
+                    "TOLERANCIA_KM": 7500,
+                    "ACTIVO": "SI",
+                },
+            )
+        ],
+    )
+
+    assert [
+        (step.current_maintenance, step.next_maintenance, step.interval_km)
+        for step in structures[0].sequence_steps
+    ] == [
+        ("MP1", "MP2", 15000.0),
+        ("MP2", "MP3", 15000.0),
+        ("MP3", "MP4", 15000.0),
+        ("MP4", "MP1", 15000.0),
+    ]
+    assert structures[0].special_maintenances[0].special_maintenance == "MP5"
+
+    effective = build_family_plan_structures(
+        [
+            PlanSourceRow(
+                2,
+                {
+                    "FAMILIA": "FAMILIA A",
+                    "MP_ACTUAL": "MP1",
+                    "MP_SIGUIENTE_BASE": "MP2",
+                    "INTERVALO_KM": 15000,
+                    "ACTIVO": "SI",
+                },
+            )
+        ],
+        [],
+        [PlanSequenceOverride("FAMILIA A", "MP1", "MP2", 18000, version=3)],
+    )
+    assert effective[0].sequence_steps[0].interval_km == 18000
+    assert effective[0].sequence_steps[0].imported_interval_km == 15000
+    assert effective[0].sequence_steps[0].override_version == 3
+
+    plan, master = sources()
+    activities = build_family_plan_component_activities(
+        build_component_catalog(plan, master),
+        {"VW 17210 CUMMINS BGAS": (15000.0,)},
+    )
+    assert {item.frequency_role for item in activities} == {"component_interval"}
+
+
+def test_explicit_empty_override_leaves_imported_code_unclassified():
+    plan, master = sources()
+    catalog = build_component_catalog(
+        plan,
+        master,
+        [
+            ComponentClassificationOverride(
+                code="2801.0011.N",
+                component="",
+                system="",
+                version=3,
+            )
+        ],
+    )
+
+    item = next(value for value in catalog if value.code == "2801.0011.N")
+    assert item.imported_component == "ACEITE MOTOR"
+    assert item.effective_component == ""
+    assert item.status == "unclassified"
+    assert item.classification_version == 3

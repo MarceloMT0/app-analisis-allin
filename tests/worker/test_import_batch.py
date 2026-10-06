@@ -1,0 +1,215 @@
+from collections import defaultdict
+from datetime import date
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from allin_imports import PREVENTIVOS_SOURCE_SPECS, build_batch_manifest
+from allin_persistence import (
+    Actor,
+    AlertCase,
+    AuditEvent,
+    Base,
+    CalculationRun,
+    ComponentFrequencyOverride,
+    DerivedAnalysisMovement,
+    DerivedHistoricalLifeSnapshot,
+    DerivedPreventiveStatus,
+    ImportBatch,
+    ImportedMaintenance,
+    ImportedOdometerReading,
+    ImportedSourceRow,
+    ImportedVehicle,
+    RecalculationJob,
+)
+from allin_worker.calculate_preventivos import calculate_preventivos, run_next_job
+from allin_worker.import_batch import import_batch
+from openpyxl import Workbook
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.table import Table
+from sqlalchemy import create_engine, func, insert, select, update
+
+
+def _sample_value(column: str):
+    if column in {"PADRON", "Padron"}:
+        return "500"
+    if column == "FAMILIA":
+        return "FAMILIA QA"
+    if column == "ACTIVO_PLAN":
+        return "SI"
+    if column == "CODIGO_PRODUCTO":
+        return "QA.N"
+    if column == "TIPOS_ACTIVIDAD":
+        return "CAMBIO"
+    if column == "ACTIVIDADES":
+        return "CAMBIAR COMPONENTE QA"
+    if column == "FRECUENCIA_KM":
+        return 15000
+    if column == "MP_APLICA":
+        return "MP1"
+    if column in {"FECHA", "FECHA_PREVENTIVO", "Fecha Movimiento"}:
+        return date(2026, 9, 3)
+    if column == "RECORRIDO":
+        return 1000
+    if column == "TIPO_PREVENTIVO":
+        return "MP1"
+    if column == "STATUS":
+        return "OPERATIVO"
+    if column == "Codigo Producto":
+        return "QA.N"
+    if column == "Componente Controlado":
+        return "COMPONENTE QA"
+    if column == "Sistema":
+        return "SISTEMA QA"
+    if column == "Cantidad":
+        return 1
+    if column == "Frecuencia Km":
+        return 15000
+    if column == "Cantidad Minima Cambio":
+        return 1
+    if column == "Activo en Ficha":
+        return "SI"
+    return "X"
+
+
+def _create_source_workbooks(batch_dir: Path) -> None:
+    specs_by_file = defaultdict(list)
+    for spec in PREVENTIVOS_SOURCE_SPECS:
+        specs_by_file[spec.file_name].append(spec)
+
+    for file_name, specs in specs_by_file.items():
+        workbook = Workbook()
+        workbook.remove(workbook.active)
+        for index, spec in enumerate(specs, start=1):
+            worksheet = workbook.create_sheet(f"source-{index}")
+            headers = list(spec.required_columns)
+            worksheet.append(headers)
+            worksheet.append([_sample_value(column) for column in headers])
+            last_column = get_column_letter(len(headers))
+            worksheet.add_table(Table(displayName=spec.table_name, ref=f"A1:{last_column}2"))
+        workbook.save(batch_dir / file_name)
+
+
+def test_worker_imports_complete_batch_atomically(tmp_path: Path) -> None:
+    batch_dir = tmp_path / "20260903-120445"
+    batch_dir.mkdir()
+    _create_source_workbooks(batch_dir)
+    manifest = build_batch_manifest(batch_dir)
+    (batch_dir / "manifest.json").write_text(manifest.model_dump_json(), encoding="utf-8")
+
+    database_path = tmp_path / "test.db"
+    database_url = f"sqlite+pysqlite:///{database_path.as_posix()}"
+    engine = create_engine(database_url)
+    Base.metadata.create_all(engine)
+
+    result = import_batch(batch_dir, database_url)
+    assert result.status == "published"
+    assert result.total_rows == len(PREVENTIVOS_SOURCE_SPECS)
+
+    with engine.connect() as connection:
+        assert connection.scalar(select(func.count()).select_from(ImportBatch)) == 1
+        assert connection.scalar(select(func.count()).select_from(ImportedSourceRow)) == 10
+        assert connection.scalar(select(func.count()).select_from(ImportedVehicle)) == 1
+        assert connection.scalar(select(func.count()).select_from(ImportedOdometerReading)) == 1
+        assert connection.scalar(select(func.count()).select_from(ImportedMaintenance)) == 1
+
+    repeated = import_batch(batch_dir, database_url)
+    assert repeated.batch_id == result.batch_id
+    assert repeated.status == "published"
+
+    calculation = calculate_preventivos(database_url)
+    assert calculation.status == "published"
+    assert calculation.vehicle_count == 1
+    with engine.connect() as connection:
+        package = connection.scalar(select(DerivedPreventiveStatus.next_maintenance_package))
+        assert package["rules_version"] == "maintenance-package-v1"
+        assert len(package["sources"]) == 5
+        assert package["progress_version"] == "component-progress-v3"
+        assert package["cutoff_date"]
+    with engine.connect() as connection:
+        assert connection.scalar(select(func.count()).select_from(CalculationRun)) == 1
+        assert connection.scalar(select(func.count()).select_from(DerivedPreventiveStatus)) == 1
+        assert connection.scalar(select(func.count()).select_from(DerivedAnalysisMovement)) == 1
+        assert (
+            connection.scalar(select(func.count()).select_from(DerivedHistoricalLifeSnapshot)) == 2
+        )
+        assert connection.scalar(select(func.count()).select_from(AlertCase)) == 1
+        current_frequency = connection.execute(
+            select(
+                ComponentFrequencyOverride.component,
+                ComponentFrequencyOverride.family,
+                ComponentFrequencyOverride.frequency_km,
+            )
+        ).one()
+        assert current_frequency.component == "COMPONENTE QA"
+        assert current_frequency.family == "FAMILIA QA"
+        assert float(current_frequency.frequency_km) == 15000
+        assert (
+            connection.scalar(
+                select(func.count())
+                .select_from(AuditEvent)
+                .where(AuditEvent.action == "frequency_seeded")
+            )
+            == 1
+        )
+
+    actor_id = uuid4()
+    job_id = uuid4()
+    with engine.begin() as connection:
+        connection.execute(insert(Actor).values(id=actor_id, display_name="QA"))
+        connection.execute(
+            insert(RecalculationJob).values(
+                id=job_id,
+                batch_id=result.batch_id,
+                job_type="preventive_status",
+                status="running",
+                requested_by=actor_id,
+            )
+        )
+    recovered = run_next_job(database_url)
+    assert recovered is not None
+    assert recovered.vehicle_count == 1
+    with engine.connect() as connection:
+        assert (
+            connection.scalar(select(RecalculationJob.status).where(RecalculationJob.id == job_id))
+            == "completed"
+        )
+        assert connection.scalar(select(func.count()).select_from(AlertCase)) == 1
+    assert run_next_job(database_url) is None
+    # A failed enrichment must leave the previous published result intact.
+    with engine.begin() as connection:
+        connection.execute(
+            update(ImportedSourceRow)
+            .where(ImportedSourceRow.source_alias == "Salidas")
+            .values(
+                payload={
+                    "Padron": "500",
+                    "Fecha Movimiento": "2026-09-03",
+                    "Codigo Producto": "QA.N",
+                    "Cantidad": "Infinity",
+                }
+            )
+        )
+        before = connection.scalar(select(func.count()).select_from(DerivedPreventiveStatus))
+        historical_before = connection.scalar(
+            select(func.count()).select_from(DerivedHistoricalLifeSnapshot)
+        )
+    with pytest.raises(ValueError, match="no finita"):
+        calculate_preventivos(database_url)
+    with engine.connect() as connection:
+        assert (
+            connection.scalar(select(func.count()).select_from(DerivedPreventiveStatus)) == before
+        )
+        assert (
+            connection.scalar(select(func.count()).select_from(DerivedHistoricalLifeSnapshot))
+            == historical_before
+        )
+        assert (
+            connection.scalar(
+                select(func.count())
+                .select_from(CalculationRun)
+                .where(CalculationRun.status == "failed")
+            )
+            == 1
+        )
+    engine.dispose()

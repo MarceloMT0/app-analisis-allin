@@ -1,0 +1,144 @@
+from allin_core.component_fleet_sheet import (
+    CriticalComponentSort,
+    CriticalComponentState,
+    build_component_fleet_detail,
+    build_component_fleet_index,
+    build_critical_component_comparison,
+)
+
+
+def progress(*, remaining: int, percent: int) -> dict:
+    return {
+        "frequency_km": 10000,
+        "frequency_source": "Plan familiar",
+        "frequency_source_rows": [2],
+        "distance_km": 10000 - remaining,
+        "percent": percent,
+        "bar_percent": min(percent, 100),
+        "remaining_km": remaining,
+        "over_plan": remaining < 0,
+        "distance_label": "Km desde el último cambio",
+        "reason": "",
+        "evidence": None,
+    }
+
+
+def vehicle(padron: str, component: str, system: str, state: str, remaining: int) -> dict:
+    return {
+        "padron": padron,
+        "plate": f"PL-{padron}",
+        "family": "FAMILIA QA",
+        "operational_status": "OPERATIVO",
+        "sheet": {
+            "cutoff_date": "2026-09-03",
+            "current_odometer_km": 50000,
+            "last_reading_date": "2026-09-02",
+            "components": [
+                {
+                    "component": component,
+                    "system": system,
+                    "state": state,
+                    "planned": True,
+                    "catalog_codes": ["QA.N"],
+                    "plan_codes": ["QA.N"],
+                    "last_codes": ["QA.N"],
+                    "progress": progress(
+                        remaining=remaining,
+                        percent=120 if remaining < 0 else 80,
+                    ),
+                }
+            ],
+        },
+    }
+
+
+def test_index_keeps_component_system_identity_and_summarizes_fleet():
+    rows = [
+        vehicle("20", "Filtro", "Motor", "Vigente", 2000),
+        vehicle("10", "FILTRO", "Motor", "Vencido", -2000),
+        vehicle("30", "Filtro", "Cabina", "Vigente", 3000),
+    ]
+
+    index = build_component_fleet_index(rows)
+
+    assert len(index) == 2
+    motor = next(item for item in index if item["system"] == "Motor")
+    assert motor["vehicle_count"] == 2
+    assert motor["attention_count"] == 1
+    assert motor["state_counts"] == {"Vencido": 1, "Vigente": 1}
+    assert motor["families"] == ["FAMILIA QA"]
+
+
+def test_detail_orders_attention_first_and_exposes_published_progress():
+    rows = [
+        vehicle("20", "Filtro", "Motor", "Vigente", 2000),
+        vehicle("10", "Filtro", "Motor", "Vencido", -2000),
+    ]
+
+    detail = build_component_fleet_detail(rows, component=" filtro ", system="motor")
+
+    assert detail is not None
+    assert detail["vehicle_count"] == 2
+    assert [item["padron"] for item in detail["items"]] == ["10", "20"]
+    assert detail["items"][0]["progress"]["remaining_km"] == -2000
+    assert build_component_fleet_detail(rows, component="Filtro", system="Cabina") is None
+
+
+def comparison_vehicle(padron: str, items: list[tuple[str, str, str, int, int]]) -> dict:
+    source = vehicle(padron, *items[0][:3], items[0][3])
+    source["sheet"]["components"] = [
+        {
+            "component": component,
+            "system": system,
+            "state": state,
+            "planned": True,
+            "catalog_codes": [f"{component}.N"],
+            "plan_codes": [f"{component}.N"],
+            "last_codes": [f"{component}.N"],
+            "progress": progress(remaining=remaining, percent=percent),
+        }
+        for component, system, state, remaining, percent in items
+    ]
+    return source
+
+
+def test_critical_comparison_prioritizes_count_then_percentage_without_inventing_missing():
+    rows = [
+        comparison_vehicle(
+            "10",
+            [
+                ("Aceite", "Motor", "Vencido", -5000, 150),
+                ("Filtro", "Motor", "Vencido", -1000, 110),
+            ],
+        ),
+        comparison_vehicle("20", [("Aceite", "Motor", "Vencido", -8000, 180)]),
+        comparison_vehicle("30", [("Aceite", "Motor", "Proximo", 500, 95)]),
+    ]
+    selections = [("Aceite", "Motor"), ("Filtro", "Motor")]
+
+    result = build_critical_component_comparison(rows, selections=selections)
+
+    assert result["selection_count"] == 2
+    assert [item["padron"] for item in result["items"]] == ["10", "20"]
+    assert result["items"][0]["overdue_count"] == 2
+    assert result["items"][1]["matched_count"] == 1
+    assert result["items"][1]["worst_excess_percent"] == 80
+    assert len(result["items"][1]["components"]) == 1
+
+
+def test_critical_comparison_can_include_upcoming_and_sort_by_percentage():
+    rows = [
+        comparison_vehicle("10", [("Aceite", "Motor", "Vencido", -5000, 150)]),
+        comparison_vehicle("20", [("Aceite", "Motor", "Vencido", -8000, 180)]),
+        comparison_vehicle("30", [("Aceite", "Motor", "Proximo", 500, 95)]),
+    ]
+
+    result = build_critical_component_comparison(
+        rows,
+        selections=[("Aceite", "Motor")],
+        included_states=[CriticalComponentState.OVERDUE, CriticalComponentState.UPCOMING],
+        sort=CriticalComponentSort.PERCENT_DESC,
+    )
+
+    assert [item["padron"] for item in result["items"]] == ["20", "10", "30"]
+    assert result["items"][2]["upcoming_count"] == 1

@@ -1,0 +1,24 @@
+[project]
+name = "allin-worker"
+version = "0.1.0"
+description = "Worker de importaciones y calculos de appAllin"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "allin-contracts",
+  "allin-core",
+  "allin-imports",
+  "allin-persistence",
+  "psycopg[binary]>=3.2,<4",
+  "pydantic-settings>=2.10,<3",
+  "sqlalchemy>=2.0,<3",
+]
+
+[project.scripts]
+allin-worker = "allin_worker.main:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/allin_worker"]

@@ -1,0 +1,262 @@
+import asyncio
+from datetime import UTC, date, datetime
+from uuid import uuid4
+
+import httpx
+import pytest
+from allin_api.database import get_session
+from allin_api.main import app
+from allin_contracts.historical_life import HistoricalLifeSummaryRead
+from allin_persistence import (
+    Base,
+    CalculationRun,
+    DerivedHistoricalLifeInterval,
+    DerivedHistoricalLifeSnapshot,
+    ImportBatch,
+    build_session_factory,
+)
+from sqlalchemy import create_engine
+from sqlalchemy.pool import StaticPool
+
+
+@pytest.fixture
+def historical_database():
+    engine = create_engine(
+        "sqlite+pysqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    factory = build_session_factory(engine)
+    batch_id, run_id = uuid4(), uuid4()
+    now = datetime.now(UTC)
+    with factory() as session:
+        session.add(
+            ImportBatch(
+                id=batch_id,
+                batch_key="QA",
+                source_path="private",
+                status="published",
+                source_created_at=now,
+                published_at=now,
+                manifest={},
+                row_count=0,
+            )
+        )
+        session.add(
+            CalculationRun(
+                id=run_id,
+                batch_id=batch_id,
+                calculation_type="preventive_status",
+                rules_version="test",
+                status="published",
+                published_at=now,
+                operations_cutoff_at=now,
+            )
+        )
+        session.flush()
+        session.add(
+            DerivedHistoricalLifeSnapshot(
+                calculation_run_id=run_id,
+                batch_id=batch_id,
+                component="",
+                system="",
+                payload={"rules_version": "historical-life-v1", "cutoff_date": "2026-10-01"},
+            )
+        )
+        scopes = [
+            HistoricalLifeSummaryRead(
+                family=f,
+                code=c,
+                condition=condition,
+                valid_intervals=n,
+                median_km=20000 if n >= 4 else None,
+                frequency_min_km=40000,
+                frequency_max_km=40000,
+            ).model_dump()
+            for f, c, condition, n in [
+                ("", "", "GLOBAL", 9),
+                ("", "", "NUEVO", 5),
+                ("FAMILIA A", "ALT.N", "NUEVO", 4),
+                ("FAMILIA B", "ALT.N", "NUEVO", 1),
+                ("FAMILIA A", "", "NUEVO", 4),
+                ("", "ALT.N", "NUEVO", 5),
+                ("FAMILIA A", "ALT.N", "GLOBAL", 4),
+                ("FAMILIA A", "ALT.R", "REPARADO", 2),
+                ("FAMILIA A", "SIN-INTERVALOS.N", "NUEVO", 0),
+            ]
+        ]
+        for system in ("ELECTRICO", "OTRO"):
+            session.add(
+                DerivedHistoricalLifeSnapshot(
+                    calculation_run_id=run_id,
+                    batch_id=batch_id,
+                    component="ALTERNADOR",
+                    system=system,
+                    payload={
+                        "minimum_intervals": 4,
+                        "summaries": scopes if system == "ELECTRICO" else [],
+                    },
+                )
+            )
+        for valid in (True, False):
+            session.add(
+                DerivedHistoricalLifeInterval(
+                    calculation_run_id=run_id,
+                    batch_id=batch_id,
+                    component="ALTERNADOR",
+                    system="ELECTRICO",
+                    padron="500",
+                    family="FAMILIA A",
+                    code="ALT.N",
+                    condition="NUEVO",
+                    start_date=date(2026, 1, 1),
+                    end_date=date(2026, 2, 1),
+                    start_km=10000,
+                    end_km=30000,
+                    distance_km=20000,
+                    valid=valid,
+                    issue="" if valid else "Revisar datos",
+                    evidence={
+                        "start_work_order": "OT-1",
+                        "end_work_order": "OT-2",
+                        "start_codes": ["ALT.N"],
+                        "end_codes": ["ALT.R"],
+                        "start_description": "ERP",
+                        "end_description": "ERP",
+                        "event_resolution": "Codigo unico",
+                    },
+                )
+            )
+        session.commit()
+
+    def dependency():
+        with factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = dependency
+    yield factory, run_id, batch_id
+    app.dependency_overrides.clear()
+    engine.dispose()
+
+
+def request(path, params=None):
+    async def get():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            return await client.get(path, params=params)
+
+    return asyncio.run(get())
+
+
+def test_historical_scope_filters_and_exact_published_summary(historical_database):
+    picker = request("/analisis/vida-historica").json()
+    assert picker["selection_required"]
+    assert len(picker["component_options"]) == 2
+    params = {
+        "component": "alternador",
+        "system": "electrico",
+        "family": "familia a",
+        "code": "alt.n",
+        "condition": "NUEVO",
+    }
+    response = request("/analisis/vida-historica", params)
+    assert response.status_code == 200
+    assert len(response.json()["items"]) == 1
+    assert response.json()["summary"]["median_km"] == 20000
+    assert response.json()["summary"]["metric_kind"] == "observed_life"
+    assert response.json()["summary"]["quantity_rates"] == []
+    params.update(family="", code="", group_by="code")
+    assert request("/analisis/vida-historica", params).json()["items"][0]["valid_intervals"] == 5
+    params.update(system="OTRO")
+    assert request("/analisis/vida-historica", params).json()["items"] == []
+    assert request("/analisis/vida-historica", {"component": "ALTERNADOR"}).status_code == 422
+    assert (
+        request(
+            "/analisis/vida-historica", {"component": "ALTERNADOR", "system": "MISSING"}
+        ).status_code
+        == 404
+    )
+    assert request("/analisis/vida-historica", {"condition": "bad"}).status_code == 422
+    all_codes = request(
+        "/analisis/vida-historica",
+        {"component": "ALTERNADOR", "system": "ELECTRICO", "group_by": "family_code"},
+    ).json()
+    assert [row["valid_intervals"] for row in all_codes["items"]] == [4, 2, 1]
+    assert all(row["code"] != "SIN-INTERVALOS.N" for row in all_codes["items"])
+
+
+def test_api_preserves_worker_metric_kind_for_liquid_scopes(historical_database):
+    factory, _, _ = historical_database
+    with factory() as session:
+        snapshot = (
+            session.query(DerivedHistoricalLifeSnapshot)
+            .filter_by(component="ALTERNADOR", system="ELECTRICO")
+            .one()
+        )
+        rate = {
+            "unit": "LT",
+            "total_quantity": 100,
+            "total_distance_km": 20000,
+            "intervals": 4,
+            "affected_vehicles": 2,
+            "rate_per_15000_km": 75,
+        }
+        snapshot.payload = {
+            **snapshot.payload,
+            "summaries": [
+                {**row, "metric_kind": "output_interval", "quantity_rates": [rate]}
+                for row in snapshot.payload["summaries"]
+            ],
+        }
+        session.commit()
+    data = request(
+        "/analisis/vida-historica", {"component": "ALTERNADOR", "system": "ELECTRICO"}
+    ).json()
+    assert data["summary"]["metric_kind"] == "output_interval"
+    assert data["summary"]["quantity_rates"] == [rate]
+    assert all(
+        row["metric_kind"] == "output_interval" for row in data["items"] + data["comparisons"]
+    )
+
+
+def test_evidence_is_paginated_and_pinned_to_published_run(historical_database):
+    factory, run_id, batch_id = historical_database
+    params = {
+        "calculation_id": str(run_id),
+        "component": "ALTERNADOR",
+        "system": "ELECTRICO",
+        "valid": "false",
+        "limit": 1,
+    }
+    response = request("/analisis/vida-historica/intervalos", params)
+    assert response.status_code == 200
+    assert response.json()["total"] == 1
+    assert response.json()["items"][0]["issue"] == "Revisar datos"
+    assert response.json()["items"][0]["start_quantities"] == []
+    params.update(valid="true", offset=1)
+    assert request("/analisis/vida-historica/intervalos", params).json()["items"] == []
+    with factory() as session:
+        unfinished = CalculationRun(
+            batch_id=batch_id,
+            calculation_type="preventive_status",
+            rules_version="test",
+            status="calculating",
+            operations_cutoff_at=datetime.now(UTC),
+        )
+        session.add(unfinished)
+        session.commit()
+        params["calculation_id"] = str(unfinished.id)
+    assert request("/analisis/vida-historica/intervalos", params).status_code == 404
+    params["calculation_id"] = str(run_id)
+    assert request("/analisis/vida-historica/intervalos", params).status_code == 200
+
+
+def test_missing_historical_publication_reports_pending(historical_database):
+    factory, _, _ = historical_database
+    with factory() as session:
+        marker = (
+            session.query(DerivedHistoricalLifeSnapshot).filter_by(component="", system="").one()
+        )
+        session.delete(marker)
+        session.commit()
+    assert request("/analisis/vida-historica").status_code == 503

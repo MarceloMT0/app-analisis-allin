@@ -1,0 +1,493 @@
+"""Progress at the source cutoff, using plan frequencies and shared ERP events.
+
+This is not legacy's projected-life recommendation. No historical-life or
+master-frequency fallback is labelled as a family plan; no MP confirms a part.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections import defaultdict
+from dataclasses import asdict, dataclass, field, replace
+from datetime import date
+from typing import Any
+
+from allin_core import erp_events as erp
+from allin_core.component_management import (
+    IndependentComponentPolicy,
+    resolve_independent_component_frequency,
+)
+from allin_core.maintenance_package import PlannedItem, PlanSourceRow
+from allin_core.preventive_status import OdometerReading
+
+PROGRESS_VERSION = "component-progress-v3"
+
+
+@dataclass(frozen=True)
+class RecordedComponentChange:
+    maintenance_record_id: str
+    plan_source_row: int
+    padron: str
+    performed_on: date
+    work_order: str
+    odometer_km: float | None
+    code: str
+    component: str
+    system: str
+    quantity: float | None
+    unit: str
+
+
+@dataclass(frozen=True)
+class ComponentContext:
+    cutoff: date
+    km: dict[str, list[tuple[date, float, float]]]
+    latest: dict[tuple[str, str, str], list[Any]]
+    exact_frequency: dict[tuple[str, str], float]
+    component_frequency: dict[tuple[str, str], float]
+    frequency_rows: dict[tuple[str, str], list[int]]
+    component_frequency_rows: dict[tuple[str, str], list[int]]
+    evidence_rows: dict[tuple[str, str, str, str], list[dict[str, Any]]]
+    ambiguous_codes: set[str]
+    recorded_exact: dict[tuple[str, str, str, str], RecordedComponentChange]
+    recorded_component: dict[tuple[str, str, str], RecordedComponentChange]
+    independent_policies: dict[str, IndependentComponentPolicy]
+    historical_events: list[list[Any]]
+    # Direct net liquid outputs, including small refills; operational events stay unchanged.
+    output_interval_events: list[list[Any]] | None = None
+    output_interval_quantities: dict[tuple[str, str, str, str, str], list[dict[str, Any]]] = field(
+        default_factory=dict
+    )
+
+
+def cumulative_readings(readings: list[OdometerReading]) -> list[tuple[date, float, float]]:
+    total = 0.0
+    result = []
+    for reading in sorted(readings, key=lambda r: (r.reading_date, r.source_order)):
+        if not math.isfinite(reading.distance_km):
+            raise ValueError("Recorrido no finito en el historial de kilometraje.")
+        total += reading.distance_km
+        result.append((reading.reading_date, reading.distance_km, total))
+    return result
+
+
+def build_component_context(
+    plan_rows: list[PlanSourceRow],
+    master_rows: list[PlanSourceRow],
+    sales: list[PlanSourceRow],
+    fleet: dict[str, list[Any]],
+    readings: dict[str, list[OdometerReading]],
+    cutoff: date,
+    recorded_changes: list[RecordedComponentChange] | None = None,
+    independent_policies: list[IndependentComponentPolicy] | None = None,
+    output_interval_families: set[tuple[str, str]] | None = None,
+) -> ComponentContext:
+    plans = [r.values for r in plan_rows]
+    masters = [r.values for r in master_rows]
+    km = {p: cumulative_readings(values) for p, values in readings.items()}
+    source_rows: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    cancellation_rows: dict[tuple[str, str, str], list[int]] = defaultdict(list)
+    selected = []
+    for source in sales:
+        row = source.values
+        day = erp.as_date(row.get("Fecha Movimiento"))
+        if day is None or day > cutoff or erp.key(row.get("Padron")) not in fleet:
+            continue
+        if not math.isfinite(erp.num(row.get("Cantidad"))):
+            raise ValueError(f"Cantidad ERP no finita en fila {source.row_number}.")
+        row = {**row, "_source_row": source.row_number}
+        selected.append(row)
+        if erp.is_anulacion_salida(row):
+            cancellation_rows[
+                (
+                    erp.key(row.get("Padron")),
+                    erp.key(row.get("Orden Mantenimiento")),
+                    erp.upper_key(row.get("Codigo Producto")),
+                )
+            ].append(source.row_number)
+    net, cancellations = erp.salidas_netas_por_anulacion(selected, fleet)
+    events = erp.build_salidas_eventos(
+        {"Maestro": masters, "PlanComponentes": plans},
+        fleet,
+        km,
+        net,
+        cancellations,
+        include_fact_rows=False,
+    )[2]
+    output_interval_events = None
+    output_interval_quantities = {}
+    if output_interval_families is not None:
+        liquid_components = {component for component, _ in output_interval_families}
+        liquid_masters = [
+            row
+            for row in masters
+            if erp.upper_key(row.get("Componente Controlado")) in liquid_components
+        ]
+        liquid_codes = {erp.upper_key(row.get("Codigo Producto")) for row in liquid_masters}
+        liquid_rows = [
+            row for row in selected if erp.upper_key(row.get("Codigo Producto")) in liquid_codes
+        ]
+        liquid_net, liquid_cancellations = erp.salidas_netas_por_anulacion(
+            liquid_rows, fleet, separate_units=True
+        )
+        # A cancellation without a unit cannot safely reduce a known-unit amount.
+        uncertain_units = {
+            (
+                erp.key(row.get("Padron")),
+                erp.key(row.get("Orden Mantenimiento")),
+                erp.upper_key(row.get("Codigo Producto")),
+            )
+            for row in liquid_rows
+            if erp.is_anulacion_salida(row)
+            and abs(erp.num(row.get("Cantidad"))) > 0.000001
+            and not erp.key(row.get("Unidad") or row.get("Unidad Medida"))
+        }
+        quantity_targets: dict[str, set[tuple[str, str]]] = defaultdict(set)
+        for row in liquid_masters:
+            if erp.is_active(row.get("Activo en Ficha")):
+                quantity_targets[erp.upper_key(row.get("Codigo Producto"))].add(
+                    (
+                        erp.upper_key(row.get("Componente Controlado")),
+                        erp.upper_key(row.get("Sistema")),
+                    )
+                )
+        quantities: dict[tuple[str, str, str, str, str], dict[str, float]] = defaultdict(
+            lambda: defaultdict(float)
+        )
+        uncertain_quantities = set()
+        for row in liquid_net:
+            padron = row["_padron"]
+            family = erp.normalized_family_key(fleet[padron][3])
+            for component, system in quantity_targets[row["_code"]]:
+                if (component, family) in output_interval_families:
+                    event_key = padron, erp.date_text(row["_fecha"]), row["_ot"], component, system
+                    unit = erp.upper_key(row.get("Unidad") or row.get("Unidad Medida"))
+                    if (padron, row["_ot"], row["_code"]) in uncertain_units:
+                        uncertain_quantities.add((event_key, unit))
+                    quantities[event_key][unit] += erp.num(row.get("Cantidad"))
+        output_interval_quantities = {
+            event_key: [
+                {
+                    "unit": unit,
+                    "quantity": quantity,
+                    "issue": "Anulación sin unidad; cantidad neta no confirmada."
+                    if (event_key, unit) in uncertain_quantities
+                    else "",
+                }
+                for unit, quantity in sorted(units.items())
+            ]
+            for event_key, units in quantities.items()
+        }
+        output_interval_events = [
+            event
+            for event in erp.build_salidas_eventos(
+                {"Maestro": liquid_masters, "PlanComponentes": plans},
+                fleet,
+                km,
+                liquid_net,
+                liquid_cancellations,
+                include_fact_rows=False,
+                apply_minimum_quantities=False,
+                expand_groups=False,
+            )[2]
+            if (erp.upper_key(event[6]), erp.normalized_family_key(fleet[event[2]][3]))
+            in output_interval_families
+        ]
+    for row in net:
+        p, ot, code = row["_padron"], row["_ot"], row["_code"]
+        source_rows[(p, row["_fecha"].isoformat(), ot, code)].append(
+            {
+                "row": row["_source_row"],
+                "cancellation_rows": cancellation_rows.get((p, ot, code), []),
+                "unit": erp.key(row.get("Unidad") or row.get("Unidad Medida")),
+            }
+        )
+    # Do not silently skip a newer ambiguous/zero-km event in favour of an older one.
+    latest = {}
+    for event in events:
+        lookup = (event[2], erp.upper_key(event[6]), erp.upper_key(event[7]))
+        previous = latest.get(lookup)
+        if previous is None or (event[0], event[9], event[1]) > (
+            previous[0],
+            previous[9],
+            previous[1],
+        ):
+            latest[lookup] = event
+    exact, by_component = erp.build_family_component_frequency_lookup(plans, masters)
+    frequency_rows: dict[tuple[str, str], list[int]] = defaultdict(list)
+    component_frequency_rows: dict[tuple[str, str], list[int]] = defaultdict(list)
+    classifications: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    for source in master_rows:
+        row = source.values
+        if erp.is_active(row.get("Activo en Ficha")):
+            classifications[erp.upper_key(row.get("Codigo Producto"))].add(
+                (erp.upper_key(row.get("Componente Controlado")), erp.upper_key(row.get("Sistema")))
+            )
+    for source in plan_rows:
+        row = source.values
+        types = {t.strip() for t in erp.upper_key(row.get("TIPOS_ACTIVIDAD")).split("|")}
+        if erp.is_active(row.get("ACTIVO_PLAN")) and "CAMBIO" in types:
+            family = erp.normalized_family_key(row.get("FAMILIA"))
+            code = erp.upper_key(row.get("CODIGO_PRODUCTO"))
+            frequency_rows[(family, code)].append(source.row_number)
+            for component, _ in classifications.get(code, set()):
+                component_frequency_rows[(family, component)].append(source.row_number)
+    recorded_exact = {}
+    recorded_component = {}
+    for change in recorded_changes or []:
+        if change.performed_on > cutoff or not change.component:
+            continue
+        resolved_odometer = change.odometer_km
+        if resolved_odometer is None:
+            resolved_odometer = next(
+                (
+                    total
+                    for reading_date, _distance, total in km.get(change.padron, [])
+                    if reading_date == change.performed_on
+                ),
+                None,
+            )
+        if resolved_odometer is None:
+            continue
+        resolved_change = replace(change, odometer_km=resolved_odometer)
+        base = (
+            resolved_change.performed_on,
+            resolved_odometer,
+            resolved_change.work_order,
+            resolved_change.maintenance_record_id,
+        )
+        exact_key = (
+            resolved_change.padron,
+            resolved_change.component.upper(),
+            resolved_change.system.upper(),
+            resolved_change.code.upper(),
+        )
+        component_key = exact_key[:3]
+        current_exact = recorded_exact.get(exact_key)
+        current_component = recorded_component.get(component_key)
+        if current_exact is None or base > (
+            current_exact.performed_on,
+            current_exact.odometer_km,
+            current_exact.work_order,
+            current_exact.maintenance_record_id,
+        ):
+            recorded_exact[exact_key] = resolved_change
+        if current_component is None or base > (
+            current_component.performed_on,
+            current_component.odometer_km,
+            current_component.work_order,
+            current_component.maintenance_record_id,
+        ):
+            recorded_component[component_key] = resolved_change
+    return ComponentContext(
+        cutoff,
+        km,
+        latest,
+        exact,
+        by_component,
+        dict(frequency_rows),
+        dict(component_frequency_rows),
+        dict(source_rows),
+        {c for c, targets in classifications.items() if len(targets) > 1},
+        recorded_exact,
+        recorded_component,
+        {policy.component.upper(): policy for policy in independent_policies or []},
+        events,
+        output_interval_events,
+        output_interval_quantities,
+    )
+
+
+def item_progress(
+    item: PlannedItem,
+    family: str,
+    padron: str,
+    context: ComponentContext,
+    *,
+    allow_independent: bool = False,
+) -> dict:
+    frequency, frequency_source = erp.resolve_component_frequency(
+        family, item.code, item.component, 0, context.exact_frequency, context.component_frequency
+    )
+    frequency_issue = ""
+    if not frequency and allow_independent:
+        policy = context.independent_policies.get(item.component.upper())
+        if policy:
+            frequency, frequency_source = resolve_independent_component_frequency(
+                policy, code=item.code, family=family
+            )
+            if frequency is None:
+                frequency_issue = frequency_source
+    frequency = (
+        frequency if frequency is not None and math.isfinite(frequency) and frequency > 0 else None
+    )
+    rows = [r for r in context.km.get(padron, []) if r[0] <= context.cutoff]
+    current = rows[-1][2] if rows else None
+    last_date = rows[-1][0] if rows else None
+    component_key = (padron, item.component.upper(), item.system.upper())
+    event = context.latest.get(component_key)
+    recorded = context.recorded_exact.get((*component_key, item.code.upper()))
+    latest_recorded = context.recorded_component.get(component_key)
+    if latest_recorded and (
+        recorded is None
+        or (
+            latest_recorded.performed_on,
+            latest_recorded.odometer_km,
+            latest_recorded.work_order,
+        )
+        > (recorded.performed_on, recorded.odometer_km, recorded.work_order)
+    ):
+        recorded = latest_recorded
+    if recorded and event:
+        event_marker = (erp.as_date(event[0]) or date.min, float(event[9]), str(event[1]))
+        recorded_marker = (recorded.performed_on, recorded.odometer_km, recorded.work_order)
+        if event_marker > recorded_marker:
+            recorded = None
+    reason, evidence, distance = "", None, None
+    if not item.component or item.code in context.ambiguous_codes:
+        reason = "La clasificación de la pieza requiere revisión."
+    elif frequency_issue:
+        reason = frequency_issue
+    elif event is None and recorded is None:
+        reason = "Sin último cambio registrado para este componente."
+    if recorded is not None:
+        evidence = {
+            "date": recorded.performed_on.isoformat(),
+            "work_order": recorded.work_order or None,
+            "odometer_km": round(recorded.odometer_km, 3),
+            "quantity": recorded.quantity,
+            "unit": recorded.unit or None,
+            "codes": [recorded.code],
+            "condition": "Confirmado en Allin",
+            "resolution": "Lista de ejecución del MP",
+            "source_rows": [],
+            "cancellation_rows": [],
+            "kind": "app_confirmation",
+            "maintenance_record_id": recorded.maintenance_record_id,
+            "plan_source_row": recorded.plan_source_row,
+        }
+        if not reason:
+            if current is None or current <= 0 or recorded.odometer_km <= 0:
+                reason = "El kilometraje del último cambio o del corte no es utilizable."
+            elif recorded.odometer_km > current:
+                reason = "El kilometraje del corte es menor que el del último cambio."
+            elif last_date and recorded.performed_on > last_date:
+                reason = "Falta kilometraje hasta la fecha del último cambio."
+            else:
+                distance = round(current - recorded.odometer_km, 3)
+    elif event is not None:
+        codes = event[3].split(" | ")
+        origins = [
+            origin
+            for code in codes
+            for origin in context.evidence_rows.get((padron, event[0], event[1], code), [])
+        ]
+        units = {origin["unit"] for origin in origins if origin["unit"]}
+        evidence = {
+            "date": event[0],
+            "work_order": event[1] or None,
+            "odometer_km": round(event[9], 3),
+            "quantity": round(event[5], 6),
+            "unit": next(iter(units)) if len(units) == 1 else None,
+            "codes": codes,
+            "condition": event[13],
+            "resolution": event[14],
+            "source_rows": sorted({origin["row"] for origin in origins}),
+            "cancellation_rows": sorted(
+                {n for origin in origins for n in origin["cancellation_rows"]}
+            ),
+            "kind": "erp_evidence",
+        }
+        if not reason:
+            if len(codes) > 1 or erp.upper_key(event[13]) not in {"NUEVO", "REPARADO"}:
+                reason = "El último evento tiene códigos o condición sin resolver."
+            elif any(code in context.ambiguous_codes for code in codes):
+                reason = "La clasificación del último evento requiere revisión."
+            elif current is None or current <= 0 or event[9] <= 0:
+                reason = "El kilometraje del último cambio o del corte no es utilizable."
+            elif event[9] > current:
+                reason = "El kilometraje del corte es menor que el del último cambio."
+            elif last_date and erp.as_date(event[0]) > last_date:
+                reason = "Falta kilometraje hasta la fecha del último cambio."
+            else:
+                distance = round(current - event[9], 3)
+    percent = (
+        round(distance / frequency * 100, 1)
+        if (distance is not None and frequency is not None)
+        else None
+    )
+    remaining = round(frequency - distance, 3) if percent is not None else None
+    if not frequency and not reason:
+        reason = "Sin frecuencia válida en el plan familiar."
+    family_key = erp.normalized_family_key(family)
+    frequency_source_rows = context.frequency_rows.get((family_key, item.code), [])
+    if frequency_source == "Plan familiar por componente uniforme":
+        frequency_source_rows = sorted(
+            set(context.component_frequency_rows.get((family_key, item.component.upper()), []))
+        )
+    elif frequency_source == "Control independiente":
+        frequency_source_rows = []
+    warnings = list(item.warnings)
+    if evidence and evidence["codes"] != [item.code]:
+        warnings.append(
+            "El último registro corresponde al componente con otro código: "
+            + ", ".join(evidence["codes"])
+            + ". No confirma que se haya instalado esta referencia del plan."
+        )
+    if "CAMBIO" in item.activity_types and "INSPECCION" in item.activity_types:
+        warnings.append("Actividad mixta: inspección y cambio; revisar qué corresponde a este MP.")
+    description, activity = item.description.upper(), item.activity.upper()
+    if (
+        re.search(r"\bPOST(?:ERIOR|\.)?\b", description)
+        and "DELANTER" in activity
+        and "POSTERIOR" not in activity
+    ) or ("DELANTER" in description and "POSTERIOR" in activity and "DELANTER" not in activity):
+        warnings.append("Revisar descripción: la posición de la pieza y la actividad no coinciden.")
+    return {
+        **asdict(item),
+        "warnings": warnings,
+        "progress": {
+            "frequency_km": frequency,
+            "frequency_source": frequency_source,
+            "frequency_source_rows": frequency_source_rows,
+            "distance_km": distance,
+            "percent": percent,
+            "bar_percent": min(100, percent) if percent is not None else None,
+            "remaining_km": remaining,
+            "over_plan": remaining is not None and remaining < 0,
+            "distance_label": "Sin registro" if evidence is None and item.component else "Revisar",
+            "reason": reason,
+            "evidence": evidence,
+        },
+    }
+
+
+def enrich_package(package: dict, padron: str, context: ComponentContext) -> dict:
+    family = package["family"]
+    for group in ("changes", "pending"):
+        package[group] = [
+            item_progress(PlannedItem(**item), family, padron, context) for item in package[group]
+        ]
+    rows = [r for r in context.km.get(padron, []) if r[0] <= context.cutoff]
+    groups = {}
+    for item in package["tasks"]:
+        title = " ".join(item["activity"].split())
+        # Presentation grouping: identical complete activity/types, separate references.
+        key = (title, tuple(item["activity_types"])) if title else (item["source_row"],)
+        group = groups.setdefault(
+            key,
+            {
+                "title": title or "Actividad no indicada",
+                "references": [],
+            },
+        )
+        group["references"].append(item)
+    return {
+        **package,
+        "inspection_groups": list(groups.values()),
+        "progress_version": PROGRESS_VERSION,
+        "cutoff_date": context.cutoff.isoformat(),
+        "cutoff_odometer_km": round(rows[-1][2], 3) if rows else None,
+        "last_reading_date": rows[-1][0].isoformat() if rows else None,
+    }

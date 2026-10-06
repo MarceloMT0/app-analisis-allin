@@ -1,0 +1,26 @@
+:root {
+  --accent: #b84921;
+  --accent-soft: #fff0e8;
+  --red: #b42d1c;
+  --ink: #263631;
+  --muted: #5d6e67;
+  --border: #dfe6e1;
+  --canvas: #f5f7f6;
+  --panel: #ffffff;
+  --surface-subtle: #f8faf9;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --radius-control: 8px;
+  --radius-panel: 12px;
+  --control-height: 44px;
+  --shadow-popover: 0 8px 28px #26363118;
+  --shadow-dialog: 0 24px 80px #14251e30;
+  color: var(--ink);
+  background: var(--canvas);
+  font-size: 14px;
+  line-height: 1.5;
+}
