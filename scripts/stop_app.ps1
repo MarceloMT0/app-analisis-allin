@@ -8,7 +8,7 @@ if (-not (Test-Path -LiteralPath $markerPath)) {
 }
 $marker = Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
 $ownerProcess = Get-CimInstance Win32_Process -Filter "ProcessId = $($marker.pid)"
-if (-not $ownerProcess -or $ownerProcess.CommandLine -notlike '*scripts\serve_local.py*') {
+if (-not $ownerProcess -or $ownerProcess.CommandLine -notlike "*$appRoot\scripts\serve_local.py*") {
     Remove-Item -LiteralPath $markerPath
     Write-Host 'La sesion anterior ya estaba cerrada. Se retiro su marcador temporal.'
     return

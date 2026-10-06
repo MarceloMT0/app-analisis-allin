@@ -12,9 +12,4 @@ if (Test-Path -LiteralPath $envFile -PathType Leaf) {
     }
 }
 
-docker desktop stop
-if ($LASTEXITCODE -ne 0) {
-    throw 'Docker Desktop no pudo cerrarse correctamente.'
-}
-
 Write-Host 'Entorno local detenido. El volumen de PostgreSQL se conserva.'

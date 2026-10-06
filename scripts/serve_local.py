@@ -25,7 +25,7 @@ def main() -> None:
             "--host",
             "127.0.0.1",
             "--port",
-            "8000",
+            "8002",
         ],
         [sys.executable, "-m", "allin_worker.main", "work"],
     ]

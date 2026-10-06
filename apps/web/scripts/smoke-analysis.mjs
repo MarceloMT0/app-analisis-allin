@@ -13,7 +13,7 @@ try {
   );
 
   const response = await page.request.get(
-    'http://127.0.0.1:8000/analisis/general?ranking_dimension=component',
+    'http://127.0.0.1:8002/analisis/general?ranking_dimension=component',
   );
   expect(response.ok()).toBeTruthy();
   const analysis = await response.json();
@@ -21,7 +21,7 @@ try {
   expect(analysis.evolution.length).toBeGreaterThan(0);
   expect(analysis.ranking.length).toBeGreaterThan(0);
 
-  await page.goto('http://127.0.0.1:8000/app/analisis/resumen');
+  await page.goto('http://127.0.0.1:8002/app/analisis/resumen');
   await expect(page.getByRole('heading', { name: 'Resumen de salidas', level: 1 })).toBeVisible();
   await expect(page.getByText('Salidas clasificadas', { exact: true })).toBeVisible();
   await expect(page.locator('.analysis-column').first()).toBeVisible();

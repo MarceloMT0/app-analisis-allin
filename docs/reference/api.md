@@ -12,10 +12,10 @@ Para abrir la aplicacion completa, usar `scripts/start_app.ps1`; ver `../modules
 .\scripts\start_local.ps1
 uv sync --frozen --all-packages
 uv run alembic upgrade head
-uv run uvicorn allin_api.main:app --reload
+uv run uvicorn allin_api.main:app --host 127.0.0.1 --port 8002 --reload
 ```
 
-La documentacion interactiva se abre en `http://127.0.0.1:8000/docs`.
+La documentacion interactiva se abre en `http://127.0.0.1:8002/docs`.
 
 ## Importacion
 

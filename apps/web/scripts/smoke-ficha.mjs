@@ -12,12 +12,12 @@ try {
     ['GET', 'HEAD'].includes(route.request().method()) ? route.continue() : route.abort(),
   );
 
-  const response = await page.request.get('http://127.0.0.1:8000/ficha/padrones/2004');
+  const response = await page.request.get('http://127.0.0.1:8002/ficha/padrones/2004');
   expect(response.ok()).toBeTruthy();
   const detail = await response.json();
   expect(detail.component_sheet.components.length).toBeGreaterThan(0);
 
-  await page.goto('http://127.0.0.1:8000/app/ficha/vehiculos');
+  await page.goto('http://127.0.0.1:8002/app/ficha/vehiculos');
   await page.getByLabel('Buscar ficha por padrón o placa').fill('2004');
   await page.getByRole('row').filter({ hasText: '2004' }).click();
 
@@ -33,7 +33,7 @@ try {
   await page.getByRole('dialog').getByRole('button', { name: 'Cerrar' }).click();
 
   const componentResponse = await page.request.get(
-    'http://127.0.0.1:8000/ficha/componentes?offset=0&limit=1',
+    'http://127.0.0.1:8002/ficha/componentes?offset=0&limit=1',
   );
   expect(componentResponse.ok()).toBeTruthy();
   const componentPanel = await componentResponse.json();

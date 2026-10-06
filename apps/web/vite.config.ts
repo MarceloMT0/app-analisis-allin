@@ -6,10 +6,14 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     host: '127.0.0.1',
+    port: 5174,
     strictPort: true,
     proxy: {
-      '/preventivos': 'http://127.0.0.1:8000',
-      '/health': 'http://127.0.0.1:8000',
+      '/preventivos': 'http://127.0.0.1:8002',
+      '/ficha': 'http://127.0.0.1:8002',
+      '/analisis': 'http://127.0.0.1:8002',
+      '/proyeccion': 'http://127.0.0.1:8002',
+      '/health': 'http://127.0.0.1:8002',
     },
   },
 });

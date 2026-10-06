@@ -14,12 +14,12 @@ try {
     writes.push(route.request().url());
     return route.abort();
   });
-  const panel = await page.request.get('http://127.0.0.1:8000/preventivos/panel?limit=100');
+  const panel = await page.request.get('http://127.0.0.1:8002/preventivos/panel?limit=100');
   const vehicles = (await panel.json()).items;
   let sample;
   for (const vehicle of vehicles) {
     const response = await page.request.get(
-      `http://127.0.0.1:8000/preventivos/padrones/${encodeURIComponent(vehicle.padron)}/plan-mantenimiento`,
+      `http://127.0.0.1:8002/preventivos/padrones/${encodeURIComponent(vehicle.padron)}/plan-mantenimiento`,
     );
     if (!response.ok()) continue;
     const plan = await response.json();
@@ -29,7 +29,7 @@ try {
     }
   }
   expect(sample).toBeTruthy();
-  await page.goto('http://127.0.0.1:8000/app/preventivos/vehiculos');
+  await page.goto('http://127.0.0.1:8002/app/preventivos/vehiculos');
   await page.getByRole('button', { name: 'Registrar MP', exact: true }).click();
   await page.getByLabel('Padrón', { exact: true }).fill(sample.vehicle.padron);
   await expect(page.getByText(`Ejecución del ${sample.plan.maintenance_type}`)).toBeVisible();

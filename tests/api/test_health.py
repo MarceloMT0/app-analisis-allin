@@ -1,6 +1,7 @@
 import asyncio
 
 import httpx
+from allin_api.config import get_settings
 from allin_api.main import app
 
 
@@ -13,8 +14,13 @@ async def _get_health() -> httpx.Response:
         return await client.get("/health")
 
 
-def test_health_endpoint() -> None:
-    response = asyncio.run(_get_health())
+def test_health_endpoint(monkeypatch) -> None:
+    monkeypatch.setenv("APP_ENV", "development")
+    get_settings.cache_clear()
+    try:
+        response = asyncio.run(_get_health())
+    finally:
+        get_settings.cache_clear()
 
     assert response.status_code == 200
     assert response.json() == {

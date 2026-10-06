@@ -11,7 +11,7 @@ try {
   await page.route('**/*', (route) =>
     ['GET', 'HEAD'].includes(route.request().method()) ? route.continue() : route.abort(),
   );
-  await page.goto('http://127.0.0.1:8000/app/preventivos/vehiculos');
+  await page.goto('http://127.0.0.1:8002/app/preventivos/vehiculos');
   await expect(
     page.getByRole('heading', { name: 'Vehículos', exact: true, level: 1 }),
   ).toBeVisible();

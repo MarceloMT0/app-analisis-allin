@@ -6,7 +6,7 @@ import httpx
 
 
 def main():
-    with httpx.Client(base_url="http://127.0.0.1:8000", timeout=15) as client:
+    with httpx.Client(base_url="http://127.0.0.1:8002", timeout=15) as client:
 
         def fetch(params=()):
             response = client.get("/preventivos/panel", params=[*params, ("limit", "100")])

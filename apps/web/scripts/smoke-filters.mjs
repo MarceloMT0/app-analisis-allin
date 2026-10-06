@@ -11,7 +11,7 @@ try {
   await page.route('**/*', (route) =>
     ['GET', 'HEAD'].includes(route.request().method()) ? route.continue() : route.abort(),
   );
-  await page.goto('http://127.0.0.1:8000/app/preventivos/vehiculos');
+  await page.goto('http://127.0.0.1:8002/app/preventivos/vehiculos');
   const state = page.getByRole('button', { name: 'Estado', exact: true });
   const mp = page.getByRole('button', { name: 'Próximo MP', exact: true });
   const sort = page.getByLabel('Ordenar por', { exact: true });

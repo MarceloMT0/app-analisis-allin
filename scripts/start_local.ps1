@@ -30,58 +30,10 @@ function Wait-DockerReady {
     return $false
 }
 
-function Backup-InvalidDockerSockets {
-    $localAppData = [System.IO.Path]::GetFullPath(
-        [Environment]::GetFolderPath('LocalApplicationData')
-    )
-    $allowedPrefix = $localAppData.TrimEnd('\') + '\'
-    $targets = @(
-        (Join-Path $localAppData 'Docker\run'),
-        (Join-Path $localAppData 'docker-secrets-engine')
-    )
-
-    wsl --shutdown
-    Get-Process | Where-Object {
-        $_.ProcessName -match '^Docker Desktop$|^com\.docker'
-    } | Stop-Process -Force -ErrorAction SilentlyContinue
-
-    $service = Get-Service -Name 'com.docker.service' -ErrorAction SilentlyContinue
-    if ($service -and $service.Status -ne 'Stopped') {
-        Stop-Service -Name 'com.docker.service' -Force
-    }
-
-    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    foreach ($target in $targets) {
-        $targetFull = [System.IO.Path]::GetFullPath($target)
-        if (-not $targetFull.StartsWith(
-                $allowedPrefix,
-                [System.StringComparison]::OrdinalIgnoreCase
-            )) {
-            throw "Ruta temporal fuera de AppData Local: $targetFull"
-        }
-        if (-not (Test-Path -LiteralPath $targetFull)) {
-            continue
-        }
-
-        $backup = "$targetFull.stale-$stamp"
-        Move-Item -LiteralPath $targetFull -Destination $backup
-        Write-Host "Estado temporal de Docker apartado en $backup"
-    }
-}
-
 if (-not (Test-DockerReady)) {
-    Write-Host 'Iniciando Docker Desktop...'
     docker desktop start
-
-    if (-not (Wait-DockerReady -TimeoutSeconds 30)) {
-        Write-Host 'Docker no inicio. Reparando sockets temporales invalidos...'
-        docker desktop stop *> $null
-        Backup-InvalidDockerSockets
-        docker desktop start
-
-        if (-not (Wait-DockerReady -TimeoutSeconds $StartupTimeoutSeconds)) {
-            throw 'Docker Desktop no quedo disponible despues de la reparacion.'
-        }
+    if (-not (Wait-DockerReady -TimeoutSeconds $StartupTimeoutSeconds)) {
+        throw 'Docker no esta disponible. Esta copia no reinicia ni repara el Docker compartido.'
     }
 }
 

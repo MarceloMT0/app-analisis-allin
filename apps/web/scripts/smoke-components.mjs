@@ -12,7 +12,7 @@ try {
     ['GET', 'HEAD'].includes(route.request().method()) ? route.continue() : route.abort(),
   );
   const response = await page.request.get(
-    'http://127.0.0.1:8000/preventivos/componentes/2801.0011.N',
+    'http://127.0.0.1:8002/preventivos/componentes/2801.0011.N',
   );
   expect(response.ok()).toBeTruthy();
   const detail = await response.json();
@@ -21,14 +21,14 @@ try {
   expect(detail.erp_descriptions.length).toBeGreaterThan(0);
   expect(detail.erp_descriptions[0].description).toContain('ACEITE');
   const noMovementResponse = await page.request.get(
-    'http://127.0.0.1:8000/preventivos/componentes/0101.0001.N',
+    'http://127.0.0.1:8002/preventivos/componentes/0101.0001.N',
   );
   expect(noMovementResponse.ok()).toBeTruthy();
   const noMovementDetail = await noMovementResponse.json();
   expect(noMovementDetail.item.erp_name).toBe('NO TOCAR');
   expect(noMovementDetail.erp_descriptions).toEqual([]);
 
-  await page.goto('http://127.0.0.1:8000/app/componentes/controlados');
+  await page.goto('http://127.0.0.1:8002/app/componentes/controlados');
   await expect(
     page.getByRole('heading', { name: 'Componentes controlados', exact: true, level: 2 }),
   ).toBeVisible();
@@ -59,7 +59,7 @@ try {
   await dialog.getByRole('button', { name: 'Cerrar' }).click();
 
   const groupedResponse = await page.request.get(
-    'http://127.0.0.1:8000/preventivos/componentes/agrupados?query=ACEITE%20MOTOR',
+    'http://127.0.0.1:8002/preventivos/componentes/agrupados?query=ACEITE%20MOTOR',
   );
   expect(groupedResponse.ok()).toBeTruthy();
   const grouped = await groupedResponse.json();

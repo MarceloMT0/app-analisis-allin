@@ -8,7 +8,7 @@ Desde la carpeta del proyecto, ejecutar:
 .\scripts\start_app.ps1
 ```
 
-El comando inicia PostgreSQL, prepara dependencias bloqueadas, aplica migraciones, compila la web y abre `http://127.0.0.1:8000`. La API y el worker quedan supervisados en segundo plano, sin ventanas de consola adicionales. Repetir el comando no crea otra sesion.
+El comando inicia PostgreSQL, prepara dependencias bloqueadas, aplica migraciones, compila la web y abre `http://127.0.0.1:8002`. La API y el worker quedan supervisados en segundo plano, sin ventanas de consola adicionales. Repetir el comando no crea otra sesion.
 
 Para cerrar solo la aplicacion:
 
@@ -16,7 +16,7 @@ Para cerrar solo la aplicacion:
 .\scripts\stop_app.ps1
 ```
 
-Para cerrar tambien Docker, usar `scripts/stop_local.ps1`. Ninguno elimina el volumen de PostgreSQL ni los registros. Los logs y marcadores temporales quedan en `data/local/runtime`, excluido de Git.
+Para cerrar tambien el PostgreSQL de esta copia, usar `scripts/stop_local.ps1`. Ninguno elimina el volumen de PostgreSQL ni los registros. Los logs y marcadores temporales quedan en `data/local/runtime`, excluido de Git.
 
 ## Uso
 

@@ -1,5 +1,10 @@
 # Traspaso a appAllin
 
+Este directorio es la copia independiente recuperada con cinco apartados, anterior
+a Taller y Stock ERP. Leer tambien [recovery.md](recovery.md) antes de operar servicios:
+API/web 8002, Vite 5174, PostgreSQL 5434 y Compose `appallin-analisis`.
+Los datos de trabajo son una copia actual independiente; el codigo es historico.
+
 appAllin migra gradualmente Ficha, Analisis, Preventivos y Proyeccion a una sola aplicacion web. Componentes es una seccion transversal de esa misma aplicacion. El sistema XLSM vigente sigue operando en paralelo y es la referencia de equivalencia por contrato.
 
 ## Punto de partida

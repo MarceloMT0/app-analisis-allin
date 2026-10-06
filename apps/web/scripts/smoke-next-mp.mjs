@@ -12,7 +12,7 @@ try {
     ['GET', 'HEAD'].includes(route.request().method()) ? route.continue() : route.abort(),
   );
   const panel = await (
-    await page.request.get('http://127.0.0.1:8000/preventivos/panel?limit=100')
+    await page.request.get('http://127.0.0.1:8002/preventivos/panel?limit=100')
   ).json();
   let selected;
   let selectedDetail;
@@ -20,7 +20,7 @@ try {
     if (!/^MP\d+$/.test(vehicle.next_maintenance_type || '')) continue;
     const detail = await (
       await page.request.get(
-        `http://127.0.0.1:8000/preventivos/padrones/${encodeURIComponent(vehicle.padron)}`,
+        `http://127.0.0.1:8002/preventivos/padrones/${encodeURIComponent(vehicle.padron)}`,
       )
     ).json();
     if (detail.next_maintenance_package?.changes.some((item) => item.progress?.percent != null)) {
@@ -30,7 +30,7 @@ try {
     }
   }
   expect(selected).toBeTruthy();
-  await page.goto('http://127.0.0.1:8000/app/preventivos/vehiculos');
+  await page.goto('http://127.0.0.1:8002/app/preventivos/vehiculos');
   await page.getByLabel('Buscar por padrón o placa').fill(selected.padron);
   await page.getByRole('button', { name: `Ver padrón ${selected.padron}`, exact: true }).click();
   const heading = page.getByRole('heading', { name: 'Detalle del próximo MP' });

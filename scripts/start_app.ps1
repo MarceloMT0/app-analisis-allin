@@ -4,12 +4,12 @@ $ErrorActionPreference = 'Stop'
 $appRoot = Split-Path -Parent $PSScriptRoot
 $runtimeDir = Join-Path $appRoot 'data\local\runtime'
 $webRoot = Join-Path $appRoot 'apps\web'
-$appUrl = 'http://127.0.0.1:8000'
+$appUrl = 'http://127.0.0.1:8002'
 
 function Test-AllinApi {
     try {
         $health = Invoke-RestMethod -Uri "$appUrl/health" -TimeoutSec 2
-        return $health.service -eq 'allin-api'
+        return $health.service -eq 'allin-api' -and $health.environment -eq 'analisis-base'
     } catch { return $false }
 }
 
@@ -19,7 +19,7 @@ if (Test-AllinApi) {
     if (Test-Path -LiteralPath $markerPath) {
         $marker = Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
         $ownerProcess = Get-CimInstance Win32_Process -Filter "ProcessId = $($marker.pid)"
-        $ownedSupervisor = $ownerProcess -and $ownerProcess.CommandLine -like '*scripts\serve_local.py*'
+        $ownedSupervisor = $ownerProcess -and $ownerProcess.CommandLine -like "*$appRoot\scripts\serve_local.py*"
     }
     if (-not $ownedSupervisor) {
         throw 'Hay una API iniciada por separado. Cierra esa API antes de usar start_app.ps1 para iniciar tambien el worker.'
@@ -29,8 +29,8 @@ if (Test-AllinApi) {
     return
 }
 
-if (Get-NetTCPConnection -State Listen -LocalPort 8000 -ErrorAction SilentlyContinue) {
-    throw 'El puerto 8000 esta ocupado por otro proceso. No se detuvo ningun proceso ajeno.'
+if (Get-NetTCPConnection -State Listen -LocalPort 8002 -ErrorAction SilentlyContinue) {
+    throw 'El puerto 8002 esta ocupado por otro proceso. No se detuvo ningun proceso ajeno.'
 }
 
 Push-Location $appRoot

@@ -1,0 +1,2 @@
+apps/web/** text eol=lf
+legacy/** -text -diff

@@ -61,7 +61,7 @@ El esquema separa lotes y filas importadas, resultados derivados, operaciones ed
 
 El worker consume trabajos fuera de las peticiones HTTP. Un bloqueo asesor de PostgreSQL serializa el procesamiento local y permite recuperar trabajos interrumpidos. Los resultados calculados conservan lote, version de reglas y fecha de publicacion. Cada cambio de esquema se aplica mediante Alembic.
 
-En el piloto hay un actor local de acceso completo sin login. La API y la web integrada escuchan en `127.0.0.1:8000`, sin CORS permisivo. Esta configuracion solo es apta para uso local; la identidad y el hosting futuros siguen [por decidir](docs/decisions/README.md).
+En el piloto hay un actor local de acceso completo sin login. La API y la web integrada escuchan en `127.0.0.1:8002`, sin CORS permisivo. Esta configuracion solo es apta para uso local; la identidad y el hosting futuros siguen [por decidir](docs/decisions/README.md).
 
 ## Desarrollo y pruebas
 

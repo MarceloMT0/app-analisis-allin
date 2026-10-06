@@ -11,7 +11,7 @@ try {
   await page.route('**/*', (route) =>
     ['GET', 'HEAD'].includes(route.request().method()) ? route.continue() : route.abort(),
   );
-  const root = 'http://127.0.0.1:8000';
+  const root = 'http://127.0.0.1:8002';
   async function read(path) {
     const response = await page.request.get(`${root}${path}`);
     expect(response.ok()).toBeTruthy();
