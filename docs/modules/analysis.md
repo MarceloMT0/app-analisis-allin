@@ -208,3 +208,11 @@ El worker publica `derived_repeated_output_cases`; la API `GET /analisis/salidas
 solo filtra y pagina. La pantalla muestra resumen, filtros, episodios y el detalle de cada salida
 con fecha, kilometraje, OT, codigo, descripcion ERP y cantidad. `0012_salidas_repetidas` crea el
 primer esquema y `0014_liquidos_historicos` agrega la configuracion de referencia familiar.
+
+## Consultas preparadas (DEC-068)
+
+Las dimensiones, opciones y rangos se publican una vez por cálculo. Las agregaciones
+filtradas conservan su alcance y usan una caché acotada por publicación y filtros.
+Si un cálculo reutiliza Análisis, Histórico o Salidas Repetidas, la API sigue la referencia
+explícita al producto original; nunca combina las últimas filas independientes de cada
+tabla. Cambiar publicaciones invalida las consultas afectadas.

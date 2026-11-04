@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test';
 export async function openNavigation(page: Page) {
   const reveal = page.getByRole('button', { name: 'Abrir navegación', exact: true });
   if ((await reveal.isVisible()) && (await reveal.getAttribute('aria-expanded')) === 'false') {
-    // Keyboard activation also exercises the explicit alternative to hover.
+    // A saved preference may leave desktop navigation collapsed.
     await reveal.focus();
     await reveal.press('Enter');
   }

@@ -2,6 +2,15 @@ import { useMemo, useSyncExternalStore, type SetStateAction } from 'react';
 
 export const modules = [
   {
+    id: 'alertas',
+    label: 'Alertas',
+    description: 'Casos severos y atención',
+    views: [
+      ['bandeja', 'Bandeja'],
+      ['configuracion', 'Configuración'],
+    ],
+  },
+  {
     id: 'ficha',
     label: 'Ficha',
     description: 'Consultar vehículos y componentes de la flota',
@@ -9,6 +18,8 @@ export const modules = [
       ['vehiculos', 'Vehículos'],
       ['componentes', 'Componentes en flota'],
       ['componentes-criticos', 'Componentes críticos'],
+      ['consumo-liquidos', 'Consumo de líquidos'],
+      ['intervenciones', 'Intervenciones y campañas'],
     ],
   },
   {

@@ -330,6 +330,7 @@ def build_salidas_eventos(
     include_fact_rows: bool = True,
     apply_minimum_quantities: bool = True,
     expand_groups: bool = True,
+    insufficient_outputs: list[dict[str, Any]] | None = None,
 ):
     """Build ERP events; liquid output statistics opt out of change quantity/group rules."""
     km_lookup = build_km_lookup(km_by_padron)
@@ -391,6 +392,7 @@ def build_salidas_eventos(
         )
 
     grouped = {}
+    grouped_evidence = defaultdict(list)
     for r in salidas_limpias:
         p = key(r.get("Padron"))
         d = as_date(r.get("Fecha Movimiento"))
@@ -404,6 +406,8 @@ def build_salidas_eventos(
             grouped[gkey] = [d, ot, p, code, desc, 0.0, 0]
         grouped[gkey][5] += num(r.get("Cantidad"))
         grouped[gkey][6] += 1
+        if insufficient_outputs is not None and code in master_by_code:
+            grouped_evidence[gkey].append(r)
 
     salidas = []
     ana_salidas = []
@@ -457,6 +461,29 @@ def build_salidas_eventos(
                 )
         for mr in master_by_code[code]:
             if apply_minimum_quantities and abs(qty) < mr["min_qty"]:
+                if insufficient_outputs is not None and mr["comp"]:
+                    rows = grouped_evidence[(d, ot, p, code, desc)]
+                    units = sorted(
+                        {upper_key(r.get("Unidad") or r.get("Unidad Medida")) for r in rows}
+                    )
+                    insufficient_outputs.append(
+                        {
+                            "padron": p,
+                            "component": mr["comp"],
+                            "system": mr["sistema"],
+                            "date": d.isoformat(),
+                            "work_order": ot,
+                            "code": code,
+                            "description": desc,
+                            "quantity": qty,
+                            "minimum_quantity": mr["min_qty"],
+                            "units": units,
+                            "movement_count": movs,
+                            "source_rows": sorted(
+                                {int(r["_source_row"]) for r in rows if r.get("_source_row")}
+                            ),
+                        }
+                    )
                 insufficient_key = (p, mr["comp"].upper(), mr["sistema"].upper())
                 insufficient_row = [
                     date_text(d),

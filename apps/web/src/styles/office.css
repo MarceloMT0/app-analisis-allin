@@ -1,0 +1,34 @@
+.office-login {
+  max-width: 420px;
+  margin: 10vh auto;
+  padding: 2rem;
+  background: white;
+  border: 1px solid #d8dfe5;
+  border-radius: 12px;
+}
+.office-login h1 {
+  color: #0b7653;
+}
+.office-login label {
+  display: grid;
+  gap: 0.4rem;
+  margin: 1rem 0;
+}
+.office-login input {
+  padding: 0.7rem;
+  border: 1px solid #aebbc6;
+  border-radius: 6px;
+}
+.office-session {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 0.5rem 1rem;
+  background: #edf6f2;
+  color: #173e31;
+  border-bottom: 1px solid #c8d9d1;
+}
+.office-session details p {
+  margin: 0.25rem;
+}

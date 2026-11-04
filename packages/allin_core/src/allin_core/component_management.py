@@ -360,6 +360,18 @@ class ComponentCatalogItem:
     status: str
     issues: tuple[str, ...]
     classification_version: int | None
+    is_active: bool = True
+    activity_version: int | None = None
+
+
+def apply_code_activity(items, states: Mapping[str, tuple[bool, int]]):
+    """Availability belongs to the exact ERP code, independent of classification groups."""
+    return [
+        replace(item, is_active=states[item.code][0], activity_version=states[item.code][1])
+        if item.code in states
+        else item
+        for item in items
+    ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -428,6 +440,12 @@ def normalized_code(value: Any) -> str:
 
 def normalized_component(value: Any) -> str:
     return normalize_identifier(value).upper()
+
+
+def classified_component(value: Any) -> str:
+    """A placeholder is evidence of missing classification, never a component."""
+    component = normalized_component(value)
+    return "" if " ".join(component.split()) == "PENDIENTE DE CLASIFICAR" else component
 
 
 def summarize_erp_descriptions(
@@ -535,7 +553,7 @@ def build_controlled_component_groups(
 
     grouped: dict[str, list[ComponentCatalogItem]] = defaultdict(list)
     for item in items:
-        component = normalized_component(item.effective_component)
+        component = classified_component(item.effective_component)
         if component:
             grouped[component].append(item)
 
@@ -619,15 +637,17 @@ def build_family_plan_component_activities(
             values["maintenance_types"].update(usage.maintenance_types)
             values["codes"].add(item.code)
             values["source_rows"].add(usage.source_row)
-            values["parts"].append({
-                "code": item.code,
-                "associated_codes": tuple(sorted(codes_by_component[component] - {item.code})),
-                "description": usage.description,
-                "component": component,
-                "quantity_by_mp": dict(usage.quantity_by_mp),
-                "unit": usage.unit,
-                "source_row": usage.source_row,
-            })
+            values["parts"].append(
+                {
+                    "code": item.code,
+                    "associated_codes": tuple(sorted(codes_by_component[component] - {item.code})),
+                    "description": usage.description,
+                    "component": component,
+                    "quantity_by_mp": dict(usage.quantity_by_mp),
+                    "unit": usage.unit,
+                    "source_row": usage.source_row,
+                }
+            )
             if usage.frequency_km is not None:
                 values["frequencies"].add(usage.frequency_km)
 
@@ -933,8 +953,9 @@ def build_component_catalog(
     frequencies: Iterable[ComponentFrequencyOverride] = (),
     *,
     require_current_frequencies: bool = False,
+    observed_codes: Iterable[Any] = (),
 ) -> list[ComponentCatalogItem]:
-    """Build reviewable catalog from plan/master and the effective corrections."""
+    """Unify plan, master and observed ERP codes without inferring classifications."""
 
     classifications = tuple(classifications)
     frequencies = tuple(frequencies)
@@ -978,15 +999,15 @@ def build_component_catalog(
                 frequency_km=_number(row.get("FRECUENCIA_KM")),
                 description=normalize_identifier(row.get("DESCRIPCION_ERP")),
                 quantity_by_mp=tuple(
-                    (mp, plan_quantity(row, mp)[0])
-                    for mp in parse_plan_mps(row.get("MP_APLICA"))
+                    (mp, plan_quantity(row, mp)[0]) for mp in parse_plan_mps(row.get("MP_APLICA"))
                 ),
                 unit=normalize_identifier(row.get("UNIDAD")),
             )
         )
 
     items = []
-    for code in sorted(set(raw_master) | set(usages) | set(targets)):
+    observed = {normalized_code(code) for code in observed_codes if normalized_code(code)}
+    for code in sorted(set(raw_master) | set(usages) | set(targets) | observed):
         raw_rows = raw_master.get(code, [])
         effective_rows = effective_master_by_code.get(code, [])
         active_raw = [row for row in raw_rows if is_active(row.values.get("Activo en Ficha"))]
@@ -999,15 +1020,17 @@ def build_component_catalog(
         ].values
         imported_pairs = {
             (
-                normalized_component(row.values.get("Componente Controlado")),
+                classified_component(row.values.get("Componente Controlado")),
                 normalized_component(row.values.get("Sistema")),
             )
             for row in active_raw
-            if normalized_component(row.values.get("Componente Controlado"))
+            if classified_component(row.values.get("Componente Controlado"))
         }
         code_usages = usages.get(code, [])
-        effective_component = normalized_component(preferred_effective.get("Componente Controlado"))
-        effective_system = normalized_component(preferred_effective.get("Sistema"))
+        effective_component = classified_component(preferred_effective.get("Componente Controlado"))
+        effective_system = (
+            normalized_component(preferred_effective.get("Sistema")) if effective_component else ""
+        )
         rule = targets.get(code)
         issues = []
         if not effective_component:

@@ -20,6 +20,7 @@ from allin_imports import (
     open_excel_table,
 )
 from allin_persistence import (
+    Actor,
     ImportBatch,
     ImportedMaintenance,
     ImportedOdometerReading,
@@ -238,10 +239,21 @@ def import_batch(batch_dir: Path, database_url: str, *, publish: bool = True) ->
 
         try:
             rows_by_source = _import_sources(session, batch, batch_dir)
+            from allin_persistence.erp_summary import prepare_erp
+
+            prepare_erp(session, batch.id)
             total_rows = sum(rows_by_source.values())
             batch.status = "published" if publish else "staged"
             batch.row_count = total_rows
             batch.published_at = datetime.now(UTC) if publish else None
+            if publish:
+                from allin_persistence.compatibility import enqueue
+
+                actor_id = UUID("00000000-0000-0000-0000-000000000001")
+                if session.get(Actor, actor_id) is None:
+                    session.add(Actor(id=actor_id, display_name="Administrador local"))
+                    session.flush()
+                enqueue(session, batch.id, actor_id, "import_batch", batch.id)
             session.commit()
         except Exception as exc:
             session.rollback()

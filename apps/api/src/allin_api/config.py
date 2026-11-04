@@ -1,7 +1,10 @@
+import os
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import UUID
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,8 +16,43 @@ class Settings(BaseSettings):
     allin_source_batch_root: Path = Path("data/local/sources/batches")
     allin_local_user_id: UUID = UUID("00000000-0000-0000-0000-000000000001")
     allin_local_user_name: str = "Administrador local"
+    allin_auth_enabled: bool = False
+    allin_public_origin: str = "https://localhost:8443"
+    allin_cookie_secure: bool = True
+    allin_allow_office_http: bool = False
+    allin_session_hours: int = 12
+    allin_web_root: Path | None = None
+    allin_shared_root: Path = Path("data/local/office")
+    allin_version: str = "development"
+
+    @model_validator(mode="after")
+    def office_security(self):
+        if self.app_env != "office":
+            return self
+        origin = urlsplit(self.allin_public_origin)
+        if (
+            not self.allin_auth_enabled
+            or not origin.hostname
+            or origin.username is not None
+            or origin.password is not None
+            or origin.path not in ("", "/")
+            or origin.query
+            or origin.fragment
+        ):
+            raise ValueError("Oficina requiere autenticacion y un origen valido sin ruta.")
+        https = origin.scheme == "https" and self.allin_cookie_secure
+        existing_http = (
+            origin.scheme == "http"
+            and self.allin_allow_office_http
+            and not self.allin_cookie_secure
+        )
+        if not (https or existing_http):
+            raise ValueError(
+                "Oficina requiere HTTPS y cookie segura; HTTP requiere una excepcion explicita."
+            )
+        return self
 
 
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    return Settings(_env_file=os.environ.get("ALLIN_CONFIG_FILE", ".env"))

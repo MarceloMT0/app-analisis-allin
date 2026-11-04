@@ -1,0 +1,224 @@
+from copy import deepcopy
+from datetime import date
+
+from allin_contracts.alerts import AlertThresholds
+from allin_core.operational_alerts import (
+    advance_timeline,
+    component_overdue,
+    group_observations,
+    incompatibility_observation,
+    liquid_observation,
+    mp_overdue,
+    new_episode,
+    repeated_observation,
+)
+
+
+def config():
+    return {"global": AlertThresholds().model_dump(), "components": {}}
+
+
+def vehicle():
+    return {
+        "padron": "1",
+        "family": "F",
+        "interval_km": 10000,
+        "current_odometer_km": 25000,
+        "target_odometer_km": 20000,
+        "next_maintenance_type": "MP2",
+        "issues": [],
+    }
+
+
+def test_overdue_boundaries_effective_repair_life_and_unknown():
+    item = {
+        "component": "RADIADOR",
+        "system": "MOTOR",
+        "state": "Vencido",
+        "progress": {"frequency_km": 10000, "distance_km": 15000, "evidence": {}},
+    }
+    assert (
+        component_overdue(vehicle(), item, "subject", config(), date.today())["condition_state"]
+        == "detected"
+    )
+    item["progress"]["distance_km"] = 14999
+    assert (
+        component_overdue(vehicle(), item, "subject", config(), date.today())["condition_state"]
+        == "not_detected"
+    )
+    item["progress"]["frequency_km"] = 5000
+    assert (
+        component_overdue(vehicle(), item, "subject", config(), date.today())["metrics"][
+            "excess_km"
+        ]
+        == 9999
+    )
+    item["state"] = "Sin cambio registrado"
+    assert (
+        component_overdue(vehicle(), item, "subject", config(), date.today())["condition_state"]
+        == "indeterminate"
+    )
+
+
+def test_mp_extraordinary_uses_repetition_not_total_odometer():
+    v = vehicle()
+    v.update(interval_km=None, current_odometer_km=1025000, target_odometer_km=1000000)
+    assert mp_overdue(v, config(), date.today(), 50000)["metrics"]["percent"] == 150
+    assert mp_overdue(v, config(), date.today(), None)["condition_state"] == "indeterminate"
+
+
+def test_liquid_mean_fallback_zero_and_exact_two_times():
+    row = {
+        "padron": "1",
+        "family": "F",
+        "quantity": 20,
+        "distance_km": 15000,
+        "rate_per_15000_km": 20,
+        "family_rate": {"value": 10, "sample_count": 10},
+        "fleet_rate": {"value": 5, "sample_count": 20},
+    }
+    liquid = {"id": "oil", "component": "ACEITE", "system": "MOTOR"}
+    result = liquid_observation(row, liquid, "subject", config(), date.today())
+    assert (
+        result["condition_state"] == "detected" and result["metrics"]["reference_scope"] == "family"
+    )
+    row["family_rate"]["value"] = None
+    assert (
+        liquid_observation(row, liquid, "subject", config(), date.today())["metrics"][
+            "reference_scope"
+        ]
+        == "fleet"
+    )
+    row["fleet_rate"]["value"] = 0
+    assert (
+        liquid_observation(row, liquid, "subject", config(), date.today())["condition_state"]
+        == "indeterminate"
+    )
+
+
+def repeated():
+    return {
+        "case_key": "old",
+        "case_type": "REPEATED",
+        "padron": "1",
+        "component": "BUJIA",
+        "system": "MOTOR",
+        "family": "F",
+        "end_date": "2026-11-01",
+        "life_percent": 19.99,
+        "km_between": 1999,
+        "frequency_km": 10000,
+        "events": [
+            {"movement_date": "2026-10-30", "work_order": "OT1", "codes": ["A"]},
+            {"movement_date": "2026-11-01", "work_order": "OT2", "codes": ["B"]},
+        ],
+    }
+
+
+def test_repeated_exact_boundaries_grouping_and_quality():
+    case = repeated()
+    first = repeated_observation(case, "subject", config())
+    assert first["condition_state"] == "detected"
+    case["life_percent"] = 20
+    assert repeated_observation(case, "subject", config())["condition_state"] == "not_detected"
+    case["life_percent"] = None
+    assert repeated_observation(case, "subject", config())["condition_state"] == "indeterminate"
+    second = deepcopy(first)
+    second["codes"] = ["C"]
+    assert len(group_observations([first, second])) == 1
+    assert set(group_observations([first, second])[first["logical_key"]]["codes"]) == {
+        "A",
+        "B",
+        "C",
+    }
+    case.update(case_type="QUOTA_EXCEEDED", quota_quantity=6, quantity_total=12, unit="UN")
+    assert repeated_observation(case, "subject", config())["condition_state"] == "detected"
+    case["incomplete"] = True
+    assert repeated_observation(case, "subject", config())["condition_state"] == "indeterminate"
+
+
+def test_temporal_compatibility_never_uses_future_profile_or_policy():
+    profiles = {
+        "1": {"fields": {"engine_make": {"state": "known", "value_id": "FPT", "value": "FPT"}}}
+    }
+    policies = [
+        {
+            "code": "OIL",
+            "subject_id": "s",
+            "active": True,
+            "version": 1,
+            "alternatives": [[{"attribute": "engine_make", "values": ["CUMMINS"]}]],
+            "exclusions": [],
+        }
+    ]
+    timeline = advance_timeline(
+        None, profiles, policies, date(2026, 11, 4), date(2026, 11, 3), date(2026, 11, 3)
+    )
+    movement = {
+        "movement_date": "2026-11-03",
+        "padron": "1",
+        "code": "OIL",
+        "component": "ACEITE",
+        "system": "MOTOR",
+        "family": "F",
+        "quantity": 1,
+        "unit": "GLN",
+        "work_order": "OT",
+    }
+    assert (
+        incompatibility_observation(movement, timeline, "s", config())["condition_state"]
+        == "indeterminate"
+    )
+    movement["movement_date"] = "2026-11-04"
+    assert (
+        incompatibility_observation(movement, timeline, "s", config())["condition_state"]
+        == "detected"
+    )
+    profiles["1"]["fields"]["engine_make"] = {
+        "state": "known",
+        "value_id": "CUMMINS",
+        "value": "CUMMINS",
+    }
+    updated = advance_timeline(
+        timeline, profiles, policies, date(2026, 11, 4), date(2026, 11, 9), date(2026, 11, 10)
+    )
+    movement["movement_date"] = "2026-11-06"
+    assert (
+        incompatibility_observation(movement, updated, "s", config())["condition_state"]
+        == "indeterminate"
+    )
+    movement["movement_date"] = "2026-11-11"
+    assert (
+        incompatibility_observation(movement, updated, "s", config())["condition_state"]
+        == "not_detected"
+    )
+    assert timeline["fields"]["1:engine_make"][0]["through"] is None
+
+
+def test_episodes_do_not_reopen_just_because_a_calculation_repeats():
+    old = {"condition_state": "detected", "anchor": "event"}
+    current = {"condition_state": "detected", "anchor": "event"}
+    assert not new_episode("overdue", old, current, "2026-11-03", "2026-11-04")
+    old["condition_state"] = "indeterminate"
+    assert not new_episode("liquid", old, current, "2026-11-03", "2026-11-04")
+    old["condition_state"] = "not_detected"
+    assert new_episode("liquid", old, current, "2026-11-03", "2026-11-04")
+    assert not new_episode("repeated", old, current, "2026-11-03", "2026-11-04")
+
+
+def test_technical_correction_starts_on_next_full_lima_day():
+    profiles = {"1": {"fields": {"engine_make": {"state": "known", "value_id": "A"}}}}
+    old = advance_timeline(
+        None, profiles, [], date(2026, 11, 4), date(2026, 11, 5), date(2026, 11, 5)
+    )
+    profiles["1"]["fields"]["engine_make"] = {
+        "state": "known",
+        "value_id": "B",
+        "correction": {"active": True, "known_since": "2026-11-07T02:00:00+00:00"},
+    }
+    updated = advance_timeline(
+        old, profiles, [], date(2026, 11, 4), date(2026, 11, 6), date(2026, 11, 6)
+    )
+    entries = updated["fields"]["1:engine_make"]
+    assert entries[-1]["from"] == "2026-11-07"
+    assert entries[-2]["through"] == "2026-11-06"

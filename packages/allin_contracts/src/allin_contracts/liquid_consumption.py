@@ -1,0 +1,109 @@
+"""Read contracts for immutable calendar-period consumption."""
+
+from datetime import date
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+
+
+class LiquidReference(BaseModel):
+    value: float | None
+    sample_count: int
+    minimum_samples: int
+
+
+class LiquidRankingRow(BaseModel):
+    window_start: date | None = None
+    window_end: date | None = None
+    padron: str
+    family: str
+    unit: str
+    quantity: float
+    distance_km: float
+    rate_per_15000_km: float | None
+    minimum_peers: int
+    issues: list[str]
+    status: Literal["review", "comparable"]
+    rank: int | None
+    family_rate: LiquidReference
+    fleet_rate: LiquidReference
+    family_quantity: LiquidReference
+    fleet_quantity: LiquidReference
+    family_difference_percent: float | None
+    fleet_difference_percent: float | None
+
+
+class LiquidOption(BaseModel):
+    id: str
+    component: str
+    system: str
+    units: list[str]
+
+
+class LiquidOptionsRead(BaseModel):
+    window_version: str = "liquid-last-15000-km-mean-v1"
+    comparison_basis: str = "last_15000_km"
+    reference_statistic: str = "mean"
+    conversion_version: str = "liquid-volume-us-gallon-v1"
+    calculation_id: UUID | None
+    available: bool
+    coverage_start: date | None = None
+    coverage_end: date | None = None
+    liquids: list[LiquidOption] = Field(default_factory=list)
+    families: list[str] = Field(default_factory=list)
+
+
+class LiquidRankingRead(BaseModel):
+    window_version: str = "liquid-last-15000-km-mean-v1"
+    comparison_basis: str = "last_15000_km"
+    reference_statistic: str = "mean"
+    conversion_version: str = "liquid-volume-us-gallon-v1"
+    calculation_id: UUID
+    date_from: date
+    date_to: date
+    items: list[LiquidRankingRow]
+    total: int
+    comparable_count: int
+    review_count: int
+    offset: int
+    limit: int
+
+
+class LiquidMonth(BaseModel):
+    date_from: date
+    date_to: date
+    partial: bool
+    consumption: LiquidRankingRow
+
+
+class LiquidHistoryRead(BaseModel):
+    window_version: str = "liquid-last-15000-km-mean-v1"
+    comparison_basis: str = "last_15000_km"
+    reference_statistic: str = "mean"
+    conversion_version: str = "liquid-volume-us-gallon-v1"
+    calculation_id: UUID
+    padron: str
+    items: list[LiquidMonth]
+
+
+class LiquidEvidence(BaseModel):
+    day: date
+    source_row: int
+    unit: str
+    quantity: float | None
+    original_quantity: float
+    original_unit: str
+    work_order: str
+    code: str
+    description: str
+    issue: str
+
+
+class LiquidEvidenceRead(BaseModel):
+    conversion_version: str = "liquid-volume-us-gallon-v1"
+    calculation_id: UUID
+    items: list[LiquidEvidence]
+    total: int
+    offset: int
+    limit: int

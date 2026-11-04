@@ -11,10 +11,12 @@ from allin_core import (
     normalize_identifier,
 )
 from allin_persistence import DerivedAnalysisMovement, DerivedRepeatedOutputCase
+from allin_persistence.products import product_run_id
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import Field
 from sqlalchemy import distinct, func, select
 
+from allin_api.published_cache import cached_publication_read
 from allin_api.routes.preventivos import DatabaseSession, _latest_batch, _latest_calculation_run
 
 router = APIRouter(prefix="/analisis", tags=["analisis"])
@@ -75,12 +77,19 @@ def _optional_number(value) -> float | None:
 
 
 def _options(session: DatabaseSession, run_id) -> dict:
+    from allin_persistence.published_queries import get_payload
+
+    prepared = get_payload(session, run_id, "analysis-options")
+    if prepared is not None:
+        return prepared
+
     def values(column) -> list[str]:
         return list(
             session.scalars(
                 select(column)
                 .where(
-                    DerivedAnalysisMovement.calculation_run_id == run_id,
+                    DerivedAnalysisMovement.calculation_run_id
+                    == product_run_id(session, run_id, "analysis"),
                     column != "",
                 )
                 .distinct()
@@ -92,7 +101,10 @@ def _options(session: DatabaseSession, run_id) -> dict:
         select(
             func.min(DerivedAnalysisMovement.movement_date),
             func.max(DerivedAnalysisMovement.movement_date),
-        ).where(DerivedAnalysisMovement.calculation_run_id == run_id)
+        ).where(
+            DerivedAnalysisMovement.calculation_run_id
+            == product_run_id(session, run_id, "analysis")
+        )
     ).one()
     return {
         "families": values(DerivedAnalysisMovement.family),
@@ -105,10 +117,16 @@ def _options(session: DatabaseSession, run_id) -> dict:
 
 
 def _component_options(session: DatabaseSession, run_id) -> list[dict[str, str]]:
+    from allin_persistence.published_queries import get_payload
+
+    prepared = get_payload(session, run_id, "analysis-components")
+    if prepared is not None:
+        return prepared["items"]
     rows = session.execute(
         select(DerivedAnalysisMovement.component, DerivedAnalysisMovement.system)
         .where(
-            DerivedAnalysisMovement.calculation_run_id == run_id,
+            DerivedAnalysisMovement.calculation_run_id
+            == product_run_id(session, run_id, "analysis"),
             DerivedAnalysisMovement.component != "",
             DerivedAnalysisMovement.system != "",
         )
@@ -119,6 +137,7 @@ def _component_options(session: DatabaseSession, run_id) -> list[dict[str, str]]
 
 
 @router.get("/general", response_model=AnalysisGeneralRead)
+@cached_publication_read
 def get_analysis_general(
     session: DatabaseSession,
     date_from: Annotated[date | None, Query()] = None,
@@ -149,7 +168,9 @@ def get_analysis_general(
             detail="Todavía no existe un cálculo publicado para Análisis.",
         )
 
-    filters = [DerivedAnalysisMovement.calculation_run_id == run.id]
+    filters = [
+        DerivedAnalysisMovement.calculation_run_id == product_run_id(session, run.id, "analysis")
+    ]
     if date_from:
         filters.append(DerivedAnalysisMovement.movement_date >= date_from)
     if date_to:
@@ -271,6 +292,7 @@ def get_analysis_general(
 
 
 @router.get("/componentes", response_model=AnalysisComponentRead)
+@cached_publication_read
 def get_analysis_component(
     session: DatabaseSession,
     component: Annotated[str, Query(max_length=300)] = "",
@@ -309,7 +331,8 @@ def get_analysis_component(
             session.scalars(
                 select(DerivedAnalysisMovement.system)
                 .where(
-                    DerivedAnalysisMovement.calculation_run_id == run.id,
+                    DerivedAnalysisMovement.calculation_run_id
+                    == product_run_id(session, run.id, "analysis"),
                     DerivedAnalysisMovement.component == component_value,
                     DerivedAnalysisMovement.system != "",
                 )
@@ -322,7 +345,9 @@ def get_analysis_component(
         if systems:
             system_value = systems[0]
 
-    identity_filters = [DerivedAnalysisMovement.calculation_run_id == run.id]
+    identity_filters = [
+        DerivedAnalysisMovement.calculation_run_id == product_run_id(session, run.id, "analysis")
+    ]
     if component_value:
         identity_filters.extend(
             [
@@ -548,6 +573,7 @@ def get_analysis_component(
 
 
 @router.get("/salidas-repetidas", response_model=RepeatedOutputPanelRead)
+@cached_publication_read
 def get_repeated_outputs(
     session: DatabaseSession,
     date_from: Annotated[date | None, Query()] = None,
@@ -577,7 +603,9 @@ def get_repeated_outputs(
     if run is None or run.published_at is None:
         raise HTTPException(503, "Todavía no existe un cálculo publicado para Análisis.")
 
-    base = [DerivedRepeatedOutputCase.calculation_run_id == run.id]
+    base = [
+        DerivedRepeatedOutputCase.calculation_run_id == product_run_id(session, run.id, "repeated")
+    ]
     filters = list(base)
     if date_from:
         filters.append(DerivedRepeatedOutputCase.end_date >= date_from)

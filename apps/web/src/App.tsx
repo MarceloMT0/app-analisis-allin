@@ -1,4 +1,5 @@
 import { ModuleHome } from './ModuleHome';
+import { ModuleBoundary } from './ModuleBoundary';
 import { AutoSidebar } from './AutoSidebar';
 import { SummaryStrip, ViewIcon } from './Visuals';
 import allinLogo from './assets/logo-allin-group.png';
@@ -6,7 +7,8 @@ import { FilterToolbar } from './FilterToolbar';
 import { modules, navigate, resolveRoute, useLocation, useViewState } from './navigation';
 import { queryParams } from './queryFilters';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { usePublicationObserver } from './publicationState';
 import {
   ArrowRight,
   Bell,
@@ -21,21 +23,39 @@ import {
   UserRound,
   X,
 } from 'lucide-react';
-import { api, date, number, type Alert, type Batch, type Panel } from './api';
+import { api, appApi, date, number, type Alert, type Batch, type Panel } from './api';
 import { Badge, Empty, ErrorBox, Modal } from './ui';
-import { AlertList, BatchList } from './views';
-import { VehicleDetail } from './VehicleDetail';
-import { MaintenanceForm } from './Operations';
-import { ExcelImport } from './ExcelImport';
+const AlertList = lazy(() => import('./views').then((module) => ({ default: module.AlertList })));
+const BatchList = lazy(() => import('./views').then((module) => ({ default: module.BatchList })));
+const VehicleDetail = lazy(() =>
+  import('./VehicleDetail').then((module) => ({ default: module.VehicleDetail })),
+);
+const MaintenanceForm = lazy(() =>
+  import('./Operations').then((module) => ({ default: module.MaintenanceForm })),
+);
+const ExcelImport = lazy(() =>
+  import('./ExcelImport').then((module) => ({ default: module.ExcelImport })),
+);
 import { MultiSelectFilter } from './MultiSelectFilter';
-import { Components } from './Components';
-import { Ficha } from './Ficha';
-import { Analysis } from './Analysis';
-import { Projection } from './Projection';
+const Components = lazy(() =>
+  import('./Components').then((module) => ({ default: module.Components })),
+);
+const Ficha = lazy(() => import('./Ficha').then((module) => ({ default: module.Ficha })));
+const Analysis = lazy(() => import('./Analysis').then((module) => ({ default: module.Analysis })));
+const Projection = lazy(() =>
+  import('./Projection').then((module) => ({ default: module.Projection })),
+);
+
+const OperationalAlerts = lazy(() =>
+  import('./OperationalAlerts').then((module) => ({ default: module.OperationalAlerts })),
+);
 
 const viewDescriptions: Record<string, string> = {
+  'alertas/bandeja': 'Casos severos que requieren atención.',
+  'alertas/configuracion': 'Umbrales generales y excepciones por componente.',
   'ficha/vehiculos': 'Consulta el estado de un vehículo y abre su ficha completa.',
   'ficha/componentes': 'Consulta un componente en todos los vehículos de la flota.',
+  'ficha/consumo-liquidos': 'Compara el consumo de cada bus con su familia y la flota.',
   'ficha/componentes-criticos':
     'Compara componentes críticos y prioriza los vehículos por atender.',
   'analisis/resumen': 'Explora las salidas, sus tendencias y dónde se concentra el consumo.',
@@ -56,25 +76,32 @@ const viewDescriptions: Record<string, string> = {
 };
 
 export function App() {
+  usePublicationObserver();
   const client = useQueryClient();
   const location = useLocation();
   const route = resolveRoute(location);
   const tab =
-    route.module?.id === 'ficha'
-      ? 'ficha'
-      : route.module?.id === 'analisis'
-        ? 'analysis'
-        : route.module?.id === 'componentes'
-          ? 'components'
-          : route.module?.id === 'proyeccion'
-            ? 'projection'
-            : route.module?.id === 'preventivos'
-              ? route.view?.[0] === 'alertas'
-                ? 'alerts'
-                : route.view?.[0] === 'importaciones'
-                  ? 'batches'
-                  : 'fleet'
-              : 'home';
+    route.module?.id === 'alertas'
+      ? 'operational-alerts'
+      : route.module?.id === 'ficha'
+        ? 'ficha'
+        : route.module?.id === 'analisis'
+          ? 'analysis'
+          : route.module?.id === 'componentes'
+            ? 'components'
+            : route.module?.id === 'proyeccion'
+              ? 'projection'
+              : route.module?.id === 'preventivos'
+                ? route.view?.[0] === 'alertas'
+                  ? 'alerts'
+                  : route.view?.[0] === 'importaciones'
+                    ? 'batches'
+                    : 'fleet'
+                : 'home';
+  useEffect(() => {
+    if (route.module?.id === 'preventivos' && route.view?.[0] === 'alertas')
+      navigate('/app/alertas/bandeja?kind=overdue&target=mp', true);
+  }, [route.module?.id, route.view?.[0]]);
   const [choosing, setChoosing] = useState(false);
   const [localMenu, setLocalMenu] = useState(false);
   const title = !route.valid ? 'Página no encontrada' : route.entity || route.view?.[1] || 'Inicio';
@@ -116,15 +143,20 @@ export function App() {
       return api<Panel>(`/panel?${params}`, { signal });
     },
     placeholderData: keepPreviousData,
-    refetchInterval: 5000,
+
     enabled: isPreventivos,
   });
   const data = panel.data;
+  const severeSummary = useQuery({
+    queryKey: ['operational-alert-summary'],
+    queryFn: ({ signal }) =>
+      appApi<{ available: boolean; mp_total: number }>('/alertas/resumen', { signal }),
+    enabled: tab === 'fleet',
+  });
   const alerts = useQuery({
     queryKey: ['alerts', 'all', data?.calculation_id],
     queryFn: ({ signal }) => api<Alert[]>('/alertas', { signal }),
-    enabled: tab === 'alerts',
-    refetchInterval: 10_000,
+    enabled: tab === 'alerts' && Boolean(data?.calculation_id),
   });
   const batches = useQuery({
     queryKey: ['batches'],
@@ -149,7 +181,7 @@ export function App() {
       <a className="skip-link" href="#main">
         Ir al contenido
       </a>
-      <AutoSidebar home={route.home} keepOpen={choosing} route={window.location.pathname}>
+      <AutoSidebar home={route.home}>
         <a
           className="brand brand-official"
           href="/app"
@@ -276,353 +308,389 @@ export function App() {
           </span>
         </header>
         <main id="main" tabIndex={-1}>
-          {route.home ? (
-            <ModuleHome />
-          ) : !route.valid ? (
-            <Empty title="Página no encontrada">
-              La dirección no corresponde a una vista de appAllin.{' '}
-              <a
-                href="/app"
-                onClick={(event) => {
-                  event.preventDefault();
-                  navigate('/app');
-                }}
-              >
-                Volver a Inicio
-              </a>
-            </Empty>
-          ) : (
-            <>
-              <div
-                className="page-heading"
-                hidden={
-                  route.module?.id === 'ficha' &&
-                  route.view?.[0] === 'vehiculos' &&
-                  Boolean(route.entity)
-                }
-              >
-                <div className="page-title-group">
-                  <span className="page-title-icon">
-                    <ViewIcon view={route.view?.[0] ?? ''} />
-                  </span>
-                  <div>
-                    <h1>{title}</h1>
-                    <p>{viewDescriptions[`${route.module?.id}/${route.view?.[0]}`]}</p>
-                  </div>
-                </div>
-                <div className="header-actions">
-                  <button
-                    className="button secondary"
-                    onClick={() => void client.invalidateQueries()}
-                    disabled={isPreventivos && panel.isFetching}
-                    aria-label="Actualizar vista"
+          <ModuleBoundary key={window.location.pathname}>
+            <Suspense fallback={<Empty title="Cargando módulo…" />}>
+              {route.home ? (
+                <ModuleHome />
+              ) : !route.valid ? (
+                <Empty title="Página no encontrada">
+                  La dirección no corresponde a una vista de appAllin.{' '}
+                  <a
+                    href="/app"
+                    onClick={(event) => {
+                      event.preventDefault();
+                      navigate('/app');
+                    }}
                   >
-                    <RefreshCw size={17} className={panel.isFetching ? 'spin' : ''} />
-                    Actualizar vista
-                  </button>
-                  {(tab === 'fleet' || tab === 'alerts') && (
-                    <button
-                      className="button primary"
-                      onClick={() => setRegister(true)}
-                      disabled={!data}
-                    >
-                      <Plus size={18} />
-                      Registrar MP
-                    </button>
+                    Volver a Inicio
+                  </a>
+                </Empty>
+              ) : (
+                <>
+                  <div
+                    className="page-heading"
+                    hidden={
+                      route.module?.id === 'ficha' &&
+                      route.view?.[0] === 'vehiculos' &&
+                      Boolean(route.entity)
+                    }
+                  >
+                    <div className="page-title-group">
+                      <span className="page-title-icon">
+                        <ViewIcon view={route.view?.[0] ?? ''} />
+                      </span>
+                      <div>
+                        <h1>{title}</h1>
+                        <p>{viewDescriptions[`${route.module?.id}/${route.view?.[0]}`]}</p>
+                      </div>
+                    </div>
+                    <div className="header-actions">
+                      <button
+                        className="button secondary"
+                        hidden={
+                          route.module?.id === 'ficha' && route.view?.[0] === 'consumo-liquidos'
+                        }
+                        onClick={() => void client.invalidateQueries()}
+                        disabled={isPreventivos && panel.isFetching}
+                        aria-label="Actualizar vista"
+                      >
+                        <RefreshCw size={17} className={panel.isFetching ? 'spin' : ''} />
+                        Actualizar vista
+                      </button>
+                      {(tab === 'fleet' || tab === 'alerts') && (
+                        <button
+                          className="button primary"
+                          onClick={() => setRegister(true)}
+                          disabled={!data}
+                        >
+                          <Plus size={18} />
+                          Registrar MP
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {message && (
+                    <div className="notice success" role="status">
+                      <Check size={20} />
+                      <span>{message}</span>
+                      <button
+                        className="icon-button"
+                        aria-label="Cerrar aviso"
+                        onClick={() => setMessage('')}
+                      >
+                        <X size={16} />
+                      </button>
+                    </div>
                   )}
-                </div>
-              </div>
-              {message && (
-                <div className="notice success" role="status">
-                  <Check size={20} />
-                  <span>{message}</span>
-                  <button
-                    className="icon-button"
-                    aria-label="Cerrar aviso"
-                    onClick={() => setMessage('')}
-                  >
-                    <X size={16} />
-                  </button>
-                </div>
-              )}
-              {isPreventivos && panel.error && (
-                <ErrorBox error={panel.error} retry={() => void panel.refetch()} />
-              )}
-              {isPreventivos && panel.error && data && (
-                <div className="notice">
-                  La conexión falló. Los datos que ves son la última respuesta recibida y pueden
-                  estar desactualizados.
-                </div>
-              )}
-              {isPreventivos && busy && (
-                <div className="notice" role="status">
-                  <RefreshCw size={19} className="spin" />
-                  <div>
-                    <strong>
-                      {data?.running_jobs ? 'Actualizando información' : 'Actualización en espera'}
-                    </strong>
-                    <p>Puedes seguir usando la pantalla. Los datos se actualizarán al terminar.</p>
-                  </div>
-                </div>
-              )}
-              {isPreventivos && data?.latest_job_status === 'failed' && !busy && (
-                <div className="notice error" role="alert">
-                  No se pudo completar la última actualización. Se mantienen los resultados
-                  anteriores.
-                </div>
-              )}
-              {(tab === 'fleet' || tab === 'alerts') && (
-                <SummaryStrip
-                  label="Resumen del lote completo"
-                  items={[
-                    {
-                      label: 'Vehículos del lote',
-                      icon: BusFront,
-                      value: data ? number(data.fleet_total) : '—',
-                      hint: 'Flota importada en esta versión',
-                    },
-                    {
-                      label: 'Alertas calculadas',
-                      icon: Bell,
-                      value: data ? number(data.alert_total) : '—',
-                      hint: (
-                        <>
-                          Ver pendientes y atendidas <ArrowRight size={14} />
-                        </>
-                      ),
-                      onClick: () => navigate('/app/preventivos/alertas'),
-                    },
-                    {
-                      label: 'Último cálculo publicado',
-                      icon: ShieldCheck,
-                      value: data ? date(data.calculated_at) : '—',
-                      hint: data?.calculated_at
-                        ? date(data.calculated_at, true)
-                        : 'Aún no disponible',
-                    },
-                  ]}
-                />
-              )}
-              <div className="content-panel">
-                {tab === 'fleet' && (
-                  <>
-                    <FilterToolbar className="filters">
-                      <label className="search-label">
-                        Buscar vehículo
-                        <div className="input-icon">
-                          <Search size={17} />
-                          <input
-                            aria-label="Buscar por padrón o placa"
-                            placeholder="Padrón o placa…"
-                            value={query}
-                            maxLength={100}
-                            onChange={(e) => {
-                              setQuery(e.target.value);
+                  {isPreventivos && panel.error && (
+                    <ErrorBox error={panel.error} retry={() => void panel.refetch()} />
+                  )}
+                  {isPreventivos && panel.error && data && (
+                    <div className="notice">
+                      La conexión falló. Los datos que ves son la última respuesta recibida y pueden
+                      estar desactualizados.
+                    </div>
+                  )}
+                  {isPreventivos && busy && (
+                    <div className="notice" role="status">
+                      <RefreshCw size={19} className="spin" />
+                      <div>
+                        <strong>
+                          {data?.running_jobs
+                            ? 'Actualizando información'
+                            : 'Actualización en espera'}
+                        </strong>
+                        <p>
+                          Puedes seguir usando la pantalla. Los datos se actualizarán al terminar.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                  {isPreventivos && data?.latest_job_status === 'failed' && !busy && (
+                    <div className="notice error" role="alert">
+                      No se pudo completar la última actualización. Se mantienen los resultados
+                      anteriores.
+                    </div>
+                  )}
+                  {(tab === 'fleet' || tab === 'alerts') && (
+                    <SummaryStrip
+                      label="Resumen del lote completo"
+                      items={[
+                        {
+                          label: 'Vehículos del lote',
+                          icon: BusFront,
+                          value: data ? number(data.fleet_total) : '—',
+                          hint: 'Flota importada en esta versión',
+                        },
+                        {
+                          label: 'Alertas severas de MP',
+                          icon: Bell,
+                          value: severeSummary.data?.available
+                            ? number(severeSummary.data.mp_total)
+                            : '—',
+                          hint: (
+                            <>
+                              Ver pendientes y atendidas <ArrowRight size={14} />
+                            </>
+                          ),
+                          onClick: () => navigate('/app/preventivos/alertas'),
+                        },
+                        {
+                          label: 'Último cálculo publicado',
+                          icon: ShieldCheck,
+                          value: data ? date(data.calculated_at) : '—',
+                          hint: data?.calculated_at
+                            ? date(data.calculated_at, true)
+                            : 'Aún no disponible',
+                        },
+                      ]}
+                    />
+                  )}
+                  <div className="content-panel">
+                    {tab === 'fleet' && (
+                      <>
+                        <FilterToolbar className="filters">
+                          <label className="search-label">
+                            Buscar vehículo
+                            <div className="input-icon">
+                              <Search size={17} />
+                              <input
+                                aria-label="Buscar por padrón o placa"
+                                placeholder="Padrón o placa…"
+                                value={query}
+                                maxLength={100}
+                                onChange={(e) => {
+                                  setQuery(e.target.value);
+                                  setOffset(0);
+                                }}
+                              />
+                            </div>
+                          </label>
+                          <MultiSelectFilter
+                            label="Familia"
+                            emptyLabel="Todas las familias"
+                            options={(data?.families ?? []).map((value) => ({
+                              value,
+                              label: value,
+                            }))}
+                            selected={family}
+                            onChange={(values) => {
+                              setFamily(values);
                               setOffset(0);
                             }}
                           />
-                        </div>
-                      </label>
-                      <MultiSelectFilter
-                        label="Familia"
-                        emptyLabel="Todas las familias"
-                        options={(data?.families ?? []).map((value) => ({ value, label: value }))}
-                        selected={family}
-                        onChange={(values) => {
-                          setFamily(values);
-                          setOffset(0);
-                        }}
-                      />
-                      <MultiSelectFilter
-                        label="Estado"
-                        emptyLabel="Todos los estados"
-                        options={data?.state_options ?? []}
-                        selected={states}
-                        onChange={(values) => {
-                          setStates(values);
-                          setOffset(0);
-                        }}
-                      />
-                      <MultiSelectFilter
-                        label="Próximo MP"
-                        emptyLabel="Todos los MP"
-                        options={(data?.next_mps ?? []).map((value) => ({ value, label: value }))}
-                        selected={nextMps}
-                        onChange={(values) => {
-                          setNextMps(values);
-                          setOffset(0);
-                        }}
-                      />
-                      <label>
-                        Ordenar por
-                        <select
-                          aria-label="Ordenar por"
-                          value={sort}
-                          onChange={(e) => {
-                            setSort(e.target.value);
-                            setOffset(0);
-                          }}
-                        >
-                          {(data?.sort_options ?? []).map((option) => (
-                            <option key={option.value} value={option.value}>
-                              {option.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <button className="text-button clear-filters" onClick={resetFilters}>
-                        Limpiar
-                      </button>
-                    </FilterToolbar>
-                    <div className="results-caption">
-                      <strong role="status">
-                        {panel.isPlaceholderData
-                          ? 'Actualizando selección…'
-                          : data
-                            ? `${number(data.total)} vehículos`
-                            : 'Consultando vehículos…'}
-                      </strong>
-                      <span>Resultados del cálculo publicado · valores en km</span>
-                    </div>
-                    {panel.isPending ? (
-                      <Empty title="Cargando flota…" />
-                    ) : data && data.items.length === 0 ? (
-                      <Empty title="No encontramos vehículos">
-                        Prueba otra placa, padrón o combinación de filtros.
-                      </Empty>
-                    ) : (
-                      data && (
-                        <div className="table-scroll">
-                          <table className="fleet-table">
-                            <thead>
-                              <tr>
-                                <th>Padrón / placa</th>
-                                <th>Familia</th>
-                                <th>Estado preventivo</th>
-                                <th>Próximo MP</th>
-                                <th className="numeric">Km restantes</th>
-                                <th>
-                                  <span className="sr-only">Detalle</span>
-                                </th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {data.items.map((vehicle) => (
-                                <tr
-                                  key={vehicle.padron}
-                                  className="clickable-row"
-                                  onClick={() => setSelected(vehicle.padron)}
-                                >
-                                  <td>
-                                    <button className="vehicle-link" type="button">
-                                      {vehicle.padron}
-                                    </button>
-                                    <small>{vehicle.plate || 'Sin placa'}</small>
-                                  </td>
-                                  <td>
-                                    {vehicle.family || 'Sin familia'}
-                                    <small>
-                                      {vehicle.operational_status || 'Sin estado operativo'}
-                                    </small>
-                                  </td>
-                                  <td>
-                                    <Badge>{vehicle.preventive_state}</Badge>
-                                  </td>
-                                  <td>{vehicle.next_maintenance_type || '—'}</td>
-                                  <td className="numeric">{number(vehicle.remaining_km)}</td>
-                                  <td>
-                                    <button
-                                      className="icon-button"
-                                      type="button"
-                                      aria-label={`Ver padrón ${vehicle.padron}`}
-                                    >
-                                      <ChevronRight size={18} />
-                                    </button>
-                                  </td>
-                                </tr>
+                          <MultiSelectFilter
+                            label="Estado"
+                            emptyLabel="Todos los estados"
+                            options={data?.state_options ?? []}
+                            selected={states}
+                            onChange={(values) => {
+                              setStates(values);
+                              setOffset(0);
+                            }}
+                          />
+                          <MultiSelectFilter
+                            label="Próximo MP"
+                            emptyLabel="Todos los MP"
+                            options={(data?.next_mps ?? []).map((value) => ({
+                              value,
+                              label: value,
+                            }))}
+                            selected={nextMps}
+                            onChange={(values) => {
+                              setNextMps(values);
+                              setOffset(0);
+                            }}
+                          />
+                          <label>
+                            Ordenar por
+                            <select
+                              aria-label="Ordenar por"
+                              value={sort}
+                              onChange={(e) => {
+                                setSort(e.target.value);
+                                setOffset(0);
+                              }}
+                            >
+                              {(data?.sort_options ?? []).map((option) => (
+                                <option key={option.value} value={option.value}>
+                                  {option.label}
+                                </option>
                               ))}
-                            </tbody>
-                          </table>
+                            </select>
+                          </label>
+                          <button className="text-button clear-filters" onClick={resetFilters}>
+                            Limpiar
+                          </button>
+                        </FilterToolbar>
+                        <div className="results-caption">
+                          <strong role="status">
+                            {panel.isPlaceholderData
+                              ? 'Actualizando selección…'
+                              : data
+                                ? `${number(data.total)} vehículos`
+                                : 'Consultando vehículos…'}
+                          </strong>
+                          <span>Resultados del cálculo publicado · valores en km</span>
                         </div>
-                      )
+                        {panel.isPending ? (
+                          <Empty title="Cargando flota…" />
+                        ) : data && data.items.length === 0 ? (
+                          <Empty title="No encontramos vehículos">
+                            Prueba otra placa, padrón o combinación de filtros.
+                          </Empty>
+                        ) : (
+                          data && (
+                            <div className="table-scroll">
+                              <table className="fleet-table">
+                                <thead>
+                                  <tr>
+                                    <th>Padrón / placa</th>
+                                    <th>Familia</th>
+                                    <th>Estado preventivo</th>
+                                    <th>Próximo MP</th>
+                                    <th className="numeric">Km restantes</th>
+                                    <th>
+                                      <span className="sr-only">Detalle</span>
+                                    </th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {data.items.map((vehicle) => (
+                                    <tr
+                                      key={vehicle.padron}
+                                      className="clickable-row"
+                                      onClick={() => setSelected(vehicle.padron)}
+                                    >
+                                      <td>
+                                        <button className="vehicle-link" type="button">
+                                          {vehicle.padron}
+                                        </button>
+                                        <small>{vehicle.plate || 'Sin placa'}</small>
+                                      </td>
+                                      <td>
+                                        {vehicle.family || 'Sin familia'}
+                                        <small>
+                                          {vehicle.operational_status || 'Sin estado operativo'}
+                                        </small>
+                                      </td>
+                                      <td>
+                                        <Badge>{vehicle.preventive_state}</Badge>
+                                      </td>
+                                      <td>{vehicle.next_maintenance_type || '—'}</td>
+                                      <td className="numeric">{number(vehicle.remaining_km)}</td>
+                                      <td>
+                                        <button
+                                          className="icon-button"
+                                          type="button"
+                                          aria-label={`Ver padrón ${vehicle.padron}`}
+                                        >
+                                          <ChevronRight size={18} />
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )
+                        )}
+                        <div className="pagination">
+                          <span>
+                            {data?.total
+                              ? `${offset + 1}–${Math.min(offset + 25, data.total)} de ${number(data.total)}`
+                              : '0 resultados'}
+                          </span>
+                          <div>
+                            <button
+                              className="button secondary"
+                              disabled={offset === 0 || panel.isPending || panel.isPlaceholderData}
+                              onClick={() => setOffset(Math.max(0, offset - 25))}
+                            >
+                              <ChevronLeft size={16} />
+                              Anterior
+                            </button>
+                            <button
+                              className="button secondary"
+                              disabled={
+                                !data ||
+                                offset + 25 >= data.total ||
+                                panel.isPending ||
+                                panel.isPlaceholderData
+                              }
+                              onClick={() => setOffset(offset + 25)}
+                            >
+                              Siguiente
+                              <ChevronRight size={16} />
+                            </button>
+                          </div>
+                        </div>
+                      </>
                     )}
-                    <div className="pagination">
-                      <span>
-                        {data?.total
-                          ? `${offset + 1}–${Math.min(offset + 25, data.total)} de ${number(data.total)}`
-                          : '0 resultados'}
-                      </span>
-                      <div>
-                        <button
-                          className="button secondary"
-                          disabled={offset === 0 || panel.isPending || panel.isPlaceholderData}
-                          onClick={() => setOffset(Math.max(0, offset - 25))}
-                        >
-                          <ChevronLeft size={16} />
-                          Anterior
-                        </button>
-                        <button
-                          className="button secondary"
-                          disabled={
-                            !data ||
-                            offset + 25 >= data.total ||
-                            panel.isPending ||
-                            panel.isPlaceholderData
-                          }
-                          onClick={() => setOffset(offset + 25)}
-                        >
-                          Siguiente
-                          <ChevronRight size={16} />
-                        </button>
+                    {tab === 'alerts' && (
+                      <div className="view-padding">
+                        {alerts.error ? (
+                          <ErrorBox error={alerts.error} retry={() => void alerts.refetch()} />
+                        ) : alerts.isPending ? (
+                          <Empty title="Cargando alertas…" />
+                        ) : (
+                          <AlertList
+                            alerts={alerts.data}
+                            onSaved={setMessage}
+                            onVehicle={setSelected}
+                          />
+                        )}
                       </div>
-                    </div>
-                  </>
-                )}
-                {tab === 'alerts' && (
-                  <div className="view-padding">
-                    {alerts.error ? (
-                      <ErrorBox error={alerts.error} retry={() => void alerts.refetch()} />
-                    ) : alerts.isPending ? (
-                      <Empty title="Cargando alertas…" />
-                    ) : (
-                      <AlertList
-                        alerts={alerts.data}
-                        onSaved={setMessage}
-                        onVehicle={setSelected}
-                      />
                     )}
-                  </div>
-                )}
-                {tab === 'batches' && (
-                  <div className="view-padding">
-                    <ExcelImport />
-                    {batches.error ? (
-                      <ErrorBox error={batches.error} retry={() => void batches.refetch()} />
-                    ) : batches.isPending ? (
-                      <Empty title="Cargando importaciones…" />
-                    ) : (
-                      <BatchList batches={batches.data} />
+                    {tab === 'batches' && (
+                      <div className="view-padding">
+                        <ExcelImport />
+                        {batches.error ? (
+                          <ErrorBox error={batches.error} retry={() => void batches.refetch()} />
+                        ) : batches.isPending ? (
+                          <Empty title="Cargando importaciones…" />
+                        ) : (
+                          <BatchList batches={batches.data} />
+                        )}
+                      </div>
                     )}
+                    {tab === 'operational-alerts' && <OperationalAlerts />}
+                    {tab === 'components' && <Components onSaved={setMessage} />}
+                    {tab === 'ficha' && <Ficha />}
+                    {tab === 'analysis' && <Analysis />}
+                    {tab === 'projection' && <Projection />}
                   </div>
-                )}
-                {tab === 'components' && <Components onSaved={setMessage} />}
-                {tab === 'ficha' && <Ficha />}
-                {tab === 'analysis' && <Analysis />}
-                {tab === 'projection' && <Projection />}
-              </div>
-            </>
-          )}
+                </>
+              )}
+            </Suspense>
+          </ModuleBoundary>
         </main>
       </div>
       {isPreventivos && selected && (
-        <VehicleDetail
-          key={selected}
-          padron={selected}
-          calculationId={data?.calculation_id || null}
-          busy={busy}
-          onClose={() => setSelected(null)}
-          onSaved={setMessage}
-        />
+        <ModuleBoundary key={selected}>
+          <Suspense
+            fallback={
+              <Modal
+                transient
+                title="Ficha del vehículo"
+                description=""
+                open
+                onClose={() => setSelected(null)}
+              >
+                <Empty title="Cargando ficha…" />
+              </Modal>
+            }
+          >
+            <VehicleDetail
+              key={selected}
+              padron={selected}
+              calculationId={data?.calculation_id || null}
+              busy={busy}
+              onClose={() => setSelected(null)}
+              onSaved={setMessage}
+            />
+          </Suspense>
+        </ModuleBoundary>
       )}
       {choosing && (
         <Modal
@@ -661,7 +729,25 @@ export function App() {
           </button>
         </Modal>
       )}
-      {register && <MaintenanceForm onClose={() => setRegister(false)} onSaved={setMessage} />}
+      {register && (
+        <ModuleBoundary>
+          <Suspense
+            fallback={
+              <Modal
+                transient
+                title="Registrar MP"
+                description=""
+                open
+                onClose={() => setRegister(false)}
+              >
+                <Empty title="Cargando formulario…" />
+              </Modal>
+            }
+          >
+            <MaintenanceForm onClose={() => setRegister(false)} onSaved={setMessage} />
+          </Suspense>
+        </ModuleBoundary>
+      )}
     </div>
   );
 }

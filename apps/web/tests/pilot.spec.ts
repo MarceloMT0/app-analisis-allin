@@ -1,5 +1,4 @@
-import { openView } from './navigationHelpers';
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page } from './officeFixture';
 
 // Every API request is intercepted. No test writes to the real PostgreSQL database.
 async function fixture(page: Page, failSave = false, emptyPackage = false) {
@@ -526,23 +525,119 @@ test('failed save retains form data and does not claim success', async ({ page }
   expect(writes).toHaveLength(1);
 });
 
-test('alert dismissal requires a reason and remains in attended list', async ({ page }) => {
-  const { writes } = await fixture(page);
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Preventivos', exact: true }).click();
-  await openView(page, 'Alertas');
-  await page.getByRole('button', { name: 'Gestionar alerta MP próximo del padrón QA-001' }).click();
-  await page.getByLabel('Estado de atención').selectOption('dismissed');
-  await page.getByRole('button', { name: 'Guardar seguimiento' }).click();
-  expect(writes).toHaveLength(0);
-  await page.getByLabel('Motivo del descarte').fill('Caso sintético QA');
-  await page.getByRole('button', { name: 'Guardar seguimiento' }).click();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Filtrar alertas por atención', exact: true }).click();
-  await page.getByRole('checkbox', { name: 'Descartada', exact: true }).check();
-  await page.keyboard.press('Escape');
-  await expect(page.getByText('Descartada', { exact: true }).last()).toBeVisible();
-  expect(writes[0].body.dismissal_reason).toBe('Caso sintético QA');
+async function severeAlertFixture(page: Page, count: number) {
+  let reads = 0;
+  const writes: Record<string, unknown>[] = [];
+  const items = Array.from({ length: count }, (_, i) => ({
+    id: `severe-${i}`,
+    version: 1,
+    episode: 1,
+    kind: 'overdue',
+    padron: `QA-${String(i + 1).padStart(3, '0')}`,
+    subject_id: null,
+    component: `MP severo ${i + 1}`,
+    system: 'MP',
+    family: 'QA',
+    codes: [],
+    title: 'Vencimiento severo',
+    event_date: '2026-11-03',
+    metrics: {
+      target: 'mp',
+      distance_km: 16000,
+      frequency_km: 10000,
+      percent: 160,
+      excess_km: 6000,
+    },
+    condition_state: 'detected',
+    status: 'pending',
+    persists: false,
+  }));
+  await page.route('**/alertas**', (route) => {
+    if (route.request().isNavigationRequest()) return route.continue();
+    const url = new URL(route.request().url());
+    if (url.pathname === '/alertas/resumen')
+      return route.fulfill({
+        json: {
+          available: true,
+          calculation_id: 'severe-run',
+          batch_key: 'QA',
+          cutoff: '2026-11-03',
+          counts: {
+            overdue: items.filter((i) => i.status === 'pending').length,
+            incompatibility: 0,
+            liquid: 0,
+            repeated: 0,
+          },
+          total: count,
+          components: [],
+          indeterminate: 0,
+          pending_update: false,
+        },
+      });
+    if (url.pathname === '/alertas') {
+      reads++;
+      const selected = items.filter((i) =>
+        url.searchParams.get('view') === 'attended'
+          ? i.status === 'dismissed'
+          : i.status === 'pending',
+      );
+      const offset = Number(url.searchParams.get('offset') ?? 0);
+      return route.fulfill({
+        json: {
+          items: selected.slice(offset, offset + 25),
+          total: selected.length,
+          offset,
+          limit: 25,
+        },
+      });
+    }
+    const found = items.find((i) => url.pathname.includes(i.id))!;
+    if (url.pathname.endsWith('/acciones')) {
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      found.status = body.status;
+      found.version++;
+      found.persists = true;
+    }
+    return route.fulfill({ json: { ...found, calculation_id: 'severe-run', history: [] } });
+  });
+  return { writes, reads: () => reads };
+}
+
+test('severe alerts paginate on the server and retain access to the last case', async ({
+  page,
+}) => {
+  await fixture(page);
+  const state = await severeAlertFixture(page, 51);
+  await page.goto('/app/preventivos/alertas');
+  await expect(page).toHaveURL(/app\/alertas\/bandeja/);
+  await expect(page.locator('.sa-row')).toHaveCount(25);
+  const pager = page.locator('.sa-pagination');
+  await pager.getByRole('button', { name: 'Siguiente' }).click();
+  await expect(page.locator('.sa-row').first()).toContainText('MP severo 26');
+  await expect(pager).toContainText('26–50 de 51');
+  await pager.getByRole('button', { name: 'Siguiente' }).click();
+  await expect(page.locator('.sa-row')).toHaveCount(1);
+  await expect(page.locator('.sa-row')).toContainText('MP severo 51');
+  expect(state.reads()).toBe(3);
+});
+
+test('severe alert dismissal requires a reason and remains in attended cases', async ({ page }) => {
+  await fixture(page);
+  const state = await severeAlertFixture(page, 1);
+  await page.goto('/app/preventivos/alertas');
+  await page.locator('.sa-row').click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('combobox', { name: 'Estado de atención' }).selectOption('dismissed');
+  await expect(dialog.getByRole('button', { name: 'Guardar atención' })).toBeDisabled();
+  expect(state.writes).toHaveLength(0);
+  await dialog.getByLabel('Observación', { exact: true }).fill('Caso revisado con taller');
+  await dialog.getByRole('button', { name: 'Guardar atención' }).click();
+  await expect(dialog.getByText('La condición persiste')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cerrar', exact: true }).click();
+  await page.getByLabel('Mostrar').selectOption('attended');
+  await expect(page.locator('.sa-row')).toContainText('Descartada');
+  expect(state.writes).toHaveLength(1);
 });
 
 test('responsive layout and unavailable API', async ({ page }) => {

@@ -1,0 +1,5 @@
+{
+  "schema": "0036_intervention_quantity",
+  "compatible_from": ["0030_excepciones_frecuencia", "0033_stock_snapshots", "0034_liquid_consumption", "0035_component_interventions", "0036_intervention_quantity"],
+  "code_rollback_schemas": ["0036_intervention_quantity"]
+}

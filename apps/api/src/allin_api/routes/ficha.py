@@ -1,6 +1,6 @@
 """Read-only Ficha module over published, versioned vehicle results."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from allin_contracts import (
@@ -12,6 +12,7 @@ from allin_contracts import (
     FichaVehicleRead,
     VehicleComponentSheetRead,
 )
+from allin_contracts.ficha import FichaInsufficientOutputsRead
 from allin_core import (
     CRITICAL_SORT_LABELS,
     CRITICAL_STATE_LABELS,
@@ -22,7 +23,17 @@ from allin_core import (
     build_critical_component_comparison,
     normalize_identifier,
 )
-from allin_persistence import DerivedPreventiveStatus, ImportedVehicle
+from allin_core.component_code_usage import empty_code_usage
+from allin_persistence import CalculationRun, DerivedPreventiveStatus, ImportBatch, ImportedVehicle
+from allin_persistence.erp_summary import preferred_descriptions
+from allin_persistence.performance_models import PublishedQueryData
+from allin_persistence.published_queries import (
+    code_usage_identity,
+    ficha_sources,
+    get_payload,
+    identity,
+    query_rows,
+)
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import Field
 from sqlalchemy import func, select
@@ -38,10 +49,64 @@ from allin_api.routes.preventivos import (
 router = APIRouter(prefix="/ficha", tags=["ficha"])
 
 
+@router.get("/padrones/{padron}/salidas-bajo-minimo", response_model=FichaInsufficientOutputsRead)
+def get_insufficient_outputs(
+    padron: str,
+    session: DatabaseSession,
+    calculation_id: UUID,
+    component: Annotated[str, Query(min_length=1, max_length=200)],
+    system: Annotated[str, Query(max_length=200)] = "",
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 10,
+) -> FichaInsufficientOutputsRead:
+    run = session.get(CalculationRun, calculation_id)
+    if not run or run.status != "published" or run.calculation_type != "preventive_status":
+        raise HTTPException(404, "Publicación de Ficha no encontrada.")
+    batch = session.get(ImportBatch, run.batch_id)
+    normalized_padron = normalize_identifier(padron)
+    if not session.scalar(
+        select(ImportedVehicle.id).where(
+            ImportedVehicle.batch_id == run.batch_id,
+            ImportedVehicle.padron == normalized_padron,
+        )
+    ):
+        raise HTTPException(404, "Padrón no encontrado en esta publicación.")
+    available = bool(get_payload(session, run.id, "ficha-small-outputs-ready"))
+    prefix = identity(component, system) + "|" + normalized_padron + "|"
+    statement = query_rows(run.id, "ficha-small-output").where(
+        PublishedQueryData.identity >= prefix,
+        PublishedQueryData.identity < prefix + "~",
+    )
+    total = (
+        session.scalar(select(func.count()).select_from(statement.subquery())) if available else 0
+    )
+    rows = (
+        session.scalars(statement.order_by(PublishedQueryData.identity).offset(offset).limit(limit))
+        if available
+        else []
+    )
+    return FichaInsufficientOutputsRead(
+        items=[row.payload for row in rows],
+        total=total,
+        offset=offset,
+        limit=limit,
+        available=available,
+        batch_key=batch.batch_key,
+        calculation_id=run.id,
+        calculated_at=run.published_at,
+    )
+
+
 def _fleet_source_rows(session: DatabaseSession, batch_id: UUID, run_id: UUID) -> list[dict]:
     rows = session.execute(
-        select(ImportedVehicle, DerivedPreventiveStatus)
-        .outerjoin(
+        select(
+            ImportedVehicle.padron,
+            ImportedVehicle.plate,
+            ImportedVehicle.family,
+            ImportedVehicle.operational_status,
+            DerivedPreventiveStatus.vehicle_component_sheet,
+        )
+        .join(
             DerivedPreventiveStatus,
             (DerivedPreventiveStatus.padron == ImportedVehicle.padron)
             & (DerivedPreventiveStatus.calculation_run_id == run_id),
@@ -51,14 +116,14 @@ def _fleet_source_rows(session: DatabaseSession, batch_id: UUID, run_id: UUID) -
     )
     return [
         {
-            "padron": vehicle.padron,
-            "plate": vehicle.plate,
-            "family": vehicle.family,
-            "operational_status": vehicle.operational_status,
-            "sheet": result.vehicle_component_sheet if result else None,
+            "padron": padron,
+            "plate": plate,
+            "family": family,
+            "operational_status": operational_status,
+            "sheet": sheet,
         }
-        for vehicle, result in rows
-        if result and result.vehicle_component_sheet
+        for padron, plate, family, operational_status, sheet in rows
+        if sheet
     ]
 
 
@@ -100,8 +165,64 @@ def list_ficha_components(
 ) -> FichaComponentPanelRead:
     batch = _latest_batch(session)
     run = _latest_calculation_run(session, batch.id)
+    prepared = run and get_payload(session, run.id, "ready")
+    if prepared:
+        statement = query_rows(run.id, "ficha-index")
+        needle = normalize_identifier(query).upper()
+        if needle:
+            statement = statement.where(
+                (
+                    func.upper(PublishedQueryData.payload["component"].as_string())
+                    + " "
+                    + func.upper(PublishedQueryData.payload["system"].as_string())
+                ).contains(needle, autoescape=True)
+            )
+        systems_filter = [
+            normalize_identifier(v).upper() for v in system or [] if normalize_identifier(v)
+        ]
+        if systems_filter:
+            statement = statement.where(
+                func.upper(PublishedQueryData.payload["system"].as_string()).in_(systems_filter)
+            )
+        total = session.scalar(select(func.count()).select_from(statement.subquery()))
+        system_option = PublishedQueryData.payload["system"].as_string().label("system_option")
+        options = list(
+            session.scalars(
+                select(system_option)
+                .where(
+                    PublishedQueryData.calculation_run_id == run.id,
+                    PublishedQueryData.kind == "ficha-index",
+                )
+                .distinct()
+                .order_by(system_option)
+            )
+        )
+        return FichaComponentPanelRead(
+            items=[
+                r.payload
+                for r in session.scalars(
+                    statement.order_by(PublishedQueryData.identity).offset(offset).limit(limit)
+                )
+            ],
+            total=total,
+            offset=offset,
+            limit=limit,
+            systems=[v for v in options if v],
+            batch_key=batch.batch_key,
+            calculated_at=run.published_at,
+            calculation_id=run.id,
+        )
     index = (
-        build_component_fleet_index(_fleet_source_rows(session, batch.id, run.id)) if run else []
+        [
+            row.payload
+            for row in session.scalars(
+                query_rows(run.id, "ficha-index").order_by(PublishedQueryData.identity)
+            )
+        ]
+        if prepared
+        else build_component_fleet_index(_fleet_source_rows(session, batch.id, run.id))
+        if run
+        else []
     )
     systems = sorted({item["system"] for item in index if item["system"]})
     needle = normalize_identifier(query).upper()
@@ -129,6 +250,7 @@ def list_ficha_components(
 @router.get("/componentes/comparacion", response_model=FichaCriticalComparisonRead)
 def compare_ficha_components(
     session: DatabaseSession,
+    scope: Literal["manual", "preventive_plan"] = "manual",
     components: Annotated[list[str] | None, Query(alias="component", max_length=20)] = None,
     systems: Annotated[list[str] | None, Query(alias="system", max_length=20)] = None,
     states: Annotated[
@@ -147,7 +269,9 @@ def compare_ficha_components(
 ) -> FichaCriticalComparisonRead:
     selected_components = components or []
     selected_systems = systems or []
-    if not selected_components:
+    if scope == "preventive_plan" and (selected_components or selected_systems):
+        raise HTTPException(422, "Elige planes preventivos o componentes individuales.")
+    if scope == "manual" and not selected_components:
         raise HTTPException(422, "Selecciona al menos un componente.")
     if len(selected_components) != len(selected_systems):
         raise HTTPException(422, "Cada componente debe incluir su sistema.")
@@ -156,10 +280,23 @@ def compare_ficha_components(
 
     batch = _latest_batch(session)
     run = _latest_calculation_run(session, batch.id)
-    source_rows = _fleet_source_rows(session, batch.id, run.id) if run else []
+    prepared = run and get_payload(session, run.id, "ready")
+    legacy_sources = _fleet_source_rows(session, batch.id, run.id) if run and not prepared else []
+    if scope == "preventive_plan":
+        from allin_core.component_fleet_sheet import planned_component_selections
+
+        index = (
+            [row.payload for row in session.scalars(query_rows(run.id, "ficha-index"))]
+            if prepared
+            else build_component_fleet_index(legacy_sources)
+        )
+        selections = planned_component_selections(index)
+    else:
+        selections = list(zip(selected_components, selected_systems, strict=True))
+    source_rows = ficha_sources(session, run.id, selections) if prepared else legacy_sources
     comparison = build_critical_component_comparison(
         source_rows,
-        selections=list(zip(selected_components, selected_systems, strict=True)),
+        selections=selections,
         included_states=states,
         sort=sort,
     )
@@ -209,11 +346,50 @@ def compare_ficha_components(
     )
 
 
+def _component_code_slice(session, run, component, system, code, items):
+    options = get_payload(session, run.id, "ficha-code-options", identity(component, system)) or {}
+    available = bool(get_payload(session, run.id, "ficha-code-usage-ready"))
+    selected = normalize_identifier(code).upper() or None
+    codes = options.get("codes", [])
+    if selected and not available:
+        raise HTTPException(503, "Esta publicación todavía no dispone de usos por código.")
+    if selected and selected not in codes:
+        raise HTTPException(422, "El código no pertenece al componente de esta publicación.")
+    if selected:
+        identities = [
+            code_usage_identity(component, system, selected, item["padron"]) for item in items
+        ]
+        usages = (
+            {
+                row.payload["padron"]: row.payload
+                for row in session.scalars(
+                    query_rows(run.id, "ficha-code-use").where(
+                        PublishedQueryData.identity.in_(identities)
+                    )
+                )
+            }
+            if identities
+            else {}
+        )
+        items = [
+            {**item, "code_usage": usages.get(item["padron"], empty_code_usage(selected))}
+            for item in items
+        ]
+    return {
+        "items": items,
+        "code_options": codes,
+        "code_descriptions": preferred_descriptions(session, run.batch_id, codes),
+        "selected_code": selected,
+        "code_usage_available": available,
+    }
+
+
 @router.get("/componentes/detalle", response_model=FichaComponentDetailRead)
 def get_ficha_component(
     session: DatabaseSession,
     component: Annotated[str, Query(min_length=1, max_length=200)],
     system: Annotated[str, Query(max_length=200)] = "",
+    code: Annotated[str, Query(max_length=100)] = "",
     family: Annotated[
         list[Annotated[str, Field(max_length=200)]] | None, Query(max_length=500)
     ] = None,
@@ -225,6 +401,46 @@ def get_ficha_component(
 ) -> FichaComponentDetailRead:
     batch = _latest_batch(session)
     run = _latest_calculation_run(session, batch.id)
+    prepared = (
+        get_payload(session, run.id, "ficha-detail", identity(component, system)) if run else None
+    )
+    if prepared is not None:
+        key = identity(component, system)
+        statement = query_rows(run.id, "ficha-detail-row").where(
+            PublishedQueryData.identity >= key + "|", PublishedQueryData.identity < key + "~"
+        )
+        families = [
+            normalize_identifier(v).upper() for v in family or [] if normalize_identifier(v)
+        ]
+        states = [
+            normalize_identifier(v).upper()
+            for v in component_state or []
+            if normalize_identifier(v)
+        ]
+        if families:
+            statement = statement.where(
+                func.upper(PublishedQueryData.payload["family"].as_string()).in_(families)
+            )
+        if states:
+            statement = statement.where(
+                func.upper(PublishedQueryData.payload["state"].as_string()).in_(states)
+            )
+        total = session.scalar(select(func.count()).select_from(statement.subquery()))
+        rows = session.scalars(
+            statement.order_by(PublishedQueryData.identity).offset(offset).limit(limit)
+        )
+        return FichaComponentDetailRead(
+            **prepared,
+            **_component_code_slice(
+                session, run, component, system, code, [r.payload for r in rows]
+            ),
+            total=total,
+            offset=offset,
+            limit=limit,
+            batch_key=batch.batch_key,
+            calculated_at=run.published_at,
+            calculation_id=run.id,
+        )
     detail = (
         build_component_fleet_detail(
             _fleet_source_rows(session, batch.id, run.id),
@@ -255,7 +471,9 @@ def get_ficha_component(
     ]
     return FichaComponentDetailRead(
         **{key: value for key, value in detail.items() if key != "items"},
-        items=filtered[offset : offset + limit],
+        **_component_code_slice(
+            session, run, component, system, code, filtered[offset : offset + limit]
+        ),
         total=len(filtered),
         offset=offset,
         limit=limit,

@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Persistencia PostgreSQL compartida de appAllin"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+  "allin-core",
   "allin-contracts",
   "psycopg[binary]>=3.2,<4",
   "sqlalchemy>=2.0,<3",

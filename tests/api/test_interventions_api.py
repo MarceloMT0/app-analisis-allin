@@ -1,0 +1,334 @@
+import hashlib
+import json
+from datetime import UTC, date, datetime
+from uuid import UUID, uuid4
+
+from allin_contracts.interventions import InterventionWrite
+from allin_persistence import (
+    CalculationRun,
+    DerivedPreventiveStatus,
+    ImportedOdometerReading,
+    ImportedSourceRow,
+)
+from allin_persistence.interventions import ComponentIntervention
+from sqlalchemy import func, select
+from test_compatibility_api import db as db
+from test_compatibility_api import request
+
+BASE = "/ficha/intervenciones"
+ITEM = {"component": "ACEITE MOTOR", "system": "MOTOR", "condition": "repair"}
+
+
+def test_odometer_reference_uses_only_readings_through_work_date(db):
+    factory, _, batch = db
+    with factory() as session:
+        for index, (padron, day, km) in enumerate(
+            [("1", 1, 1000), ("1", 2, 120), ("1", 2, 30), ("1", 5, 200), ("2", 1, 0)]
+        ):
+            session.add(
+                ImportedOdometerReading(
+                    batch_id=batch,
+                    padron=padron,
+                    reading_date=date(2026, 10, day),
+                    distance_km=km,
+                    source_row_number=index + 2,
+                )
+            )
+        session.commit()
+
+    def reading(padron, day):
+        response = request(
+            "GET", BASE + "/kilometraje", params={"padron": padron, "performed_on": day}
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    exact = reading("1", "2026-10-02")
+    assert exact["odometer_km"] == 1150
+    assert exact["exact_date"]
+    prior = reading("1", "2026-10-04")
+    assert prior["odometer_km"] == 1150
+    assert prior["reading_date"] == "2026-10-02"
+    assert not prior["exact_date"]
+    assert reading("1", "2026-10-05")["odometer_km"] == 1350
+    assert reading("1", "2026-09-30")["odometer_km"] is None
+    assert reading("3", "2026-10-02")["odometer_km"] is None
+    assert reading("2", "2026-10-01")["odometer_km"] == 0
+    assert (
+        request(
+            "GET", BASE + "/kilometraje", params={"padron": "UNKNOWN", "performed_on": "2026-10-02"}
+        ).status_code
+        == 404
+    )
+    assert (
+        request(
+            "GET", BASE + "/kilometraje", params={"padron": "1", "performed_on": "2099-01-01"}
+        ).status_code
+        == 422
+    )
+
+
+def setup(factory, batch):
+    with factory() as session:
+        now = datetime.now(UTC)
+        run = CalculationRun(
+            batch_id=batch,
+            calculation_type="preventive_status",
+            status="published",
+            rules_version="QA",
+            operations_cutoff_at=now,
+            published_at=now,
+        )
+        session.add(run)
+        session.flush()
+        for padron, frequency in [("1", 15000), ("2", 30000)]:
+            session.add(
+                DerivedPreventiveStatus(
+                    calculation_run_id=run.id,
+                    batch_id=batch,
+                    padron=padron,
+                    family="QA",
+                    operational_status="OPERATIVO",
+                    current_odometer_km=20000,
+                    last_maintenance_type="MP1",
+                    next_maintenance_type="MP2",
+                    base_state="QA",
+                    display_state="QA",
+                    issues=[],
+                    vehicle_component_sheet={
+                        "components": [
+                            {
+                                "component": "ACEITE MOTOR",
+                                "system": "MOTOR",
+                                "progress": {"frequency_km": frequency},
+                            }
+                        ]
+                    },
+                )
+            )
+        session.commit()
+
+
+def test_campaign_execution_defaults_idempotence_and_audited_cancellation(db):
+    factory, _, batch = db
+    setup(factory, batch)
+    with factory() as session:
+        session.add(
+            ImportedSourceRow(
+                batch_id=batch,
+                source_alias="Maestro",
+                source_row_number=900,
+                payload={
+                    "Codigo Producto": "RAD",
+                    "Componente Controlado": "RADIADOR",
+                    "Sistema": "REFRIGERACION",
+                    "Activo en Ficha": "SI",
+                },
+            )
+        )
+        session.commit()
+    preview = request(
+        "GET",
+        BASE + "/frecuencias",
+        params={"component": "ACEITE MOTOR", "system": "MOTOR", "padron": ["1", "2"]},
+    )
+    assert preview.status_code == 200, preview.text
+    assert [r["repair_km"] for r in preview.json()["items"]] == [7500, 15000]
+    assert [r["new_km"] for r in preview.json()["items"]] == [15000, 30000]
+    with factory() as session:
+        assert session.scalar(select(func.count()).select_from(ComponentIntervention)) == 0
+    campaign = request(
+        "POST",
+        BASE + "/campanas",
+        json={
+            "name": "Campaña QA",
+            "items": [
+                {**ITEM, "quantity": 6},
+                {
+                    "component": "RADIADOR",
+                    "system": "REFRIGERACION",
+                    "condition": "new",
+                    "life_km": 10000,
+                },
+            ],
+        },
+    )
+    assert campaign.status_code == 201, campaign.text
+    assert campaign.json()["items"][0]["quantity"] == 6
+    assert campaign.json()["items"][1]["quantity"] == 1
+    body = {
+        "request_id": str(uuid4()),
+        "campaign_id": campaign.json()["id"],
+        "campaign_version": 1,
+        "vehicles": [
+            {"padron": p, "performed_on": "2026-10-01", "odometer_km": 10000} for p in ["1", "2"]
+        ],
+    }
+    saved = request("POST", BASE, json=body)
+    assert saved.status_code == 201, saved.text
+    rows = saved.json()["items"]
+    assert [r["life_km"] for r in rows] == [7500, 10000, 15000, 10000]
+    assert [r["quantity"] for r in rows] == [6, 1, 6, 1]
+    assert sorted(r["quantity"] for r in request("GET", BASE).json()["items"]) == [1, 1, 6, 6]
+    repeated = request("POST", BASE, json=body)
+    assert repeated.json()["already_saved"]
+    assert request("POST", BASE, json={**body, "notes": "changed"}).status_code == 409
+    identity = rows[0]["id"]
+    assert (
+        request(
+            "POST",
+            BASE + f"/{identity}/anular",
+            json={"expected_version": 2, "reason": "QA cancellation"},
+        ).status_code
+        == 409
+    )
+    cancelled = request(
+        "POST",
+        BASE + f"/{identity}/anular",
+        json={"expected_version": 1, "reason": "QA cancellation"},
+    )
+    assert cancelled.status_code == 200, cancelled.text
+    assert not cancelled.json()["is_active"]
+    with factory() as session:
+        assert session.scalar(select(func.count()).select_from(ComponentIntervention)) == 4
+        assert (
+            session.scalar(
+                select(func.count())
+                .select_from(ImportedSourceRow)
+                .where(ImportedSourceRow.source_alias == "Salidas")
+            )
+            == 0
+        )
+    assert (
+        request(
+            "PUT",
+            BASE + "/campanas/" + campaign.json()["id"],
+            json={"name": "QA", "expected_version": 2, "items": [ITEM]},
+        ).status_code
+        == 409
+    )
+
+
+def test_execution_is_atomic_and_requires_known_life(db):
+    factory, _, batch = db
+    body = {
+        "request_id": str(uuid4()),
+        "items": [ITEM],
+        "vehicles": [{"padron": "1", "performed_on": "2026-10-01", "odometer_km": 10000}],
+    }
+    assert request("POST", BASE, json=body).status_code == 422
+    setup(factory, batch)
+    body["vehicles"].append(
+        {"padron": "UNKNOWN", "performed_on": "2026-10-01", "odometer_km": 10000}
+    )
+    assert request("POST", BASE, json=body).status_code == 422
+    with factory() as session:
+        assert session.scalar(select(func.count()).select_from(ComponentIntervention)) == 0
+    body["vehicles"] = body["vehicles"][:1]
+    body["items"] = [{**ITEM, "condition": "new", "life_km": 22000, "notes": "Proveedor externo"}]
+    saved = request("POST", BASE, json=body)
+    assert saved.status_code == 201, saved.text
+    assert saved.json()["items"][0]["life_km"] == 22000
+    assert saved.json()["items"][0]["quantity"] == 1
+    # Replays of requests signed before quantity existed remain idempotent.
+    old_body = InterventionWrite(**body).model_dump(mode="json")
+    for item in old_body["items"]:
+        item.pop("quantity")
+    with factory() as session:
+        row = session.get(ComponentIntervention, UUID(saved.json()["items"][0]["id"]))
+        row.request_signature = hashlib.sha256(
+            json.dumps(old_body, sort_keys=True).encode()
+        ).hexdigest()
+        session.commit()
+    assert request("POST", BASE, json=body).json()["already_saved"]
+    body["items"][0]["quantity"] = 6
+    assert request("POST", BASE, json=body).status_code == 409
+
+
+def test_quantity_rejects_invalid_counts_without_saving(db):
+    body = {
+        "name": "Cantidad QA",
+        "items": [{**ITEM, "quantity": 0}],
+    }
+    for invalid in [0, -1, 1.5, 1_000_001]:
+        body["items"][0]["quantity"] = invalid
+        assert request("POST", BASE + "/campanas", json=body).status_code == 422
+    assert request("GET", BASE + "/campanas").json() == []
+
+
+def test_unassigned_system_previews_missing_frequency_and_accepts_explicit_life(db):
+    factory, _, batch = db
+    with factory() as session:
+        session.add(
+            ImportedSourceRow(
+                batch_id=batch,
+                source_alias="Maestro",
+                source_row_number=901,
+                payload={
+                    "Codigo Producto": "CLAMP",
+                    "Componente Controlado": "ABRAZADERA DE MUELLE",
+                    "Sistema": "",
+                    "Activo en Ficha": "SI",
+                },
+            )
+        )
+        session.commit()
+    scope = {"component": "ABRAZADERA DE MUELLE", "system": ""}
+    preview = request("GET", BASE + "/frecuencias", params={**scope, "padron": ["1"]})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["items"] == [
+        {"padron": "1", "base_frequency_km": None, "new_km": None, "repair_km": None}
+    ]
+    assert (
+        request(
+            "GET", BASE + "/frecuencias", params={**scope, "system": "MOTOR", "padron": ["1"]}
+        ).status_code
+        == 422
+    )
+    body = {
+        "request_id": str(uuid4()),
+        "items": [{**scope, "condition": "new", "life_km": 25000}],
+        "vehicles": [{"padron": "1", "performed_on": "2026-10-01", "odometer_km": 10000}],
+    }
+    saved = request("POST", BASE, json=body)
+    assert saved.status_code == 201, saved.text
+    assert saved.json()["items"][0]["life_km"] == 25000
+    assert saved.json()["items"][0]["system"] == ""
+
+
+def test_family_exception_groups_edit_restore_and_conflict_without_losing_unknowns(db):
+    from allin_persistence import ComponentWorkspaceSettings
+
+    factory, _, _ = db
+    path = "/preventivos/componentes/mesa/configuracion"
+    scope = {"component": "ACEITE MOTOR", "system": "MOTOR"}
+    created = request("PATCH", path, json={**scope, "action": "frequency", "frequency_km": 15000})
+    assert created.status_code == 200, created.text
+    with factory() as session:
+        row = session.scalar(select(ComponentWorkspaceSettings))
+        row.family_frequencies = {"MISMA FAMILIA": {"OIL15": 12000, "OIL10": 12000, "OTHER": None}}
+        row.version += 1
+        version = row.version
+        session.commit()
+    body = {
+        **scope,
+        "action": "family_frequency",
+        "family": "MISMA FAMILIA",
+        "codes": ["OIL15", "OIL10"],
+        "frequency_km": 9000,
+        "expected_version": version,
+    }
+    edited = request("PATCH", path, json=body)
+    assert edited.status_code == 200, edited.text
+    settings = edited.json()
+    assert settings["family_frequencies"]["MISMA FAMILIA"] == {
+        "OIL15": 9000,
+        "OIL10": 9000,
+        "OTHER": None,
+    }
+    assert request("PATCH", path, json=body).status_code == 409
+    restored = request(
+        "PATCH", path, json={**body, "expected_version": settings["version"], "inherit": True}
+    )
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["family_frequencies"] == {"MISMA FAMILIA": {"OTHER": None}}

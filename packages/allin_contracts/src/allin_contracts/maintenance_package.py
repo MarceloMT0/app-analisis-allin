@@ -17,7 +17,10 @@ class ComponentEvidenceRead(BaseModel):
     resolution: str
     source_rows: list[int]
     cancellation_rows: list[int]
-    kind: Literal["erp_evidence", "app_confirmation"]
+    kind: Literal["erp_evidence", "app_confirmation", "manual_intervention"]
+    intervention_id: UUID | None = None
+    observation: str | None = None
+    base_frequency_km: float | None = None
     maintenance_record_id: UUID | None = None
     plan_source_row: int | None = None
 

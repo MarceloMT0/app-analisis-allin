@@ -18,10 +18,17 @@ export function AlertList({
   compact?: boolean;
 }) {
   const [filter, setFilter] = useViewState<string[]>('attention_status', []);
+  const [pageIndex, setPageIndex] = useViewState<number>('alert_page', 0);
   const [selected, setSelected] = useState<Alert | null>(null);
   const filtered = alerts.filter(
     (alert) => !filter.length || filter.includes(alert.current_status),
   );
+  const pageSize = 25;
+  const lastPage = Math.max(0, Math.ceil(filtered.length / pageSize) - 1);
+  const currentPage = Math.max(0, Math.min(pageIndex, lastPage));
+  const visible = compact
+    ? filtered
+    : filtered.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
   return (
     <>
       {!compact && (
@@ -36,7 +43,10 @@ export function AlertList({
             emptyLabel="Todos los estados"
             options={Object.entries(alertLabels).map(([value, label]) => ({ value, label }))}
             selected={filter}
-            onChange={setFilter}
+            onChange={(values) => {
+              setFilter(values);
+              setPageIndex(0);
+            }}
           />
         </div>
       )}
@@ -46,7 +56,7 @@ export function AlertList({
         </Empty>
       ) : (
         <div className="alert-list">
-          {filtered.map((alert) => (
+          {visible.map((alert) => (
             <article className="alert-card" key={alert.id}>
               <div className={`severity severity-${alert.severity}`} aria-hidden="true" />
               <div className="alert-content">
@@ -82,6 +92,28 @@ export function AlertList({
             </article>
           ))}
         </div>
+      )}
+      {!compact && filtered.length > pageSize && (
+        <nav className="list-toolbar" aria-label="Páginas de alertas">
+          <button
+            className="button secondary"
+            disabled={currentPage === 0}
+            onClick={() => setPageIndex(currentPage - 1)}
+          >
+            Anterior
+          </button>
+          <span>
+            {currentPage * pageSize + 1}–{Math.min((currentPage + 1) * pageSize, filtered.length)}{' '}
+            de {filtered.length}
+          </span>
+          <button
+            className="button secondary"
+            disabled={currentPage === lastPage}
+            onClick={() => setPageIndex(currentPage + 1)}
+          >
+            Siguiente
+          </button>
+        </nav>
       )}
       {selected && (
         <AlertActionForm alert={selected} onClose={() => setSelected(null)} onSaved={onSaved} />

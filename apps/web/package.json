@@ -12,7 +12,8 @@
     "smoke:local": "node scripts/smoke-local.mjs",
     "smoke:components": "node scripts/smoke-components.mjs",
     "smoke:ficha": "node scripts/smoke-ficha.mjs",
-    "smoke:analysis": "node scripts/smoke-analysis.mjs"
+    "smoke:analysis": "node scripts/smoke-analysis.mjs",
+    "smoke:compatibility": "node scripts/smoke-technical-compatibility.mjs"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.15",

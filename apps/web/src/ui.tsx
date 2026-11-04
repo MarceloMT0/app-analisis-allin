@@ -2,6 +2,63 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { AlertCircle, X } from 'lucide-react';
 import { useRef, type ReactNode } from 'react';
 
+const transientOrigins = new WeakMap<HTMLElement, HTMLElement | null>();
+
+function focusOrigin() {
+  const active = document.activeElement as HTMLElement | null;
+  const loadingDialog = active?.closest<HTMLElement>('[data-transient-dialog]');
+  return loadingDialog ? (transientOrigins.get(loadingDialog) ?? active) : active;
+}
+
+export function DetailTabs({
+  id,
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  options: { value: string; label: string }[];
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div className="detail-tabs" role="tablist" aria-label={label}>
+      {options.map((option, index) => (
+        <button
+          key={option.value}
+          type="button"
+          role="tab"
+          id={`${id}-${option.value}`}
+          aria-controls={`${id}-${option.value}-panel`}
+          aria-selected={value === option.value}
+          tabIndex={value === option.value ? 0 : -1}
+          onClick={() => onChange(option.value)}
+          onKeyDown={(event) => {
+            const next =
+              event.key === 'Home'
+                ? 0
+                : event.key === 'End'
+                  ? options.length - 1
+                  : event.key === 'ArrowRight'
+                    ? (index + 1) % options.length
+                    : event.key === 'ArrowLeft'
+                      ? (index + options.length - 1) % options.length
+                      : null;
+            if (next === null) return;
+            event.preventDefault();
+            onChange(options[next].value);
+            document.getElementById(`${id}-${options[next].value}`)?.focus();
+          }}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function Modal({
   title,
   description,
@@ -11,6 +68,8 @@ export function Modal({
   wide = false,
   busy = false,
   layer = 0,
+  className = '',
+  transient = false,
 }: {
   title: string;
   description: string;
@@ -20,8 +79,10 @@ export function Modal({
   wide?: boolean;
   busy?: boolean;
   layer?: number;
+  className?: string;
+  transient?: boolean;
 }) {
-  const returnFocus = useRef(document.activeElement as HTMLElement | null);
+  const returnFocus = useRef(focusOrigin());
   return (
     <Dialog.Root
       open={open}
@@ -35,9 +96,18 @@ export function Modal({
           style={layer ? { zIndex: 30 + layer * 2 } : undefined}
         />
         <Dialog.Content
-          className={`dialog ${wide ? 'dialog-wide' : ''}`}
+          ref={(node) => {
+            if (node && transient) transientOrigins.set(node, returnFocus.current);
+          }}
+          data-transient-dialog={transient ? '' : undefined}
+          className={`dialog ${wide ? 'dialog-wide' : ''} ${className}`}
           style={layer ? { zIndex: 31 + layer * 2 } : undefined}
           onInteractOutside={(e) => e.preventDefault()}
+          onEscapeKeyDown={(event) => {
+            // An open multi-select consumes Escape before its containing dialog.
+            const filter = document.activeElement?.closest('.multi-filter');
+            if (filter?.querySelector('.multi-options')) event.preventDefault();
+          }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             if (returnFocus.current?.isConnected) returnFocus.current.focus();

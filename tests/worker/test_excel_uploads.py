@@ -168,6 +168,74 @@ def _latest(factory):
         )
 
 
+@pytest.mark.parametrize("warning", [False, True])
+def test_office_pair_reuses_review_and_publication_after_restart(env, warning):
+    import json
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    from allin_imports.captures import stage_capture
+    from allin_persistence import ExcelImportJob
+    from allin_persistence.office_models import SourceCapture
+    from allin_worker.calculate_preventivos import close_worker_resources
+    from allin_worker.office_ingestion import process_office_ingestion
+
+    root, url, factory, original_id, temporary = env
+    shared = temporary / "office"
+    bridge = shared / "bridge"
+    target = datetime.now(ZoneInfo("America/Lima")).date() - timedelta(days=1)
+    changed = temporary / KM
+    rows = [(date(2026, 9, 1), "500", 1000), (target, "500", 1200)]
+    _km(changed, rows)
+    salidas = root / "initial/BD_SalidasERP.xlsx"
+    if warning:
+        from openpyxl import load_workbook
+
+        book = load_workbook(salidas)
+        book.active["A2"] = date(2026, 8, 1)
+        salidas = temporary / "BD_SalidasERP.xlsx"
+        book.save(salidas)
+        book.close()
+    states = {}
+    for source, path in (
+        ("kilometraje", changed),
+        ("salidas", salidas),
+    ):
+        folder = stage_capture(
+            bridge / "inbox",
+            source,
+            path,
+            target,
+            datetime.now(UTC),
+            "office-receipt",
+            {},
+            stable_seconds=0,
+        )
+        states[source] = {"status": "verified", "identity": folder.name, "target_day": str(target)}
+    (bridge / "bridge-status.json").write_text(json.dumps(states), "utf-8")
+    assert process_office_ingestion(url, shared, root)
+    assert excel_imports.process_next_excel_import(url, root)
+    close_worker_resources()
+    process_office_ingestion(url, shared, root)
+    with factory() as session:
+        job = session.scalar(select(ExcelImportJob))
+        assert job.status == ("ready" if warning else "approved")
+        if warning:
+            assert job.report["warnings"]
+            assert set(session.scalars(select(SourceCapture.status))) == {"review_required"}
+    if warning:
+        assert _latest(factory) == original_id
+        return
+    assert excel_imports.process_next_excel_import(url, root)
+    process_office_ingestion(url, shared, root)
+    assert _latest(factory) != original_id
+    with factory() as session:
+        assert session.scalar(select(func.count()).select_from(ExcelImportJob)) == 1
+        assert set(session.scalars(select(SourceCapture.status))) == {"published"}
+        assert session.scalar(select(func.count()).select_from(MaintenanceRecord)) == 1
+    assert not process_office_ingestion(url, shared, root)
+
+
 def test_partial_upload_preview_atomic_publication_and_operations_preserved(env, monkeypatch):
     root, url, factory, old_id, _ = env
     before_hash = hashlib.sha256((root / "initial" / KM).read_bytes()).hexdigest()

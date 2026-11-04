@@ -115,6 +115,12 @@ contratos, esquema, datos ni reglas de negocio.
 
 ### Barra lateral automática y logo enlazado el 2026-10-02
 
+Referencia historica: el comportamiento automatico descrito abajo fue sustituido por
+la solicitud del usuario del 2026-10-22. La barra actual queda abierta en escritorio,
+con boton discreto de plegado y preferencia persistente. Referencia de interaccion:
+[navegacion de Atlassian](https://support.atlassian.com/navigation/docs/navigation-best-practices/).
+Se conserva la navegacion movil y la identidad visual Allin.
+
 La barra se oculta en escritorio y se despliega al acercar el cursor al borde izquierdo.
 Se superpone a la consulta sin cambiar su ancho y conserva el acceso mediante un botón,
 teclado, Escape y cierre exterior. En móvil se mantiene la navegación por toque existente.

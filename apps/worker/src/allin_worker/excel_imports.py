@@ -12,12 +12,10 @@ from allin_persistence import (
     ImportBatch,
     ImportedOdometerReading,
     ImportedSourceRow,
-    build_engine,
-    build_session_factory,
 )
 from sqlalchemy import func, select, text, update
 
-from allin_worker.calculate_preventivos import calculate_preventivos
+from allin_worker.calculate_preventivos import calculate_preventivos, worker_resources
 from allin_worker.import_batch import import_batch
 
 
@@ -131,14 +129,27 @@ def _publish(database_url: str, session, job: ExcelImportJob, folder: Path) -> N
             session.commit()
         result = import_batch(folder, database_url, publish=False)
         job.result_batch_id = result.batch_id
+        from allin_worker.office_ingestion import SYSTEM_ACTOR
+
+        if job.requested_by == SYSTEM_ACTOR:
+            from allin_persistence.office_models import SourceCapture
+
+            session.execute(
+                update(SourceCapture)
+                .where(SourceCapture.job_id == job.id)
+                .values(status="loaded", loaded_at=datetime.now(UTC))
+            )
         session.commit()
         calculate_preventivos(database_url, result.batch_id)
     job.status = "completed"
     job.completed_at = datetime.now(UTC)
+    from allin_persistence.compatibility import enqueue
+
+    enqueue(session, job.result_batch_id, job.requested_by, "excel_import", job.id)
 
 
 def process_next_excel_import(database_url: str, root: Path) -> bool:
-    engine = build_engine(database_url)
+    engine, _ = worker_resources(database_url)
     try:
         with engine.connect() as guard:
             postgres = guard.dialect.name == "postgresql"
@@ -150,11 +161,11 @@ def process_next_excel_import(database_url: str, root: Path) -> bool:
                 if postgres:
                     guard.execute(text("SELECT pg_advisory_unlock(856710321)"))
     finally:
-        engine.dispose()
+        pass
 
 
 def _process_locked(database_url, root, engine) -> bool:
-    factory = build_session_factory(engine)
+    _, factory = worker_resources(database_url)
     with factory() as session:
         session.execute(
             update(ExcelImportJob)

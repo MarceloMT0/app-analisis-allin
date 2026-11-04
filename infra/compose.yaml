@@ -3,6 +3,7 @@ name: appallin-analisis
 services:
   postgres:
     image: postgres:17-alpine
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"]
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-allin_analisis}
       POSTGRES_USER: ${POSTGRES_USER:-allin}

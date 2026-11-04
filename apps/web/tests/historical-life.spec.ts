@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './officeFixture';
 import { openView } from './navigationHelpers';
 
 async function fixture(page: Page, outputInterval = false) {

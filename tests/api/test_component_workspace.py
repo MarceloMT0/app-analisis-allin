@@ -1,0 +1,258 @@
+import pytest
+from allin_persistence import ComponentWorkspaceSettings, ImportedSourceRow, RecalculationJob
+from allin_persistence.component_workspace import operational_frequencies
+from sqlalchemy import select
+from test_compatibility_api import db as db
+from test_compatibility_api import request
+
+BASE = "/preventivos/componentes/mesa"
+SCOPE = {"component": "ACEITE MOTOR", "system": "MOTOR"}
+
+
+def read():
+    response = request("GET", BASE, params=SCOPE)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def change(**kwargs):
+    response = request(
+        "PATCH",
+        BASE + "/configuracion",
+        json={**SCOPE, "expected_version": read()["settings"]["version"], **kwargs},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def create_variant():
+    response = request(
+        "POST",
+        "/preventivos/componentes/compatibilidades/variantes",
+        json={**SCOPE, "name": "ACEITE 15W40", "alternatives": []},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def test_current_frequency_hierarchy_restore_concurrency_and_worker_input(db):
+    factory, _, batch = db
+    assert read()["settings"]["version"] is None
+    first = change(action="frequency", frequency_km=15000)
+    variant = create_variant()
+    moved = request(
+        "POST",
+        BASE + "/mover",
+        json={
+            **SCOPE,
+            "code": "OIL15",
+            "variant_id": variant["id"],
+            "variant_expected_version": variant["version"],
+        },
+    )
+    assert moved.status_code == 200, moved.text
+    change(
+        action="frequency",
+        scope="variant",
+        variant_id=variant["id"],
+        variant_expected_version=variant["version"],
+        frequency_km=20000,
+    )
+    change(action="frequency", scope="code", code="OIL15", frequency_km=25000)
+    assert read()["frequency_results"]["OIL15"]["km"] == 25000
+    change(action="frequency", scope="code", code="OIL15", frequency_km=None)
+    assert read()["frequency_results"]["OIL15"]["km"] == 20000
+    stale = request(
+        "PATCH",
+        BASE + "/configuracion",
+        json={
+            **SCOPE,
+            "action": "frequency",
+            "expected_version": first["version"],
+            "frequency_km": 999,
+        },
+    )
+    assert stale.status_code == 409
+    with factory() as session:
+        assert operational_frequencies(session, batch)["OIL15"][0] == 20000
+        assert operational_frequencies(session, batch)["OIL10"][0] == 15000
+
+
+def test_keywords_discard_and_inactive_suggestions_remain_visible(db):
+    factory, _, batch = db
+    with factory() as session:
+        session.add(
+            ImportedSourceRow(
+                batch_id=batch,
+                source_alias="Salidas",
+                source_row_number=99,
+                payload={"Codigo Producto": "NEW", "Descripcion": "Aceite motor 15W-40"},
+            )
+        )
+        session.commit()
+    change(action="keywords", patterns=["*aceite*motor*"])
+    assert read()["items"][0]["destinations"] == ["component"]
+    state = request("PATCH", "/preventivos/componentes/NEW/estado", json={"active": False})
+    assert state.status_code == 200, state.text
+    assert read()["items"][0]["is_active"] is False
+    change(action="dismiss", code="NEW", dismissed=True)
+    assert read()["total"] == 0
+    discarded = request("GET", BASE, params={**SCOPE, "view": "discarded"}).json()
+    assert discarded["items"][0]["code"] == "NEW"
+    change(action="dismiss", code="NEW", dismissed=False)
+    assert read()["total"] == 1
+
+
+def test_delete_nonempty_variant_preserves_inactive_code_and_own_frequency(db):
+    variant = create_variant()
+    moved = request(
+        "POST",
+        BASE + "/mover",
+        json={
+            **SCOPE,
+            "code": "OIL15",
+            "variant_id": variant["id"],
+            "variant_expected_version": variant["version"],
+        },
+    ).json()
+    change(
+        action="frequency",
+        scope="variant",
+        variant_id=variant["id"],
+        variant_expected_version=variant["version"],
+        frequency_km=20000,
+    )
+    change(action="frequency", scope="code", code="OIL15", frequency_km=25000)
+    request("PATCH", "/preventivos/componentes/OIL15/estado", json={"active": False})
+    stale = request(
+        "POST",
+        BASE + "/variantes/" + variant["id"] + "/eliminar",
+        json={"expected_version": variant["version"], "policy_versions": {}},
+    )
+    assert stale.status_code == 409
+    response = request(
+        "POST",
+        BASE + "/variantes/" + variant["id"] + "/eliminar",
+        json={
+            "expected_version": variant["version"],
+            "policy_versions": {"OIL15": moved["version"]},
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert read()["frequency_results"]["OIL15"]["km"] == 25000
+    assert not read()["settings"]["variant_frequencies"]
+    detail = request("GET", "/preventivos/componentes/OIL15").json()
+    assert detail["item"]["is_active"] is False
+    assert detail["item"]["effective_component"] == "ACEITE MOTOR"
+
+
+def test_consumption_save_and_clear_uses_existing_rules(db):
+    factory, _, _ = db
+    before = read()["frequency_results"]
+    response = request(
+        "PUT",
+        BASE + "/consumo",
+        json={
+            "component": "ACEITE MOTOR",
+            "policy_type": "installed_units",
+            "unit": "UND",
+            "quota_quantity": 2,
+            "expected_versions": {},
+        },
+    )
+    assert response.status_code == 200, response.text
+    policies = response.json()["output_quota_policies"]
+    assert policies[0]["quota_quantity"] == 2
+    assert read()["frequency_results"] == before
+    versions = {row["family"]: row["version"] for row in policies}
+    stale = request(
+        "PUT",
+        BASE + "/consumo",
+        json={"component": "ACEITE MOTOR", "policy_type": "pieces", "expected_versions": {}},
+    )
+    assert stale.status_code == 409
+    clear = request(
+        "PUT",
+        BASE + "/consumo",
+        json={"component": "ACEITE MOTOR", "policy_type": "pieces", "expected_versions": versions},
+    )
+    assert clear.status_code == 200, clear.text
+    assert clear.json()["output_quota_policies"] == []
+    with factory() as session:
+        assert session.scalar(select(RecalculationJob.id))
+        settings = session.scalar(select(ComponentWorkspaceSettings))
+        assert settings.consumption_policy["policy_type"] == "pieces"
+
+
+def test_component_default_applies_without_synthetic_policy_writes_and_can_be_overridden(db):
+    from allin_worker.compatibility import calculate_compatibility
+
+    factory, url, batch = db
+    from allin_persistence.compatibility import profiles
+
+    with factory() as session:
+        profiles(session, batch, initialize=True)
+        session.commit()
+    values = request("GET", "/ficha/catalogo-tecnico").json()["values"]
+    fpt = next(v["id"] for v in values if v["attribute"] == "engine_make" and v["label"] == "FPT")
+    change(action="compatibility", alternatives=[[{"attribute": "engine_make", "values": [fpt]}]])
+    result = calculate_compatibility(url, batch)
+    assert result.result_count == 21
+    with factory() as session:
+        from allin_persistence import CompatibilityPolicy, DerivedCompatibility
+
+        assert list(session.scalars(select(CompatibilityPolicy))) == []
+        states = {
+            (row.padron, row.code): row.state
+            for row in session.scalars(select(DerivedCompatibility))
+        }
+        assert states["1", "OIL15"] == "compatible"
+        assert states["3", "OIL15"] == "incompatible"
+    response = request(
+        "POST",
+        "/preventivos/componentes/compatibilidades/simular",
+        json={**SCOPE, "code": "OIL15", "alternatives": [], "inherit_component": True},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["counts"]["compatible"] == 2
+    # Clearing a component default must simulate undefined, not the old default.
+    response = request(
+        "POST",
+        "/preventivos/componentes/compatibilidades/simular",
+        json={**SCOPE, "code": "OIL15", "alternatives": []},
+    )
+    assert response.json()["counts"]["undefined"] == 7
+    bad = request(
+        "PATCH",
+        BASE + "/configuracion",
+        json={
+            **SCOPE,
+            "action": "compatibility",
+            "alternatives": [[]],
+            "expected_version": read()["settings"]["version"],
+        },
+    )
+    assert bad.status_code == 422
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_last_code_can_be_detached_without_losing_the_component_container(db, configured):
+    if configured:
+        change(action="frequency", frequency_km=15000)
+    response = request(
+        "POST",
+        "/preventivos/componentes/agrupados/correccion",
+        json={
+            "current_component": "ACEITE MOTOR",
+            **SCOPE,
+            "codes": [],
+            "expected_codes": ["OIL10", "OIL15", "OTHER"],
+            "classification_versions": {"OIL10": None, "OIL15": None, "OTHER": None},
+            "frequencies": [],
+            "output_quota_policies": [],
+            "recalculate": False,
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["group"]["codes"] == []
+    assert read()["settings"]["default_frequency_km"] == (15000 if configured else None)

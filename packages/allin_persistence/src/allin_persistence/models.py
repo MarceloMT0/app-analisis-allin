@@ -21,6 +21,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -649,7 +650,10 @@ class DerivedRepeatedOutputCase(Base):
 
 class AlertCase(Base):
     __tablename__ = "alert_cases"
-    __table_args__ = (Index("ix_alert_cases_padron", "padron"),)
+    __table_args__ = (
+        Index("ix_alert_cases_padron", "padron"),
+        UniqueConstraint("logical_key", "episode", name="uq_alert_case_episode"),
+    )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     padron: Mapped[str] = mapped_column(String(50), nullable=False)
@@ -658,6 +662,13 @@ class AlertCase(Base):
     first_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    kind: Mapped[str | None] = mapped_column(String(30), index=True)
+    subject_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("operation_compatibility_subjects.id"), index=True
+    )
+    logical_key: Mapped[str | None] = mapped_column(String(64), index=True)
+    episode: Mapped[int | None] = mapped_column(Integer)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
 
 
 class DerivedAlertOccurrence(Base):
@@ -665,6 +676,9 @@ class DerivedAlertOccurrence(Base):
     __table_args__ = (
         UniqueConstraint("calculation_run_id", "alert_case_id"),
         Index("ix_alert_occurrences_run", "calculation_run_id"),
+        Index(
+            "ix_alert_occurrences_condition", "calculation_run_id", "condition_state", "event_date"
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
@@ -677,6 +691,12 @@ class DerivedAlertOccurrence(Base):
     title: Mapped[str] = mapped_column(String(300), nullable=False)
     detail: Mapped[str | None] = mapped_column(Text)
     severity: Mapped[str | None] = mapped_column(String(30))
+    condition_state: Mapped[str | None] = mapped_column(String(30))
+    family: Mapped[str | None] = mapped_column(String(200))
+    event_date: Mapped[date | None] = mapped_column(Date)
+    magnitude: Mapped[Decimal | None] = mapped_column(Numeric(24, 6))
+    search_text: Mapped[str | None] = mapped_column(Text)
+    payload: Mapped[dict | None] = mapped_column(JSON_DOCUMENT)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -717,6 +737,13 @@ class RecalculationJob(Base):
             name="ck_recalculation_jobs_status",
         ),
         Index("ix_recalculation_jobs_status_requested", "status", "requested_at"),
+        Index(
+            "uq_recalculation_pending_key",
+            "coalesce_key",
+            unique=True,
+            postgresql_where=text("status = 'pending' AND coalesce_key IS NOT NULL"),
+            sqlite_where=text("status = 'pending' AND coalesce_key IS NOT NULL"),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
@@ -732,6 +759,13 @@ class RecalculationJob(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error_message: Mapped[str | None] = mapped_column(Text)
+    coalesce_key: Mapped[str | None] = mapped_column(String(200))
+    target_mode: Mapped[str] = mapped_column(String(20), nullable=False, server_default="live")
+    requested_batch_id: Mapped[UUID | None] = mapped_column(ForeignKey("import_batches.id"))
+    effective_batch_id: Mapped[UUID | None] = mapped_column(ForeignKey("import_batches.id"))
+    not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    calculation_run_id: Mapped[UUID | None] = mapped_column(ForeignKey("calculation_runs.id"))
 
 
 class AuditEvent(Base):

@@ -1,0 +1,170 @@
+from dataclasses import replace
+from datetime import date
+
+from allin_core.component_code_usage import build_component_code_usages, empty_code_usage
+from allin_core.component_progress import RecordedComponentChange
+from allin_core.preventive_status import OdometerReading
+from test_component_progress import context, master, sale
+
+
+def usage_context(sales, **kwargs):
+    return context(
+        sales=sales,
+        masters=[master(), master(3, **{"Codigo Producto": "OTHER.N"})],
+        readings=[
+            OdometerReading(date(2026, 9, d), km, d)
+            for d, km in [(1, 1000), (2, 100), (3, 50), (4, 20), (5, 30)]
+        ],
+        cutoff=date(2026, 9, 5),
+        **kwargs,
+    )
+
+
+def test_next_component_change_closes_exact_code_not_the_current_odometer():
+    c = usage_context(
+        [
+            sale(),
+            sale(
+                3,
+                **{
+                    "Codigo Producto": "OTHER.N",
+                    "Fecha Movimiento": "2026-09-03",
+                    "Orden Mantenimiento": "OT-B",
+                },
+            ),
+        ]
+    )
+    rows = {row["code"]: row for row in build_component_code_usages(c, [])}
+    assert rows["FILTER.N"]["status"] == "reemplazado"
+    assert rows["FILTER.N"]["distance_km"] == 150
+    assert rows["FILTER.N"]["end"]["codes"] == ["OTHER.N"]
+    assert rows["OTHER.N"]["status"] == "en_uso"
+    assert rows["OTHER.N"]["distance_km"] == 50
+
+
+def test_last_occurrence_of_same_code_starts_a_new_interval():
+    c = usage_context(
+        [
+            sale(),
+            sale(
+                3,
+                **{
+                    "Fecha Movimiento": "2026-09-04",
+                    "Orden Mantenimiento": "OT-4",
+                },
+            ),
+        ]
+    )
+    row = build_component_code_usages(c, [])[0]
+    assert row["start"]["date"] == "2026-09-04"
+    assert row["distance_km"] == 30
+    assert row["end"] is None
+
+
+def test_small_outputs_and_cancelled_outputs_do_not_close_the_interval():
+    c = usage_context(
+        [
+            sale(),
+            sale(
+                3,
+                **{
+                    "Codigo Producto": "OTHER.N",
+                    "Cantidad": 0.5,
+                    "Fecha Movimiento": "2026-09-02",
+                    "Orden Mantenimiento": "SMALL",
+                },
+            ),
+            sale(
+                4,
+                **{
+                    "Codigo Producto": "OTHER.N",
+                    "Fecha Movimiento": "2026-09-03",
+                    "Orden Mantenimiento": "CANCELLED",
+                },
+            ),
+            sale(
+                5,
+                **{
+                    "Codigo Producto": "OTHER.N",
+                    "Fecha Movimiento": "2026-09-03",
+                    "Orden Mantenimiento": "CANCELLED",
+                    "Descripcion Formulario": "ANULACION",
+                },
+            ),
+        ]
+    )
+    rows = build_component_code_usages(c, [])
+    assert len(rows) == 1
+    assert rows[0]["status"] == "en_uso" and rows[0]["distance_km"] == 200
+
+
+def confirmation(day, code="OTHER.N", km=None, ot=None):
+    return RecordedComponentChange(
+        str(day),
+        2,
+        "QA-1",
+        date(2026, 9, day),
+        ot or f"APP-{day}",
+        km,
+        code,
+        "Filtro",
+        "Motor",
+        1,
+        "UN",
+    )
+
+
+def test_confirmations_use_the_first_successor_not_only_the_last_of_each_code():
+    c = usage_context([sale()])
+    rows = {
+        r["code"]: r
+        for r in build_component_code_usages(
+            c, [confirmation(2), confirmation(3, "FILTER.N"), confirmation(4)]
+        )
+    }
+    assert rows["FILTER.N"]["start"]["date"] == "2026-09-03"
+    assert rows["FILTER.N"]["distance_km"] == 20
+    assert rows["OTHER.N"]["distance_km"] == 30
+
+
+def test_same_work_order_app_and_erp_are_one_change_with_app_odometer():
+    c = usage_context([sale()])
+    row = build_component_code_usages(c, [confirmation(1, "FILTER.N", 1050, "QA-OT")])[0]
+    assert row["status"] == "en_uso" and row["distance_km"] == 150
+    assert row["start"]["kind"] == "app_confirmation"
+    assert row["start"]["source_rows"] == [2]
+    assert row["start"]["maintenance_record_ids"] == ["1"]
+
+
+def test_multicode_and_unordered_same_day_changes_are_not_claimed_installed():
+    for day, ot in [("2026-09-01", "QA-OT"), ("2026-09-01", "OTHER-OT")]:
+        c = usage_context(
+            [
+                sale(),
+                sale(
+                    3,
+                    **{
+                        "Codigo Producto": "OTHER.N",
+                        "Fecha Movimiento": day,
+                        "Orden Mantenimiento": ot,
+                    },
+                ),
+            ]
+        )
+        rows = build_component_code_usages(c, [])
+        assert rows and all(r["status"] == "revisar" for r in rows)
+        assert all(r["distance_km"] is None for r in rows)
+
+
+def test_unknown_or_decreasing_odometer_and_missing_readings_are_not_zero_life():
+    c = usage_context([sale()])
+    for km in [[], [(date(2026, 9, 5), 10, 10)]]:
+        row = build_component_code_usages(replace(c, km={"QA-1": km}), [])[0]
+        assert row["status"] == "revisar" and row["distance_km"] is None
+
+
+def test_no_evidence_and_future_confirmations_do_not_invent_an_installation():
+    c = usage_context([])
+    assert build_component_code_usages(c, [confirmation(6)]) == []
+    assert empty_code_usage("FILTER.N")["status"] == "sin_registro"
+    assert empty_code_usage("FILTER.N")["distance_km"] is None

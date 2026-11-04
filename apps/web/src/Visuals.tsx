@@ -13,10 +13,12 @@ import {
   Repeat2,
   Tags,
   Wrench,
+  Droplets,
   type LucideIcon,
 } from 'lucide-react';
 
 export const moduleIcons: Record<string, LucideIcon> = {
+  alertas: Bell,
   ficha: BusFront,
   analisis: BarChart3,
   preventivos: Wrench,
@@ -24,9 +26,12 @@ export const moduleIcons: Record<string, LucideIcon> = {
   proyeccion: CalendarClock,
 };
 const viewIcons: Record<string, LucideIcon> = {
+  bandeja: Bell,
+  configuracion: Wrench,
   vehiculos: BusFront,
   componentes: Boxes,
   'componentes-criticos': Activity,
+  'consumo-liquidos': Droplets,
   resumen: BarChart3,
   'por-componente': Layers3,
   'vida-historica': History,

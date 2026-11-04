@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import Iterator
 from dataclasses import asdict
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -39,7 +39,7 @@ from allin_persistence import (
     build_session_factory,
 )
 from allin_worker.calculate_preventivos import _status_row
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -907,6 +907,8 @@ def test_component_catalog_correction_frequency_history_and_undo(session_factory
     assert family_body["activities"][0]["parts"][0] == {
         "code": "2801.0011.N",
         "associated_codes": [],
+        "is_active": True,
+        "inactive_associated_codes": [],
         "substitution_version": None,
         "description": "ACEITE SAE 50",
         "component": "ACEITE MOTOR",
@@ -1040,7 +1042,10 @@ def test_component_catalog_correction_frequency_history_and_undo(session_factory
             == 2
         )
         assert session.scalar(select(func.count()).select_from(AuditEvent)) == 5
-        assert session.scalar(select(func.count()).select_from(RecalculationJob)) == 3
+        assert session.scalar(select(func.count()).select_from(RecalculationJob)) == 1
+        from allin_persistence.performance_models import RecalculationTrigger
+
+        assert session.scalar(select(func.count()).select_from(RecalculationTrigger)) == 3
         classification_id = classification.id
         version = classification.version
 
@@ -1059,7 +1064,8 @@ def test_component_catalog_correction_frequency_history_and_undo(session_factory
         classification = session.get(ComponentClassificationOverride, classification_id)
         assert classification.is_active is False
         assert session.scalar(select(func.count()).select_from(AuditEvent)) == 6
-        assert session.scalar(select(func.count()).select_from(RecalculationJob)) == 4
+        assert session.scalar(select(func.count()).select_from(RecalculationJob)) == 1
+        assert session.scalar(select(func.count()).select_from(RecalculationTrigger)) == 4
 
 
 def test_plan_substitutes_start_from_component_codes_and_save_per_primary(session_factory) -> None:
@@ -1127,6 +1133,12 @@ def test_plan_substitutes_start_from_component_codes_and_save_per_primary(sessio
     assert saved.json()["version"] == 1
     assert plan_part()["associated_codes"] == ["OIL-ALT-2"]
     assert plan_part()["substitution_version"] == 1
+    inactive = asyncio.run(
+        _request("PATCH", "/preventivos/componentes/OIL-ALT-2/estado", json={"active": False})
+    )
+    assert inactive.status_code == 200, inactive.text
+    assert plan_part()["associated_codes"] == ["OIL-ALT-2"]
+    assert plan_part()["inactive_associated_codes"] == ["OIL-ALT-2"]
     with session_factory() as session:
         assert session.scalar(select(PlanCodeSubstitution)).substitute_codes == ["OIL-ALT-2"]
         assert (
@@ -1162,6 +1174,26 @@ def test_plan_substitutes_start_from_component_codes_and_save_per_primary(sessio
     )
     assert removed.status_code == 200, removed.text
     assert plan_part()["associated_codes"] == []
+    rejected = asyncio.run(
+        _request(
+            "POST",
+            "/preventivos/componentes/planes/sustitutos",
+            json={
+                "primary_code": "OIL-BASE",
+                "substitute_codes": ["OIL-ALT-2"],
+                "expected_version": 2,
+            },
+        )
+    )
+    assert rejected.status_code == 422
+    assert plan_part()["associated_codes"] == []
+    assert (
+        asyncio.run(
+            _request("PATCH", "/preventivos/componentes/OIL-BASE/estado", json={"active": False})
+        ).status_code
+        == 200
+    )
+    assert plan_part()["is_active"] is False
 
 
 def test_frequency_undo_restores_previous_current_value(session_factory) -> None:
@@ -1753,3 +1785,65 @@ def test_repeated_outputs_combines_multiple_types_and_severities(session_factory
     assert len(response.json()["items"]) == 1
     assert response.json()["counts"] == {"REPEATED": 1, "CLOSE_OUTPUT": 1}
     assert response.json()["padrones"] == ["500", "501", "502"]
+
+
+def test_alert_lists_batch_latest_actions_without_per_alert_queries(session_factory):
+    with session_factory() as session:
+        batch_id = session.scalar(select(ImportBatch.id))
+        run = CalculationRun(
+            batch_id=batch_id,
+            calculation_type="preventive_status",
+            status="published",
+            rules_version="test",
+            operations_cutoff_at=datetime.now(UTC),
+            row_count=12,
+            published_at=datetime.now(UTC),
+        )
+        actor = Actor(id=uuid4(), display_name="Test")
+        session.add_all([run, actor])
+        session.flush()
+        for i in range(12):
+            alert = AlertCase(padron="500", alert_code=f"TEST_{i:02d}", source_key=f"alert:{i}")
+            session.add(alert)
+            session.flush()
+            session.add(
+                DerivedAlertOccurrence(
+                    calculation_run_id=run.id,
+                    alert_case_id=alert.id,
+                    title="Test",
+                    severity="review",
+                )
+            )
+            if i:
+                for age, status in ((2, "reviewed"), (1, "resolved")):
+                    session.add(
+                        AlertAction(
+                            alert_case_id=alert.id,
+                            actor_id=actor.id,
+                            status=status,
+                            occurred_at=datetime.now(UTC) - timedelta(days=age),
+                        )
+                    )
+        session.commit()
+        engine = session.bind
+    queries = []
+
+    def observed(connection, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            queries.append(True)
+
+    event.listen(engine, "before_cursor_execute", observed)
+    try:
+        for path in ("/preventivos/alertas", "/preventivos/padrones/500/alertas"):
+            queries.clear()
+            response = asyncio.run(_request("GET", path))
+            assert response.status_code == 200
+            assert len(queries) == 4
+            values = {row["alert_code"]: row for row in response.json()}
+            assert len(values) == 12
+            assert values["TEST_00"]["current_status"] == "pending"
+            assert all(
+                values[f"TEST_{i:02d}"]["current_status"] == "resolved" for i in range(1, 12)
+            )
+    finally:
+        event.remove(engine, "before_cursor_execute", observed)

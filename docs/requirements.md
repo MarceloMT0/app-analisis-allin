@@ -8,11 +8,26 @@ Este documento distingue el contrato aprobado de su cobertura actual. El comport
 | --- | --- |
 | Preventivos | Estado y paquete del proximo MP, registro de ejecucion, alertas, importaciones, frecuencia y recorrido por componente. Cumplimiento completo, ciclo de engrase y verificacion fisica siguen pendientes. |
 | Componentes | Clasificacion, equivalencias, frecuencias, secuencia familiar, controles independientes y politicas de Salidas Repetidas. |
-| Ficha | Por vehiculo, Por componente y comparacion critica sobre resultados publicados; paridad total con Ficha XLSM pendiente. |
+| Ficha | Por vehiculo, Por componente y comparacion critica; datos tecnicos editables y compatibilidad actual por codigo. Paridad total con Ficha XLSM pendiente. |
 | Analisis | General, Por componente, Vida historica y Salidas Repetidas; algunas reglas historicas del XLSM aun no se migran. |
 | Proyeccion | Primer corte web de demanda preventiva a 90 dias desde el siguiente MP real; demanda historica externa y paridad total pendientes. |
 
 Los detalles de cada corte estan en [modules/](modules/), los cambios aprobados en [decisions/](decisions/) y los pendientes de migracion en [plans/active/migration.md](plans/active/migration.md).
+
+## Ficha tecnica y compatibilidad actual
+
+DEC-062 incorpora motor, caja, chasis y otros atributos de Flota a la ficha del padron.
+Las correcciones verificadas de la app prevalecen sobre importaciones posteriores y
+conservan procedencia, fecha, actor, version y diferencias con Excel. Restaurar usa el
+valor importado sin borrar historia.
+
+Cada codigo puede declarar varias configuraciones compatibles, con alternativas OR,
+condiciones AND y valores explicitos. Un codigo configurado no autoriza configuraciones
+no declaradas; datos faltantes, ausencia de regla y conflictos se distinguen. La familia
+conserva planes y secuencias; DEC-067 agrega frecuencias actuales por componente,
+variante y codigo. La primera entrega consulta y simula; no bloquea MP ni
+reinterpreta salidas historicas. Inicialmente solo se cargan las reglas de aceite de
+motor aprobadas. Ver [contrato](modules/technical-compatibility.md).
 
 ## Nucleo comun de eventos
 
@@ -112,17 +127,28 @@ Los detalles de cada corte estan en [modules/](modules/), los cambios aprobados 
 
 ## Gestion operativa de componentes
 
+La interfaz organiza Productos y uso, Frecuencias y Consumo en la ficha del componente.
+Cada operacion se guarda desde un formulario puntual y conserva los valores ajenos a
+esa tarea. La compatibilidad se previsualiza en contexto; solo una simulacion vigente
+habilita Guardar uso. La jerarquia es componente > variante con nombre > codigos ERP.
+Cada variante comparte una compatibilidad; cada codigo puede heredarla o declarar una
+excepcion propia. Cambiar el uso compartido conserva las excepciones. Las asignaciones
+son explicitas y versionadas; no conceden equivalencia, sustitucion ni frecuencia.
+
 - Las clasificaciones y frecuencias vigentes en la app son una capa operativa; nunca
   reescriben el Maestro o el Plan importados.
 - Una clasificacion aprobada aplica al codigo y a los equivalentes declarados. Dos grupos
   activos no pueden asignar clasificaciones incompatibles al mismo codigo.
-- En componentes incluidos en el plan existe una sola frecuencia vigente identificada por
-  componente y familia. El valor importado solo puede inicializarla si es positivo y no existe
-  conflicto; despues la app conserva la autoridad y otra importacion no la reemplaza. El codigo
-  es la referencia de la pieza y no crea una frecuencia paralela.
-- En componentes fuera del plan se exige una frecuencia base. Opcionalmente puede variar por
-  codigo, por familia o por la combinacion exacta de ambos. Cuando no existe una excepcion para
-  la seleccion, se usa la base.
+- La edicion actual de frecuencias usa prioridad codigo > variante > componente, tanto dentro
+  como fuera del plan. Los codigos sin variante heredan del componente. Una excepcion puede
+  quitarse para restaurar la herencia; cambiar un padre conserva las excepciones explicitas.
+  La app conserva la autoridad y una importacion no sustituye estas correcciones.
+- Las frecuencias anteriores por familia y politicas independientes se conservan como respaldo
+  para configuraciones sin una frecuencia nueva. Solo se muestra una frecuencia general inicial
+  si los valores conocidos coinciden; diferencias o ausencias no se resuelven inventando un valor.
+  No se pide editar la frecuencia nuevamente por cada familia. El worker aplica la nueva
+  jerarquia al progreso actual y al criterio de salidas repetidas, sin reescribir publicaciones
+  historicas, planes ni secuencias de MP (DEC-067).
 - Para inicializar una politica fuera del plan desde el Maestro, todos los codigos actuales del
   componente deben tener exactamente una frecuencia positiva. Si coinciden, se usa ese valor; si
   difieren, se usa como base el mas repetido —o el menor en empate— y se conservan las diferencias
@@ -146,9 +172,9 @@ Los detalles de cada corte estan en [modules/](modules/), los cambios aprobados 
 - La gestion ofrece dos proyecciones sobre la misma capa operativa: por codigo y por
   Componente Controlado. Editar un grupo actualiza atomicamente las clasificaciones de sus
   codigos; quitar uno crea una desclasificacion explicita y no borra la fuente importada.
-- El modo agrupado permite cambiar nombre y sistema del componente, administrar codigos y
-  corregir frecuencias de sus familias. No permite dejar un componente sin codigos ni
-  agregar codigos ausentes del catalogo publicado.
+- El modo agrupado permite cambiar nombre y sistema del componente y administrar codigos.
+  Desasociar el ultimo codigo conserva el contenedor y su configuracion; no permite agregar
+  codigos ausentes del catalogo publicado. Las frecuencias se editan en la mesa del componente.
 
 ## Analisis: salidas repetidas
 
@@ -165,8 +191,10 @@ Los detalles de cada corte estan en [modules/](modules/), los cambios aprobados 
   movil de kilometraje equivalente a la frecuencia. Solo superar estrictamente la capacidad
   instalada produce `Cupo excedido`. Dos salidas validas separadas por 20 dias o menos, sin
   exceso de cupo, producen `Salida cercana`; no se usa el umbral individual del 75 %.
-- Un liquido se identifica mediante una politica `liquid` por Componente Controlado + familia,
-  no por coincidencias de texto dentro del calculo. Todos sus codigos asociados cuentan juntos.
+- Un liquido se identifica mediante una politica `liquid`, no por coincidencias de texto dentro
+  del calculo. Consumo permite guardar un control general por componente, aplicable tambien a
+  futuras familias; hasta hacerlo se conservan las politicas anteriores por familia y se
+  consultan sus diferencias. Todos los codigos asociados cuentan juntos.
 - Para cada salida de liquido se acumula la misma unidad del padron en los 15.000 km anteriores.
   El borde exacto queda fuera. Para cada OT se usa una mediana de por lo menos 10 *otros buses*
   validos de la familia, con un valor por bus. Si faltan, se usa la flota con el mismo minimo,
@@ -231,3 +259,148 @@ Los detalles de cada corte estan en [modules/](modules/), los cambios aprobados 
 - Proveedor de identidad y modelo de permisos para uso compartido.
 - Proveedor de hosting y topologia de despliegue final.
 - Validacion fisica por familia de cupos provisionales de unidades instaladas.
+
+
+### Estado de uso de codigos ERP
+
+Un codigo puede marcarse Inactivo y reactivarse sin perder clasificacion, variante,
+compatibilidad ni historial. El estado es por codigo exacto, versionado, auditado y
+persistente entre importaciones. Productos y uso conserva los codigos fuera de uso
+en su ubicacion y permite reactivarlos desde la misma casilla. El catalogo general
+mantiene el filtro de actividad. Las nuevas selecciones operativas omiten inactivos; los planes y
+relaciones existentes permanecen identificados y no se reescriben automaticamente.
+No modifica frecuencias, registros de MP, importaciones ni publicaciones historicas.
+
+
+### Incorporacion automatica desde Salidas
+
+Todo codigo no vacio de Salidas del lote publicado aparece en Componentes > Codigos
+ERP y, cuando corresponde, Pendientes de clasificacion, aunque falte en Maestro/Plan.
+Se incluye lo ya cargado y las siguientes importaciones. Se deduplica por codigo
+normalizado completo y se conserva toda clasificacion o estado Activo/Inactivo existente.
+Un codigo nuevo queda Sin clasificar; no se deduce componente, equivalencia, plan,
+frecuencia ni compatibilidad desde su descripcion o sus movimientos.
+
+
+### Sugerencias por palabras clave de componente y variante
+
+Cada componente y variante admite patrones editables tipo Excel (*, ?, escape ~), sin distinguir
+mayusculas, buscados en cualquier posicion de descripciones ERP/Maestro. Varias
+palabras funcionan como alternativas OR. Se proponen solo codigos activos Sin
+clasificar, con evidencia de coincidencia y aviso de multiples variantes posibles.
+Guardar patrones no clasifica ni cambia compatibilidad ni frecuencias. Asociar exige
+una accion humana y asigna componente/sistema y uso compartido de forma atomica,
+con versiones y control de lote. Se conservan configuraciones y otros codigos.
+Todas las sugerencias se concentran en Sin clasificar. La coincidencia especifica de
+variante prevalece sobre la general; si solo coincide el componente, se asocia sin
+variante. Las coincidencias multiples exigen elegir destino. Descartar no borra el
+codigo y puede revertirse. Eliminar variante mantiene sus codigos en el componente,
+con sus estados y excepciones propias.
+
+## Rendimiento y consistencia de publicaciones (DEC-068)
+
+- Mantener apariencia, reglas y todo histórico/auditoría; no archivar ni eliminar publicaciones.
+- Preparar resúmenes ERP y representaciones de Ficha, Proyección y metadatos de Análisis
+  en el worker, activándolos atómicamente. HTTP de consulta no crea entidades operativas.
+- Proyección usa páginas y detalle bajo demanda con `calculation_id` explícito; indicadores
+  y demanda mantienen alcance global. Los filtros de vehículos afectan solo su lista/contador.
+- Reutilizar productos únicamente con firmas coincidentes de fuentes, operaciones y reglas,
+  conservando su origen inmutable. El cálculo completo sigue disponible para contraste.
+- Agrupar trabajos pendientes equivalentes sin perder disparadores ni cambiar entradas activas.
+  Diferenciar lote solicitado y efectivo; las importaciones permanecen vinculadas a su lote.
+- Conservar los resultados válidos durante cálculo y recuperación. Las correcciones operativas
+  prevalecen sobre Excel y la concurrencia continúa devolviendo HTTP 409.
+- El sondeo consulta estado pequeño: 3 s con trabajos activos, 30 s en reposo visible y pausa
+  con la pestaña oculta. Los documentos se invalidan al cambiar publicación/revisión pertinente.
+- Registrar métricas técnicas sin parámetros SQL ni datos de vehículos/documentos. Las pruebas
+  y evidencias reales quedan excluidas de Git. Los objetivos temporales son locales y se
+  contrastan con el informe de optimización, no se presentan como garantías de producción.
+
+### Mínimo de cambio por componente, variante y código
+
+El mínimo de Maestro es editable desde Componentes → Consumo, con
+corrección operativa persistente sobre Excel y restauración auditada. Cantidad positiva
+y finita, máximo 1.000.000 y seis decimales; unidad visible sin conversión automática.
+Hereda código exacto > variante actual > componente/sistema > Excel, sin familias.
+Las excepciones propias se conservan al modificar o restaurar sus padres. La unidad es
+la de cada salida ERP; un valor uniforme se muestra como general sin crear ajustes.
+No configura alertas de consumo. Guardar requiere lote y versión actuales, encola cálculo
+preventivo y conserva históricos publicados. DEC-069 y DEC-070.
+
+Ficha denomina «Sin cambio registrado» al estado que no tiene evidencia válida de cambio.
+El detalle muestra también las salidas netas inferiores al mínimo aplicado en su publicación,
+sin tratarlas como cambios ni reiniciar recorrido. La ausencia de evidencia preparada en
+publicaciones antiguas se distingue de cero salidas. La consulta es paginada y no reevalúa
+mínimos actuales sobre históricos.
+
+## Frecuencias por características técnicas (DEC-071)
+
+Productos y uso es la autoridad de nombres, variantes, códigos y compatibilidad.
+Frecuencias presenta general, por variante y excepciones técnicas de cada variante,
+sin subvariantes ni nuevos ajustes por código. Coincidencia de excepción prevalece
+sobre variante y general; los ajustes anteriores se conservan durante la transición.
+Usar general conserva excepciones; los datos desconocidos relevantes no se suponen.
+Reglas superpuestas se rechazan; cada cambio mantiene versión, auditoría y publicación
+atómica. No se cargan frecuencias ficticias ni se modifican publicaciones históricas.
+# Servidor de oficina y operacion diaria (DEC-072)
+
+Oficina aloja BD, API, worker y web en Windows x64 dentro de la LAN; desarrollo usa
+su propia BD. Cuentas individuales de consulta y administrador, con permisos en
+backend y actor responsable en auditoria. No hay registro publico ni exposicion
+de PostgreSQL a clientes. Se conservan cinco apartados y reglas existentes.
+
+La actualización conserva la modalidad de acceso configurada. 1.1.1 reconoce la
+excepción HTTP explícita existente, sin cambiar autenticación ni roles; las nuevas
+instalaciones mantienen HTTPS. Ver DEC-072 y ACTUALIZAR-1.1.1.md.
+
+Las capturas completas de kilometraje y salidas deben acreditar el mismo dia antes
+de publicar automaticamente. Stock conserva original, filas repetidas, signo y
+hora acreditada, sin pantalla ni uso en calculos. Las advertencias requieren revision;
+una fuente pendiente conserva la ultima publicacion valida. Las extracciones y
+correos corporativos existentes no se repiten desde el puente de appAllin.
+
+Las versiones se actualizan conservando shared, cuentas, operaciones y certificados.
+Respaldo cifrado diario antes de OneDrive, clave de recuperacion separada y
+recuperacion explicita en BD vacia. Solo se revierte codigo compatible; nunca se
+descartan automaticamente operaciones posteriores. La aceptacion exige pruebas
+reales de oficina; un ZIP candidato no acredita un servidor operativo.
+
+## Consumo de líquidos en Ficha
+
+Ficha permite comparar padrones por líquido en galones de sus últimos 15.000 km,
+hasta el corte seleccionado, con filtros de familia y ranking paginado. El detalle
+de 3/6/12 meses muestra ventanas al cierre mensual, sin extrapolar historiales
+insuficientes. Incluye cambios y rellenos ERP;
+no incorpora confirmaciones MP. Litros y sus abreviaturas reconocidas se convierten
+a galones US (1 GLN = 3,785411784 L) antes de comparar. Los originales se conservan;
+unidades desconocidas no se interpretan como volumen. Familia y flota se comparan
+mediante promedios de otros buses con ventana completa, incluyendo ceros válidos
+y respetando el mínimo de muestra configurado. Datos inciertos no producen tasas
+ni posiciones ficticias. La evidencia conserva OT, código, descripción y origen.
+Los hechos diarios y sus referencias pertenecen a una publicación atómica del
+worker; la API no reconstruye fuentes. Consultar el contrato de Ficha para calidad,
+precedencia de publicación y diferencias con la tasa histórica entre salidas.
+
+
+## Intervenciones de componentes (DEC-073)
+
+Ficha registra reemplazos externos y reparaciones, individuales o por campaña, sin
+salida de almacén. Guarda padrón/componente/sistema, código opcional, fecha/km, vida
+asignada, cantidad de piezas (1 por defecto) y observación. La cantidad se conserva
+por trabajo y padrón sin multiplicar vida útil ni generar consumo ERP.
+Nuevo usa frecuencia completa y reparación mitad por defecto,
+editable. No reducir de nuevo la mitad de una vida reparada. Cada ejecución conserva
+su configuración, es atómica/idempotente, auditable y anulable con versión. Worker
+publica el progreso actual sin modificar fuentes ni publicaciones históricas.
+
+Frecuencias heredadas deben integrarse a general/variantes/excepciones manteniendo
+su valor por configuración conocida, incluidas las ausencias Por revisar. El filtro
+Familia se retira únicamente de Pendientes de clasificación. Porcentaje de vida en
+Ficha debe acompañarse de km recorridos; detalle enlaza Componente sin nota ERP extensa.
+
+## Alertas severas (DEC-074)
+
+Se añade Alertas como sexta entrada principal de la misma app. Reúne únicamente
+incompatibilidades demostrables, consumo elevado, salidas próximas severas y vencimientos
+severos, con los umbrales, vigencias y atención de [su contrato](modules/alerts.md).
+Los casos legacy y sus auditorías permanecen intactos; no implica actualizar oficina.

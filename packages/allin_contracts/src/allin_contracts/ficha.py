@@ -8,6 +8,31 @@ from allin_contracts.maintenance_package import ComponentProgressRead
 from allin_contracts.preventivos import PreventiveStatusRead
 
 
+class InsufficientOutputRead(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    date: date
+    work_order: str
+    code: str
+    description: str
+    quantity: float
+    minimum_quantity: float
+    units: list[str]
+    movement_count: int
+    source_rows: list[int]
+
+
+class FichaInsufficientOutputsRead(BaseModel):
+    items: list[InsufficientOutputRead]
+    total: int
+    offset: int
+    limit: int
+    available: bool
+    batch_key: str
+    calculation_id: UUID
+    calculated_at: datetime | None
+
+
 class VehicleSheetComponentRead(BaseModel):
     component: str
     system: str
@@ -97,6 +122,25 @@ class FichaComponentPanelRead(BaseModel):
     calculation_id: UUID | None
 
 
+class FichaCodeEvidenceRead(BaseModel):
+    date: date
+    work_order: str | None
+    odometer_km: float | None
+    codes: list[str]
+    kind: Literal["erp_evidence", "app_confirmation", "manual_intervention"]
+    source_rows: list[int]
+    maintenance_record_ids: list[str]
+
+
+class FichaCodeUsageRead(BaseModel):
+    code: str
+    status: Literal["en_uso", "reemplazado", "sin_registro", "revisar"]
+    distance_km: float | None
+    start: FichaCodeEvidenceRead | None
+    end: FichaCodeEvidenceRead | None
+    issues: list[str]
+
+
 class FichaComponentVehicleRead(BaseModel):
     padron: str
     plate: str | None
@@ -119,6 +163,7 @@ class FichaComponentVehicleRead(BaseModel):
     plan_codes: list[str]
     last_codes: list[str]
     progress: ComponentProgressRead
+    code_usage: FichaCodeUsageRead | None = None
 
 
 class FichaComponentDetailRead(BaseModel):
@@ -129,6 +174,10 @@ class FichaComponentDetailRead(BaseModel):
     attention_count: int
     state_counts: dict[str, int]
     families: list[str]
+    code_options: list[str] = []
+    code_descriptions: dict[str, str] = {}
+    selected_code: str | None = None
+    code_usage_available: bool = False
     items: list[FichaComponentVehicleRead]
     total: int
     offset: int

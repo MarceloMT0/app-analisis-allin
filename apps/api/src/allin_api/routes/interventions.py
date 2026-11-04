@@ -1,0 +1,443 @@
+"""Explicit non-ERP work; atomic, idempotent execution and audited cancellation."""
+
+import hashlib
+import json
+from datetime import date
+from decimal import Decimal
+from typing import Annotated
+from uuid import UUID
+
+from allin_contracts.interventions import (
+    CampaignWrite,
+    InterventionCancel,
+    InterventionItem,
+    InterventionWrite,
+)
+from allin_core.interventions import odometer_reference, renewal_life
+from allin_persistence import DerivedPreventiveStatus, ImportedOdometerReading, ImportedVehicle
+from allin_persistence.compatibility import audit
+from allin_persistence.interventions import ComponentCampaign, ComponentIntervention
+from allin_persistence.job_queue import enqueue_job
+from fastapi import APIRouter, HTTPException, Query
+from sqlalchemy import func, select
+
+from allin_api.routes.compatibility import _writer
+from allin_api.routes.components import _cached_component_snapshot
+from allin_api.routes.preventivos import DatabaseSession, _latest_batch, _latest_calculation_run
+
+router = APIRouter(prefix="/ficha/intervenciones", tags=["Intervenciones y campañas"])
+
+
+def read(row):
+    return {c.name: getattr(row, c.name) for c in row.__table__.columns}
+
+
+def targets(session, batch, items):
+    catalog = _cached_component_snapshot(session, batch)[1]
+    selected = {}
+    for item in items:
+        key = (item.component.strip().upper(), item.system.strip().upper())
+        if key in selected:
+            raise HTTPException(422, "Un componente no puede repetirse.")
+        codes = {r.code for r in catalog if (r.effective_component, r.effective_system) == key}
+        if not codes or (item.code and item.code.strip().upper() not in codes):
+            raise HTTPException(
+                422, "El componente, sistema o código ya no corresponde al catálogo."
+            )
+        selected[key] = {
+            **item.model_dump(),
+            "component": key[0],
+            "system": key[1],
+            "code": item.code.strip().upper(),
+        }
+    return selected
+
+
+def queue(session, batch, actor, identity):
+    enqueue_job(
+        session, batch.id, actor.id, "preventive_status", "component_intervention", identity
+    )
+
+
+@router.get("/opciones")
+def options(session: DatabaseSession):
+    batch = _latest_batch(session)
+    items = _cached_component_snapshot(session, batch)[1]
+    pairs = sorted(
+        {(r.effective_component, r.effective_system) for r in items if r.effective_component}
+    )
+    return {
+        "components": [
+            {
+                "component": c,
+                "system": s,
+                "codes": [
+                    r.code for r in items if (r.effective_component, r.effective_system) == (c, s)
+                ],
+            }
+            for c, s in pairs
+        ],
+        "vehicles": [
+            {"padron": r.padron, "family": r.family}
+            for r in session.scalars(
+                select(ImportedVehicle)
+                .where(ImportedVehicle.batch_id == batch.id)
+                .order_by(ImportedVehicle.padron)
+            )
+        ],
+    }
+
+
+@router.get("/referencias/{padron}")
+def references(padron: str, session: DatabaseSession):
+    batch = _latest_batch(session)
+    run = _latest_calculation_run(session, batch.id)
+    row = (
+        session.scalar(
+            select(DerivedPreventiveStatus).where(
+                DerivedPreventiveStatus.calculation_run_id == run.id,
+                DerivedPreventiveStatus.padron == padron,
+            )
+        )
+        if run
+        else None
+    )
+    sheet = row.vehicle_component_sheet if row else None
+    return {
+        "calculation_id": run.id if run else None,
+        "components": (sheet or {}).get("components", []),
+    }
+
+
+@router.get("/kilometraje")
+def odometer_preview(
+    session: DatabaseSession,
+    performed_on: Annotated[date, Query()],
+    padron: str = Query(min_length=1, max_length=50),
+):
+    batch = _latest_batch(session)
+    identity = padron.strip().upper()
+    if not session.scalar(
+        select(ImportedVehicle.padron).where(
+            ImportedVehicle.batch_id == batch.id, ImportedVehicle.padron == identity
+        )
+    ):
+        raise HTTPException(404, "Padrón no encontrado.")
+    if performed_on > date.today():
+        raise HTTPException(422, "La fecha de intervención no puede ser futura.")
+    total, reading_date = session.execute(
+        select(
+            func.sum(ImportedOdometerReading.distance_km),
+            func.max(ImportedOdometerReading.reading_date),
+        ).where(
+            ImportedOdometerReading.batch_id == batch.id,
+            ImportedOdometerReading.padron == identity,
+            ImportedOdometerReading.reading_date <= performed_on,
+        )
+    ).one()
+    return {
+        "batch_key": batch.batch_key,
+        "padron": identity,
+        "performed_on": performed_on,
+        **odometer_reference(total, reading_date, performed_on),
+    }
+
+
+@router.get("/campanas")
+def campaigns(session: DatabaseSession):
+    return [
+        read(r) for r in session.scalars(select(ComponentCampaign).order_by(ComponentCampaign.name))
+    ]
+
+
+@router.post("/campanas", status_code=201)
+def create_campaign(payload: CampaignWrite, session: DatabaseSession):
+    actor, batch = _writer(session), _latest_batch(session)
+    items = list(targets(session, batch, payload.items).values())
+    row = ComponentCampaign(
+        name=payload.name.strip(), notes=payload.notes, items=items, updated_by=actor.id
+    )
+    session.add(row)
+    session.flush()
+    audit(session, actor.id, "component_campaign", row.id, "campaign_created", None, read(row))
+    session.commit()
+    return read(row)
+
+
+@router.put("/campanas/{identity}")
+def update_campaign(identity: UUID, payload: CampaignWrite, session: DatabaseSession):
+    actor, batch = _writer(session), _latest_batch(session)
+    row = session.get(ComponentCampaign, identity, with_for_update=True)
+    if not row:
+        raise HTTPException(404, "Campaña no encontrada.")
+    if row.version != payload.expected_version:
+        raise HTTPException(409, "La campaña cambió. Actualiza la vista.")
+    before = read(row)
+    row.items = list(targets(session, batch, payload.items).values())
+    row.name, row.notes, row.updated_by = payload.name.strip(), payload.notes, actor.id
+    row.version += 1
+    session.flush()
+    audit(session, actor.id, "component_campaign", row.id, "campaign_updated", before, read(row))
+    session.commit()
+    return read(row)
+
+
+@router.get("")
+def history(
+    session: DatabaseSession,
+    padron: str = "",
+    offset: int = Query(0, ge=0),
+    limit: int = Query(25, ge=1, le=100),
+):
+    query = select(ComponentIntervention)
+    if padron:
+        query = query.where(ComponentIntervention.padron == padron.strip().upper())
+    rows = session.scalars(
+        query.order_by(
+            ComponentIntervention.performed_on.desc(),
+            ComponentIntervention.updated_at.desc(),
+            ComponentIntervention.id,
+        )
+        .offset(offset)
+        .limit(limit + 1)
+    ).all()
+    return {"items": [read(r) for r in rows[:limit]], "has_more": len(rows) > limit}
+
+
+def _frequency_context(session, batch, selected, padrones):
+    from allin_persistence.compatibility import profiles
+    from allin_persistence.component_workspace import operational_frequencies
+
+    run = _latest_calculation_run(session, batch.id)
+    catalog = {
+        r.code: r
+        for r in _cached_component_snapshot(session, batch)[1]
+        if (r.effective_component, r.effective_system) in selected
+    }
+    technical = profiles(session, batch.id)
+    current = operational_frequencies(
+        session,
+        batch.id,
+        catalog=catalog,
+        technical_profiles={p: technical[p] for p in technical if p in padrones},
+    )
+    sheets = (
+        {
+            row.padron: row.vehicle_component_sheet or {}
+            for row in session.scalars(
+                select(DerivedPreventiveStatus).where(
+                    DerivedPreventiveStatus.calculation_run_id == run.id,
+                    DerivedPreventiveStatus.padron.in_(padrones),
+                )
+            )
+        }
+        if run
+        else {}
+    )
+    return run, catalog, technical, current, sheets
+
+
+def _base_frequency(padron, key, item, catalog, technical, current, sheet):
+    from allin_core.component_workspace import uniform_frequency
+    from allin_core.preventive_status import normalize_family
+
+    published = next(
+        (r for r in sheet.get("components", []) if (r["component"], r["system"]) == key),
+        None,
+    )
+    base = published["progress"]["frequency_km"] if published else None
+    if (
+        published
+        and (published["progress"].get("evidence") or {}).get("kind") == "manual_intervention"
+    ):
+        base = published["progress"]["evidence"].get("base_frequency_km")
+    evidence_codes = ((published or {}).get("progress", {}).get("evidence") or {}).get("codes", [])
+    candidates = (
+        [item["code"]]
+        if item["code"]
+        else [
+            c
+            for c in evidence_codes
+            if c in catalog and (catalog[c].effective_component, catalog[c].effective_system) == key
+        ]
+    )
+    if len(candidates) != 1:
+        candidates = [
+            code
+            for code, entry in catalog.items()
+            if (entry.effective_component, entry.effective_system) == key
+        ]
+    family = technical.get(padron, {}).get("fields", {}).get("family", {}).get("value", "")
+    resolved = []
+    has_current = False
+    for code in candidates:
+        operational = current.get((padron, code), current.get(code))
+        if operational is not None:
+            has_current = True
+            resolved.append(operational[0])
+        else:
+            values = [
+                u.frequency_km
+                for u in catalog[code].plan_usages
+                if normalize_family(u.family) == normalize_family(family)
+                and "CAMBIO" in u.activity_types
+            ]
+            resolved.append(uniform_frequency(values))
+    if has_current or item["code"]:
+        base = uniform_frequency(resolved)
+    return base
+
+
+@router.get("/frecuencias")
+def frequency_preview(
+    session: DatabaseSession,
+    component: str = Query(min_length=1, max_length=300),
+    system: str = Query(max_length=300),
+    code: str = Query(default="", max_length=200),
+    padron: Annotated[list[str] | None, Query(max_length=100)] = None,
+):
+    batch = _latest_batch(session)
+    selected = targets(
+        session, batch, [InterventionItem(component=component, system=system, code=code)]
+    )
+    padrones = {p.strip().upper() for p in padron or [] if p.strip()}
+    if not padrones:
+        return {"items": []}
+    run, catalog, technical, current, sheets = _frequency_context(
+        session, batch, selected, padrones
+    )
+    key, item = next(iter(selected.items()))
+    result = []
+    for identity in sorted(padrones):
+        if identity not in technical:
+            raise HTTPException(422, "Padrón no encontrado.")
+        base = _base_frequency(
+            identity, key, item, catalog, technical, current, sheets.get(identity, {})
+        )
+        result.append(
+            {
+                "padron": identity,
+                "base_frequency_km": base,
+                "new_km": renewal_life(base, "new") if base else None,
+                "repair_km": renewal_life(base, "repair") if base else None,
+            }
+        )
+    return {"items": result, "calculation_id": run.id if run else None}
+
+
+@router.post("", status_code=201)
+def execute(payload: InterventionWrite, session: DatabaseSession):
+    actor, batch = _writer(session), _latest_batch(session)
+    signature = hashlib.sha256(
+        json.dumps(payload.model_dump(mode="json"), sort_keys=True).encode()
+    ).hexdigest()
+    previous = session.scalars(
+        select(ComponentIntervention).where(ComponentIntervention.request_id == payload.request_id)
+    ).all()
+    if previous:
+        # Existing requests were signed before quantity was introduced (implicit one).
+        legacy_payload = payload.model_dump(mode="json")
+        for item in legacy_payload["items"]:
+            item.pop("quantity", None)
+        legacy_signature = hashlib.sha256(
+            json.dumps(legacy_payload, sort_keys=True).encode()
+        ).hexdigest()
+        compatible_signatures = {signature}
+        if all(item.quantity == 1 for item in payload.items):
+            compatible_signatures.add(legacy_signature)
+        if previous[0].request_signature not in compatible_signatures:
+            raise HTTPException(409, "Esta ejecución ya se guardó con otros datos.")
+        return {"items": [read(r) for r in previous], "already_saved": True}
+    campaign = session.get(ComponentCampaign, payload.campaign_id) if payload.campaign_id else None
+    if payload.campaign_id and (not campaign or campaign.version != payload.campaign_version):
+        raise HTTPException(409, "La campaña cambió. Actualiza antes de ejecutarla.")
+    items = payload.items or ([InterventionItem(**r) for r in campaign.items] if campaign else [])
+    if not items:
+        raise HTTPException(422, "Añade un componente a la intervención.")
+    selected = targets(session, batch, items)
+    if campaign and set(selected) - {(r["component"], r["system"]) for r in campaign.items}:
+        raise HTTPException(422, "La ejecución contiene componentes ajenos a la campaña.")
+    fleet = set(
+        session.scalars(select(ImportedVehicle.padron).where(ImportedVehicle.batch_id == batch.id))
+    )
+    run = _latest_calculation_run(session, batch.id)
+    run, catalog, technical, current, sheets = _frequency_context(
+        session, batch, selected, {v.padron.strip().upper() for v in payload.vehicles}
+    )
+    created = []
+    for vehicle in payload.vehicles:
+        padron = vehicle.padron.strip().upper()
+        if padron not in fleet or vehicle.performed_on > date.today():
+            raise HTTPException(422, "Revisa el padrón o la fecha de ejecución.")
+        sheet = sheets.get(padron, {})
+        for key, item in selected.items():
+            base = _base_frequency(padron, key, item, catalog, technical, current, sheet)
+            try:
+                life = renewal_life(base, item["condition"], item["life_km"])
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            row = ComponentIntervention(
+                request_id=payload.request_id,
+                request_signature=signature,
+                campaign_id=campaign.id if campaign else None,
+                campaign_name=campaign.name if campaign else "",
+                padron=padron,
+                performed_on=vehicle.performed_on,
+                odometer_km=Decimal(str(vehicle.odometer_km)),
+                base_frequency_km=Decimal(str(base)) if base else None,
+                life_km=Decimal(str(life)),
+                component=key[0],
+                system=key[1],
+                code=item["code"],
+                condition=item["condition"],
+                quantity=item["quantity"],
+                notes="\n".join(t for t in (payload.notes, item["notes"]) if t),
+                updated_by=actor.id,
+            )
+            if len(row.notes) > 2000:
+                raise HTTPException(422, "La observación combinada supera 2000 caracteres.")
+            session.add(row)
+            session.flush()
+            audit(
+                session,
+                actor.id,
+                "component_intervention",
+                row.id,
+                "intervention_registered",
+                None,
+                {
+                    **read(row),
+                    "campaign_version": payload.campaign_version,
+                    "base_calculation_id": run.id if run else None,
+                },
+            )
+            created.append(row)
+    queue(session, batch, actor, payload.request_id)
+    session.commit()
+    return {"items": [read(r) for r in created], "already_saved": False}
+
+
+@router.post("/{identity}/anular")
+def cancel(identity: UUID, payload: InterventionCancel, session: DatabaseSession):
+    actor, batch = _writer(session), _latest_batch(session)
+    row = session.get(ComponentIntervention, identity, with_for_update=True)
+    if not row:
+        raise HTTPException(404, "Intervención no encontrada.")
+    if row.version != payload.expected_version or not row.is_active:
+        raise HTTPException(409, "La intervención cambió. Actualiza la vista.")
+    before = read(row)
+    row.is_active, row.updated_by = False, actor.id
+    row.version += 1
+    session.flush()
+    audit(
+        session,
+        actor.id,
+        "component_intervention",
+        row.id,
+        "intervention_cancelled",
+        before,
+        {**read(row), "reason": payload.reason},
+    )
+    queue(session, batch, actor, row.id)
+    session.commit()
+    return read(row)

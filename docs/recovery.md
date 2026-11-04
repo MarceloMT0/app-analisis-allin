@@ -63,6 +63,11 @@ La evidencia privada de la copia esta en `data/local/recovery/data-copy-report.j
 
 ## Abrir y cerrar
 
+La preparación conserva una firma independiente de fuentes y artefactos web. Cambios
+exclusivos de API no fuerzan recompilar la interfaz si sus archivos siguen vigentes;
+las pruebas web no forman parte de la firma de ejecución. `prepare_app.ps1 -Force`
+mantiene la preparación completa. Una alteración del build obliga a reconstruirlo.
+
 Desde este directorio:
 
 ```powershell
@@ -70,8 +75,9 @@ Desde este directorio:
 .\scripts\stop_app.ps1
 ```
 
-El primer comando inicia PostgreSQL, prepara dependencias, migra, compila y abre
-`http://127.0.0.1:8002`. Para cerrar tambien su PostgreSQL:
+El primer comando inicia PostgreSQL, verifica la preparación y abre
+`http://127.0.0.1:8002`. Si cambió el contenido relevante, prepara dependencias,
+migraciones, consultas y compilación; si está vigente, reutiliza esa preparación. Para cerrar tambien su PostgreSQL:
 
 ```powershell
 .\scripts\stop_local.ps1

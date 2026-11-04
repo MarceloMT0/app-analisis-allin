@@ -1,0 +1,14 @@
+{
+  "shared_root": "C:\\AppAllin\\shared\\bridge",
+  "automation_root": "C:\\Users\\gmonje\\Desktop\\AUTOMATIZACIONES",
+  "kilometraje": {
+    "workbook": "C:\\Users\\gmonje\\Desktop\\AUTOMATIZACIONES\\km\\KILOMETRAJE DE FLOTA AGJP-2025 LGR-GP.xlsb",
+    "file": "REEMPLAZAR_RUTA_BD_Kilometraje_Allin.xlsx"
+  },
+  "salidas": {
+    "file": "REEMPLAZAR_RUTA_BD_SalidasERP.xlsx",
+    "control_db": "C:\\Users\\gmonje\\Desktop\\AUTOMATIZACIONES\\Salidas\\Control\\cargas.sqlite3",
+    "period_identity": "REEMPLAZAR_IDENTIDAD_VERIFICADA_EN_SQLITE"
+  },
+  "stock": {}
+}

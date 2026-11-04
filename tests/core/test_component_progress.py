@@ -120,12 +120,81 @@ def test_progress_uses_cutoff_not_next_mp_target_and_retains_over_100():
     assert p["frequency_source_rows"] == [2]
 
 
+def test_frequency_technical_exception_is_by_vehicle_not_just_code():
+    ctx = replace(
+        context(),
+        operational_frequencies={
+            "FILTER.N": (10000, "Frecuencia de la variante"),
+            ("QA-1", "FILTER.N"): (15000, "Excepción técnica de la variante"),
+        },
+    )
+    assert progress(ctx)["frequency_km"] == 15000
+    other = item_progress(item(), "QA", "QA-2", ctx)["progress"]
+    assert other["frequency_km"] == 10000
+    ctx.operational_frequencies[("QA-1", "FILTER.N")] = (
+        None,
+        "Faltan datos para evaluar una excepción de frecuencia.",
+    )
+    assert progress(ctx)["frequency_km"] is None
+    assert progress(ctx)["percent"] is None
+
+
 def test_zero_distance_is_valid_and_distinct_from_missing():
     p = progress(context(cutoff=date(2026, 9, 1)))
     assert p["distance_km"] == p["percent"] == 0
     missing = progress(context(sales=[]))
     assert missing["distance_label"] == "Sin registro"
     assert missing["percent"] is missing["distance_km"] is missing["evidence"] is None
+
+
+def test_small_outputs_keep_all_net_groups_without_changing_last_change():
+    ctx = context(
+        masters=[master(**{"Cantidad Minima Cambio": 2})],
+        sales=[
+            sale(2, Cantidad=0.5),
+            sale(3, Cantidad=0.5),
+            sale(4, Cantidad=1, **{"Orden Mantenimiento": "SECOND"}),
+            sale(5, Cantidad=3, **{"Orden Mantenimiento": "VALID"}),
+            sale(6, Cantidad=1, **{"Orden Mantenimiento": "CANCELLED"}),
+            sale(
+                7,
+                Cantidad=-1,
+                **{"Orden Mantenimiento": "CANCELLED", "Descripcion Formulario": "ANULACION"},
+            ),
+            sale(8, Cantidad=3, **{"Orden Mantenimiento": "PARTIAL"}),
+            sale(
+                9,
+                Cantidad=-2,
+                **{"Orden Mantenimiento": "PARTIAL", "Descripcion Formulario": "ANULACION"},
+            ),
+            sale(10, Cantidad=0.1, **{"Fecha Movimiento": "2026-09-03"}),
+        ],
+    )
+    rows = {row["work_order"]: row for row in ctx.insufficient_outputs}
+    assert set(rows) == {"QA-OT", "SECOND", "PARTIAL"}
+    assert rows["QA-OT"]["quantity"] == 1
+    assert rows["QA-OT"]["source_rows"] == [2, 3]
+    assert rows["QA-OT"]["movement_count"] == 2
+    assert rows["QA-OT"]["units"] == ["UN"]
+    assert rows["PARTIAL"]["quantity"] == 1
+    assert all(r["minimum_quantity"] == 2 for r in rows.values())
+    assert progress(ctx)["evidence"]["work_order"] == "VALID"
+    assert progress(context(sales=[sale(Cantidad=0.5)]))["evidence"] is None
+
+
+def test_small_outputs_preserve_description_grouping_and_original_units():
+    ctx = context(
+        sales=[
+            sale(2, Cantidad=0.2, Unidad="GLN"),
+            sale(3, Cantidad=0.2, Unidad="L"),
+            sale(4, Cantidad=0.7, Descripcion="Otra descripción", Unidad=""),
+        ],
+    )
+    assert len(ctx.insufficient_outputs) == 2
+    assert ctx.insufficient_outputs[0]["units"] == ["GLN", "L"]
+    assert ctx.insufficient_outputs[0]["quantity"] == 0.4
+    assert ctx.insufficient_outputs[1]["units"] == [""]
+    assert progress(ctx)["evidence"] is None
 
 
 def test_confirmed_app_change_is_direct_evidence_and_newer_than_erp():

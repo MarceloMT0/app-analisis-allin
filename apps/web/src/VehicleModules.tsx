@@ -2,9 +2,9 @@ import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
 import { useViewState } from './navigation';
 import { date, number, type VehicleSheetComponent } from './api';
 import { Badge, Empty } from './ui';
+import { fichaStateLabel as label } from './fichaLabels';
 
 const attention = new Set(['Vencido', 'Proximo', 'Revisar']);
-const label = (value: string) => (value === 'Proximo' ? 'Próximo' : value);
 function systemAsset(name: string) {
   const value = name
     .normalize('NFD')

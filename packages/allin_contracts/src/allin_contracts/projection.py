@@ -24,7 +24,7 @@ class ProjectionLineRead(BaseModel):
     issues: list[str]
 
 
-class ProjectionVehicleRead(BaseModel):
+class ProjectionVehicleSummaryRead(BaseModel):
     padron: str
     family: str
     maintenance_type: str
@@ -35,6 +35,9 @@ class ProjectionVehicleRead(BaseModel):
     projected_date: date | None
     within_horizon: bool
     issues: list[str]
+
+
+class ProjectionVehicleRead(ProjectionVehicleSummaryRead):
     lines: list[ProjectionLineRead]
 
 
@@ -58,3 +61,33 @@ class ProjectionPanelRead(BaseModel):
     batch_key: str
     calculation_id: UUID
     calculated_at: datetime
+
+
+class ProjectionSummaryRead(BaseModel):
+    rules_version: str
+    cutoff_date: date
+    horizon_days: int
+    families: list[str]
+    upcoming_count: int
+    review_count: int
+    demand_count: int
+    known_cost: float
+    missing_price_events: int
+    unresolved_code_events: int
+    batch_key: str
+    calculation_id: UUID
+    calculated_at: datetime
+
+
+class ProjectionPageRead[Item](BaseModel):
+    items: list[Item]
+    total: int
+    offset: int
+    limit: int
+    batch_key: str
+    calculation_id: UUID
+    calculated_at: datetime
+
+
+class ProjectionVehicleDetailRead(ProjectionPageRead[ProjectionLineRead]):
+    vehicle: ProjectionVehicleSummaryRead

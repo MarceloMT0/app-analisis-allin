@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from time import perf_counter
 from typing import Any
 from uuid import UUID
 
@@ -91,9 +92,19 @@ from allin_persistence import (
     build_engine,
     build_session_factory,
 )
+from allin_persistence.component_workspace import operational_frequencies, workspace_consumption
 from pydantic import BaseModel
-from sqlalchemy import insert, select, text, update
+from sqlalchemy import insert, or_, select, text
 from sqlalchemy.orm import Session
+
+from allin_worker.compatibility import CompatibilityResult, calculate_compatibility
+from allin_worker.phase_cache import timed_phase
+
+calculate_preventive_status = timed_phase("state")(calculate_preventive_status)
+apply_component_overrides = timed_phase("normalization")(apply_component_overrides)
+enrich_package = timed_phase("packages")(enrich_package)
+build_vehicle_component_sheet = timed_phase("vehicle_sheets")(build_vehicle_component_sheet)
+
 
 CALCULATION_TYPE = "preventive_status"
 RULES_VERSION = "preventive-status-v2"
@@ -207,6 +218,7 @@ def _latest_published_batch(session: Session) -> ImportBatch:
     return batch
 
 
+@timed_phase("source_reads")
 def _source_rows(session: Session, batch_id: UUID, alias: str) -> list[dict[str, Any]]:
     return list(
         session.scalars(
@@ -220,6 +232,7 @@ def _source_rows(session: Session, batch_id: UUID, alias: str) -> list[dict[str,
     )
 
 
+@timed_phase("source_reads")
 def _package_rows(session: Session, batch_id: UUID, alias: str) -> list[PlanSourceRow]:
     return [
         PlanSourceRow(row_number, payload)
@@ -231,6 +244,7 @@ def _package_rows(session: Session, batch_id: UUID, alias: str) -> list[PlanSour
     ]
 
 
+@timed_phase("source_reads")
 def _maintenance_by_padron(
     session: Session,
     batch_id: UUID,
@@ -284,6 +298,7 @@ def _maintenance_by_padron(
     return events
 
 
+@timed_phase("source_reads")
 def _readings_for_vehicle(
     session: Session,
     batch_id: UUID,
@@ -548,7 +563,7 @@ def _publish_alerts(
 
 
 def calculate_preventivos(
-    database_url: str, batch_id: UUID | None = None
+    database_url: str, batch_id: UUID | None = None, *, force_full: bool = False
 ) -> PreventiveCalculationResult:
     engine = build_engine(database_url)
     session_factory = build_session_factory(engine)
@@ -569,6 +584,60 @@ def calculate_preventivos(
         session.commit()
 
         try:
+            import hashlib
+
+            from allin_persistence import Base
+            from allin_persistence.compatibility import json_safe
+            from allin_persistence.performance_models import CalculationInputSnapshot
+
+            from allin_worker.phase_cache import CachedPhases, canonical, rules_fingerprint
+
+            if engine.dialect.name == "postgresql":
+                session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            # First read fixes the MVCC snapshot before assigning the operational cutoff.
+            from allin_persistence.revisions import revision_key
+
+            revisions = revision_key(
+                session,
+                (
+                    "catalog",
+                    "classification",
+                    "frequency",
+                    "compatibility",
+                    "technical",
+                    "keywords",
+                    "minimum_quantity",
+                    "plan",
+                    "maintenance",
+                    "consumption",
+                ),
+            )
+            operations_cutoff_at = datetime.now(UTC)
+            run.operations_cutoff_at = operations_cutoff_at
+            frozen_operations = {}
+            for table in Base.metadata.sorted_tables:
+                if (
+                    table.name.startswith("operation_")
+                    and table.name != "operation_domain_revisions"
+                ):
+                    frozen_operations[table.name] = [
+                        json_safe(dict(row)) for row in session.execute(select(table)).mappings()
+                    ]
+            input_data = {
+                "batch_id": str(batch.id),
+                "rules": rules_fingerprint(),
+                "revisions": revisions,
+                "operations": frozen_operations,
+                "operations_cutoff_at": operations_cutoff_at.isoformat(),
+            }
+            session.add(
+                CalculationInputSnapshot(
+                    calculation_run_id=run.id,
+                    signature=hashlib.sha256(canonical(input_data)).hexdigest(),
+                    payload=json_safe(input_data),
+                )
+            )
+            phases = CachedPhases(session, run, force=force_full)
             sequence_overrides = tuple(
                 CorePlanSequenceOverride(
                     family=row.family,
@@ -688,6 +757,14 @@ def calculate_preventivos(
                 component_frequencies,
                 require_current_frequencies=True,
             )
+            from allin_core.minimum_change import apply_minimum_change_overrides
+            from allin_persistence.compatibility import effective_catalog
+            from allin_persistence.minimum_change import minimum_change_overrides
+
+            operational_catalog = effective_catalog(session, batch.id)
+            master_rows = apply_minimum_change_overrides(
+                master_rows, minimum_change_overrides(session, batch.id, operational_catalog)
+            )
             catalog = build_package_catalog(plan_rows, master_rows)
             sales_rows = _package_rows(session, batch.id, "Salidas")
             output_quota_policies = [
@@ -711,80 +788,210 @@ def calculate_preventivos(
                     )
                 )
             ]
-            component_context = build_component_context(
+            consumption_defaults = workspace_consumption(session, operations_cutoff_at)
+            output_quota_policies = [
+                p for p in output_quota_policies if p.component not in consumption_defaults
+            ]
+            for component, policy in consumption_defaults.items():
+                if policy["policy_type"] == "pieces":
+                    continue
+                for family in sorted({v.family for v in vehicles if v.family}):
+                    output_quota_policies.append(
+                        CoreOutputQuotaPolicy(
+                            component=component,
+                            family=family,
+                            **{
+                                key: value
+                                for key, value in policy.items()
+                                if key
+                                in {
+                                    "policy_type",
+                                    "unit",
+                                    "quota_quantity",
+                                    "window_km",
+                                    "tolerance_percent",
+                                    "minimum_samples",
+                                    "version",
+                                }
+                            },
+                        )
+                    )
+            recorded_changes = _recorded_component_changes(session, operations_cutoff_at)
+            fleet_identity = {
+                v.padron: [v.padron, v.plate, v.operational_status, v.family] for v in vehicles
+            }
+            liquid_families = {
+                (normalize_identifier(p.component).upper(), normalize_family(p.family))
+                for p in output_quota_policies
+                if p.policy_type == "liquid"
+            }
+            # Imported rows are immutable by contract, but verify actual content too:
+            # diagnostics/tests must detect damaged or unexpectedly changed source rows.
+            import json
+
+            source_digest = hashlib.sha256()
+            for source in sales_rows:
+                source_digest.update(
+                    json.dumps(
+                        (source.row_number, source.values),
+                        sort_keys=True,
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    ).encode()
+                )
+            for padron in sorted(readings):
+                source_digest.update(padron.encode())
+                for reading in readings[padron]:
+                    source_digest.update(canonical(reading))
+            source_signature = source_digest.hexdigest()
+            input_data["source_signature"] = source_signature
+            snapshot = session.get(CalculationInputSnapshot, run.id)
+            snapshot.payload = json_safe(input_data)
+            snapshot.signature = hashlib.sha256(canonical(input_data)).hexdigest()
+            component_context = phases.call(
+                "events",
+                (
+                    source_signature,
+                    plan_rows,
+                    master_rows,
+                    fleet_identity,
+                    cutoff,
+                    recorded_changes,
+                    independent_policies,
+                    liquid_families,
+                ),
+                build_component_context,
                 plan_rows,
                 master_rows,
                 sales_rows,
-                {v.padron: [v.padron, v.plate, v.operational_status, v.family] for v in vehicles},
+                fleet_identity,
                 readings,
                 cutoff,
-                _recorded_component_changes(session, operations_cutoff_at),
+                recorded_changes,
                 independent_policies,
-                output_interval_families={
-                    (
-                        normalize_identifier(policy.component).upper(),
-                        normalize_family(policy.family),
+                output_interval_families=liquid_families,
+            )
+            from allin_persistence.compatibility import profiles as technical_profiles
+
+            frequency_profiles = (
+                technical_profiles(session, batch.id)
+                if any(
+                    row.get("frequency_exceptions") or row.get("family_frequencies")
+                    for row in frozen_operations.get("operation_component_workspace", [])
+                )
+                else {}
+            )
+            current_frequencies = operational_frequencies(
+                session,
+                batch.id,
+                operations_cutoff_at,
+                catalog=operational_catalog,
+                technical_profiles=frequency_profiles,
+            )
+            input_data["frequency_profiles"] = frequency_profiles
+            input_data["operational_frequencies"] = [
+                {"key": list(key) if isinstance(key, tuple) else key, "value": value}
+                for key, value in current_frequencies.items()
+            ]
+            snapshot.payload = json_safe(input_data)
+            snapshot.signature = hashlib.sha256(canonical(input_data)).hexdigest()
+            component_context = replace(
+                component_context,
+                operational_frequencies=current_frequencies,
+                interventions=[
+                    {**r, "odometer_km": float(r["odometer_km"]), "life_km": float(r["life_km"])}
+                    for r in frozen_operations.get("operation_component_interventions", [])
+                    if r["is_active"]
+                ],
+            )
+
+            def calculate_analysis():
+                movements = build_analysis_movements(
+                    plan_rows, master_rows, sales_rows, fleet_identity, component_context.km, cutoff
+                )
+                return [
+                    replace(
+                        m,
+                        frequency_km=current_frequencies.get(
+                            (m.padron, m.code), current_frequencies.get(m.code)
+                        )[0],
                     )
-                    for policy in output_quota_policies
-                    if policy.policy_type == "liquid"
-                },
+                    if (m.padron, m.code) in current_frequencies or m.code in current_frequencies
+                    else m
+                    for m in movements
+                ]
+
+            analysis_movements = phases.call(
+                "analysis",
+                (phases.metrics["events"]["signature"], current_frequencies),
+                calculate_analysis,
+                product="analysis",
             )
-            analysis_movements = build_analysis_movements(
-                plan_rows,
-                master_rows,
-                sales_rows,
-                {v.padron: [v.padron, v.plate, v.operational_status, v.family] for v in vehicles},
-                component_context.km,
-                cutoff,
-            )
-            repeated_output_cases = build_repeated_output_cases(
+            repeated_output_cases = phases.call(
+                "repeated",
+                (phases.metrics["analysis"]["signature"], output_quota_policies),
+                build_repeated_output_cases,
                 analysis_movements,
                 output_quota_policies,
+                product="repeated",
+                reuse_value=[],
             )
-            historical_intervals, historical_snapshots = build_historical_life(
+            historical_intervals, historical_snapshots = phases.call(
+                "historical",
+                (
+                    phases.metrics["events"]["signature"],
+                    # Historical v5 consumes policy types, not quota/window/tolerance
+                    # or current workspace frequencies. Legacy references are in events.
+                    sorted((p.component, p.family, p.policy_type) for p in output_quota_policies),
+                    historical_minimum_intervals(parameter_rows),
+                ),
+                build_historical_life,
                 component_context,
                 {v.padron: [v.padron, v.plate, v.operational_status, v.family] for v in vehicles},
                 output_quota_policies,
                 historical_minimum_intervals(parameter_rows),
+                product="historical",
+                reuse_value=([], []),
             )
             for snapshot in historical_snapshots:
                 for summary in snapshot["summaries"]:
                     HistoricalLifeSummaryRead.model_validate(summary)
-            # The empty identity is a publication marker, including runs with no events.
-            session.add(
-                DerivedHistoricalLifeSnapshot(
-                    calculation_run_id=run.id,
-                    batch_id=batch.id,
-                    component="",
-                    system="",
-                    payload={
-                        "rules_version": HISTORICAL_LIFE_VERSION,
-                        "cutoff_date": cutoff.isoformat(),
-                    },
+            if not phases.reused("historical"):
+                # The empty identity is a publication marker, including runs with no events.
+                session.add(
+                    DerivedHistoricalLifeSnapshot(
+                        calculation_run_id=run.id,
+                        batch_id=batch.id,
+                        component="",
+                        system="",
+                        payload={
+                            "rules_version": HISTORICAL_LIFE_VERSION,
+                            "cutoff_date": cutoff.isoformat(),
+                        },
+                    )
                 )
-            )
-            for start in range(0, len(historical_snapshots), INSERT_CHUNK_SIZE):
-                session.execute(
-                    insert(DerivedHistoricalLifeSnapshot),
-                    [
-                        {
-                            "calculation_run_id": run.id,
-                            "batch_id": batch.id,
-                            "component": snapshot["component"],
-                            "system": snapshot["system"],
-                            "payload": snapshot,
-                        }
-                        for snapshot in historical_snapshots[start : start + INSERT_CHUNK_SIZE]
-                    ],
-                )
-            for start in range(0, len(historical_intervals), INSERT_CHUNK_SIZE):
-                session.execute(
-                    insert(DerivedHistoricalLifeInterval),
-                    [
-                        {**asdict(interval), "calculation_run_id": run.id, "batch_id": batch.id}
-                        for interval in historical_intervals[start : start + INSERT_CHUNK_SIZE]
-                    ],
-                )
+                for start in range(0, len(historical_snapshots), INSERT_CHUNK_SIZE):
+                    session.execute(
+                        insert(DerivedHistoricalLifeSnapshot),
+                        [
+                            {
+                                "calculation_run_id": run.id,
+                                "batch_id": batch.id,
+                                "component": snapshot["component"],
+                                "system": snapshot["system"],
+                                "payload": snapshot,
+                            }
+                            for snapshot in historical_snapshots[start : start + INSERT_CHUNK_SIZE]
+                        ],
+                    )
+                for start in range(0, len(historical_intervals), INSERT_CHUNK_SIZE):
+                    session.execute(
+                        insert(DerivedHistoricalLifeInterval),
+                        [
+                            {**asdict(interval), "calculation_run_id": run.id, "batch_id": batch.id}
+                            for interval in historical_intervals[start : start + INSERT_CHUNK_SIZE]
+                        ],
+                    )
             fingerprints = dict(
                 session.execute(
                     select(ImportFile.file_name, ImportFile.sha256).where(
@@ -838,21 +1045,72 @@ def calculate_preventivos(
                 )
                 VehicleComponentSheetRead.model_validate(vehicle_sheet)
                 vehicle_sheets[result.padron] = vehicle_sheet
-            projection = build_preventive_projection(
+            from allin_core.liquid_consumption import VERSION as LIQUID_VERSION
+            from allin_core.liquid_consumption import prepare_facts
+            from allin_persistence.liquid_consumption import publish_facts
+
+            def calculate_liquid_consumption():
+                facts = prepare_facts(
+                    component_context,
+                    master_rows,
+                    fleet_identity,
+                    vehicle_sheets,
+                    output_quota_policies,
+                    sales_rows,
+                )
+                return publish_facts(session, run.id, facts)
+
+            phases.call(
+                "liquid_consumption",
+                (
+                    LIQUID_VERSION,
+                    source_signature,
+                    [
+                        (
+                            r.values.get("Codigo Producto"),
+                            r.values.get("Componente Controlado"),
+                            r.values.get("Sistema"),
+                            r.values.get("Activo en Ficha"),
+                        )
+                        for r in master_rows
+                    ],
+                    sorted(
+                        (p.component, p.family, p.policy_type, p.unit, p.minimum_samples)
+                        for p in output_quota_policies
+                    ),
+                    fleet_identity,
+                    {
+                        p: [(i["component"], i["system"]) for i in s["components"]]
+                        for p, s in vehicle_sheets.items()
+                    },
+                    cutoff,
+                ),
+                calculate_liquid_consumption,
+                product="liquid_consumption",
+                reuse_value={},
+            )
+            projection = phases.call(
+                "projection",
+                (results, packages, cutoff),
+                build_preventive_projection,
                 results,
                 packages,
                 readings,
                 master_rows,
                 cutoff,
+                product="projection",
+                reuse_value={},
             )
-            session.add(
-                DerivedProjectionSnapshot(
-                    calculation_run_id=run.id,
-                    batch_id=batch.id,
-                    horizon_days=projection["horizon_days"],
-                    payload=projection,
+            insert_started = perf_counter()
+            if not phases.reused("projection"):
+                session.add(
+                    DerivedProjectionSnapshot(
+                        calculation_run_id=run.id,
+                        batch_id=batch.id,
+                        horizon_days=projection["horizon_days"],
+                        payload=projection,
+                    )
                 )
-            )
             for start in range(0, len(results), INSERT_CHUNK_SIZE):
                 session.execute(
                     insert(DerivedPreventiveStatus),
@@ -865,22 +1123,44 @@ def calculate_preventivos(
                         for result in results[start : start + INSERT_CHUNK_SIZE]
                     ],
                 )
-            for start in range(0, len(analysis_movements), INSERT_CHUNK_SIZE):
-                session.execute(
-                    insert(DerivedAnalysisMovement),
-                    [
-                        _analysis_row(movement, run.id, batch.id)
-                        for movement in analysis_movements[start : start + INSERT_CHUNK_SIZE]
-                    ],
-                )
-            for start in range(0, len(repeated_output_cases), INSERT_CHUNK_SIZE):
-                session.execute(
-                    insert(DerivedRepeatedOutputCase),
-                    [
-                        _repeated_case_row(case, run.id, batch.id)
-                        for case in repeated_output_cases[start : start + INSERT_CHUNK_SIZE]
-                    ],
-                )
+            if not phases.reused("analysis"):
+                for start in range(0, len(analysis_movements), INSERT_CHUNK_SIZE):
+                    session.execute(
+                        insert(DerivedAnalysisMovement),
+                        [
+                            _analysis_row(movement, run.id, batch.id)
+                            for movement in analysis_movements[start : start + INSERT_CHUNK_SIZE]
+                        ],
+                    )
+            if not phases.reused("repeated"):
+                for start in range(0, len(repeated_output_cases), INSERT_CHUNK_SIZE):
+                    session.execute(
+                        insert(DerivedRepeatedOutputCase),
+                        [
+                            _repeated_case_row(case, run.id, batch.id)
+                            for case in repeated_output_cases[start : start + INSERT_CHUNK_SIZE]
+                        ],
+                    )
+            from allin_persistence.published_queries import (
+                prepare_code_usages,
+                prepare_insufficient_outputs,
+                prepare_publication,
+            )
+
+            prepare_publication(session, run)
+            prepare_insufficient_outputs(session, run, component_context.insufficient_outputs)
+            from allin_core.component_code_usage import build_component_code_usages
+
+            prepare_code_usages(
+                session,
+                run,
+                build_component_code_usages(component_context, recorded_changes),
+                vehicle_sheets,
+            )
+            phases.metrics["insert_and_read_models"] = {
+                "ms": (perf_counter() - insert_started) * 1000
+            }
+            publish_started = perf_counter()
             alert_count = _publish_alerts(session, run.id, results)
             run.status = "published"
             run.row_count = len(results)
@@ -889,7 +1169,12 @@ def calculate_preventivos(
                 # A new source snapshot is visible only together with its valid results.
                 batch.status = "published"
                 batch.published_at = run.published_at
+            from allin_persistence.operational_alerts import enqueue_alerts
+
+            enqueue_alerts(session, batch.id, None, "publication", run.id, pinned=True)
             session.commit()
+            phases.metrics["publication"] = {"ms": (perf_counter() - publish_started) * 1000}
+            phases.report()
         except Exception as exc:
             session.rollback()
             failed_run = session.get(CalculationRun, run.id)
@@ -900,6 +1185,8 @@ def calculate_preventivos(
                 session.commit()
             raise
         finally:
+            if "phases" in locals():
+                phases.close()
             engine.dispose()
 
     return PreventiveCalculationResult(
@@ -911,13 +1198,29 @@ def calculate_preventivos(
     )
 
 
-def run_next_job(database_url: str) -> PreventiveCalculationResult | None:
+_worker_resources = {}
+
+
+def worker_resources(database_url):
+    if database_url not in _worker_resources:
+        engine = build_engine(database_url)
+        _worker_resources[database_url] = (engine, build_session_factory(engine))
+    return _worker_resources[database_url]
+
+
+def close_worker_resources():
+    for engine, _ in _worker_resources.values():
+        engine.dispose()
+    _worker_resources.clear()
+
+
+def run_next_job(database_url: str) -> PreventiveCalculationResult | CompatibilityResult | None:
     """Serialize local workers and recover jobs interrupted by a process exit.
 
     The advisory lock is held on a dedicated connection for the entire job.
     It is released by PostgreSQL even when Windows terminates the worker.
     """
-    guard_engine = build_engine(database_url)
+    guard_engine, _ = worker_resources(database_url)
     try:
         with guard_engine.connect() as guard:
             postgres = guard.dialect.name == "postgresql"
@@ -925,52 +1228,82 @@ def run_next_job(database_url: str) -> PreventiveCalculationResult | None:
                 return None
             try:
                 # No other compliant worker can be running while this lock is held.
-                with guard_engine.begin() as recovery:
-                    recovery.execute(
-                        update(RecalculationJob)
-                        .where(RecalculationJob.status == "running")
-                        .values(status="pending", started_at=None)
-                    )
+                from allin_persistence.job_queue import recover_interrupted_jobs
+
+                with worker_resources(database_url)[1]() as recovery:
+                    recover_interrupted_jobs(recovery)
+                    recovery.commit()
                 return _run_next_job(database_url)
             finally:
                 if postgres:
                     guard.execute(text("SELECT pg_advisory_unlock(856710321)"))
     finally:
-        guard_engine.dispose()
+        pass
 
 
-def _run_next_job(database_url: str) -> PreventiveCalculationResult | None:
-    engine = build_engine(database_url)
-    session_factory = build_session_factory(engine)
+def _run_next_job(database_url: str) -> PreventiveCalculationResult | CompatibilityResult | None:
+    engine, session_factory = worker_resources(database_url)
     with session_factory() as session:
         job = session.scalar(
             select(RecalculationJob)
-            .where(RecalculationJob.status == "pending")
+            .where(
+                RecalculationJob.status == "pending",
+                or_(
+                    RecalculationJob.not_before.is_(None),
+                    RecalculationJob.not_before <= datetime.now(UTC),
+                ),
+            )
             .order_by(RecalculationJob.requested_at)
             .with_for_update(skip_locked=True)
             .limit(1)
         )
         if job is None:
-            engine.dispose()
             return None
         job.status = "running"
         # A maintenance edit queued during an import must update the current snapshot.
-        job.batch_id = _latest_published_batch(session).id
+        job.requested_batch_id = job.requested_batch_id or job.batch_id
+        job.effective_batch_id = (
+            _latest_published_batch(session).id if job.target_mode == "live" else job.batch_id
+        )
         job.started_at = datetime.now(UTC)
         session.commit()
         job_id = job.id
-        batch_id = job.batch_id
+        batch_id = job.effective_batch_id
+        job_type = job.job_type
 
     try:
-        result = calculate_preventivos(database_url, batch_id)
+        if job_type == "component_compatibility":
+            result = calculate_compatibility(database_url, batch_id)
+        elif job_type == "preventive_status":
+            result = calculate_preventivos(database_url, batch_id)
+        elif job_type == "operational_alerts":
+            from allin_worker.operational_alerts import calculate_alerts
+
+            result = calculate_alerts(database_url, batch_id)
+        elif job_type.startswith("alert_sim:"):
+            from allin_worker.operational_alerts import calculate_simulation
+
+            result = calculate_simulation(database_url, UUID(job_type.split(":", 1)[1]))
+        else:
+            raise ValueError("Tipo de trabajo desconocido: " + job_type)
         with session_factory() as session:
             completed_job = session.get(RecalculationJob, job_id)
             if completed_job is not None:
                 completed_job.status = "completed"
+                completed_job.calculation_run_id = result.calculation_run_id
                 completed_job.completed_at = datetime.now(UTC)
                 session.commit()
         return result
     except Exception as exc:
+        from allin_worker.operational_alerts import AlertDependenciesPending
+
+        if isinstance(exc, AlertDependenciesPending):
+            from allin_persistence.job_queue import defer_job
+
+            with session_factory() as session:
+                defer_job(session, job_id, str(exc))
+                session.commit()
+            return None
         with session_factory() as session:
             failed_job = session.get(RecalculationJob, job_id)
             if failed_job is not None:
@@ -980,4 +1313,4 @@ def _run_next_job(database_url: str) -> PreventiveCalculationResult | None:
                 session.commit()
         raise
     finally:
-        engine.dispose()
+        pass

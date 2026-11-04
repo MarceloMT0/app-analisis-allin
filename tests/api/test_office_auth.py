@@ -1,0 +1,169 @@
+import asyncio
+from typing import Annotated
+
+import httpx
+import pytest
+from allin_api import auth
+from allin_api.accounts import administer
+from allin_api.config import get_settings
+from allin_api.database import get_session
+from allin_api.routes.preventivos import _ensure_actor
+from allin_persistence import Actor, AuditEvent, Base, build_session_factory
+from fastapi import Depends, FastAPI
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+
+
+@pytest.fixture
+def office(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite:///{tmp_path / 'office.db'}")
+    Base.metadata.create_all(engine)
+    factory = build_session_factory(engine)
+    with factory() as db:
+        administer(db, "create", "admin", "LongPassword1234", "admin")
+        administer(db, "create", "reader", "LongPassword1234")
+    monkeypatch.setenv("ALLIN_AUTH_ENABLED", "true")
+    monkeypatch.setenv("ALLIN_PUBLIC_ORIGIN", "https://office:8443")
+    monkeypatch.setenv("ALLIN_SHARED_ROOT", str(tmp_path))
+    get_settings.cache_clear()
+    monkeypatch.setattr(auth, "get_session_factory", lambda: factory)
+    import allin_api.database as database
+
+    monkeypatch.setattr(database, "get_session_factory", lambda: factory)
+    app = FastAPI()
+    app.add_middleware(auth.OfficeAccessMiddleware)
+    app.include_router(auth.router)
+
+    @app.post("/operation")
+    def operate(db: Annotated[Session, Depends(get_session)]):
+        actor = _ensure_actor(db)
+        db.add(AuditEvent(actor_id=actor.id, entity_type="test", entity_id="1", action="edit"))
+        db.commit()
+        return {"actor": str(actor.id)}
+
+    @app.get("/query")
+    def query():
+        return {"ok": True}
+
+    yield app, factory, tmp_path
+    get_settings.cache_clear()
+    engine.dispose()
+
+
+def test_roles_csrf_revocation_and_actor(office):
+    app, factory, _ = office
+
+    async def check():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="https://office:8443"
+        ) as client:
+            assert (await client.get("/query")).status_code == 401
+            assert (
+                await client.post(
+                    "/auth/login", json={"username": "reader", "password": "LongPassword1234"}
+                )
+            ).status_code == 403
+            origin = {"Origin": "https://office:8443"}
+            login = await client.post(
+                "/auth/login",
+                headers=origin,
+                json={"username": "reader", "password": "LongPassword1234"},
+            )
+            assert login.status_code == 200
+            assert "HttpOnly" in login.headers["set-cookie"]
+            assert "Secure" in login.headers["set-cookie"]
+            headers = {**origin, "X-Allin-CSRF": login.json()["csrf_token"]}
+            assert (await client.get("/query")).status_code == 200
+            assert (await client.post("/operation", headers=headers)).status_code == 403
+            assert (await client.post("/auth/logout", headers=headers)).status_code == 200
+            login = await client.post(
+                "/auth/login",
+                headers=origin,
+                json={"username": "admin", "password": "LongPassword1234"},
+            )
+            headers["X-Allin-CSRF"] = login.json()["csrf_token"]
+            assert (await client.post("/operation", headers=origin)).status_code == 403
+            response = await client.post("/operation", headers=headers)
+            assert response.status_code == 200
+            with factory() as db:
+                actor = db.scalar(select(Actor).where(Actor.display_name == "admin"))
+                assert response.json()["actor"] == str(actor.id)
+                assert (
+                    db.scalar(select(AuditEvent.actor_id).where(AuditEvent.action == "edit"))
+                    == actor.id
+                )
+                administer(db, "reset", "admin", "AnotherPassword123")
+            assert (await client.get("/query")).status_code == 401
+
+    asyncio.run(check())
+
+
+def test_viewer_every_existing_write_route_is_blocked(office):
+    from allin_api.main import app as real_app
+
+    async def check():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=real_app), base_url="https://office:8443"
+        ) as client:
+            login = await client.post(
+                "/auth/login",
+                headers={"Origin": "https://office:8443"},
+                json={"username": "reader", "password": "LongPassword1234"},
+            )
+            headers = {"Origin": "https://office:8443", "X-Allin-CSRF": login.json()["csrf_token"]}
+            count = 0
+            for path, operations in real_app.openapi()["paths"].items():
+                for method in {key.upper() for key in operations} - auth.SAFE:
+                    if path.startswith("/auth/"):
+                        continue
+                    response = await client.request(method, path, headers=headers)
+                    assert response.status_code == 403, (method, path, response.text)
+                    count += 1
+            assert count > 20
+
+    asyncio.run(check())
+
+
+def test_existing_http_mode_keeps_login_csrf_and_viewer_permissions(office, monkeypatch):
+    app, _, _ = office
+    monkeypatch.setenv("APP_ENV", "office")
+    monkeypatch.setenv("ALLIN_PUBLIC_ORIGIN", "http://office")
+    monkeypatch.setenv("ALLIN_ALLOW_OFFICE_HTTP", "true")
+    monkeypatch.setenv("ALLIN_COOKIE_SECURE", "false")
+    get_settings.cache_clear()
+
+    async def check():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://office"
+        ) as client:
+            response = await client.post(
+                "/auth/login",
+                headers={"Origin": "http://office"},
+                json={"username": "admin", "password": "LongPassword1234"},
+            )
+            assert response.status_code == 200
+            assert "HttpOnly" in response.headers["set-cookie"]
+            assert "; Secure" not in response.headers["set-cookie"]
+            headers = {"Origin": "http://office", "X-Allin-CSRF": response.json()["csrf_token"]}
+            assert (await client.get("/query")).status_code == 200
+            assert (await client.post("/operation", headers=headers)).status_code == 200
+            assert (
+                await client.post("/operation", headers={"Origin": "http://office"})
+            ).status_code == 403
+            assert (
+                await client.post("/operation", headers={**headers, "Origin": "http://elsewhere"})
+            ).status_code == 403
+            assert (await client.post("/auth/logout", headers=headers)).status_code == 200
+
+            response = await client.post(
+                "/auth/login",
+                headers={"Origin": "http://office"},
+                json={"username": "reader", "password": "LongPassword1234"},
+            )
+            assert response.status_code == 200
+            headers["X-Allin-CSRF"] = response.json()["csrf_token"]
+            assert (await client.get("/query")).status_code == 200
+            assert (await client.post("/operation", headers=headers)).status_code == 403
+            assert (await client.post("/auth/logout", headers=headers)).status_code == 200
+
+    asyncio.run(check())

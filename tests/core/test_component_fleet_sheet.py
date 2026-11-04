@@ -4,7 +4,25 @@ from allin_core.component_fleet_sheet import (
     build_component_fleet_detail,
     build_component_fleet_index,
     build_critical_component_comparison,
+    planned_component_selections,
 )
+
+
+def test_planned_selection_includes_all_systems_and_deduplicates_only_planned_identities():
+    index = [
+        {"component": f"COMPONENTE {i}", "system": "MOTOR", "planned_vehicle_count": 1}
+        for i in range(25)
+    ]
+    index += [
+        index[0],
+        {"component": "COMPONENTE 0", "system": "CAJA", "planned_vehicle_count": 2},
+        {"component": "FUERA", "system": "MOTOR", "planned_vehicle_count": 0},
+    ]
+    selected = planned_component_selections(index)
+    assert len(selected) == 26
+    assert ("COMPONENTE 0", "CAJA") in selected
+    assert not any(component == "FUERA" for component, _ in selected)
+    assert planned_component_selections([]) == []
 
 
 def progress(*, remaining: int, percent: int) -> dict:

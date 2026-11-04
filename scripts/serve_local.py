@@ -21,6 +21,7 @@ def main() -> None:
             sys.executable,
             "-m",
             "uvicorn",
+            "--no-access-log",
             "allin_api.main:app",
             "--host",
             "127.0.0.1",

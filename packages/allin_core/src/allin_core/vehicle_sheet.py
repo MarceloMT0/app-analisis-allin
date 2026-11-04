@@ -111,6 +111,11 @@ def _selected_components(
         )
         if candidate_padron == padron
     }
+    observed.update(
+        (row["component"], row["system"])
+        for row in context.interventions
+        if row["padron"] == padron and row["performed_on"] <= context.cutoff.isoformat()
+    )
     selected.update(key for key in observed if key in definitions)
     for policy in context.independent_policies.values():
         policy_keys = [key for key in definitions if key[0] == policy.component.upper()]
@@ -120,9 +125,7 @@ def _selected_components(
                 for item in policy.code_families
                 if family_key in {normalize_family(value) for value in item.families}
             }
-            policy_keys = [
-                key for key in policy_keys if definitions[key]["codes"] & valid_codes
-            ]
+            policy_keys = [key for key in policy_keys if definitions[key]["codes"] & valid_codes]
         selected.update(policy_keys)
     return selected, plan_codes, plan_source_rows
 
@@ -203,9 +206,7 @@ def build_vehicle_component_sheet(
     items: list[dict[str, Any]] = []
     for key in selected:
         definition = definitions[key]
-        code = _representative_code(
-            padron, key, definition, plan_codes[key], context, family
-        )
+        code = _representative_code(padron, key, definition, plan_codes[key], context, family)
         planned = PlannedItem(
             source_row=min(plan_source_rows[key], default=0),
             master_source_rows=tuple(sorted(definition["master_source_rows"])),

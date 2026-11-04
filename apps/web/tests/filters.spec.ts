@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './officeFixture';
 
 const stateOptions = [
   { value: 'vencido', label: 'Vencido' },

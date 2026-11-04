@@ -1,5 +1,9 @@
 # appAllin
 
+Para el servidor Windows de oficina, consultar el
+[kit y manual de despliegue](docs/deployment/LEEME-OFICINA.md).
+La aceptacion de oficina se realiza separadamente de las pruebas de desarrollo.
+
 Esta es la version independiente de cinco apartados recuperada el 2026-10-06.
 Ver [origen, aislamiento y guia para diseno](docs/recovery.md). La app integrada usa
 el puerto **8002** y su PostgreSQL el **5434**.
@@ -52,6 +56,13 @@ La actualizacion cotidiana de fuentes se hace en **Preventivos > Importar archiv
 
 ## Verificacion
 
+La ficha del padron separa Estado de componentes y Datos tecnicos en pestanas. La
+compatibilidad se consulta dentro del detalle de un componente del bus. Las correcciones
+tecnicas auditadas prevalecen sobre Excel. En Componentes, abrir un detalle > Codigos
+asociados > Editar/Definir regla para declarar condiciones, revisar los padrones afectados
+y guardar. Cada codigo permite tambien Ver vehiculos.
+Ver [datos tecnicos, reglas e inicializacion de aceites](docs/modules/technical-compatibility.md).
+
 Desde la raiz:
 
 ```powershell
@@ -81,3 +92,28 @@ Las pruebas Playwright usan respuestas simuladas. Los smoke tests de consulta re
 - [Reglas para agentes](AGENTS.md).
 
 `legacy/` es una fotografia de solo lectura. Los libros, fuentes y bases reales no forman parte de Git.
+
+
+### Preparación y rendimiento
+
+`start_app.ps1` comprueba una preparación con huellas de contenido y esquema; si está
+vigente arranca sin reinstalar dependencias ni recompilar. Con la app detenida,
+`start_app.ps1 -Prepare` fuerza la preparación completa. `scripts/prepare_app.ps1` también puede ejecutarse
+con esta copia detenida y PostgreSQL encendido. Los manifiestos quedan en data/local.
+
+La preparación incluye las representaciones de consulta. Para prepararlas por separado, ejecutar con el worker libre:
+`uv run python -m allin_worker.main prepare-queries`. Es idempotente y no altera fuentes,
+operaciones ni resultados publicados. El cálculo completo de contraste se ejecuta con
+`uv run python -m allin_worker.main calculate-preventivos --full`.
+
+Mediciones locales: `uv run python scripts/benchmark_performance.py` y, desde apps/web,
+`node scripts/benchmark-performance.mjs`. Para 20 recorridos y 100 en las dos vistas
+principales: `node scripts/benchmark-navigation.mjs`. La comparación completa/reutilizada crea nuevas
+publicaciones y usa el bloqueo del worker: `uv run python scripts/check_calculation_reuse.py`.
+Toda evidencia real permanece en data/local, excluida de Git. Consultar DEC-068 y la
+[auditoría de referencia](docs/reviews/performance-audit-2026-10-22.md) y el
+[informe de implementación](docs/reviews/performance-optimization-2026-10-22.md).
+
+Alertas severas: esta copia local añade una sexta entrada principal. Ver el
+[contrato](docs/modules/alerts.md) para migraciones, activación y reglas. No forma
+parte de una actualización de oficina hasta preparar y verificar su entrega.

@@ -44,6 +44,7 @@ allin-worker = { workspace = true }
 [tool.pytest.ini_options]
 addopts = "-ra"
 testpaths = ["tests"]
+pythonpath = ["tests/api", "tests/core"]
 
 [tool.ruff]
 line-length = 100

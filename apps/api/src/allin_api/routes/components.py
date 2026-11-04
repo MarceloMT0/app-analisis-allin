@@ -4,7 +4,7 @@ from collections import defaultdict
 from dataclasses import asdict
 from decimal import Decimal
 from threading import Lock
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from allin_contracts import (
@@ -31,6 +31,7 @@ from allin_contracts import (
     PlanSequenceIntervalWrite,
     RepeatedOutputQuotaPolicyRead,
 )
+from allin_contracts.components import ComponentCodeStateWrite
 from allin_core import (
     ComponentCatalogItem,
     ComponentCodeFamilies,
@@ -53,14 +54,20 @@ from allin_core import (
 from allin_core import (
     PlanSequenceOverride as CoreSequenceOverride,
 )
-from allin_core.component_management import normalized_code, normalized_component
+from allin_core.component_management import (
+    apply_code_activity,
+    normalized_code,
+    normalized_component,
+)
 from allin_core.identifiers import normalize_maintenance_type
 from allin_core.maintenance_package import PlanSourceRow
 from allin_core.preventive_status import normalize_family
 from allin_persistence import (
     Actor,
     AuditEvent,
+    CompatibilitySubject,
     ComponentClassificationOverride,
+    ComponentCodeState,
     ComponentFrequencyOverride,
     ImportBatch,
     ImportedSourceRow,
@@ -68,9 +75,10 @@ from allin_persistence import (
     IndependentComponentPolicy,
     PlanCodeSubstitution,
     PlanSequenceIntervalOverride,
-    RecalculationJob,
     RepeatedOutputQuotaPolicy,
 )
+from allin_persistence.code_activity import activity_states, inactive_codes
+from allin_persistence.component_catalog import observed_erp_codes
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from pydantic import Field
 from sqlalchemy import func, select
@@ -93,6 +101,7 @@ STATUS_OPTIONS = [
 # The grouped catalog is expensive to rebuild and identical across searches. A new
 # published batch or audit event changes this key, including changes made by the worker.
 _group_list_lock = Lock()
+_group_build_locks = {}
 _group_list_cache: (
     tuple[
         tuple[UUID, int],
@@ -119,6 +128,11 @@ def _latest_batch(session: Session) -> ImportBatch:
 
 
 def _ensure_actor(session: Session) -> Actor:
+    if actor_id := session.info.get("actor_id"):
+        actor = session.get(Actor, actor_id)
+        if actor is None:
+            raise HTTPException(401, "La cuenta ya no esta disponible.")
+        return actor
     settings = get_settings()
     actor = session.get(Actor, settings.allin_local_user_id)
     if actor is None:
@@ -209,6 +223,11 @@ def _active_sequence_overrides(session: Session) -> tuple[CoreSequenceOverride, 
 
 
 def _catalog(session: Session, batch: ImportBatch):
+    from allin_persistence.revisions import revision_key
+
+    from allin_api.component_configuration import DOMAINS, current_configurations
+
+    revision = revision_key(session, DOMAINS)
     classifications, frequencies, records = _active_rules(session)
     try:
         items = build_component_catalog(
@@ -217,6 +236,7 @@ def _catalog(session: Session, batch: ImportBatch):
             classifications,
             frequencies,
             require_current_frequencies=True,
+            observed_codes=observed_erp_codes(session, batch.id),
         )
     except ComponentOverrideConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -229,12 +249,22 @@ def _catalog(session: Session, batch: ImportBatch):
         )
         if family
     }
+    reviews = current_configurations(
+        session, batch, {item.code: item for item in items}, expected_revision=revision
+    )
     result = []
-    for item in items:
+    for item in apply_code_activity(items, activity_states(session)):
         affected = sum(counts.get(normalize_family(family), 0) for family in item.families)
         result.append(
             ComponentCatalogItemRead(
-                **asdict(item),
+                **{
+                    **asdict(item),
+                    **{
+                        key: value
+                        for key, value in reviews[item.code].items()
+                        if key != "configuration"
+                    },
+                },
                 affected_vehicle_count=affected,
             )
         )
@@ -242,12 +272,30 @@ def _catalog(session: Session, batch: ImportBatch):
 
 
 def _detail(session: Session, batch: ImportBatch, code: str) -> ComponentDetailRead:
-    items, records = _catalog(session, batch)
+    from allin_persistence.revisions import revision_key
+
+    from allin_api.component_configuration import DOMAINS, current_configurations
+
+    revision = revision_key(session, DOMAINS)
+    _, items = _cached_component_snapshot(session, batch)
     normalized = normalized_code(code)
     item = next((candidate for candidate in items if candidate.code == normalized), None)
     if item is None:
         raise HTTPException(status_code=404, detail="Código de componente no encontrado.")
-    classification = records.get(normalized)
+    # Equivalents expose the owning declaration's provenance too. Preserve the
+    # same last-code precedence as _active_rules without rebuilding the catalog.
+    classification = next(
+        (
+            row
+            for row in session.scalars(
+                select(ComponentClassificationOverride)
+                .where(ComponentClassificationOverride.is_active.is_(True))
+                .order_by(ComponentClassificationOverride.code.desc())
+            )
+            if normalized in (row.code, *row.equivalent_codes)
+        ),
+        None,
+    )
     frequencies = list(
         session.scalars(
             select(ComponentFrequencyOverride)
@@ -259,13 +307,22 @@ def _detail(session: Session, batch: ImportBatch, code: str) -> ComponentDetailR
         )
     )
     erp_descriptions = _erp_descriptions_for_codes(session, batch, {normalized}).get(normalized, [])
-    return ComponentDetailRead(
+    result = ComponentDetailRead(
         item=_catalog_item_read(item, erp_descriptions),
         classification_id=classification.id if classification else None,
         classification_reason=classification.reason if classification else None,
         frequency_overrides=[ComponentFrequencyRead.model_validate(row) for row in frequencies],
         erp_descriptions=erp_descriptions,
+        current_configuration=current_configurations(
+            session,
+            batch,
+            {candidate.code: candidate for candidate in items},
+            expected_revision=revision,
+        )[normalized]["configuration"],
     )
+    if revision_key(session, DOMAINS) != revision:
+        raise HTTPException(409, "La configuración cambió durante la lectura. Vuelve a consultar.")
+    return result
 
 
 def _erp_descriptions_for_codes(
@@ -273,6 +330,14 @@ def _erp_descriptions_for_codes(
 ) -> dict[str, list[ErpDescriptionEvidenceRead]]:
     if not codes:
         return {}
+    from allin_persistence.erp_summary import evidence_for_codes
+
+    summary = evidence_for_codes(session, batch.id, codes)
+    if summary is not None:
+        return {
+            code: [ErpDescriptionEvidenceRead(**value) for value in values]
+            for code, values in summary.items()
+        }
     source_code = ImportedSourceRow.payload["Codigo Producto"].as_string()
     rows_by_code: dict[str, list[PlanSourceRow]] = defaultdict(list)
     for row_number, payload in session.execute(
@@ -331,27 +396,70 @@ def _controlled_group_rows(
         )
         for group in build_controlled_component_groups(items)
     ]
+    # An intentionally empty container remains usable after its last code is detached.
+    from allin_core.component_management import classified_component
+    from allin_persistence import CompatibilitySubject
+
+    existing = {group.component for group in groups}
+    for subject in session.scalars(select(CompatibilitySubject)):
+        if classified_component(subject.component) and subject.component not in existing:
+            groups.append(
+                ControlledComponentGroupRead(
+                    component=subject.component,
+                    system=subject.system,
+                    systems=[subject.system],
+                    codes=[],
+                    families=[],
+                    issues=[],
+                    affected_vehicle_count=0,
+                )
+            )
+            existing.add(subject.component)
     return groups, items
 
 
 def _cached_component_snapshot(
     session: Session, batch: ImportBatch
 ) -> tuple[tuple[ControlledComponentGroupRead, ...], tuple[ComponentCatalogItemRead, ...]]:
-    revision = session.scalar(select(func.count()).select_from(AuditEvent)) or 0
-    key = (batch.id, revision)
+    from allin_persistence.revisions import revision_key
+    from allin_persistence.telemetry import annotate, phase
+
+    from allin_api.component_configuration import DOMAINS
+
+    key = (batch.id, revision_key(session, DOMAINS), session.get_bind())
+    annotate(revisions=dict(key[1]))
     global _group_list_cache
     with _group_list_lock:
-        if _group_list_cache is None or _group_list_cache[0] != key:
+        cached = _group_list_cache
+        if cached is not None and cached[0] == key:
+            annotate(catalog_cache="hit", batch=str(batch.id))
+            return cached[1], cached[2]
+    # One lock per key: unrelated revisions do not block each other.
+    with _group_list_lock:
+        build_lock = _group_build_locks.setdefault(key, Lock())
+    with build_lock:
+        with _group_list_lock:
+            if _group_list_cache is not None and _group_list_cache[0] == key:
+                return _group_list_cache[1], _group_list_cache[2]
+        with phase("catalog"):
             groups, items = _controlled_group_rows(session, batch)
-            _group_list_cache = (key, tuple(groups), tuple(items))
-        return _group_list_cache[1], _group_list_cache[2]
+        if revision_key(session, DOMAINS) != key[1]:
+            raise HTTPException(409, "El catálogo cambió durante la lectura. Vuelve a consultar.")
+        snapshot = (key, tuple(groups), tuple(items))
+        with _group_list_lock:
+            _group_list_cache = snapshot
+            for old in list(_group_build_locks):
+                if old != key and not _group_build_locks[old].locked():
+                    del _group_build_locks[old]
+        annotate(catalog_cache="build", batch=str(batch.id))
+        return snapshot[1], snapshot[2]
 
 
 def _controlled_detail(
     session: Session, batch: ImportBatch, component: str
 ) -> ControlledComponentDetailRead:
     selected = normalized_component(component)
-    groups, items = _controlled_group_rows(session, batch)
+    groups, items = _cached_component_snapshot(session, batch)
     group = next((value for value in groups if value.component == selected), None)
     if group is None:
         raise HTTPException(status_code=404, detail="Componente controlado no encontrado.")
@@ -460,6 +568,7 @@ def _controlled_detail(
 @router.get("", response_model=ComponentPanelRead)
 def list_components(
     session: DatabaseSession,
+    activity: Literal["active", "inactive", "all"] = "active",
     query: Annotated[str | None, Query(max_length=120)] = None,
     component: Annotated[
         list[Annotated[str, Field(max_length=300)]] | None, Query(max_length=500)
@@ -481,23 +590,42 @@ def list_components(
 ) -> ComponentPanelRead:
     batch = _latest_batch(session)
     _, all_items = _cached_component_snapshot(session, batch)
+    if activity != "all":
+        all_items = tuple(item for item in all_items if item.is_active == (activity == "active"))
     # A text search only needs matching ERP codes. Reading complete ERP evidence
     # for every catalog code would load hundreds of thousands of movement rows.
     matching_description_codes: set[str] = set()
     if query and query.strip():
-        source_code = ImportedSourceRow.payload["Codigo Producto"].as_string()
-        description = ImportedSourceRow.payload["Descripcion"].as_string()
-        matching_description_codes = set(
-            session.scalars(
-                select(func.upper(func.trim(source_code)))
-                .where(
-                    ImportedSourceRow.batch_id == batch.id,
-                    ImportedSourceRow.source_alias == "Salidas",
-                    func.upper(description).contains(query.strip().upper(), autoescape=True),
+        from allin_persistence.erp_summary import ready
+        from allin_persistence.performance_models import ErpDescriptionSummary
+
+        if ready(session, batch.id):
+            matching_description_codes = set(
+                session.scalars(
+                    select(ErpDescriptionSummary.code)
+                    .where(
+                        ErpDescriptionSummary.batch_id == batch.id,
+                        func.upper(ErpDescriptionSummary.description).contains(
+                            query.strip().upper(), autoescape=True
+                        ),
+                    )
+                    .distinct()
                 )
-                .distinct()
             )
-        )
+        else:
+            source_code = ImportedSourceRow.payload["Codigo Producto"].as_string()
+            description = ImportedSourceRow.payload["Descripcion"].as_string()
+            matching_description_codes = set(
+                session.scalars(
+                    select(func.upper(func.trim(source_code)))
+                    .where(
+                        ImportedSourceRow.batch_id == batch.id,
+                        ImportedSourceRow.source_alias == "Salidas",
+                        func.upper(description).contains(query.strip().upper(), autoescape=True),
+                    )
+                    .distinct()
+                )
+            )
     review_total = sum(item.status in {"pending", "conflict", "unclassified"} for item in all_items)
     unclassified_total = sum(item.status == "unclassified" for item in all_items)
     conflict_total = sum(item.status == "conflict" for item in all_items)
@@ -575,6 +703,13 @@ def component_history(
                     "component_frequency",
                     "independent_component_policy",
                     "repeated_output_quota",
+                    "vehicle_technical",
+                    "compatibility",
+                    "technical_catalog",
+                    "component_code_state",
+                    "variant_keywords",
+                    "component_workspace",
+                    "component_minimum_quantity",
                 }
             )
         )
@@ -589,6 +724,13 @@ def component_history(
                 "component_frequency": "frequency",
                 "independent_component_policy": "independent_policy",
                 "repeated_output_quota": "output_quota",
+                "vehicle_technical": "vehicle_technical",
+                "compatibility": "compatibility",
+                "technical_catalog": "technical_catalog",
+                "component_code_state": "code_state",
+                "variant_keywords": "variant_keywords",
+                "component_workspace": "component_workspace",
+                "component_minimum_quantity": "minimum_quantity",
             }[event.entity_type],
             entity_id=event.entity_id,
             action=event.action,
@@ -609,7 +751,7 @@ def family_plan_components(
     """Return the effective kilometre-frequency plan for one family."""
 
     batch = _latest_batch(session)
-    items, _ = _catalog(session, batch)
+    _, items = _cached_component_snapshot(session, batch)
     structures = build_family_plan_structures(
         _rows(session, batch.id, "PlanSecuencia"),
         _rows(session, batch.id, "PlanEspeciales"),
@@ -672,12 +814,17 @@ def family_plan_components(
         row.primary_code: row for row in session.scalars(select(PlanCodeSubstitution))
     }
     activity_payloads = [asdict(item) for item in selected_activities]
+    inactive = inactive_codes(session)
     for activity in activity_payloads:
         for part in activity["parts"]:
             record = substitution_records.get(part["code"])
             if record:
                 part["associated_codes"] = record.substitute_codes
                 part["substitution_version"] = record.version
+            part["is_active"] = part["code"] not in inactive
+            part["inactive_associated_codes"] = [
+                code for code in part["associated_codes"] if code in inactive
+            ]
     return FamilyPlanPanelRead(
         family=matching_family,
         families=families,
@@ -713,14 +860,20 @@ def save_plan_code_substitutes(
             status_code=422,
             detail="Los sustitutos deben ser códigos distintos del principal y entre sí.",
         )
+    actor = _ensure_actor(session)
+    session.refresh(actor, with_for_update=True)
     record = session.scalar(
         select(PlanCodeSubstitution).where(PlanCodeSubstitution.primary_code == primary)
     )
+    added = set(substitutes) - set(record.substitute_codes if record else [])
+    if added & inactive_codes(session):
+        raise HTTPException(
+            422, "Un código inactivo no puede agregarse como sustituto. Reactívalo primero."
+        )
     if (record.version if record else None) != request.expected_version:
         raise HTTPException(
             status_code=409, detail="Los sustitutos cambiaron. Vuelve a abrir el plan."
         )
-    actor = _ensure_actor(session)
     previous = (
         {
             "primary_code": primary,
@@ -1103,6 +1256,16 @@ def _set_output_quota_record(
         "is_active": True,
         "updated_by": actor.id,
     }
+    if (
+        record
+        and record.is_active
+        and all(
+            getattr(record, key) == value
+            for key, value in values.items()
+            if key not in {"reason", "updated_by"}
+        )
+    ):
+        return record
     if record is None:
         record = RepeatedOutputQuotaPolicy(created_by=actor.id, **values)
         session.add(record)
@@ -1332,16 +1495,23 @@ def _enqueue(
     entity_id: str,
     entity_type: str = "component_correction",
 ) -> None:
-    session.add(
-        RecalculationJob(
-            batch_id=batch.id,
-            job_type="preventive_status",
-            status="pending",
-            trigger_entity_type=entity_type,
-            trigger_entity_id=entity_id,
-            requested_by=actor.id,
-        )
-    )
+    if entity_type not in {
+        "component_frequency",
+        "component_consumption",
+        "component_minimum_quantity",
+        "plan_sequence_interval",
+    }:
+        _enqueue_compatibility(session, batch, actor, entity_type, entity_id)
+    from allin_persistence.job_queue import enqueue_job
+
+    enqueue_job(session, batch.id, actor.id, "preventive_status", entity_type, entity_id)
+
+
+def _enqueue_compatibility(session, batch, actor, entity_type, entity_id):
+    if session.scalar(select(CompatibilitySubject.id).limit(1)):
+        from allin_persistence.compatibility import enqueue
+
+        enqueue(session, batch.id, actor.id, entity_type, entity_id)
 
 
 @router.post("/agrupados/correccion", response_model=ControlledComponentDetailRead)
@@ -1350,6 +1520,12 @@ def save_controlled_component(
     session: DatabaseSession,
 ) -> ControlledComponentDetailRead:
     batch = _latest_batch(session)
+    if request.expected_batch_key is not None and request.expected_batch_key != batch.batch_key:
+        raise HTTPException(
+            409, "Las fuentes cambiaron. Actualiza las sugerencias antes de asociar."
+        )
+    actor = _ensure_actor(session)
+    session.refresh(actor, with_for_update=True)
     old_component = normalized_component(request.current_component)
     new_component = normalized_component(request.component)
     new_system = normalized_component(request.system)
@@ -1368,6 +1544,8 @@ def save_controlled_component(
         raise HTTPException(status_code=422, detail="Los códigos deben ser únicos y válidos.")
     desired = set(desired_codes)
     current = set(current_group.codes)
+    if (desired - current) & inactive_codes(session):
+        raise HTTPException(422, "Un código inactivo no puede agregarse. Reactívalo primero.")
     expected = {normalized_code(value) for value in request.expected_codes}
     if current != expected:
         raise HTTPException(
@@ -1440,12 +1618,23 @@ def save_controlled_component(
     }
     if any(
         items_by_code[code].classification_version != expected_versions.get(code)
-        for code in current
+        for code in current | (desired & expected_versions.keys())
     ):
         raise HTTPException(
             status_code=409,
             detail="Una clasificación cambió. Vuelve a abrir el componente antes de guardar.",
         )
+    required = {normalized_code(code) for code in request.require_unclassified_codes}
+    if not required.issubset(desired) or any(
+        items_by_code[code].effective_component for code in required
+    ):
+        raise HTTPException(
+            409, "El código ya fue clasificado. Actualiza las sugerencias antes de asociarlo."
+        )
+    if required and (
+        new_component != old_component or desired - current != required or current - desired
+    ):
+        raise HTTPException(422, "Asociar sugerencias solo permite añadir los códigos revisados.")
 
     frequency_changes = {normalize_family(value.family): value for value in request.frequencies}
     if len(frequency_changes) != len(request.frequencies):
@@ -1475,10 +1664,16 @@ def save_controlled_component(
             status_code=422, detail="Uno de los cupos usa una familia que no existe en la flota."
         )
 
-    actor = _ensure_actor(session)
     _, _, active_records = _active_rules(session)
-    modifications = {code: (new_component, new_system) for code in desired} | {
+    modifications = {code: (new_component, new_system) for code in (required or desired)} | {
         code: ("", "") for code in current - desired
+    }
+    # Focused forms must not turn unchanged source classifications into corrections.
+    modifications = {
+        code: assignment
+        for code, assignment in modifications.items()
+        if assignment
+        != (items_by_code[code].effective_component, items_by_code[code].effective_system)
     }
     touched_records = {
         record.id: record
@@ -1601,12 +1796,24 @@ def save_controlled_component(
     old_quotas = {
         normalize_family(row.family): row
         for row in session.scalars(
-            select(RepeatedOutputQuotaPolicy).where(
+            select(RepeatedOutputQuotaPolicy)
+            .where(
                 RepeatedOutputQuotaPolicy.component == old_component,
                 RepeatedOutputQuotaPolicy.is_active.is_(True),
             )
+            .order_by(RepeatedOutputQuotaPolicy.family)
+            .with_for_update()
         )
     }
+    if request.expected_output_quota_versions is not None and {
+        family: row.version for family, row in old_quotas.items()
+    } != {
+        normalize_family(family): version
+        for family, version in request.expected_output_quota_versions.items()
+    }:
+        raise HTTPException(
+            status_code=409, detail="Una regla de consumo cambió. Actualiza antes de guardar."
+        )
     for family, change in quota_changes.items():
         current_quota = old_quotas.get(family)
         if current_quota and current_quota.version != change.expected_version:
@@ -1633,11 +1840,136 @@ def save_controlled_component(
             _deactivate_output_quota_record(session, actor, record, request.reason)
 
     session.flush()
+    for subject in session.scalars(
+        select(CompatibilitySubject)
+        .where(CompatibilitySubject.component == old_component)
+        .with_for_update()
+    ):
+        if not required and (subject.component != new_component or subject.system != new_system):
+            previous_subject = {
+                "component": subject.component,
+                "system": subject.system,
+                "version": subject.version,
+            }
+            subject.component, subject.system = new_component, new_system
+            subject.version += 1
+            from allin_persistence.compatibility import audit
+
+            audit(
+                session,
+                actor.id,
+                "compatibility",
+                subject.id,
+                "compatibility_renamed",
+                previous_subject,
+                {"component": new_component, "system": new_system, "version": subject.version},
+            )
+    if (
+        not desired
+        and session.scalar(
+            select(CompatibilitySubject.id).where(
+                CompatibilitySubject.component == new_component,
+                CompatibilitySubject.system == new_system,
+            )
+        )
+        is None
+    ):
+        session.add(CompatibilitySubject(component=new_component, system=new_system, exclusions=[]))
+        session.flush()
     _catalog(session, batch)
+    if request.variant_assignments:
+        from allin_persistence.compatibility import save_policy
+
+        assignments = [normalized_code(value.code) for value in request.variant_assignments]
+        if len(set(assignments)) != len(assignments) or not set(assignments).issubset(desired):
+            raise HTTPException(
+                422, "Las variantes deben corresponder a códigos únicos del componente."
+            )
+        try:
+            for value in request.variant_assignments:
+                from allin_persistence import CompatibilityPolicy
+
+                previous_policy = session.scalar(
+                    select(CompatibilityPolicy).where(
+                        CompatibilityPolicy.code == normalized_code(value.code)
+                    )
+                )
+                own = (
+                    previous_policy.alternatives
+                    if previous_policy and not previous_policy.inherit_variant
+                    else []
+                )
+                save_policy(
+                    session,
+                    batch,
+                    actor,
+                    {
+                        **value.model_dump(mode="json"),
+                        "component": new_component,
+                        "system": new_system,
+                        "alternatives": own,
+                        "inherit_variant": not bool(own),
+                        "reason": request.reason,
+                    },
+                )
+        except ValueError as exc:
+            raise HTTPException(409 if "versión" in str(exc).lower() else 422, str(exc)) from exc
     if request.recalculate:
         _enqueue(session, batch, actor, f"controlled:{new_component}")
+    else:
+        _enqueue_compatibility(
+            session, batch, actor, "component_correction", f"controlled:{new_component}"
+        )
     session.commit()
     return _controlled_detail(session, batch, new_component)
+
+
+@router.patch("/{code}/estado", response_model=ComponentDetailRead)
+def set_code_state(code: str, request: ComponentCodeStateWrite, session: DatabaseSession):
+    batch = _latest_batch(session)
+    normalized = normalized_code(code)
+    _detail(session, batch, normalized)
+    actor = _ensure_actor(session)
+    session.refresh(actor, with_for_update=True)
+    row = session.scalar(
+        select(ComponentCodeState).where(ComponentCodeState.code == normalized).with_for_update()
+    )
+    if (row.version if row else None) != request.expected_version:
+        raise HTTPException(409, "El estado del código cambió. Vuelve a abrirlo antes de guardar.")
+    if (row.is_active if row else True) == request.active:
+        return _detail(session, batch, normalized)
+    previous = {
+        "code": normalized,
+        "active": row.is_active if row else True,
+        "version": row.version if row else None,
+    }
+    if row is None:
+        row = ComponentCodeState(
+            code=normalized,
+            is_active=request.active,
+            reason=request.reason.strip(),
+            updated_by=actor.id,
+        )
+        session.add(row)
+    else:
+        row.is_active = request.active
+        row.version += 1
+        row.reason = request.reason.strip()
+        row.updated_by = actor.id
+    session.flush()
+    from allin_persistence.compatibility import audit
+
+    audit(
+        session,
+        actor.id,
+        "component_code_state",
+        normalized,
+        "code_reactivated" if request.active else "code_deactivated",
+        previous,
+        {"code": normalized, "active": row.is_active, "version": row.version, "reason": row.reason},
+    )
+    session.commit()
+    return _detail(session, batch, normalized)
 
 
 @router.post("/{code}/correccion", response_model=ComponentDetailRead)
@@ -1772,6 +2104,8 @@ def save_component_correction(
     _catalog(session, batch)
     if request.recalculate:
         _enqueue(session, batch, actor, str(record.id))
+    else:
+        _enqueue_compatibility(session, batch, actor, "component_correction", str(record.id))
     session.commit()
     return _detail(session, batch, normalized)
 
@@ -1846,5 +2180,7 @@ def undo_component_correction(
     )
     if request.recalculate:
         _enqueue(session, batch, actor, str(record.id))
+    else:
+        _enqueue_compatibility(session, batch, actor, "component_correction", str(record.id))
     session.commit()
     return {"ok": True}

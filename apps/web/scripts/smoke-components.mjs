@@ -17,8 +17,9 @@ try {
   );
   expect(response.ok()).toBeTruthy();
   const detail = await response.json();
-  expect(detail.item.imported_component).toBe('ACEITE MOTOR');
-  expect(detail.item.status).toBe('pending');
+  // The current Maestro corrected this code's old engine/gearbox mismatch.
+  expect(detail.item.imported_component).toBe('ACEITE CAJA');
+  expect(detail.item.status).toBe('correct');
   expect(detail.erp_descriptions.length).toBeGreaterThan(0);
   expect(detail.erp_descriptions[0].description).toContain('ACEITE');
 
@@ -40,20 +41,22 @@ try {
   await page.screenshot({ path: 'test-results/local-components-catalog.png' });
   await page
     .getByRole('row', { name: /2801\.0011\.N/ })
-    .getByRole('cell', { name: 'ACEITE MOTOR' })
+    .getByRole('cell', { name: 'ACEITE CAJA' })
     .click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByText('Descripción en salidas ERP')).toBeVisible();
+  await dialog.getByText('Equivalencias y origen', { exact: true }).click();
   await expect(
-    dialog.getByText(detail.erp_descriptions[0].description, { exact: true }),
+    dialog.getByText(detail.erp_descriptions[0].description, { exact: true }).first(),
   ).toBeVisible();
-  await expect(dialog.getByText('ACEITE MOTOR', { exact: true }).first()).toBeVisible();
+  await expect(dialog.getByText('ACEITE CAJA', { exact: true }).first()).toBeVisible();
+  await dialog.getByText(/^Uso en el plan/).click();
   await expect(dialog.getByText('CAMBIAR ACEITE DE CAJA', { exact: true }).first()).toBeVisible();
   await page.screenshot({ path: 'test-results/local-component-detail.png' });
   await dialog.getByRole('button', { name: 'Cerrar' }).click();
 
   const groupedResponse = await page.request.get(
     'http://127.0.0.1:8002/preventivos/componentes/agrupados?query=ACEITE%20MOTOR',
+    { maxRetries: 1 },
   );
   expect(groupedResponse.ok()).toBeTruthy();
   const grouped = await groupedResponse.json();
@@ -63,13 +66,41 @@ try {
   await page.getByRole('button', { name: 'Abrir componente ACEITE MOTOR', exact: true }).click();
   const groupedDialog = page.getByRole('dialog');
   await expect(groupedDialog.getByRole('heading', { name: 'ACEITE MOTOR' })).toBeVisible();
-  await expect(groupedDialog.getByLabel('Nombre')).toBeVisible();
-  await expect(groupedDialog.getByLabel('Código ERP para agregar')).toBeVisible();
+  await expect(
+    groupedDialog.getByRole('tab', { name: 'Productos y uso', exact: true }),
+  ).toBeVisible();
+  await expect(groupedDialog.getByRole('button', { name: 'Código', exact: true })).toBeVisible();
+  await groupedDialog.getByRole('tab', { name: 'Frecuencias', exact: true }).click();
+  await expect(
+    groupedDialog.getByRole('heading', { name: 'Frecuencia general', exact: true }),
+  ).toBeVisible();
+  await groupedDialog.getByRole('tab', { name: 'Consumo', exact: true }).click();
+  await expect(
+    groupedDialog.getByRole('heading', { name: 'Salidas repetidas', exact: true }),
+  ).toBeVisible();
+  await groupedDialog.getByRole('tab', { name: 'Productos y uso', exact: true }).click();
   await page.screenshot({ path: 'test-results/local-controlled-component-detail.png' });
 
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: 'test-results/local-component-detail-mobile.png' });
+  const target = '0109.0002.N';
+  const codeResponse = await page.request.get(
+    `http://127.0.0.1:8002/preventivos/componentes/${target}`,
+  );
+  expect(codeResponse.ok()).toBeTruthy();
+  const code = (await codeResponse.json()).item;
+  const tile = groupedDialog.locator(`[data-code="${target}"]`);
+  await expect(tile).toBeVisible();
+  const activity = tile.getByRole('checkbox', { name: `En uso: ${target}`, exact: true });
+  if (code.is_active === false) {
+    await expect(activity).not.toBeChecked();
+    await expect(tile.getByText('Fuera de uso', { exact: true })).toBeVisible();
+  } else await expect(activity).toBeChecked();
+  expect(await groupedDialog.evaluate((e) => e.scrollWidth <= e.clientWidth + 1)).toBe(true);
+  await page.screenshot({ path: 'test-results/local-code-activity-mobile.png' });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.screenshot({ path: 'test-results/local-code-activity.png' });
   expect(errors).toEqual([]);
   console.log('Components live: real catalog, detail and read-only desktop/mobile display passed.');
 } finally {

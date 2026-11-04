@@ -1,5 +1,5 @@
 import { openView } from './navigationHelpers';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './officeFixture';
 
 async function fixture(page: Page) {
   const writes: string[] = [];

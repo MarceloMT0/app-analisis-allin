@@ -21,7 +21,7 @@ from allin_core.component_management import (
 from allin_core.maintenance_package import PlannedItem, PlanSourceRow
 from allin_core.preventive_status import OdometerReading
 
-PROGRESS_VERSION = "component-progress-v3"
+PROGRESS_VERSION = "component-progress-v6"
 
 
 @dataclass(frozen=True)
@@ -59,6 +59,12 @@ class ComponentContext:
     output_interval_quantities: dict[tuple[str, str, str, str, str], list[dict[str, Any]]] = field(
         default_factory=dict
     )
+    operational_frequencies: dict[str | tuple[str, str], tuple[float | None, str]] = field(
+        default_factory=dict
+    )
+    insufficient_outputs: list[dict[str, Any]] = field(default_factory=list)
+    liquid_net_rows: list[dict[str, Any]] = field(default_factory=list)
+    interventions: list[dict[str, Any]] = field(default_factory=list)
 
 
 def cumulative_readings(readings: list[OdometerReading]) -> list[tuple[date, float, float]]:
@@ -107,6 +113,7 @@ def build_component_context(
                 )
             ].append(source.row_number)
     net, cancellations = erp.salidas_netas_por_anulacion(selected, fleet)
+    insufficient_outputs = []
     events = erp.build_salidas_eventos(
         {"Maestro": masters, "PlanComponentes": plans},
         fleet,
@@ -114,9 +121,11 @@ def build_component_context(
         net,
         cancellations,
         include_fact_rows=False,
+        insufficient_outputs=insufficient_outputs,
     )[2]
     output_interval_events = None
     output_interval_quantities = {}
+    liquid_net = []
     if output_interval_families is not None:
         liquid_components = {component for component, _ in output_interval_families}
         liquid_masters = [
@@ -143,6 +152,15 @@ def build_component_context(
             and abs(erp.num(row.get("Cantidad"))) > 0.000001
             and not erp.key(row.get("Unidad") or row.get("Unidad Medida"))
         }
+        liquid_net = [
+            {
+                **row,
+                "_quantity_issue": "Anulación sin unidad; cantidad neta no confirmada."
+                if (row["_padron"], row["_ot"], row["_code"]) in uncertain_units
+                else "",
+            }
+            for row in liquid_net
+        ]
         quantity_targets: dict[str, set[tuple[str, str]]] = defaultdict(set)
         for row in liquid_masters:
             if erp.is_active(row.get("Activo en Ficha")):
@@ -296,6 +314,8 @@ def build_component_context(
         events,
         output_interval_events,
         output_interval_quantities,
+        insufficient_outputs=insufficient_outputs,
+        liquid_net_rows=liquid_net,
     )
 
 
@@ -319,6 +339,12 @@ def item_progress(
             )
             if frequency is None:
                 frequency_issue = frequency_source
+    operational = context.operational_frequencies.get(
+        (padron, item.code), context.operational_frequencies.get(item.code)
+    )
+    if operational is not None:
+        frequency, frequency_source = operational
+        frequency_issue = frequency_source if frequency is None else ""
     frequency = (
         frequency if frequency is not None and math.isfinite(frequency) and frequency > 0 else None
     )
@@ -412,6 +438,61 @@ def item_progress(
                 reason = "Falta kilometraje hasta la fecha del último cambio."
             else:
                 distance = round(current - event[9], 3)
+    interventions = [
+        row
+        for row in context.interventions
+        if row["padron"] == padron
+        and (row["component"], row["system"]) == component_key[1:]
+        and row["performed_on"] <= context.cutoff.isoformat()
+    ]
+    intervention = max(
+        interventions,
+        key=lambda r: (r["performed_on"], r["odometer_km"], r["updated_at"], r["id"]),
+        default=None,
+    )
+    if intervention and (
+        evidence is None
+        or (intervention["performed_on"], intervention["odometer_km"])
+        >= (str(evidence["date"]), evidence["odometer_km"])
+    ):
+        frequency = intervention["life_km"]
+        frequency_source = (
+            "Reemplazo externo" if intervention["condition"] == "new" else "Reparación registrada"
+        )
+        distance = None
+        reason = (
+            ""
+            if item.component and item.code not in context.ambiguous_codes
+            else "La clasificación de la pieza requiere revisión."
+        )
+        if not reason:
+            if current is None or current <= 0 or intervention["odometer_km"] > current:
+                reason = "Falta kilometraje válido posterior a la intervención."
+            elif last_date and intervention["performed_on"] > last_date.isoformat():
+                reason = "Falta kilometraje hasta la fecha de la intervención."
+            else:
+                distance = round(current - intervention["odometer_km"], 3)
+        prior_codes = (
+            evidence["codes"] if evidence and intervention["condition"] == "repair" else []
+        )
+        evidence = {
+            "date": intervention["performed_on"],
+            "work_order": None,
+            "odometer_km": intervention["odometer_km"],
+            "quantity": None,
+            "unit": None,
+            "codes": [intervention["code"]] if intervention["code"] else prior_codes,
+            "condition": "Nuevo externo" if intervention["condition"] == "new" else "Reparado",
+            "resolution": intervention["campaign_name"] or "Intervención sin salida ERP",
+            "source_rows": [],
+            "cancellation_rows": [],
+            "kind": "manual_intervention",
+            "intervention_id": intervention["id"],
+            "observation": intervention["notes"],
+            "base_frequency_km": float(intervention["base_frequency_km"])
+            if intervention.get("base_frequency_km")
+            else None,
+        }
     percent = (
         round(distance / frequency * 100, 1)
         if (distance is not None and frequency is not None)
@@ -426,7 +507,11 @@ def item_progress(
         frequency_source_rows = sorted(
             set(context.component_frequency_rows.get((family_key, item.component.upper()), []))
         )
-    elif frequency_source == "Control independiente":
+    elif (
+        frequency_source == "Control independiente"
+        or operational is not None
+        or (evidence and evidence["kind"] == "manual_intervention")
+    ):
         frequency_source_rows = []
     warnings = list(item.warnings)
     if evidence and evidence["codes"] != [item.code]:

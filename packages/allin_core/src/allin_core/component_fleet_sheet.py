@@ -193,6 +193,18 @@ def _descending_number(value: float | None) -> tuple[int, float]:
     return (value is None, -(value or 0))
 
 
+def planned_component_selections(index):
+    """All component/system identities planned for at least one published vehicle."""
+    selected = {}
+    for item in index:
+        if item.get("planned_vehicle_count", 0) > 0 and normalize_identifier(item.get("component")):
+            selected.setdefault(
+                _component_key(item["component"], item["system"]),
+                (item["component"], item["system"]),
+            )
+    return [selected[key] for key in sorted(selected)]
+
+
 def build_critical_component_comparison(
     vehicle_sheets: list[dict[str, Any]],
     *,
@@ -243,9 +255,7 @@ def build_critical_component_comparison(
                         round(max(float(percent) - 100, 0), 1) if percent is not None else None
                     ),
                     "overdue_km": (
-                        round(max(-float(remaining_km), 0), 3)
-                        if remaining_km is not None
-                        else None
+                        round(max(-float(remaining_km), 0), 3) if remaining_km is not None else None
                     ),
                 }
             )

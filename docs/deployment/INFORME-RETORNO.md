@@ -1,0 +1,27 @@
+# Informe de instalacion appAllin
+
+- Fecha/hora Lima:
+- Equipo, Windows, RAM y espacio libre:
+- Huella y version del paquete:
+- Diagnostico y conflictos:
+- URL HTTPS y subred autorizada:
+- Servicios y revision Alembic:
+- Restauracion inicial: conteos/huellas/fuentes:
+- Cuenta administradora y consultas creadas (sin contrasenas):
+- Cinco apartados y enlaces directos:
+- Escrituras HTTP de consulta rechazadas / actor administrador auditado:
+- Cliente LAN y confianza del certificado:
+- Reinicio real y arranque sin terminal:
+- Kilometraje: ultimo intento, dia, captura, carga, publicacion:
+- Salidas: identidad/cobertura, ultimo intento, captura, carga, publicacion:
+- Stock: hora acreditada, filas, duplicados/negativos, instantanea:
+- Sesion Windows bloqueada y flujo diario real observado:
+- Respaldo local verificado:
+- Copia OneDrive: pendiente / sincronizacion acreditada:
+- Recuperacion desde copia externa en BD nueva:
+- Diez sesiones de consulta independientes, errores y tiempos:
+- Actualizacion A a B con registro operativo conservado:
+- Fallo de actualizacion y recuperacion de codigo compatible:
+- Tamano antes/despues de carga real y prevision 90 dias:
+- Pendientes y acciones concretas:
+- Resultado: candidato / operativo / requiere correccion:

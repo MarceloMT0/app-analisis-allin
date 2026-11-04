@@ -2076,26 +2076,26 @@ h1 {
   font-size: 10px;
   font-style: normal;
 }
-.component-erp-description,
 .component-erp-evidence,
-.component-master-reference {
+.component-erp-code {
   display: block;
 }
-.component-erp-description {
-  margin-top: 5px;
-  color: #35413c;
+.component-code.component-description-title {
+  display: block;
+  text-align: left;
+  white-space: normal;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.component-erp-code {
+  margin-top: 4px;
+  color: var(--muted);
   font-size: 11px;
-  font-weight: 600;
-  line-height: 1.35;
+  font-weight: 500;
 }
 .component-erp-evidence {
   margin-top: 3px;
   color: #65706b;
-  font-size: 9px;
-}
-.component-master-reference {
-  margin-top: 4px;
-  color: #7a837f;
   font-size: 9px;
 }
 .controlled-component-table th:first-child {
@@ -3774,6 +3774,21 @@ h1 {
   gap: 7px;
   padding: 13px 18px 0;
 }
+.ficha-critical-plan-toggle {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 9px;
+  padding: 16px 18px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.ficha-critical-plan-toggle input {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
 .ficha-critical-selected button {
   display: grid;
   grid-template-columns: auto auto;
@@ -4147,7 +4162,7 @@ h1 {
 }
 .ficha-component-detail-filters {
   display: grid;
-  grid-template-columns: minmax(180px, 0.7fr) minmax(180px, 0.7fr) auto 1fr;
+  grid-template-columns: minmax(150px, 1fr) minmax(150px, 1fr) minmax(180px, 1fr) auto auto;
   gap: 14px;
   align-items: end;
   margin: 10px 22px 17px;
@@ -4224,6 +4239,45 @@ h1 {
   gap: 7px;
   color: #4d5956;
   font-size: 10px;
+}
+.ficha-code-distance {
+  color: var(--text);
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.ficha-code-description {
+  margin: 0 22px 16px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ficha-code-detail {
+  display: grid;
+  gap: 20px;
+  padding: 24px;
+}
+.ficha-code-detail > .badge {
+  justify-self: start;
+}
+.ficha-code-detail dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  margin: 0;
+}
+.ficha-code-detail dt {
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.ficha-code-detail dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .ficha-code-detail dl {
+    grid-template-columns: 1fr;
+  }
 }
 .ficha-component-vehicle-record,
 .ficha-component-vehicle-km {
@@ -4672,6 +4726,31 @@ h1 {
 }
 .ficha-component-metrics {
   margin: 0;
+}
+.ficha-compatibility-shortcut {
+  justify-self: start;
+}
+.ficha-small-outputs {
+  min-width: 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+.ficha-small-outputs h3 {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+.ficha-small-outputs td small.muted {
+  display: block;
+  margin-top: 4px;
+}
+.ficha-small-outputs td:nth-child(2) {
+  min-width: 160px;
+  max-width: 280px;
+  overflow-wrap: anywhere;
+}
+.ficha-small-outputs td:nth-child(3),
+.ficha-small-outputs td:nth-child(4) {
+  white-space: nowrap;
 }
 .ficha-progress {
   display: grid;
@@ -5817,4 +5896,12 @@ h1 {
   .home-shell .sidebar {
     padding: 16px;
   }
+}
+
+.home-module-art.home-alert-art {
+  display: grid;
+  place-items: center;
+  color: #bc4a25;
+  background: #fff0e8;
+  min-height: 180px;
 }

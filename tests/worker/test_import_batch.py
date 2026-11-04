@@ -124,7 +124,7 @@ def test_worker_imports_complete_batch_atomically(tmp_path: Path) -> None:
         package = connection.scalar(select(DerivedPreventiveStatus.next_maintenance_package))
         assert package["rules_version"] == "maintenance-package-v1"
         assert len(package["sources"]) == 5
-        assert package["progress_version"] == "component-progress-v3"
+        assert package["progress_version"] == "component-progress-v6"
         assert package["cutoff_date"]
     with engine.connect() as connection:
         assert connection.scalar(select(func.count()).select_from(CalculationRun)) == 1
@@ -153,6 +153,10 @@ def test_worker_imports_complete_batch_atomically(tmp_path: Path) -> None:
             == 1
         )
 
+    compatibility = run_next_job(database_url)
+    assert compatibility.vehicle_count == 1
+    assert compatibility.result_count == 0
+    assert run_next_job(database_url) is None
     actor_id = uuid4()
     job_id = uuid4()
     with engine.begin() as connection:

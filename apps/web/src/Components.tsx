@@ -1,4 +1,13 @@
+import './styles/component-workspace.css';
+import { CurrentCodeConfiguration, currentFrequency } from './CurrentCodeConfiguration';
 import { FilterToolbar } from './FilterToolbar';
+import { ComponentWorkspace } from './ComponentWorkspace';
+import { CodeActivityDialog } from './CodeActivity';
+import {
+  CodeCompatibilityDialog,
+  CodeCompatibilitySummary,
+  useComponentCompatibility,
+} from './TechnicalCompatibility';
 import { SummaryStrip } from './Visuals';
 import { clearViewState, resolveRoute, useLocation, useViewState } from './navigation';
 import { MultiSelectFilter } from './MultiSelectFilter';
@@ -13,7 +22,6 @@ import {
 import {
   AlertTriangle,
   ArrowLeftRight,
-  Boxes,
   CalendarDays,
   Check,
   ChevronLeft,
@@ -25,7 +33,6 @@ import {
   Plus,
   RotateCcw,
   Search,
-  SlidersHorizontal,
   Tag,
   X,
 } from 'lucide-react';
@@ -40,13 +47,12 @@ import {
   type ComponentItem,
   type ComponentPanel,
   type ComponentStatus,
-  type ControlledComponentDetail,
   type ControlledComponentPanel,
   type FamilyPlanComponentActivity,
   type FamilyPlanPanel,
   type FamilyPlanSequenceStep,
 } from './api';
-import { Empty, ErrorBox, Modal } from './ui';
+import { DetailTabs, Empty, ErrorBox, Modal } from './ui';
 
 type View = 'components' | 'plans' | 'pending' | 'history';
 type ComponentMode = 'controlled' | 'catalog';
@@ -78,23 +84,6 @@ interface FamilyPlanActivityGroup {
   role: FamilyPlanActivityRole;
   items: FamilyPlanComponentActivity[];
   maintenanceTypes: string[];
-}
-
-interface IndependentRuleDraft {
-  code: string;
-  family: string;
-  frequency_km: string;
-}
-
-interface OutputQuotaDraft {
-  family: string;
-  policy_type: 'liquid' | 'installed_units';
-  unit: string;
-  quota_quantity: string;
-  window_km: string;
-  tolerance_percent: string;
-  minimum_samples: string;
-  expected_version: number | null;
 }
 
 function groupFamilyPlanActivities(items: FamilyPlanComponentActivity[]) {
@@ -151,6 +140,7 @@ export function Components({ onSaved }: { onSaved: (message: string) => void }) 
   const [system, setSystem] = useViewState<string[]>('system', []);
   const [family, setFamily] = useViewState<string[]>('family', []);
   const [status, setStatus] = useViewState<string[]>('status', []);
+  const [activity, setActivity] = useViewState('activity', 'active');
   const [sort, setSort] = useViewState(
     'sort',
     view === 'pending' ? 'status' : mode === 'catalog' ? 'code_asc' : 'component_asc',
@@ -184,12 +174,32 @@ export function Components({ onSaved }: { onSaved: (message: string) => void }) 
     limit: view === 'pending' ? '30' : '50',
   });
   if (debouncedQuery) params.set('query', debouncedQuery);
+  params.set('activity', activity);
   component.forEach((value) => params.append('component', value));
   system.forEach((value) => params.append('system', value));
   family.forEach((value) => params.append('family', value));
-  status.forEach((value) => params.append('status', value));
+  const pendingStatuses = ['pending', 'conflict', 'unclassified'];
+  const selectedPendingStatuses = status.filter((value) => pendingStatuses.includes(value));
+  const requestedStatuses =
+    view === 'pending'
+      ? selectedPendingStatuses.length
+        ? selectedPendingStatuses
+        : pendingStatuses
+      : status;
+  requestedStatuses.forEach((value) => params.append('status', value));
   const panel = useQuery({
-    queryKey: ['components', debouncedQuery, component, system, family, status, sort, offset, view],
+    queryKey: [
+      'components',
+      debouncedQuery,
+      component,
+      system,
+      family,
+      status,
+      activity,
+      sort,
+      offset,
+      view,
+    ],
     queryFn: ({ signal }) => api<ComponentPanel>(`/componentes?${params}`, { signal }),
     placeholderData: keepPreviousData,
     staleTime: 30_000,
@@ -227,6 +237,7 @@ export function Components({ onSaved }: { onSaved: (message: string) => void }) 
 
   function clearFilters() {
     setQuery('');
+    setActivity('active');
     setComponent([]);
     setSystem([]);
     setFamily([]);
@@ -290,6 +301,17 @@ export function Components({ onSaved }: { onSaved: (message: string) => void }) 
                 searching={catalogSearching}
               />
               <ComponentSearchRegion searching={catalogSearching}>
+                <label className="cw-inactive-filter">
+                  <input
+                    type="checkbox"
+                    checked={activity === 'all'}
+                    onChange={(e) => {
+                      setActivity(e.target.checked ? 'all' : 'active');
+                      setOffset(0);
+                    }}
+                  />
+                  Ver inactivos
+                </label>
                 <ComponentResults
                   panel={panel}
                   items={visibleItems}
@@ -439,17 +461,22 @@ export function Components({ onSaved }: { onSaved: (message: string) => void }) 
             onSaved(value);
             void client.invalidateQueries({ queryKey: ['components'] });
             void client.invalidateQueries({ queryKey: ['components-history'] });
+            void client.invalidateQueries({ queryKey: ['component-detail', selectedCode] });
+            void client.invalidateQueries({ queryKey: ['controlled-component-detail'] });
+            void client.invalidateQueries({ queryKey: ['controlled-components'] });
+            void client.invalidateQueries({ queryKey: ['compatibility'] });
           }}
         />
       )}
       {selectedComponent && (
-        <ControlledComponentEditor
+        <ComponentWorkspace
           component={selectedComponent}
+          onRenamed={setSelectedComponent}
+          onCode={setSelectedCode}
           panel={controlledPanel.data}
           onClose={() => setSelectedComponent(null)}
           onSaved={(value) => {
             onSaved(value);
-            setSelectedComponent(null);
             void client.invalidateQueries({ queryKey: ['components'] });
             void client.invalidateQueries({ queryKey: ['controlled-components'] });
             void client.invalidateQueries({ queryKey: ['component-family-plans'] });
@@ -524,6 +551,7 @@ function PlanSubstituteEditor({ part }: { part: FamilyPlanComponentActivity['par
       <div className="family-plan-primary-code">
         <small>Código principal</small>
         <span>{part.code}</span>
+        {part.is_active === false && <span className="cw-use-badge">Inactivo</span>}
       </div>
       <span className="family-plan-substitute-label">Sustitutos compatibles</span>
       {codes.length ? (
@@ -531,6 +559,7 @@ function PlanSubstituteEditor({ part }: { part: FamilyPlanComponentActivity['par
           {codes.map((code) => (
             <span key={code} className="family-plan-substitute-code">
               {code}
+              {part.inactive_associated_codes?.includes(code) && <small>Inactivo</small>}
               <button
                 type="button"
                 aria-label={`Quitar sustituto ${code}`}
@@ -1152,28 +1181,31 @@ function ComponentFilters({
           resetOffset();
         }}
       />
-      <MultiSelectFilter
-        label="Familia"
-        emptyLabel="Todas"
-        options={(data?.families ?? []).map((value) => ({ value: value, label: value }))}
-        selected={family}
-        onChange={(values) => {
-          setFamily(values);
-          resetOffset();
-        }}
-      />
       {!pendingOnly && (
         <MultiSelectFilter
-          label="Estado"
-          emptyLabel="Todos"
-          options={data?.statuses ?? []}
-          selected={status}
+          label="Familia"
+          emptyLabel="Todas"
+          options={(data?.families ?? []).map((value) => ({ value: value, label: value }))}
+          selected={family}
           onChange={(values) => {
-            setStatus(values);
+            setFamily(values);
             resetOffset();
           }}
         />
       )}
+      <MultiSelectFilter
+        label="Estado"
+        emptyLabel="Todos"
+        options={(data?.statuses ?? []).filter(
+          (option) =>
+            !pendingOnly || ['pending', 'conflict', 'unclassified'].includes(option.value),
+        )}
+        selected={status}
+        onChange={(values) => {
+          setStatus(values);
+          resetOffset();
+        }}
+      />
       <label>
         Ordenar
         <select value={sort} onChange={(event) => update(setSort, event.target.value)}>
@@ -1391,7 +1423,7 @@ function ComponentResults({
       <table className="component-table">
         <thead>
           <tr>
-            <th>Código / descripción en Salidas ERP</th>
+            <th>Descripción / código ERP</th>
             <th>Componente controlado</th>
             <th>Sistema</th>
             <th>Familias</th>
@@ -1406,12 +1438,10 @@ function ComponentResults({
           {items.map((item) => (
             <tr key={item.code} className="clickable-row" onClick={() => open(item.code)}>
               <td>
-                <button className="component-code" type="button">
-                  {item.code}
+                <button className="component-code component-description-title" type="button">
+                  {item.erp_description || item.erp_name || 'Sin descripción'}
                 </button>
-                <span className="component-erp-description">
-                  {item.erp_description || 'Sin movimientos en Salidas ERP'}
-                </span>
+                <small className="component-erp-code">{item.code}</small>
                 {item.erp_description && (
                   <small className="component-erp-evidence">
                     {number(item.erp_movement_count)} movimientos
@@ -1423,9 +1453,6 @@ function ComponentResults({
                       : ''}
                   </small>
                 )}
-                <small className="component-master-reference">
-                  Referencia Maestro/Plan: {item.erp_name || 'sin referencia'}
-                </small>
                 {item.issues[0] && <em>{item.issues[0]}</em>}
               </td>
               <td>{item.effective_component || 'Sin clasificar'}</td>
@@ -1433,11 +1460,13 @@ function ComponentResults({
               <td>
                 {item.families.length ? `${item.families.length} familias` : 'Sin uso en plan'}
               </td>
+              <td>{currentFrequency(item)}</td>
               <td>
-                {item.frequency_km ? `${number(item.frequency_km)} km` : 'Variable o pendiente'}
-              </td>
-              <td>
-                <StatusPill status={item.status} />
+                {item.is_active === false ? (
+                  <span className="cw-use-badge">Inactivo</span>
+                ) : (
+                  <StatusPill status={item.status} />
+                )}
               </td>
               <td>
                 <button
@@ -1468,17 +1497,20 @@ function ComponentEditor({
   onSaved: (message: string) => void;
 }) {
   const client = useQueryClient();
+  const [codeTab, setCodeTab] = useState('data');
+  const [activityOpen, setActivityOpen] = useState(false);
+  const [compatibilityOpen, setCompatibilityOpen] = useState(false);
+  const [compatibilityView, setCompatibilityView] = useState('rule');
   const detail = useQuery({
     queryKey: ['component-detail', code],
     queryFn: ({ signal }) =>
       api<ComponentDetail>(`/componentes/${encodeURIComponent(code)}`, { signal }),
   });
+  const [catalogField, setCatalogField] = useState<'component' | 'system' | null>(null);
   const [component, setComponent] = useState('');
   const [system, setSystem] = useState('');
-  const [equivalents, setEquivalents] = useState('');
-  const [changeFrequency, setChangeFrequency] = useState(false);
-  const [frequencyFamily, setFrequencyFamily] = useState('');
-  const [frequencyKm, setFrequencyKm] = useState('');
+  const [equivalents, setEquivalents] = useState<string[]>([]);
+  const [equivalentDraft, setEquivalentDraft] = useState('');
   const [error, setError] = useState<Error | null>(null);
 
   useEffect(() => {
@@ -1486,37 +1518,35 @@ function ComponentEditor({
     const item = detail.data.item;
     setComponent(item.effective_component || '');
     setSystem(item.effective_system || '');
-    setEquivalents(item.equivalent_codes.join(', '));
-    const first = detail.data.frequency_overrides[0];
-    setFrequencyFamily(first?.family || item.families[0] || '');
-    setFrequencyKm(
-      first ? String(first.frequency_km) : item.frequency_km ? String(item.frequency_km) : '',
-    );
-  }, [detail.data]);
+    setEquivalents(item.equivalent_codes);
+    setEquivalentDraft('');
+  }, [
+    code,
+    detail.data?.classification_id,
+    detail.data?.item.classification_version,
+    detail.data?.item.effective_component,
+    detail.data?.item.effective_system,
+  ]);
 
+  const draftCodes = equivalentDraft
+    .split(/[,;\n]/)
+    .map((value) => value.trim().toUpperCase())
+    .filter((value) => value && value !== code.toUpperCase());
+  const equivalentCodes = [...new Set([...equivalents, ...draftCodes])];
+  const addEquivalent = () => {
+    setEquivalents(equivalentCodes);
+    setEquivalentDraft('');
+  };
   const save = useMutation({
     mutationFn: () => {
       setError(null);
-      const currentFrequency = detail.data?.frequency_overrides.find(
-        (value) => value.family === frequencyFamily,
-      );
       return api<ComponentDetail>(`/componentes/${encodeURIComponent(code)}/correccion`, {
         method: 'POST',
         body: JSON.stringify({
           component,
           system,
-          equivalent_codes: equivalents
-            .split(/[,;\n]/)
-            .map((value) => value.trim())
-            .filter(Boolean),
+          equivalent_codes: equivalentCodes,
           expected_version: detail.data?.item.classification_version,
-          frequency: changeFrequency
-            ? {
-                family: frequencyFamily,
-                frequency_km: Number(frequencyKm),
-                expected_version: currentFrequency?.version,
-              }
-            : null,
           recalculate: true,
         }),
       });
@@ -1530,1039 +1560,342 @@ function ComponentEditor({
   });
 
   const item = detail.data?.item;
-  const erpDescriptions = detail.data?.erp_descriptions ?? [];
-  const canSave = Boolean(
-    component.trim() &&
-    system.trim() &&
-    (!changeFrequency || (frequencyFamily && Number(frequencyKm) > 0)),
+  const codeCompatibility = useComponentCompatibility(
+    item?.effective_component || '',
+    codeTab === 'use' || compatibilityOpen,
   );
+  const erpDescriptions = detail.data?.erp_descriptions ?? [];
+  const canSave = Boolean(component.trim() && system.trim());
   return (
     <Modal
-      title={item?.effective_component || `Componente ${code}`}
+      layer={1}
+      title={
+        item?.erp_description || erpDescriptions[0]?.description || item?.erp_name || 'Código ERP'
+      }
       description={code}
       open
       onClose={onClose}
       wide
       busy={save.isPending}
     >
-      <div className="component-editor">
+      <div className="component-workspace">
         {detail.error && <ErrorBox error={detail.error} retry={() => void detail.refetch()} />}
         {detail.isPending ? (
-          <Empty title="Cargando componente…" />
+          <Empty title="Cargando código…" />
         ) : (
           item && (
             <>
-              <div className="component-editor-grid">
-                <div className="component-form-card">
-                  <h3>Clasificación</h3>
-                  <section
-                    className="erp-description-evidence"
-                    aria-label="Descripción en salidas ERP"
-                  >
-                    <span>Descripción en salidas ERP</span>
-                    {erpDescriptions.length ? (
-                      <ul>
-                        {erpDescriptions.map((evidence) => (
-                          <li key={evidence.description}>
-                            <strong>{evidence.description}</strong>
-                            <small>
-                              {number(evidence.movement_count)}{' '}
-                              {evidence.movement_count === 1 ? 'movimiento' : 'movimientos'}
-                              {evidence.last_movement_date
-                                ? ` · última salida ${date(evidence.last_movement_date)}`
-                                : ''}
-                            </small>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <strong>Sin descripción encontrada en las salidas para este código.</strong>
-                    )}
-                  </section>
-                  <div className="source-comparison">
-                    <span>
-                      Referencia en maestro o plan{' '}
-                      <strong>{item.erp_name || 'Sin referencia'}</strong>
-                    </span>
-                    <span>
-                      Componente en el maestro{' '}
-                      <strong>{item.imported_component || 'Sin clasificar'}</strong>
-                    </span>
-                    <span>
-                      Sistema en el maestro <strong>{item.imported_system || 'Sin sistema'}</strong>
-                    </span>
-                  </div>
-                  <label>
-                    Componente controlado
-                    <input
-                      list="component-options"
-                      value={component}
-                      onChange={(event) => setComponent(event.target.value.toUpperCase())}
-                    />
-                    <datalist id="component-options">
-                      {panel?.components.map((value) => (
-                        <option key={value} value={value} />
-                      ))}
-                    </datalist>
-                  </label>
-                  <label>
-                    Sistema
-                    <input
-                      list="system-options"
-                      value={system}
-                      onChange={(event) => setSystem(event.target.value.toUpperCase())}
-                    />
-                    <datalist id="system-options">
-                      {panel?.systems.map((value) => (
-                        <option key={value} value={value} />
-                      ))}
-                    </datalist>
-                  </label>
-                  <label>
-                    Códigos equivalentes
-                    <input
-                      value={equivalents}
-                      onChange={(event) => setEquivalents(event.target.value.toUpperCase())}
-                      placeholder="Separados por coma"
-                    />
-                    <small>Sus salidas contarán para el mismo componente.</small>
-                  </label>
-                  <label className="frequency-toggle">
-                    <input
-                      type="checkbox"
-                      checked={changeFrequency}
-                      onChange={(event) => setChangeFrequency(event.target.checked)}
-                    />
-                    Modificar también una frecuencia
-                  </label>
-                  {changeFrequency && (
-                    <div className="frequency-fields">
-                      <label>
-                        Familia
-                        <select
-                          value={frequencyFamily}
-                          onChange={(event) => setFrequencyFamily(event.target.value)}
-                        >
-                          <option value="">Selecciona una familia</option>
-                          {item.families.map((value) => (
-                            <option key={value}>{value}</option>
-                          ))}
-                        </select>
-                      </label>
-                      <label>
-                        Frecuencia en km
-                        <input
-                          type="number"
-                          min="1"
-                          max="10000000"
-                          value={frequencyKm}
-                          onChange={(event) => setFrequencyKm(event.target.value)}
-                        />
-                      </label>
-                    </div>
-                  )}
-                </div>
-                <aside className="component-impact">
-                  <h3>Impacto antes de guardar</h3>
-                  <div className="impact-number">
-                    <SlidersHorizontal />
-                    <strong>{number(item.affected_vehicle_count)}</strong>
-                    <span>vehículos del plan</span>
-                  </div>
-                  <p>
-                    {item.families.length
-                      ? `Se revisarán ${item.families.length} familias relacionadas.`
-                      : 'Este código no tiene una familia activa en el plan.'}
-                  </p>
-                  {item.issues.length > 0 && (
-                    <div className="component-issues">
-                      <strong>Motivos de revisión</strong>
-                      <ul>
-                        {item.issues.map((value) => (
-                          <li key={value}>{value}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </aside>
-              </div>
-              <div className="component-plan-uses">
-                <h3>Uso en el plan</h3>
-                {item.plan_usages.length ? (
-                  item.plan_usages.map((usage) => (
-                    <div key={usage.source_row}>
-                      <strong>{usage.activity || 'Actividad no indicada'}</strong>
-                      <span>
-                        {usage.family} ·{' '}
-                        {usage.frequency_km ? `${number(usage.frequency_km)} km` : 'Sin frecuencia'}
-                      </span>
-                    </div>
-                  ))
-                ) : (
-                  <p>No aparece en el plan preventivo activo.</p>
-                )}
-              </div>
-              {error && <ErrorBox error={error} />}
-              <div className="form-actions component-actions">
-                <button className="button secondary" onClick={onClose} disabled={save.isPending}>
-                  Cancelar
+              <div className="cw-toolbar">
+                <span className="cw-use-badge">
+                  {item.is_active === false ? 'Inactivo' : 'Activo'}
+                </span>
+                <button className="text-button" onClick={() => setActivityOpen(true)}>
+                  {item.is_active === false ? 'Reactivar' : 'Dejar de usar'}
                 </button>
-                <button
-                  className="button primary"
-                  onClick={() => save.mutate()}
-                  disabled={!canSave || save.isPending}
+              </div>
+              <DetailTabs
+                id="component-code"
+                label="Código ERP"
+                value={codeTab}
+                onChange={setCodeTab}
+                options={[
+                  { value: 'data', label: 'Datos' },
+                  { value: 'use', label: 'Uso' },
+                  { value: 'frequency', label: 'Frecuencia' },
+                ]}
+              />
+              {codeTab === 'data' && (
+                <section
+                  role="tabpanel"
+                  id="component-code-data-panel"
+                  aria-labelledby="component-code-data"
                 >
-                  {save.isPending ? 'Guardando…' : 'Guardar y recalcular'}
-                </button>
-              </div>
+                  <div className="cw-fields">
+                    <label>
+                      Componente controlado
+                      <input
+                        list="component-options"
+                        onFocus={() => setCatalogField('component')}
+                        onBlur={() => setCatalogField(null)}
+                        value={component}
+                        onChange={(event) => setComponent(event.target.value.toUpperCase())}
+                      />
+                      <datalist id="component-options">
+                        {catalogField === 'component' &&
+                          panel?.components
+                            .filter((value) => value.includes(component.trim().toUpperCase()))
+                            .map((value) => <option key={value} value={value} />)}
+                      </datalist>
+                    </label>
+                    <label>
+                      Sistema
+                      <input
+                        list="system-options"
+                        onFocus={() => setCatalogField('system')}
+                        onBlur={() => setCatalogField(null)}
+                        value={system}
+                        onChange={(event) => setSystem(event.target.value.toUpperCase())}
+                      />
+                      <datalist id="system-options">
+                        {catalogField === 'system' &&
+                          panel?.systems
+                            .filter((value) => value.includes(system.trim().toUpperCase()))
+                            .map((value) => <option key={value} value={value} />)}
+                      </datalist>
+                    </label>
+                  </div>
+                  <div className="cw-code-details">
+                    {item.issues.length > 0 && (
+                      <section className="cw-code-review" aria-label="Por revisar">
+                        <h3>
+                          <AlertTriangle size={17} aria-hidden="true" />
+                          Por revisar
+                        </h3>
+                        <ul>
+                          {item.issues.map((issue) => (
+                            <li key={issue}>{issue}</li>
+                          ))}
+                        </ul>
+                      </section>
+                    )}
+                    {item.effective_component && (
+                      <CurrentCodeConfiguration
+                        item={item}
+                        configuration={detail.data?.current_configuration}
+                      />
+                    )}
+                    <details className="cw-code-panel cw-code-disclosure">
+                      <summary>
+                        Códigos equivalentes <span>{equivalents.length}</span>
+                      </summary>
+                      <div className="cw-code-disclosure-content">
+                        <div className="cw-equivalent-entry">
+                          <label>
+                            Añadir código equivalente
+                            <input
+                              value={equivalentDraft}
+                              onChange={(event) =>
+                                setEquivalentDraft(event.target.value.toUpperCase())
+                              }
+                              placeholder="Código ERP"
+                              onKeyDown={(event) => {
+                                if (event.key === 'Enter') {
+                                  event.preventDefault();
+                                  addEquivalent();
+                                }
+                              }}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            className="button secondary"
+                            disabled={!draftCodes.length || save.isPending}
+                            onClick={addEquivalent}
+                          >
+                            <Plus size={16} aria-hidden="true" />
+                            Añadir
+                          </button>
+                        </div>
+                        {equivalents.length ? (
+                          <ul
+                            className="cw-equivalent-list"
+                            aria-label="Códigos equivalentes añadidos"
+                          >
+                            {equivalents.map((value) => (
+                              <li key={value}>
+                                <span>{value}</span>
+                                <button
+                                  type="button"
+                                  className="icon-button"
+                                  aria-label={`Quitar equivalente ${value}`}
+                                  onClick={() =>
+                                    setEquivalents((current) =>
+                                      current.filter((entry) => entry !== value),
+                                    )
+                                  }
+                                >
+                                  <X size={14} aria-hidden="true" />
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="cw-caption">Sin códigos equivalentes</p>
+                        )}
+                      </div>
+                    </details>
+                    <details className="cw-code-panel cw-code-disclosure">
+                      <summary>Datos de origen</summary>
+                      <div className="cw-code-disclosure-content">
+                        <dl className="cw-code-origin-grid">
+                          <div className="cw-code-origin-description">
+                            <dt>Descripción importada</dt>
+                            <dd>{item.erp_name || '—'}</dd>
+                          </div>
+                          <div>
+                            <dt>Componente importado</dt>
+                            <dd>{item.imported_component || '—'}</dd>
+                          </div>
+                          <div>
+                            <dt>Sistema importado</dt>
+                            <dd>{item.imported_system || '—'}</dd>
+                          </div>
+                        </dl>
+                        {item.plan_usages.length > 0 && (
+                          <section
+                            className="cw-code-evidence"
+                            aria-label="Referencias del plan importado"
+                          >
+                            <h4>Referencias del plan importado</h4>
+                            <ul>
+                              {item.plan_usages.map((usage) => (
+                                <li key={usage.source_row}>
+                                  <p>
+                                    {usage.family} · {usage.activity}
+                                  </p>
+                                  <small>
+                                    {usage.frequency_km
+                                      ? `${number(usage.frequency_km)} km`
+                                      : 'Sin frecuencia en origen'}
+                                  </small>
+                                </li>
+                              ))}
+                            </ul>
+                          </section>
+                        )}
+                        {erpDescriptions.length > 0 && (
+                          <section
+                            className="cw-code-evidence"
+                            aria-label="Descripciones en Salidas ERP"
+                          >
+                            <h4>Descripciones en Salidas ERP</h4>
+                            <ul>
+                              {erpDescriptions.map((evidence) => (
+                                <li key={evidence.description}>
+                                  <p>{evidence.description}</p>
+                                  <small>
+                                    {number(evidence.movement_count)} movimientos
+                                    {evidence.last_movement_date
+                                      ? ` · última salida ${date(evidence.last_movement_date)}`
+                                      : ''}
+                                  </small>
+                                </li>
+                              ))}
+                            </ul>
+                          </section>
+                        )}
+                      </div>
+                    </details>
+                  </div>
+                </section>
+              )}
+              {codeTab === 'use' && (
+                <section
+                  role="tabpanel"
+                  id="component-code-use-panel"
+                  aria-labelledby="component-code-use"
+                >
+                  {codeCompatibility.panel.error && (
+                    <ErrorBox
+                      error={codeCompatibility.panel.error}
+                      retry={() => void codeCompatibility.panel.refetch()}
+                    />
+                  )}
+                  <CodeCompatibilitySummary
+                    policy={codeCompatibility.panel.data?.policies.find(
+                      (value) => value.code === code,
+                    )}
+                    catalog={codeCompatibility.catalog.data}
+                    loading={
+                      codeCompatibility.panel.isPending || codeCompatibility.catalog.isPending
+                    }
+                    failed={Boolean(
+                      codeCompatibility.panel.error || codeCompatibility.catalog.error,
+                    )}
+                  />
+                  <div className="cw-save-bar">
+                    <button
+                      className="button secondary"
+                      disabled={!item.effective_component}
+                      onClick={() => {
+                        setCompatibilityView('vehicles');
+                        setCompatibilityOpen(true);
+                      }}
+                    >
+                      Ver vehículos
+                    </button>
+                    <button
+                      className="button primary"
+                      disabled={!item.effective_component}
+                      onClick={() => {
+                        setCompatibilityView('rule');
+                        setCompatibilityOpen(true);
+                      }}
+                    >
+                      Editar uso
+                    </button>
+                  </div>
+                </section>
+              )}
+              {codeTab === 'frequency' && (
+                <section
+                  role="tabpanel"
+                  id="component-code-frequency-panel"
+                  aria-labelledby="component-code-frequency"
+                >
+                  {item.effective_component ? (
+                    <a
+                      className="button secondary"
+                      href={`/app/componentes/controlados?edit_component=${encodeURIComponent(item.effective_component)}&frequencyCode=${encodeURIComponent(item.code)}`}
+                    >
+                      Ver frecuencia del código en su componente
+                    </a>
+                  ) : (
+                    <span className="cw-caption">Sin componente asignado</span>
+                  )}
+                </section>
+              )}
+              {error && <ErrorBox error={error} />}
+              {codeTab === 'data' && (
+                <div className="cw-save-bar">
+                  <button className="button secondary" disabled={save.isPending} onClick={onClose}>
+                    Cancelar
+                  </button>
+                  <button
+                    className="button primary"
+                    disabled={!canSave || save.isPending}
+                    onClick={() => save.mutate()}
+                  >
+                    {save.isPending ? 'Guardando…' : 'Guardar'}
+                  </button>
+                </div>
+              )}
             </>
           )
         )}
-      </div>
-    </Modal>
-  );
-}
-
-function ControlledComponentEditor({
-  component: initialComponent,
-  panel,
-  onClose,
-  onSaved,
-}: {
-  component: string;
-  panel?: ControlledComponentPanel;
-  onClose: () => void;
-  onSaved: (message: string) => void;
-}) {
-  const client = useQueryClient();
-  const detail = useQuery({
-    queryKey: ['controlled-component-detail', initialComponent],
-    queryFn: ({ signal }) =>
-      api<ControlledComponentDetail>(
-        `/componentes/agrupados/detalle?component=${encodeURIComponent(initialComponent)}`,
-        { signal },
-      ),
-  });
-  const [name, setName] = useState(initialComponent);
-  const [system, setSystem] = useState('');
-  const [codes, setCodes] = useState<string[]>([]);
-  const [newCode, setNewCode] = useState('');
-  const [frequencyValues, setFrequencyValues] = useState<Record<string, string>>({});
-  const [independentBase, setIndependentBase] = useState('');
-  const [varyByCode, setVaryByCode] = useState(false);
-  const [varyByFamily, setVaryByFamily] = useState(false);
-  const [restrictCodesByFamily, setRestrictCodesByFamily] = useState(false);
-  const [independentRules, setIndependentRules] = useState<IndependentRuleDraft[]>([]);
-  const [codeFamilies, setCodeFamilies] = useState<Record<string, string[]>>({});
-  const [ruleCode, setRuleCode] = useState('');
-  const [ruleFamily, setRuleFamily] = useState('');
-  const [ruleFrequency, setRuleFrequency] = useState('');
-  const [policyError, setPolicyError] = useState('');
-  const [outputQuotas, setOutputQuotas] = useState<OutputQuotaDraft[]>([]);
-  const [error, setError] = useState<Error | null>(null);
-  const [codeError, setCodeError] = useState('');
-
-  useEffect(() => {
-    if (!detail.data) return;
-    setName(detail.data.group.component);
-    setSystem(detail.data.group.system || detail.data.group.systems[0] || '');
-    setCodes(detail.data.group.codes);
-    setFrequencyValues(
-      Object.fromEntries(
-        detail.data.frequencies.map((value) => [
-          value.family,
-          value.frequency_km == null ? '' : String(value.frequency_km),
-        ]),
-      ),
-    );
-    const policy = detail.data.independent_policy;
-    setIndependentBase(policy ? String(policy.default_frequency_km) : '');
-    setVaryByCode(policy?.vary_by_code ?? false);
-    setVaryByFamily(policy?.vary_by_family ?? false);
-    setRestrictCodesByFamily(policy?.restrict_codes_by_family ?? false);
-    setIndependentRules(
-      policy?.frequency_rules.map((value) => ({
-        code: value.code,
-        family: value.family,
-        frequency_km: String(value.frequency_km),
-      })) ?? [],
-    );
-    const savedCompatibility = Object.fromEntries(
-      policy?.code_families.map((value) => [value.code, value.families]) ?? [],
-    );
-    setCodeFamilies(
-      Object.fromEntries(
-        detail.data.group.codes.map((code) => [
-          code,
-          savedCompatibility[code] ?? detail.data.available_families,
-        ]),
-      ),
-    );
-    setRuleCode(detail.data.group.codes[0] ?? '');
-    setRuleFamily(detail.data.available_families[0] ?? '');
-    setOutputQuotas(
-      detail.data.output_quota_policies.map((value) => ({
-        family: value.family,
-        policy_type: value.policy_type,
-        unit: value.unit,
-        quota_quantity: value.quota_quantity == null ? '' : String(value.quota_quantity),
-        window_km: String(value.window_km),
-        tolerance_percent: String(value.tolerance_percent),
-        minimum_samples: String(value.minimum_samples),
-        expected_version: value.version,
-      })),
-    );
-  }, [detail.data]);
-
-  function addCode() {
-    const normalized = newCode.trim().toUpperCase();
-    if (!normalized) return;
-    if (codes.includes(normalized)) {
-      setCodeError('Ese código ya está asociado.');
-      return;
-    }
-    setCodes((current) => [...current, normalized].sort());
-    setCodeFamilies((current) => ({
-      ...current,
-      [normalized]: detail.data?.available_families ?? [],
-    }));
-    setNewCode('');
-    setCodeError('');
-  }
-
-  function changeFrequencyDimensions(kind: 'code' | 'family', checked: boolean) {
-    if (kind === 'code') setVaryByCode(checked);
-    else setVaryByFamily(checked);
-    setIndependentRules([]);
-    setPolicyError('');
-  }
-
-  function addIndependentRule() {
-    const parsed = Number(ruleFrequency);
-    if (!parsed || parsed <= 0) {
-      setPolicyError('Indica una frecuencia mayor que cero.');
-      return;
-    }
-    const code = varyByCode ? ruleCode : '';
-    const family = varyByFamily ? ruleFamily : '';
-    if ((varyByCode && !code) || (varyByFamily && !family)) {
-      setPolicyError('Selecciona el código y la familia de la excepción.');
-      return;
-    }
-    if (restrictCodesByFamily && code && family && !(codeFamilies[code] ?? []).includes(family)) {
-      setPolicyError('Ese código no está habilitado para la familia seleccionada.');
-      return;
-    }
-    setIndependentRules((current) => [
-      ...current.filter((value) => value.code !== code || value.family !== family),
-      { code, family, frequency_km: String(parsed) },
-    ]);
-    setRuleFrequency('');
-    setPolicyError('');
-  }
-
-  const save = useMutation({
-    mutationFn: () => {
-      setError(null);
-      const current = detail.data;
-      if (!current) throw new ApiError('El componente todavía no terminó de cargar.');
-      const frequencies = current.frequencies.flatMap((value) => {
-        const parsed = Number(frequencyValues[value.family]);
-        if (!parsed || (!value.conflicting && parsed === value.frequency_km)) return [];
-        return [
-          {
-            family: value.family,
-            frequency_km: parsed,
-            expected_version: value.override_version,
-          },
-        ];
-      });
-      const parsedBase = Number(independentBase);
-      if (!current.is_in_plan && independentBase && (!parsedBase || parsedBase <= 0)) {
-        throw new ApiError('La frecuencia base debe ser mayor que cero.');
-      }
-      const independentPolicy =
-        !current.is_in_plan && parsedBase > 0
-          ? {
-              default_frequency_km: parsedBase,
-              vary_by_code: varyByCode,
-              vary_by_family: varyByFamily,
-              restrict_codes_by_family: restrictCodesByFamily,
-              frequency_rules: independentRules.map((value) => ({
-                code: value.code,
-                family: value.family,
-                frequency_km: Number(value.frequency_km),
-              })),
-              code_families: restrictCodesByFamily
-                ? codes.map((code) => ({ code, families: codeFamilies[code] ?? [] }))
-                : [],
-              expected_version: current.independent_policy?.version ?? null,
-            }
-          : null;
-      return api<ControlledComponentDetail>('/componentes/agrupados/correccion', {
-        method: 'POST',
-        body: JSON.stringify({
-          current_component: initialComponent,
-          component: name,
-          system,
-          codes,
-          expected_codes: current.group.codes,
-          classification_versions: current.classification_versions,
-          frequencies,
-          independent_policy: independentPolicy,
-          output_quota_policies: outputQuotas.map((value) => ({
-            family: value.family,
-            policy_type: value.policy_type,
-            unit: value.unit,
-            quota_quantity: value.policy_type === 'liquid' ? null : Number(value.quota_quantity),
-            window_km: Number(value.window_km),
-            tolerance_percent:
-              value.policy_type === 'liquid' ? Number(value.tolerance_percent || 0) : 0,
-            minimum_samples: Number(value.minimum_samples || 10),
-            expected_version: value.expected_version,
-          })),
-          recalculate: true,
-        }),
-      });
-    },
-    onSuccess: (value) => {
-      client.setQueryData(['controlled-component-detail', value.group.component], value);
-      onSaved('Componente actualizado.');
-    },
-    onError: (value) => setError(value as Error),
-  });
-
-  const originalCodes = detail.data?.group.codes ?? [];
-  const removedCodes = originalCodes.filter((code) => !codes.includes(code));
-  const needsIndependentBase = varyByCode || varyByFamily || restrictCodesByFamily;
-  const independentConfigurationValid =
-    !needsIndependentBase ||
-    (Number(independentBase) > 0 && Number.isFinite(Number(independentBase)));
-  const quotasValid = outputQuotas.every(
-    (value) =>
-      value.family &&
-      value.unit.trim() &&
-      (value.policy_type === 'liquid' || Number(value.quota_quantity) > 0) &&
-      Number(value.window_km) > 0 &&
-      Number(value.tolerance_percent || 0) >= 0 &&
-      Number(value.minimum_samples || 0) >= 3,
-  );
-  const canSave = Boolean(
-    name.trim() &&
-    system.trim() &&
-    codes.length &&
-    independentConfigurationValid &&
-    quotasValid &&
-    (!restrictCodesByFamily || codes.every((code) => (codeFamilies[code] ?? []).length > 0)),
-  );
-
-  return (
-    <Modal
-      title={initialComponent}
-      description="Editar componente controlado y sus códigos asociados"
-      open
-      onClose={onClose}
-      wide
-      busy={save.isPending}
-    >
-      <div className="component-editor controlled-component-editor">
-        {detail.error && <ErrorBox error={detail.error} retry={() => void detail.refetch()} />}
-        {detail.isPending ? (
-          <Empty title="Cargando componente controlado…" />
-        ) : (
-          detail.data && (
-            <>
-              <div className="controlled-editor-grid">
-                <div className="controlled-editor-main">
-                  <section className="component-form-card">
-                    <h3>Datos del componente</h3>
-                    <p>
-                      {number(codes.length)} códigos asociados ·{' '}
-                      {number(detail.data.group.affected_vehicle_count)} vehículos en familias
-                      relacionadas
-                    </p>
-                    <div className="controlled-name-fields">
-                      <label>
-                        Nombre
-                        <input
-                          value={name}
-                          onChange={(event) => setName(event.target.value.toUpperCase())}
-                        />
-                      </label>
-                      <label>
-                        Sistema
-                        <input
-                          list="controlled-system-options"
-                          value={system}
-                          onChange={(event) => setSystem(event.target.value.toUpperCase())}
-                        />
-                        <datalist id="controlled-system-options">
-                          {panel?.systems.map((value) => (
-                            <option key={value} value={value} />
-                          ))}
-                        </datalist>
-                      </label>
-                    </div>
-                  </section>
-
-                  <section className="component-form-card">
-                    <div className="controlled-section-title">
-                      <div>
-                        <h3>Códigos asociados</h3>
-                        <p>{number(codes.length)} códigos quedarán dentro del componente.</p>
-                      </div>
-                    </div>
-                    <div className="controlled-code-add">
-                      <input
-                        aria-label="Código ERP para agregar"
-                        value={newCode}
-                        onChange={(event) => {
-                          setNewCode(event.target.value.toUpperCase());
-                          setCodeError('');
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter') {
-                            event.preventDefault();
-                            addCode();
-                          }
-                        }}
-                        placeholder="Código ERP exacto"
-                      />
-                      <button className="button secondary" type="button" onClick={addCode}>
-                        <Plus size={16} /> Agregar
-                      </button>
-                    </div>
-                    {codeError && <p className="field-error">{codeError}</p>}
-                    <div className="controlled-code-list">
-                      {codes.map((code) => {
-                        const source = detail.data.codes.find((value) => value.item.code === code);
-                        const evidence = source?.erp_descriptions[0];
-                        return (
-                          <div className="controlled-code-row" key={code}>
-                            <Boxes size={18} />
-                            <div>
-                              <strong>{code}</strong>
-                              <span>
-                                {evidence?.description ||
-                                  source?.item.erp_name ||
-                                  'Se validará al guardar'}
-                              </span>
-                              {evidence && (
-                                <small>
-                                  {number(evidence.movement_count)} movimientos en Salidas ERP
-                                  {source && source.erp_descriptions.length > 1
-                                    ? ` · ${source.erp_descriptions.length} descripciones`
-                                    : ''}
-                                </small>
-                              )}
-                            </div>
-                            <button
-                              className="icon-button remove-code"
-                              type="button"
-                              aria-label={`Quitar código ${code}`}
-                              disabled={codes.length === 1}
-                              onClick={() => {
-                                setCodes((current) => current.filter((x) => x !== code));
-                                setIndependentRules((current) =>
-                                  current.filter((value) => value.code !== code),
-                                );
-                                setCodeFamilies((current) => {
-                                  const updated = { ...current };
-                                  delete updated[code];
-                                  return updated;
-                                });
-                              }}
-                            >
-                              <X size={17} />
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                    {removedCodes.length > 0 && (
-                      <div className="removed-code-summary">
-                        <strong>Quedarán sin clasificar:</strong> {removedCodes.join(', ')}
-                      </div>
-                    )}
-                  </section>
-
-                  {detail.data.is_in_plan && detail.data.frequencies.length > 0 && (
-                    <section className="component-form-card">
-                      <h3>Frecuencia vigente por familia</h3>
-                      <p className="controlled-frequency-help">
-                        El componente se controla dentro del plan de estas familias.
-                      </p>
-                      <div className="controlled-frequency-list">
-                        {detail.data.frequencies.map((value) => (
-                          <label key={value.family}>
-                            <span>
-                              {value.family}
-                              {value.conflicting && <small>Requiere definir una frecuencia</small>}
-                            </span>
-                            <span className="frequency-input">
-                              <input
-                                type="number"
-                                min="1"
-                                max="10000000"
-                                value={frequencyValues[value.family] ?? ''}
-                                onChange={(event) =>
-                                  setFrequencyValues((current) => ({
-                                    ...current,
-                                    [value.family]: event.target.value,
-                                  }))
-                                }
-                              />
-                              km
-                            </span>
-                          </label>
-                        ))}
-                      </div>
-                    </section>
-                  )}
-
-                  {!detail.data.is_in_plan && (
-                    <section className="component-form-card independent-control-card">
-                      <div className="controlled-section-title">
-                        <div>
-                          <h3>Control por kilometraje</h3>
-                          <p>
-                            Este componente no pertenece a un plan. Define su frecuencia base y
-                            agrega excepciones solo cuando sean necesarias.
-                          </p>
-                        </div>
-                        <span className="independent-badge">Fuera del plan</span>
-                      </div>
-
-                      <label className="independent-base-frequency">
-                        Frecuencia base
-                        <span className="frequency-input">
-                          <input
-                            type="number"
-                            min="1"
-                            max="10000000"
-                            placeholder="Ej. 180000"
-                            value={independentBase}
-                            onChange={(event) => setIndependentBase(event.target.value)}
-                          />
-                          km
-                        </span>
-                        <small>Se utilizará cuando no exista una excepción más específica.</small>
-                      </label>
-
-                      <div className="independent-options">
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={varyByCode}
-                            onChange={(event) =>
-                              changeFrequencyDimensions('code', event.target.checked)
-                            }
-                          />
-                          <span>
-                            <strong>Frecuencia diferente por código</strong>
-                            <small>Permite que una marca o referencia tenga otro intervalo.</small>
-                          </span>
-                        </label>
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={varyByFamily}
-                            onChange={(event) =>
-                              changeFrequencyDimensions('family', event.target.checked)
-                            }
-                          />
-                          <span>
-                            <strong>Frecuencia diferente por familia</strong>
-                            <small>Permite variar el intervalo según el tipo de vehículo.</small>
-                          </span>
-                        </label>
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={restrictCodesByFamily}
-                            onChange={(event) => {
-                              const checked = event.target.checked;
-                              setRestrictCodesByFamily(checked);
-                              setPolicyError('');
-                              if (checked) {
-                                setCodeFamilies(
-                                  Object.fromEntries(
-                                    codes.map((code) => [
-                                      code,
-                                      codeFamilies[code] ?? detail.data.available_families,
-                                    ]),
-                                  ),
-                                );
-                              }
-                            }}
-                          />
-                          <span>
-                            <strong>No todos los códigos sirven para todas las familias</strong>
-                            <small>Habilita una lista de familias permitidas por código.</small>
-                          </span>
-                        </label>
-                      </div>
-
-                      {(varyByCode || varyByFamily) && (
-                        <div className="independent-exceptions">
-                          <div>
-                            <h4>Excepciones de frecuencia</h4>
-                            <p>Si no agregas una excepción, se mantiene la frecuencia base.</p>
-                          </div>
-                          <div className="independent-rule-form">
-                            {varyByCode && (
-                              <label>
-                                Código
-                                <select
-                                  value={ruleCode}
-                                  onChange={(event) => setRuleCode(event.target.value)}
-                                >
-                                  {codes.map((code) => (
-                                    <option key={code}>{code}</option>
-                                  ))}
-                                </select>
-                              </label>
-                            )}
-                            {varyByFamily && (
-                              <label>
-                                Familia
-                                <select
-                                  value={ruleFamily}
-                                  onChange={(event) => setRuleFamily(event.target.value)}
-                                >
-                                  {detail.data.available_families.map((family) => (
-                                    <option key={family}>{family}</option>
-                                  ))}
-                                </select>
-                              </label>
-                            )}
-                            <label>
-                              Frecuencia
-                              <span className="frequency-input">
-                                <input
-                                  type="number"
-                                  min="1"
-                                  max="10000000"
-                                  value={ruleFrequency}
-                                  onChange={(event) => setRuleFrequency(event.target.value)}
-                                />
-                                km
-                              </span>
-                            </label>
-                            <button
-                              className="button secondary"
-                              type="button"
-                              onClick={addIndependentRule}
-                            >
-                              <Plus size={15} /> Agregar
-                            </button>
-                          </div>
-                          {independentRules.length > 0 && (
-                            <div className="independent-rule-list">
-                              {independentRules.map((value) => (
-                                <div key={`${value.code}:${value.family}`}>
-                                  <span>
-                                    {[value.code, value.family].filter(Boolean).join(' · ')}
-                                  </span>
-                                  <strong>{number(Number(value.frequency_km))} km</strong>
-                                  <button
-                                    className="icon-button"
-                                    type="button"
-                                    aria-label={`Quitar excepción ${value.code} ${value.family}`}
-                                    onClick={() =>
-                                      setIndependentRules((current) =>
-                                        current.filter((item) => item !== value),
-                                      )
-                                    }
-                                  >
-                                    <X size={15} />
-                                  </button>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {restrictCodesByFamily && (
-                        <div className="family-compatibility">
-                          <div>
-                            <h4>Códigos permitidos por familia</h4>
-                            <p>Selecciona dónde puede utilizarse cada código.</p>
-                          </div>
-                          {codes.map((code) => (
-                            <details key={code}>
-                              <summary>
-                                <strong>{code}</strong>
-                                <span>{number((codeFamilies[code] ?? []).length)} familias</span>
-                              </summary>
-                              <div className="family-checkbox-grid">
-                                {detail.data.available_families.map((family) => (
-                                  <label key={family}>
-                                    <input
-                                      type="checkbox"
-                                      checked={(codeFamilies[code] ?? []).includes(family)}
-                                      onChange={(event) =>
-                                        setCodeFamilies((current) => ({
-                                          ...current,
-                                          [code]: event.target.checked
-                                            ? [...(current[code] ?? []), family].sort()
-                                            : (current[code] ?? []).filter(
-                                                (value) => value !== family,
-                                              ),
-                                        }))
-                                      }
-                                    />
-                                    {family}
-                                  </label>
-                                ))}
-                              </div>
-                            </details>
-                          ))}
-                        </div>
-                      )}
-                      {policyError && <p className="field-error">{policyError}</p>}
-                    </section>
-                  )}
-
-                  <section className="component-form-card output-quota-card">
-                    <div className="controlled-section-title">
-                      <div>
-                        <h3>Análisis de salidas</h3>
-                        <p>
-                          Define por familia si este componente es un líquido o tiene varias
-                          unidades instaladas.
-                        </p>
-                      </div>
-                      <button
-                        className="button secondary"
-                        type="button"
-                        onClick={() => {
-                          const used = new Set(outputQuotas.map((value) => value.family));
-                          const family = detail.data.available_families.find(
-                            (value) => !used.has(value),
-                          );
-                          if (!family) {
-                            setPolicyError('Ya existe una regla para cada familia disponible.');
-                            return;
-                          }
-                          setOutputQuotas((current) => [
-                            ...current,
-                            {
-                              family,
-                              policy_type: 'liquid',
-                              unit: 'GLN',
-                              quota_quantity: '',
-                              window_km: '15000',
-                              tolerance_percent: '20',
-                              minimum_samples: '10',
-                              expected_version: null,
-                            },
-                          ]);
-                        }}
-                      >
-                        <Plus size={15} /> Agregar regla
-                      </button>
-                    </div>
-                    {!outputQuotas.length ? (
-                      <p className="output-quota-empty">
-                        Sin regla especial: se comparan salidas consecutivas a 20 días o menos, o
-                        antes del 75 % de la frecuencia de la pieza anterior.
-                      </p>
-                    ) : (
-                      <div className="output-quota-list">
-                        {outputQuotas.map((quota, index) => (
-                          <div className="output-quota-row" key={`${quota.family}-${index}`}>
-                            <label>
-                              Familia
-                              <select
-                                value={quota.family}
-                                onChange={(event) =>
-                                  setOutputQuotas((current) =>
-                                    current.map((value, position) =>
-                                      position === index
-                                        ? { ...value, family: event.target.value }
-                                        : value,
-                                    ),
-                                  )
-                                }
-                              >
-                                {detail.data.available_families.map((family) => (
-                                  <option key={family}>{family}</option>
-                                ))}
-                              </select>
-                            </label>
-                            <label>
-                              Tipo
-                              <select
-                                value={quota.policy_type}
-                                onChange={(event) =>
-                                  setOutputQuotas((current) =>
-                                    current.map((value, position) =>
-                                      position === index
-                                        ? {
-                                            ...value,
-                                            policy_type: event.target
-                                              .value as OutputQuotaDraft['policy_type'],
-                                            quota_quantity:
-                                              event.target.value === 'liquid'
-                                                ? ''
-                                                : value.quota_quantity,
-                                            window_km:
-                                              value.window_km ||
-                                              (event.target.value === 'liquid' ? '15000' : ''),
-                                            tolerance_percent:
-                                              event.target.value === 'liquid' ? '20' : '0',
-                                          }
-                                        : value,
-                                    ),
-                                  )
-                                }
-                              >
-                                <option value="liquid">Líquido</option>
-                                <option value="installed_units">Unidades instaladas</option>
-                              </select>
-                            </label>
-                            <label>
-                              {quota.policy_type === 'liquid'
-                                ? 'Mín. otros buses / unidad'
-                                : 'Capacidad instalada / unidad'}
-                              <span className="quota-input-pair">
-                                <input
-                                  type="number"
-                                  min={quota.policy_type === 'liquid' ? '3' : '0.000001'}
-                                  value={
-                                    quota.policy_type === 'liquid'
-                                      ? quota.minimum_samples
-                                      : quota.quota_quantity
-                                  }
-                                  onChange={(event) =>
-                                    setOutputQuotas((current) =>
-                                      current.map((value, position) =>
-                                        position === index
-                                          ? quota.policy_type === 'liquid'
-                                            ? { ...value, minimum_samples: event.target.value }
-                                            : { ...value, quota_quantity: event.target.value }
-                                          : value,
-                                      ),
-                                    )
-                                  }
-                                />
-                                <input
-                                  aria-label="Unidad exacta"
-                                  value={quota.unit}
-                                  onChange={(event) =>
-                                    setOutputQuotas((current) =>
-                                      current.map((value, position) =>
-                                        position === index
-                                          ? { ...value, unit: event.target.value.toUpperCase() }
-                                          : value,
-                                      ),
-                                    )
-                                  }
-                                />
-                              </span>
-                            </label>
-                            <label>
-                              {quota.policy_type === 'liquid'
-                                ? 'Ventana'
-                                : 'Frecuencia de respaldo'}
-                              <span className="frequency-input">
-                                <input
-                                  type="number"
-                                  min="1"
-                                  value={quota.window_km}
-                                  onChange={(event) =>
-                                    setOutputQuotas((current) =>
-                                      current.map((value, position) =>
-                                        position === index
-                                          ? { ...value, window_km: event.target.value }
-                                          : value,
-                                      ),
-                                    )
-                                  }
-                                />{' '}
-                                km
-                              </span>
-                            </label>
-                            {quota.policy_type === 'liquid' && (
-                              <label>
-                                Margen
-                                <span className="frequency-input">
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    value={quota.tolerance_percent}
-                                    onChange={(event) =>
-                                      setOutputQuotas((current) =>
-                                        current.map((value, position) =>
-                                          position === index
-                                            ? { ...value, tolerance_percent: event.target.value }
-                                            : value,
-                                        ),
-                                      )
-                                    }
-                                  />{' '}
-                                  %
-                                </span>
-                              </label>
-                            )}
-                            <div className="output-quota-limit">
-                              <small>
-                                {quota.policy_type === 'liquid'
-                                  ? 'Referencia aplicada'
-                                  : 'Límite efectivo'}
-                              </small>
-                              {quota.policy_type === 'liquid' ? (
-                                <strong>
-                                  Mediana de otros buses +{' '}
-                                  {number(Number(quota.tolerance_percent || 0))} %
-                                </strong>
-                              ) : (
-                                <strong>
-                                  {number(Number(quota.quota_quantity || 0))} {quota.unit}
-                                </strong>
-                              )}
-                            </div>
-                            <button
-                              className="icon-button"
-                              type="button"
-                              aria-label={`Quitar regla de ${quota.family}`}
-                              onClick={() =>
-                                setOutputQuotas((current) =>
-                                  current.filter((_, position) => position !== index),
-                                )
-                              }
-                            >
-                              <X size={16} />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    <small className="output-quota-help">
-                      Los líquidos se comparan con otros buses de la familia o de la flota y alertan
-                      al llegar al 120 %. Las piezas con varias unidades superan el cupo solo cuando
-                      el total es mayor. Se suman todos los códigos asociados con la misma unidad.
-                    </small>
-                  </section>
-                </div>
-              </div>
-              {error && <ErrorBox error={error} />}
-              <div className="form-actions component-actions">
-                <button className="button secondary" onClick={onClose} disabled={save.isPending}>
-                  Cancelar
-                </button>
-                <button
-                  className="button primary"
-                  onClick={() => save.mutate()}
-                  disabled={!canSave || save.isPending}
-                >
-                  {save.isPending ? 'Guardando…' : 'Guardar cambios'}
-                </button>
-              </div>
-            </>
-          )
+        {activityOpen && item && (
+          <CodeActivityDialog
+            item={item}
+            layer={2}
+            onClose={() => setActivityOpen(false)}
+            onSaved={onSaved}
+          />
+        )}
+        {compatibilityOpen && item && (
+          <CodeCompatibilityDialog
+            component={item.effective_component}
+            system={item.effective_system}
+            codes={[code]}
+            code={code}
+            description={erpDescriptions[0]?.description || item.erp_name}
+            initialView={compatibilityView}
+            layer={2}
+            onClose={() => setCompatibilityOpen(false)}
+            onSaved={() => {
+              setCompatibilityOpen(false);
+              onSaved('Compatibilidad guardada.');
+            }}
+          />
         )}
       </div>
     </Modal>
@@ -2634,13 +1967,29 @@ function ComponentHistoryView({
                 candidate.entity_id === entry.entity_id,
             ) === index;
           const title =
-            entry.entity_kind === 'classification'
-              ? 'Clasificación de componente'
-              : entry.entity_kind === 'frequency'
-                ? 'Frecuencia vigente'
-                : entry.entity_kind === 'output_quota'
-                  ? 'Cupo por kilometraje'
-                  : 'Control independiente';
+            entry.entity_kind === 'minimum_quantity'
+              ? 'Cantidad mínima de cambio'
+              : entry.entity_kind === 'component_workspace'
+                ? 'Configuración del componente'
+                : entry.entity_kind === 'variant_keywords'
+                  ? 'Palabras clave de variante'
+                  : entry.entity_kind === 'code_state'
+                    ? values.active
+                      ? 'Código reactivado'
+                      : 'Código inactivo'
+                    : entry.entity_kind === 'vehicle_technical'
+                      ? 'Datos técnicos del vehículo'
+                      : entry.entity_kind === 'compatibility'
+                        ? 'Compatibilidad de componente'
+                        : entry.entity_kind === 'technical_catalog'
+                          ? 'Catálogo técnico'
+                          : entry.entity_kind === 'classification'
+                            ? 'Clasificación de componente'
+                            : entry.entity_kind === 'frequency'
+                              ? 'Frecuencia vigente'
+                              : entry.entity_kind === 'output_quota'
+                                ? 'Cupo por kilometraje'
+                                : 'Control independiente';
           return (
             <article className="component-history-row" key={entry.id}>
               <div className="history-time">
@@ -2653,14 +2002,16 @@ function ComponentHistoryView({
                 <div>
                   <strong>{title}</strong>
                   <span>
-                    {String(values.code || values.component || '')}
+                    {String(values.padron || values.code || values.component || values.label || '')}
                     {values.family ? ` · ${String(values.family)}` : ''}
                   </span>
                   <small>{String(values.reason || '')}</small>
                 </div>
               </div>
               <div className="history-value">
-                {entry.entity_kind === 'classification' ? (
+                {entry.entity_kind === 'code_state' ? (
+                  <strong>{values.active ? 'Activo' : 'Inactivo'}</strong>
+                ) : entry.entity_kind === 'classification' ? (
                   <>
                     <strong>{String(values.component || '—')}</strong>
                     <span>{String(values.system || '—')}</span>
@@ -2681,10 +2032,29 @@ function ComponentHistoryView({
                       {number(Number(values.window_km))} km · {String(values.family || '')}
                     </span>
                   </>
-                ) : (
+                ) : entry.entity_kind === 'independent_policy' ? (
                   <>
                     <strong>{number(Number(values.default_frequency_km))} km</strong>
                     <span>Frecuencia base</span>
+                  </>
+                ) : (
+                  <>
+                    <strong>
+                      {String(
+                        values.attribute || values.code || values.component || 'Configuración',
+                      )}
+                    </strong>
+                    <span>Versión {String(values.version || '1')}</span>
+                    <details>
+                      <summary>Ver valores anteriores y nuevos</summary>
+                      <pre className="technical-audit-values">
+                        {JSON.stringify(
+                          { anterior: entry.previous_values, nuevo: entry.new_values },
+                          null,
+                          2,
+                        )}
+                      </pre>
+                    </details>
                   </>
                 )}
               </div>

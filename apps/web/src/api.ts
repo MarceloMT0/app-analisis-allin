@@ -1,3 +1,5 @@
+import { canWrite, sessionHeaders } from './session';
+
 export type MPStatus = 'draft' | 'confirmed' | 'voided';
 export type AlertStatus = 'pending' | 'reviewed' | 'in_progress' | 'resolved' | 'dismissed';
 export interface Vehicle {
@@ -142,6 +144,26 @@ export interface FichaDetail {
   calculation_id: string | null;
   calculated_at: string | null;
 }
+export interface FichaInsufficientOutputs {
+  items: {
+    date: string;
+    work_order: string;
+    code: string;
+    description: string;
+    quantity: number;
+    minimum_quantity: number;
+    units: string[];
+    movement_count: number;
+    source_rows: number[];
+  }[];
+  total: number;
+  offset: number;
+  limit: number;
+  available: boolean;
+  batch_key: string;
+  calculation_id: string;
+  calculated_at: string | null;
+}
 export interface FichaComponentSummary {
   component: string;
   system: string;
@@ -163,6 +185,25 @@ export interface FichaComponentPanel {
   calculated_at: string | null;
   calculation_id: string | null;
 }
+export interface FichaCodeEvidence {
+  date: string;
+  work_order: string | null;
+  odometer_km: number | null;
+  codes: string[];
+  kind: 'erp_evidence' | 'app_confirmation' | 'manual_intervention';
+  intervention_id?: string;
+  observation?: string;
+  source_rows: number[];
+  maintenance_record_ids: string[];
+}
+export interface FichaCodeUsage {
+  code: string;
+  status: 'en_uso' | 'reemplazado' | 'sin_registro' | 'revisar';
+  distance_km: number | null;
+  start: FichaCodeEvidence | null;
+  end: FichaCodeEvidence | null;
+  issues: string[];
+}
 export interface FichaComponentVehicle {
   padron: string;
   plate: string | null;
@@ -177,6 +218,7 @@ export interface FichaComponentVehicle {
   plan_codes: string[];
   last_codes: string[];
   progress: ComponentProgress;
+  code_usage?: FichaCodeUsage | null;
 }
 export interface FichaComponentDetail {
   rules_version: string;
@@ -186,6 +228,10 @@ export interface FichaComponentDetail {
   attention_count: number;
   state_counts: Record<string, number>;
   families: string[];
+  code_options: string[];
+  code_descriptions?: Record<string, string>;
+  selected_code: string | null;
+  code_usage_available: boolean;
   items: FichaComponentVehicle[];
   total: number;
   offset: number;
@@ -414,7 +460,9 @@ export interface ComponentProgress {
     codes: string[];
     condition: string;
     resolution: string;
-    kind: 'erp_evidence' | 'app_confirmation';
+    kind: 'erp_evidence' | 'app_confirmation' | 'manual_intervention';
+    intervention_id?: string;
+    observation?: string;
   } | null;
 }
 export interface PlannedItem {
@@ -506,6 +554,8 @@ export interface FamilyPlanComponentActivity {
   source_rows: number[];
   parts: {
     code: string;
+    is_active?: boolean;
+    inactive_associated_codes?: string[];
     associated_codes: string[];
     substitution_version: number | null;
     description: string;
@@ -556,8 +606,13 @@ export interface ComponentItem {
   plan_usages: ComponentPlanUsage[];
   frequency_km: number | null;
   status: ComponentStatus;
+  frequency_state?: 'uniform' | 'variable' | 'missing' | 'undefined';
+  frequency_min_km?: number | null;
+  frequency_max_km?: number | null;
   issues: string[];
   classification_version: number | null;
+  is_active?: boolean;
+  activity_version?: number | null;
   affected_vehicle_count: number;
 }
 export interface ComponentPanel {
@@ -594,6 +649,32 @@ export interface ComponentDetail {
   classification_reason: string | null;
   frequency_overrides: ComponentFrequencyOverride[];
   erp_descriptions: ErpDescriptionEvidence[];
+  current_configuration?: CurrentComponentConfiguration | null;
+}
+export interface CurrentComponentConfiguration {
+  frequency_km: number | null;
+  frequency_min_km: number | null;
+  frequency_max_km: number | null;
+  frequency_state: 'uniform' | 'variable' | 'missing' | 'undefined';
+  frequency_source: string;
+  variant_name: string | null;
+  compatibility_defined: boolean;
+  alternatives: string[];
+  exclusions: string[];
+  policy_version: number | null;
+  variant_version: number | null;
+  batch_key: string;
+  revisions: Record<string, number>;
+  families: {
+    family: string;
+    vehicles: number;
+    compatibility: Record<string, number>;
+    frequency_km: number | null;
+    frequency_min_km: number | null;
+    frequency_max_km: number | null;
+    frequency_state: 'uniform' | 'variable' | 'missing' | 'undefined';
+    frequency_source: string;
+  }[];
 }
 export interface ControlledComponentGroup {
   component: string;
@@ -666,7 +747,18 @@ export interface RepeatedOutputQuotaPolicy {
 }
 export interface ComponentHistory {
   id: string;
-  entity_kind: 'classification' | 'frequency' | 'independent_policy' | 'output_quota';
+  entity_kind:
+    | 'classification'
+    | 'frequency'
+    | 'independent_policy'
+    | 'output_quota'
+    | 'vehicle_technical'
+    | 'compatibility'
+    | 'technical_catalog'
+    | 'code_state'
+    | 'variant_keywords'
+    | 'component_workspace'
+    | 'minimum_quantity';
   entity_id: string;
   action: string;
   actor: string;
@@ -683,17 +775,36 @@ export class ApiError extends Error {
   }
 }
 
+function combineSignals(signal: AbortSignal | null | undefined, timeout: AbortSignal): AbortSignal {
+  if (!signal) return timeout;
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any([signal, timeout]);
+  const controller = new AbortController();
+  const abort = (event: Event) => controller.abort((event.target as AbortSignal).reason);
+  if (signal.aborted) controller.abort(signal.reason);
+  else {
+    signal.addEventListener('abort', abort, { once: true, signal: controller.signal });
+    timeout.addEventListener('abort', abort, { once: true, signal: controller.signal });
+  }
+  return controller.signal;
+}
+
 // Mutations are never retried automatically: a lost response may already have committed.
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const writing = options.method && options.method !== 'GET';
+  if (writing && !canWrite())
+    throw new ApiError('Tu cuenta es de consulta. Solicita el cambio al administrador.');
   let response: Response;
   try {
     response = await fetch(path, {
       ...options,
-      headers: { 'Content-Type': 'application/json', ...options.headers },
-      signal: options.signal ?? AbortSignal.timeout(20_000),
+      headers: { 'Content-Type': 'application/json', ...sessionHeaders(), ...options.headers },
+      signal: combineSignals(options.signal, AbortSignal.timeout(20_000)),
     });
-  } catch {
+  } catch (error) {
+    if (!writing && options.signal?.aborted) throw error;
+    if (!writing && error instanceof DOMException && error.name === 'TimeoutError') {
+      throw new ApiError('La consulta tardó más de lo esperado. Vuelve a intentarlo.');
+    }
     throw new ApiError(
       writing
         ? 'No pudimos confirmar si se guardó. Cierra este formulario y revisa el historial antes de intentarlo otra vez.'
@@ -712,6 +823,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
           : 'El servidor no pudo completar la solicitud.';
     throw new ApiError(message, Boolean(writing && response.status >= 500));
   }
+  if (writing) window.dispatchEvent(new Event('allin:operation'));
   return response.json() as Promise<T>;
 }
 export const api = <T>(path: string, options: RequestInit = {}) =>
@@ -729,14 +841,17 @@ export const alertLabels: Record<AlertStatus, string> = {
   resolved: 'Resuelta',
   dismissed: 'Descartada',
 };
+const numberFormatter = new Intl.NumberFormat('es-PE');
+const dayFormatter = new Intl.DateTimeFormat('es-PE', { dateStyle: 'medium' });
+const instantFormatter = new Intl.DateTimeFormat('es-PE', {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+});
 export const number = (value: number | null | undefined) =>
-  value == null ? '—' : new Intl.NumberFormat('es-PE').format(value);
+  value == null ? '—' : numberFormatter.format(value);
 export const date = (value: string | null | undefined, time = false) => {
   if (!value) return '—';
   // Calendar dates are not UTC instants; preserve the source day in Peru.
   const parsed = new Date(value.length === 10 ? `${value}T12:00:00` : value);
-  return new Intl.DateTimeFormat('es-PE', {
-    dateStyle: 'medium',
-    ...(time ? { timeStyle: 'short' as const } : {}),
-  }).format(parsed);
+  return (time ? instantFormatter : dayFormatter).format(parsed);
 };

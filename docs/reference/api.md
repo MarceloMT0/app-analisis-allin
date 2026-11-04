@@ -1,5 +1,50 @@
 # API del corte local
 
+## Consumo de líquidos en Ficha
+
+- `GET /ficha/consumo-liquidos/opciones`: publicación, disponibilidad, cobertura,
+  líquidos, unidades y familias; no descarga hechos ni padrones.
+- `GET /ficha/consumo-liquidos/ranking`: `calculation_id`, `liquid_id`, `unit`,
+  `date_to` (corte de los últimos 15.000 km); `family` repetible,
+  `view=comparable|review`, `offset`, `limit` (25 inicial; máximo 100).
+- `GET /ficha/consumo-liquidos/padrones/{padron}`: misma publicación/identidad/unidad,
+  `date_to` y `months=3|6|12` (6 inicial).
+- `GET /ficha/consumo-liquidos/padrones/{padron}/salidas`: misma publicación/identidad/
+  unidad, `date_from`, `date_to`, `offset`, `limit` (máximo 100).
+
+Contratos: `allin_contracts.liquid_consumption`. La tasa usa cantidades y kilómetros
+de la ventana completa de 15.000 km, sin extrapolar ventanas parciales. Las respuestas
+incluyen `comparison_basis=last_15000_km`, `reference_statistic=mean` y
+`window_version=liquid-last-15000-km-mean-v1`. Cada fila conserva `window_start` y
+`window_end`; el histórico evalúa ventanas al cierre mensual. La evidencia admite
+ventanas mayores a 365 días. `unit` es opcional, admite solo GLN.
+Las lecturas incluyen `conversion_version=liquid-volume-us-gallon-v1` y convierten
+litros reconocidos a galones US antes de agregar buses y construir referencias.
+La evidencia devuelve `original_quantity`, `original_unit` y `quantity` en GLN;
+una unidad no convertible produce quantity nula y motivo, sin volumen supuesto.
+No se alteran los hechos originales ni otras vistas de Análisis. Los promedios excluyen
+el propio bus y se calculan antes de filtrar/paginar. 404: publicación/padrón no
+encontrado; 422: identidad, unidad o fechas inválidas; 503: producto pendiente.
+Opciones devuelve `available=false` para publicaciones antiguas. La caché acotada
+incluye origen inmutable del producto, líquido, unidad y fechas.
+
+## Código exacto en Ficha por componente
+
+`GET /ficha/componentes/detalle` admite `code` opcional, además de componente,
+sistema, familias, estados y paginación. Vacío conserva Todos. La respuesta añade
+`code_options`, `selected_code`, `code_usage_available` y `items[].code_usage`.
+`code_descriptions` relaciona los códigos con sus descripciones ERP del lote de esa
+publicación: evidencia resumida de Salidas y, en su ausencia, Maestro. No se consultan
+movimientos ERP individuales para mostrar estas etiquetas.
+Este último contiene estado (`en_uso`, `reemplazado`, `sin_registro`, `revisar`),
+`distance_km`, evidencias `start`/`end` (fecha, OT, km, códigos y procedencia) y `issues`.
+Un código no elimina padrones sin antecedente: reciben `sin_registro` sin inventar km.
+Estado/familia y los contadores conservan el alcance actual del componente.
+Todo procede del mismo `calculation_id`; las lecturas por código son paginadas y no
+recorren movimientos originales. Un código ajeno a las opciones publicadas devuelve
+422; una publicación anterior sin usos por código devuelve 503 si se solicita `code`.
+La consulta sin código sigue disponible para publicaciones anteriores.
+
 ## Proposito
 
 Este corte comprueba que appAllin puede leer un lote privado, calcular el estado preventivo, consultar un padron y guardar operaciones sin modificar Excel. La paridad declarada se limita al contrato base de la hoja tecnica `Preventivo`.
@@ -136,6 +181,16 @@ Cada elemento del historial devuelve `version` y `allowed_statuses`. En datos Ex
 - La respuesta y el historial incluyen la fotografia guardada. La migracion `0005_ejecucion_plan_mp` agrega la tabla operativa y las referencias de lote/familia; `0006_mp_fecha_sin_kilometraje` permite que el kilometraje operativo quede vacio. Ninguna cambia las tablas importadas.
 - Al recalcular, `component-progress-v3` puede usar un cambio confirmado/realizado como evidencia `app_confirmation`. Inspecciones, pendientes, no realizados, borradores y anulados no se usan como cambios de componente.
 
+## Ficha tecnica y compatibilidad
+
+Las rutas `/ficha/catalogo-tecnico`, `/ficha/padrones/{padron}/datos-tecnicos` y
+`/preventivos/componentes/compatibilidades` incorporan catalogos, correcciones por
+atributo, restauracion, declaraciones, guardado atomico por lote y simulacion de un
+codigo sin escrituras. Las ediciones usan versiones optimistas y devuelven 409 ante
+concurrencia. Las respuestas distinguen configuracion actual y calculo publicado del
+lote vigente. Ver rutas, filtros y estados en el
+[contrato](../modules/technical-compatibility.md).
+
 ## Carga de Excel desde la web
 
 El prefijo `/preventivos/importaciones/excel` implementa creacion de cargas, envio de archivos, revision asincrona, consulta del informe, confirmacion y descarte. Ver [importacion de Excel](../modules/preventivos/excel-imports.md) para contratos, estados y limites. El comando `import-batch` se conserva para soporte; el usuario puede actualizar las fuentes sin terminal.
@@ -237,6 +292,12 @@ La ruta es de solo lectura. Si todavia no existe un snapshot publicado responde 
   filtros de familia y estado operativo, identidad y cantidad de componentes por atender.
 - `GET /ficha/padrones/{padron}`: identidad, estado preventivo publicado y
   `vehicle-sheet-v3` tipado; los snapshots `vehicle-sheet-v1/v2` anteriores siguen siendo legibles.
+- `GET /ficha/padrones/{padron}/salidas-bajo-minimo`: exige `calculation_id` publicado
+  preventivo y `component`; admite `system`, `offset` y `limit` (10 por defecto, máximo 100).
+  Devuelve grupos netos rechazados por cantidad, fecha/OT/código/descripción, unidades,
+  mínimo aplicado y filas de origen. Incluye total, lote, publicación y `available`:
+  falso en publicaciones anteriores sin evidencia preparada, distinto de cero movimientos.
+  No reevalúa reglas operativas actuales ni mezcla publicaciones.
 - `GET /ficha/componentes`: lista paginada de Componentes Controlados agrupados por
   sistema, con conteos de padrones, atencion, estados y rango de frecuencias publicadas.
 - `GET /ficha/componentes/detalle`: padrones del componente y sistema elegidos, con
@@ -245,7 +306,8 @@ La ruta es de solo lectura. Si todavia no existe un snapshot publicado responde 
   situaciones `states`, familia, estado operativo, orden y paginacion; devuelve el ranking
   combinado de padrones y el desglose de los componentes relacionados.
 
-Los cinco endpoints son de solo lectura. Consultan el ultimo lote y calculo publicados; no leen
+Los endpoints son de solo lectura. Salidas bajo mínimo fija la publicación explícita;
+las demás consultas usan el último lote y cálculo publicados. No leen
 Excel, no crean auditoria y no reconstruyen estados o recorridos dentro de HTTP. El worker
 publica la Ficha mediante `0008_ficha_vehiculo`. Contrato y limites en `../modules/ficha.md`.
 
@@ -255,3 +317,273 @@ La comparacion acepta de uno a veinte pares y exige la misma cantidad de `compon
 incluye un padron si al menos un componente seleccionado coincide con las situaciones y
 ordena el conjunto completo antes de paginar. La ruta no escribe, no consulta Excel y no
 crea trabajos.
+
+En `POST /preventivos/componentes/agrupados/correccion`, el campo opcional
+`expected_output_quota_versions` es un mapa familia -> version del conjunto completo de
+reglas de consumo visto al abrir el formulario. Si no coincide con el conjunto actual,
+la operacion devuelve 409, incluidas eliminaciones y altas concurrentes. La nueva
+interfaz lo envia tambien cuando modifica codigos o frecuencias, junto a las politicas
+de consumo que debe conservar. Omitirlo mantiene compatibilidad con clientes anteriores.
+
+
+### Variantes de Componentes
+
+El panel `GET /preventivos/componentes/compatibilidades` incluye `variants` con identidad,
+nombre, componente/sistema, alternativas, exclusiones del sujeto, estado y versiones.
+Las politicas incluyen `variant_id`, `variant_name`, `variant_version`, `inherit_variant`,
+`own_alternatives` y `own_active`; alternatives/active son los valores efectivos.
+
+- `POST /preventivos/componentes/compatibilidades/variantes`: crear nombre y regla compartida.
+- `PUT /preventivos/componentes/compatibilidades/variantes/{id}`: editar/renombrar con expected_version.
+- Ambos aceptan `assignments[{code, expected_version}]` para asociacion explicita atomica.
+  Sin assignments, editar la variante no cambia modos ni reglas propias de sus miembros.
+- Guardar una declaracion admite variant_id, inherit_variant y variant_expected_version.
+  Simular una declaracion heredada usa la variante persistida y comprueba su version.
+- La correccion agrupada admite `variant_assignments` con codigo, variant_id,
+  variant_expected_version y expected_version de politica. Clasificacion y asignacion
+  se guardan juntas; el codigo debe pertenecer al conjunto final.
+
+Version obsoleta: 409. Variante de otro sujeto, nombre duplicado o codigo ajeno: 422.
+Toda escritura operativa se audita y solicita publicacion al worker.
+
+
+### Estado de uso de codigo ERP
+
+`PATCH /preventivos/componentes/{code}/estado` acepta active (booleano), expected_version
+(null sin operacion previa) y reason opcional. Devuelve ComponentDetailRead con
+item.is_active y item.activity_version. Un codigo desconocido devuelve 404; version
+obsoleta, 409. La operacion es auditada e inmediata y no encola calculos. No-op con
+version vigente conserva version y auditoria.
+
+`GET /preventivos/componentes` acepta activity=active (predeterminado), inactive o all;
+filtra antes de paginar. Los detalles de codigo y componente incluyen inactivos para
+conservar su clasificacion al guardar otras propiedades. Historial incorpora code_state.
+Los repuestos de planes incluyen is_active e inactive_associated_codes, sin retirar
+referencias. El panel de compatibilidad excluye inactivos de candidates, conserva
+politicas/resultados y separa estado de uso del estado tecnico de compatibilidad.
+
+El catalogo de GET /preventivos/componentes y su detalle incluye los codigos
+exclusivos de Salidas del ultimo lote publicado. Aparecen con status=unclassified
+y evidencia ERP, sin componente/sistema inferidos, y aceptan las correcciones y
+cambios de estado existentes. No hay que importarlos a Maestro ni dar un alta por HTTP.
+
+
+### Palabras clave de variante
+
+- PUT /preventivos/componentes/compatibilidades/variantes/{id}/palabras-clave recibe
+  patterns y expected_version; devuelve variant_id, patterns normalizados/deduplicados
+  y version. Maximo 20 patrones de 200 caracteres; [] desactiva sugerencias. No-op no
+  agrega version/auditoria. Configuracion desconocida: 404; version obsoleta: 409.
+- GET /preventivos/componentes/compatibilidades/variantes/{id}/sugerencias consulta
+  patrones guardados. POST en la misma ruta previsualiza patterns sin escribir.
+  Aceptan offset/limit y devuelven items, total, patrones, versiones y batch_key.
+  Cada item contiene matches (patron/descripcion/fuente), otras variantes coincidentes,
+  classification_version y policy_version. Activos Sin clasificar exclusivamente.
+- Las variantes del panel de compatibilidad incluyen keywords, keyword_version y
+  suggestion_count. Los conteos se calculan en conjunto con una proyeccion de
+  descripciones distintas; no se consultan movimientos completos por variante.
+- La correccion agrupada admite require_unclassified_codes y expected_batch_key.
+  En ese modo solo se permite anadir esos codigos al mismo componente, sin retirar
+  otros, sin renombrar y sin cambiar los sistemas de miembros/sujetos existentes.
+  Se exige que sigan sin clasificar y se comprueban sus versiones adicionales. Los
+  variant_assignments existentes guardan pertenencia y herencia en la misma transaccion.
+
+Keywords tienen auditoria variant_keywords propia y no solicitan publicaciones. La
+asociacion explicita usa el flujo de clasificacion existente y sus trabajos del worker.
+
+### Mesa de Componentes (DEC-067)
+
+Prefijo `/preventivos/componentes/mesa`, registrado antes del detalle generico de codigo:
+
+| Metodo y ruta | Contrato |
+| --- | --- |
+| GET `/` | component y system identifican el sujeto. view=suggested/all/discarded, query, offset y limit filtran Sin clasificar. Devuelve ajustes versionados, sugerencias unificadas y destinos, frecuencias resueltas y respaldo anterior. |
+| PATCH `/configuracion` | Accion keywords, dismiss, frequency o compatibility con expected_version de ajustes. Frecuencia usa alcance componente, variante o codigo; null restaura herencia. |
+| POST `/mover` | Codigo, variante destino o null, version de politica y de variante; conserva las excepciones propias del codigo. |
+| POST `/variantes/{id}/eliminar` | expected_version de variante y versiones del conjunto de politicas asociadas; devuelve los codigos al componente sin borrar estado ni excepciones propias. |
+| PUT `/consumo` | Control general pieces/installed_units/liquid, parametros pertinentes y expected_quota_versions. Conserva ajustes de frecuencia; audita el control general y sus proyecciones por familia. |
+| GET `/salidas` | Ultimas salidas reales del componente en el calculo publicado del lote actual. |
+
+Los ajustes se vinculan a la identidad estable del sujeto, con actor, version y auditoria.
+La mesa incluye publication para el calculo preventivo; el indicador de la interfaz
+combina ese estado con la publicacion independiente de compatibilidad y consulta
+periodicamente solo mientras hay trabajo pendiente o en curso.
+Version obsoleta devuelve 409. Las mutaciones validan pertenencia y lote; palabras clave
+y descartes no solicitan recalculo. Frecuencia y consumo solicitan publicacion preventiva;
+compatibilidad usa su trabajo independiente. La simulacion reutiliza el evaluador del worker.
+
+Un codigo que hereda compatibilidad general sin politica materializada puede aparecer en
+compatibilidades con version=0, inherited_component=true y component_alternatives. Crear
+una excepcion propia envia expected_version=null; 0 no es una version persistida. La
+simulacion acepta inherit_component=true para probar la herencia guardada; un borrador
+vacio sin ese indicador previsualiza Sin regla definida. La opcion Electrico se representa
+por una alternativa de combustible ELECTRICO, sin exclusion automatica.
+
+Las frecuencias actuales se resuelven codigo > variante > componente; los valores anteriores
+por familia son respaldo de configuraciones no sustituidas. El editor ERP enlaza a la mesa
+con frequencyCode y no escribe una segunda frecuencia por familia desde ese detalle.
+
+
+## Consultas progresivas y publicaciones (DEC-068)
+
+Lecturas aditivas; los endpoints anteriores conservan su contrato:
+
+- `GET /preventivos/componentes/mesa/configuracion?component=...&system=...`: ajustes,
+  frecuencias resueltas, identidad y publicación; no consulta pendientes.
+- `GET /preventivos/componentes/mesa/bandeja`: mismo alcance, `query`, `view` con
+  suggested/all/discarded, offset/limit (25, máximo 100). No reconstruye el detalle.
+- `GET /preventivos/componentes/compatibilidades/configuracion`: declaraciones/variantes.
+- `GET /preventivos/componentes/compatibilidades/resultados`: filtros y páginas explicadas.
+- `GET /preventivos/componentes/compatibilidades/propuestas`: revisión de aceites bajo demanda.
+- `GET /preventivos/publicaciones/estado`: publicaciones, revisiones, importación y actividad.
+- `GET /preventivos/publicaciones/{calculation_id}/productos`: firma de entradas y orígenes.
+- `GET /proyeccion/preventiva/resumen`: totales globales, familias y cálculo vigente.
+- `GET /proyeccion/preventiva/vehiculos?calculation_id=...`: páginas sin líneas, `view`
+  upcoming/review, `family` repetible, `query`, offset/limit (25, máximo 100).
+- `GET /proyeccion/preventiva/vehiculos/{padron}?calculation_id=...`: vehículo y página de
+  repuestos (50, máximo 100), conservando orden original.
+- `GET /proyeccion/preventiva/demanda?calculation_id=...`: demanda global paginada (50/100).
+
+Las páginas de Proyección requieren el cálculo explícito. Otro cálculo publicado
+permanece consultable; uno inexistente/no publicado devuelve 404. Los filtros de
+vehículos no alteran indicadores ni demanda global. La configuración guardada mantiene
+su versión optimista independiente de las páginas y del cálculo publicado.
+
+Respuestas HTTP incorporan X-Request-ID y Server-Timing. GET utiliza un límite SQL local
+por transacción de 15 s; el cliente combina cancelación y timeout de 20 s. El worker
+mantiene sus propios límites. Se conserva la ausencia de reintentos de escrituras.
+
+### Mínimos de cambio
+
+- `GET /preventivos/componentes/mesa/cantidades-minimas?component=...&system=...`: lote
+  e ítems por código, cantidad efectiva/importadas, unidades, origen, valor heredado,
+  variante actual y versión. Añade `general`, `variants` y `settings_version`.
+- `PUT /preventivos/componentes/mesa/cantidades-minimas`: componente/sistema, `scope`
+  component/variant/code (code predeterminado), `quantity`, `expected_version`,
+  `expected_batch_key` y motivo opcional. code requiere código; variant requiere
+  `variant_id` y `variant_expected_version`. La versión esperada corresponde al ajuste
+  propio del código o a settings_version para general/variante. Cantidad null quita
+  únicamente ese ajuste y vuelve a heredar. 409 por lote/asociación/versión obsoletos.
+  Devuelve la misma lectura; conservar clientes anteriores con scope code.
+
+Las operaciones se auditan como component_minimum_quantity y encolan solo preventive_status.
+
+### Excepciones técnicas de frecuencia (DEC-071)
+
+GET /preventivos/componentes/mesa/configuracion añade settings.frequency_exceptions:
+un diccionario por ID de variante con reglas {id, conditions, frequency_km}.
+conditions usa los atributos/IDs del catálogo técnico de compatibilidad.
+
+PATCH /preventivos/componentes/mesa/configuracion acepta action=frequency_exceptions,
+scope=variant, componente/sistema, expected_version, variant_id,
+variant_expected_version y frequency_exceptions (lista completa de esa variante;
+vacía para retirarlas). Cada regla exige UUID, 1–15 condiciones con atributos distintos,
+kilometraje positivo hasta 10.000.000; máximo 100 reglas. Valida pertenencia, catálogo y
+solapamientos, audita y encola en una transacción. 409 por versión obsoleta; 422 por
+configuración inválida. No modifica las frecuencias de otros niveles.
+
+POST /preventivos/componentes/mesa/frecuencias/simular acepta los mismos datos más
+code, offset y limit (25, máximo 100). Devuelve items con padrón, km/origen/motivo,
+total, paginación, lote y versión, sin guardar. Exige asociación vigente del código.
+La configuración sin perfil describe la base; simulación/publicación v5 resuelven
+la excepción por vehículo.
+# Acceso en oficina (DEC-072)
+
+Con ALLIN_AUTH_ENABLED=true, las consultas requieren sesion. POST `/auth/login`,
+POST `/auth/logout`, GET `/auth/me` y POST `/auth/password` administran la sesion;
+las escrituras llevan Origin y X-Allin-CSRF. El rol viewer recibe 403 en todas
+las escrituras de negocio, incluidas llamadas HTTP directas. El actor autenticado
+se conserva en auditoria. La administracion de cuentas se realiza localmente.
+
+1.1.1 admite el HTTP existente solo con ALLIN_ALLOW_OFFICE_HTTP=true, origen HTTP
+y cookie no Secure, manteniendo autenticación, origen y CSRF. Las instalaciones
+nuevas mantienen HTTPS/cookie Secure y la excepción está desactivada por defecto.
+
+GET `/system/version` y `/system/sources` informan version y frescura sin rutas ni
+secretos. GET `/system/ingestions`, GET `/system/capacity` y POST
+`/system/ingestions/{capture_id}/retry` requieren administrador. Reintentar carga
+no vuelve a ejecutar extracciones ni correos; un lote listo con advertencias se
+revisa en el flujo existente de importaciones. Los contratos de negocio se conservan.
+
+
+### Intervenciones y campañas (DEC-073)
+
+Base `/ficha/intervenciones`: GET opciones, GET referencias/{padron}, GET/POST campanas,
+PUT campanas/{id}, GET historial (padron/offset/limit), POST ejecución y
+POST {id}/anular. Contratos: `allin_contracts.interventions`. Ejecución atómica con
+request_id UUID idempotente, campaign_version, vehicles (padrón/fecha/km), items
+(condición new/repair, código opcional, vida opcional, notas). Nuevo 100 %, reparación
+50 % por defecto, sin vida válida devuelve 422. Conflictos de versión/petición, 409.
+Anular exige expected_version y motivo. Escribe auditoría y encola preventive_status;
+no crea salidas ERP ni materializa cálculos dentro de HTTP.
+
+WorkspaceChange agrega family_frequency, family, codes, inherit para mantener los
+grupos de excepciones heredadas. Sin inherit se guarda frequency_km (null mantiene
+Por revisar); con inherit se quita el ajuste para usar la general. Conserva la versión
+optimista del workspace y publicación por worker.
+
+
+`GET /ficha/intervenciones/frecuencias` recibe component y system, code opcional y hasta
+100 parámetros padron. Devuelve base_frequency_km, new_km y repair_km por padrón y
+calculation_id. No escribe ni encola trabajos; comparte contexto/resolutor con POST de
+registro y agrupa la lectura de fichas. Una frecuencia desconocida conserva valores null.
+El sistema puede ser vacío cuando el catálogo identifica así al componente; se valida
+el par exacto contra el catálogo tanto en previsualización como al guardar.
+
+Los ítems de campañas/intervenciones admiten quantity (entero de 1 a 1.000.000,
+predeterminado 1). Se conserva por trabajo y padrón, en auditoría e historial,
+independiente de life_km y de cantidades ERP. La migración 0036 añade la columna
+tipada con restricción y valor 1 para operaciones anteriores. Se mantienen los
+reintentos idempotentes de solicitudes anteriores que no incluían quantity.
+
+`GET /ficha/intervenciones/kilometraje?padron=...&performed_on=YYYY-MM-DD`
+devuelve batch_key, padron, performed_on, odometer_km, reading_date y exact_date.
+Agrega recorridos de import_odometer_readings hasta la fecha inclusiva con el
+índice por lote/padrón/fecha. El núcleo valida la referencia, sin extrapolar ni
+tomar lecturas futuras. Sin lectura válida devuelve valores null, no cero.
+Es solo lectura; el valor elegido o editado se guarda con la intervención.
+
+El catálogo efectivo de `/preventivos/componentes` interpreta la etiqueta reservada
+«PENDIENTE DE CLASIFICAR» como Sin clasificar, conservando imported_component e
+imported_system. La misma resolución alimenta agrupados y bandejas. La colección
+observa todos los códigos no vacíos del histórico de Salidas del lote publicado,
+mediante resumen ERP o respaldo de códigos distintos; no aplica filtro de último año.
+Un lote nuevo invalida la clave de caché y añade los códigos sin asignación a Sin
+clasificar automáticamente, sin cambiar clasificaciones operativas existentes.
+
+`GET /ficha/componentes/comparacion` admite scope=manual (predeterminado, conserva
+hasta 20 pares component/system) o scope=preventive_plan (sin pares explícitos).
+Este último selecciona todos los pares del índice publicado con padrones en plan;
+el núcleo deduplica identidades y mantiene el cálculo y orden de comparación.
+selection_count refleja el total seleccionado y los filtros de buses no cambian
+esa selección. Publicaciones antiguas usan el índice construido de sus propias
+fichas. La lectura preparada recupera las fichas de todos los componentes en una
+consulta por rangos, sin una consulta adicional por componente.
+
+`GET /preventivos/componentes` y su detalle revisan estado/avisos con configuración
+operativa actual. Añaden frequency_state (uniform, variable, missing, undefined),
+frequency_min_km y frequency_max_km. El detalle incluye current_configuration:
+frecuencia y procedencia, variante, alternativas/exclusiones con etiquetas, versiones
+de declaración/variante, conteos de compatibilidad y frecuencias por familia, batch_key
+y revisiones de catálogo/frecuencia/compatibilidad/técnica. No es una publicación del
+worker: usa las correcciones vigentes de la app. `plan_usages` conserva su evidencia
+de origen y no determina un pendiente si la frecuencia actual ya lo resuelve.
+La caché se invalida ante cambios de esos cuatro dominios; un cambio concurrente
+durante la preparación devuelve 409. No se modifican contratos históricos de Ficha.
+
+
+## Alertas severas
+
+GET `/alertas/resumen` devuelve publicación, contadores, cobertura y opciones; GET
+`/alertas` exige calculation_id y admite view=active|attended|history, kind, subject_id,
+query, target=mp|component, offset y limit (25 inicial, máximo 100). GET `/alertas/{id}`
+y `/alertas/{id}/evidencia` fijan la misma publicación. La evidencia pagina 50 elementos.
+POST `/alertas/{id}/acciones` exige expected_version, calculation_id, status y motivo
+para resolved/dismissed; una versión/publicación obsoleta devuelve 409 sin reintento.
+
+GET/PUT `/alertas/configuracion` y PUT `/alertas/configuracion/componentes/{id}` usan
+expected_version y simulation_id. thresholds=null restaura solo el componente.
+POST `/alertas/configuracion/simular` devuelve 202 e id; GET
+`/alertas/configuracion/simular/{id}` devuelve pending/completed/failed y conteos,
+altas y bajas previstas. La simulación debe corresponder al mismo actor, borrador,
+publicación y revisiones al guardar. Reglas y activación: `modules/alerts.md`.

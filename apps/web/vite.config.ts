@@ -9,6 +9,8 @@ export default defineConfig({
     port: 5174,
     strictPort: true,
     proxy: {
+      '/auth': 'http://127.0.0.1:8002',
+      '/system': 'http://127.0.0.1:8002',
       '/preventivos': 'http://127.0.0.1:8002',
       '/ficha': 'http://127.0.0.1:8002',
       '/analisis': 'http://127.0.0.1:8002',

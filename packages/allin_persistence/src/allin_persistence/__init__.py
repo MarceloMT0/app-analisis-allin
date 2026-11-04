@@ -30,8 +30,32 @@ from allin_persistence.models import (
     RecalculationJob,
     RepeatedOutputQuotaPolicy,
 )
+from allin_persistence.technical_models import (
+    CompatibilityPolicy,
+    CompatibilitySubject,
+    ComponentCodeState,
+    ComponentVariant,
+    ComponentWorkspaceSettings,
+    DerivedCompatibility,
+    DerivedTechnicalProfile,
+    TechnicalAlias,
+    TechnicalValue,
+    VariantKeywords,
+    VehicleTechnicalCorrection,
+)
 
 __all__ = [
+    "ComponentWorkspaceSettings",
+    "VariantKeywords",
+    "ComponentCodeState",
+    "ComponentVariant",
+    "CompatibilityPolicy",
+    "CompatibilitySubject",
+    "DerivedCompatibility",
+    "DerivedTechnicalProfile",
+    "TechnicalAlias",
+    "TechnicalValue",
+    "VehicleTechnicalCorrection",
     "Actor",
     "AlertCase",
     "AlertAction",
@@ -40,6 +64,7 @@ __all__ = [
     "CalculationRun",
     "ComponentClassificationOverride",
     "ComponentFrequencyOverride",
+    "ComponentMinimumQuantity",
     "DerivedAnalysisMovement",
     "DerivedHistoricalLifeInterval",
     "DerivedHistoricalLifeSnapshot",
@@ -64,3 +89,12 @@ __all__ = [
     "build_engine",
     "build_session_factory",
 ]
+
+# Register additive query tables and transactional revision listeners.
+from allin_persistence import alert_models as _alert_models  # noqa: E402, F401
+from allin_persistence import interventions as _interventions  # noqa: E402, F401
+from allin_persistence import liquid_models as _liquid_models  # noqa: E402, F401
+from allin_persistence import office_models as _office_models  # noqa: E402, F401
+from allin_persistence import performance_models as _performance_models  # noqa: E402, F401
+from allin_persistence import revisions as _revisions  # noqa: E402, F401
+from allin_persistence.minimum_change import ComponentMinimumQuantity  # noqa: E402, F401

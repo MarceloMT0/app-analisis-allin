@@ -54,7 +54,6 @@ export function ExcelImport() {
   const catalog = useQuery({
     queryKey: ['excel-imports'],
     queryFn: ({ signal }) => api<Catalog>('/importaciones/excel', { signal }),
-    refetchInterval: 3000,
   });
   const job = catalog.data?.jobs[0];
   const active =

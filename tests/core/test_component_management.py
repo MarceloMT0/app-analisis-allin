@@ -30,9 +30,7 @@ def test_independent_policy_resolves_base_and_code_family_exception():
             vary_by_family=True,
             restrict_codes_by_family=True,
             frequency_rules=(
-                IndependentFrequencyRule(
-                    code="ALT-B.N", family="FAMILIA B", frequency_km=150000
-                ),
+                IndependentFrequencyRule(code="ALT-B.N", family="FAMILIA B", frequency_km=150000),
             ),
             code_families=(
                 ComponentCodeFamilies(code="ALT-A.N", families=("FAMILIA A",)),
@@ -42,15 +40,18 @@ def test_independent_policy_resolves_base_and_code_family_exception():
         codes={"ALT-A.N", "ALT-B.N"},
         families={"FAMILIA A", "FAMILIA B"},
     )
-    assert resolve_independent_component_frequency(
-        policy, code="ALT-B.N", family="FAMILIA B"
-    ) == (150000, "Control independiente")
-    assert resolve_independent_component_frequency(
-        policy, code="ALT-B.N", family="FAMILIA A"
-    ) == (180000, "Control independiente")
-    assert resolve_independent_component_frequency(
-        policy, code="ALT-A.N", family="FAMILIA B"
-    ) == (None, "Código no válido para la familia del vehículo.")
+    assert resolve_independent_component_frequency(policy, code="ALT-B.N", family="FAMILIA B") == (
+        150000,
+        "Control independiente",
+    )
+    assert resolve_independent_component_frequency(policy, code="ALT-B.N", family="FAMILIA A") == (
+        180000,
+        "Control independiente",
+    )
+    assert resolve_independent_component_frequency(policy, code="ALT-A.N", family="FAMILIA B") == (
+        None,
+        "Código no válido para la familia del vehículo.",
+    )
 
 
 def test_independent_policy_requires_compatibility_for_every_code():
@@ -60,9 +61,7 @@ def test_independent_policy_requires_compatibility_for_every_code():
                 component="Alternador",
                 default_frequency_km=180000,
                 restrict_codes_by_family=True,
-                code_families=(
-                    ComponentCodeFamilies(code="ALT-A.N", families=("FAMILIA A",)),
-                ),
+                code_families=(ComponentCodeFamilies(code="ALT-A.N", families=("FAMILIA A",)),),
             ),
             codes={"ALT-A.N", "ALT-B.N"},
             families={"FAMILIA A"},
@@ -192,6 +191,74 @@ def test_catalog_flags_plan_activity_mismatch_and_accepts_correction():
     assert after["2801.0011.N"].effective_component == "ACEITE CAJA"
     assert after["2801.0011.N"].status == "corrected"
     assert after["2801.0011.N"].classification_version == 2
+
+
+def test_observed_output_codes_are_deduplicated_and_unclassified_without_touching_sources():
+    plan, master = sources()
+    before = {item.code: item for item in build_component_catalog(plan, master)}
+    observed = [" 2801.0011.n ", " NEW.N ", "new.n", "NEW.R", "", "   ", None, 42.0]
+    expanded = {
+        item.code: item for item in build_component_catalog(plan, master, observed_codes=observed)
+    }
+    assert set(expanded) == set(before) | {"NEW.N", "NEW.R", "42"}
+    for code, item in before.items():
+        assert expanded[code] == item
+    for code in ("NEW.N", "NEW.R", "42"):
+        item = expanded[code]
+        assert item.status == "unclassified"
+        assert item.effective_component == item.effective_system == ""
+        assert not item.plan_usages and item.frequency_km is None
+        assert item.classification_version is None
+    assert {item.code: item for item in build_component_catalog(plan, master)} == before
+    corrected = {
+        item.code: item
+        for item in build_component_catalog(
+            plan,
+            master,
+            [
+                ComponentClassificationOverride(
+                    code="new.n", component="PUERTA", system="CARROCERIA", version=3
+                ),
+            ],
+            observed_codes=observed,
+        )
+    }
+    assert corrected["NEW.N"].effective_component == "PUERTA"
+    assert corrected["NEW.N"].classification_version == 3
+    assert corrected["NEW.R"].status == "unclassified"
+
+
+@pytest.mark.parametrize("label", ["PENDIENTE DE CLASIFICAR", " pendiente   de clasificar "])
+def test_placeholder_is_unclassified_but_preserves_imported_label_and_explicit_corrections(label):
+    master = [
+        PlanSourceRow(
+            2,
+            {
+                "Codigo Producto": "HOLD.N",
+                "Componente Controlado": label,
+                "Sistema": "SISTEMA POR DEFINIR",
+                "Activo en Ficha": "SI",
+            },
+        )
+    ]
+    item = build_component_catalog([], master)[0]
+    assert item.status == "unclassified"
+    assert item.effective_component == item.effective_system == ""
+    assert item.imported_component == label.strip().upper()
+    assert not build_controlled_component_groups([item])
+    assert master[0].values["Componente Controlado"] == label
+    corrected = build_component_catalog(
+        [],
+        master,
+        [
+            ComponentClassificationOverride(
+                code="HOLD.N", component="FILTRO ACEITE", system="MOTOR", version=3
+            )
+        ],
+    )[0]
+    assert corrected.effective_component == "FILTRO ACEITE"
+    assert corrected.status == "corrected"
+    assert corrected.imported_component == item.imported_component
 
 
 def test_family_frequency_overrides_effective_plan_without_mutating_imports():
@@ -334,12 +401,15 @@ def test_catalog_can_be_grouped_by_controlled_component():
 def test_family_plan_groups_codes_and_keeps_mp_membership():
     plan, master = sources()
     master.append(
-        PlanSourceRow(12, {
-            "Codigo Producto": "0109.0013.N",
-            "Componente Controlado": "ACEITE CAJA",
-            "Sistema": "TRANSMISION",
-            "Activo en Ficha": "SI",
-        })
+        PlanSourceRow(
+            12,
+            {
+                "Codigo Producto": "0109.0013.N",
+                "Componente Controlado": "ACEITE CAJA",
+                "Sistema": "TRANSMISION",
+                "Activo en Ficha": "SI",
+            },
+        )
     )
     plan[0].values.update({"CANTIDAD": 1, "CANTIDAD_POR_MP": "MP4: 2,5", "UNIDAD": "L"})
     activities = build_family_plan_component_activities(build_component_catalog(plan, master))

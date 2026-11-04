@@ -64,12 +64,12 @@ from allin_persistence import (
     ImportedVehicle,
     MaintenanceExecutionItem,
     MaintenanceRecord,
-    RecalculationJob,
 )
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from allin_api.compiled_read_cache import CompiledReadCache
 from allin_api.config import get_settings
 from allin_api.database import get_session
 
@@ -89,10 +89,18 @@ def _latest_batch(session: Session) -> ImportBatch:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Todavia no existe un lote de fuentes publicado.",
         )
+    from allin_persistence.telemetry import annotate
+
+    annotate(batch=str(batch.id))
     return batch
 
 
 def _ensure_actor(session: Session) -> Actor:
+    if actor_id := session.info.get("actor_id"):
+        actor = session.get(Actor, actor_id)
+        if actor is None:
+            raise HTTPException(401, "La cuenta ya no esta disponible.")
+        return actor
     settings = get_settings()
     actor = session.get(Actor, settings.allin_local_user_id)
     if actor is None:
@@ -121,7 +129,7 @@ def _vehicle_summary(
 
 
 def _latest_calculation_run(session: Session, batch_id: UUID) -> CalculationRun | None:
-    return session.scalar(
+    run = session.scalar(
         select(CalculationRun)
         .where(
             CalculationRun.batch_id == batch_id,
@@ -131,6 +139,10 @@ def _latest_calculation_run(session: Session, batch_id: UUID) -> CalculationRun 
         .order_by(CalculationRun.published_at.desc())
         .limit(1)
     )
+    from allin_persistence.telemetry import publication
+
+    publication("preventive_status", run.id if run else None)
+    return run
 
 
 def _rounded_optional(value: Decimal | None) -> int | None:
@@ -227,7 +239,25 @@ def _plan_rows(session: Session, batch_id: UUID, alias: str) -> list[PlanSourceR
     return [PlanSourceRow(row_number, payload) for row_number, payload in rows]
 
 
+_maintenance_read_cache = CompiledReadCache()
+
+
 def _maintenance_catalog(session: Session, batch_id: UUID):
+    from allin_persistence.revisions import revision_key
+
+    revision = revision_key(session)
+    key = (session.get_bind(), batch_id, revision)
+
+    def build():
+        catalog = _build_maintenance_catalog(session, batch_id)
+        if revision_key(session) != revision:
+            raise HTTPException(409, "El catálogo cambió durante la lectura. Vuelve a consultar.")
+        return catalog
+
+    return _maintenance_read_cache.get(key, build)
+
+
+def _build_maintenance_catalog(session: Session, batch_id: UUID):
     classifications = [
         CoreComponentClassification(
             code=row.code,
@@ -403,11 +433,25 @@ def get_padron_detail(padron: str, session: DatabaseSession) -> PadronDetail:
         )
         .order_by(ImportedMaintenance.performed_on.desc(), ImportedMaintenance.id.desc())
     )
-    operational_history = session.scalars(
-        select(MaintenanceRecord)
-        .where(MaintenanceRecord.padron == normalized_padron)
-        .order_by(MaintenanceRecord.performed_on.desc(), MaintenanceRecord.created_at.desc())
+    operational_history = list(
+        session.scalars(
+            select(MaintenanceRecord)
+            .where(MaintenanceRecord.padron == normalized_padron)
+            .order_by(MaintenanceRecord.performed_on.desc(), MaintenanceRecord.created_at.desc())
+        )
     )
+    execution_by_record = {}
+    if operational_history:
+        for execution in session.scalars(
+            select(MaintenanceExecutionItem)
+            .where(
+                MaintenanceExecutionItem.maintenance_record_id.in_(
+                    [r.id for r in operational_history]
+                )
+            )
+            .order_by(MaintenanceExecutionItem.plan_source_row)
+        ):
+            execution_by_record.setdefault(execution.maintenance_record_id, []).append(execution)
 
     history = [
         MaintenanceHistoryItem(
@@ -434,7 +478,7 @@ def get_padron_detail(padron: str, session: DatabaseSession) -> PadronDetail:
             status=MaintenanceStatus(item.status),
             version=item.version,
             allowed_statuses=allowed_maintenance_transitions(MaintenanceStatus(item.status)),
-            execution_items=_execution_read(_execution_items(session, item.id)),
+            execution_items=_execution_read(execution_by_record.get(item.id, [])),
         )
         for item in operational_history
     )
@@ -475,16 +519,9 @@ def _enqueue_preventive_recalculation(
     actor: Actor,
     record: MaintenanceRecord,
 ) -> None:
-    session.add(
-        RecalculationJob(
-            batch_id=batch.id,
-            job_type="preventive_status",
-            status="pending",
-            trigger_entity_type="maintenance_record",
-            trigger_entity_id=str(record.id),
-            requested_by=actor.id,
-        )
-    )
+    from allin_persistence.job_queue import enqueue_job
+
+    enqueue_job(session, batch.id, actor.id, "preventive_status", "maintenance_record", record.id)
 
 
 @router.post(
@@ -672,12 +709,17 @@ def _alert_read(
     session: Session,
     alert: AlertCase,
     occurrence: DerivedAlertOccurrence,
+    last_actions: dict[UUID, AlertAction] | None = None,
 ) -> AlertRead:
-    last_action = session.scalar(
-        select(AlertAction)
-        .where(AlertAction.alert_case_id == alert.id)
-        .order_by(AlertAction.occurred_at.desc(), AlertAction.id.desc())
-        .limit(1)
+    last_action = (
+        last_actions.get(alert.id)
+        if last_actions is not None
+        else session.scalar(
+            select(AlertAction)
+            .where(AlertAction.alert_case_id == alert.id)
+            .order_by(AlertAction.occurred_at.desc(), AlertAction.id.desc())
+            .limit(1)
+        )
     )
     return AlertRead(
         id=alert.id,
@@ -689,6 +731,30 @@ def _alert_read(
         current_status=AlertStatus(last_action.status) if last_action else AlertStatus.PENDING,
         last_action_at=last_action.occurred_at if last_action else None,
     )
+
+
+def _alert_reads(session: Session, rows) -> list[AlertRead]:
+    rows = list(rows)
+    if not rows:
+        return []
+    ranked = (
+        select(
+            AlertAction.id,
+            func.row_number()
+            .over(
+                partition_by=AlertAction.alert_case_id,
+                order_by=(AlertAction.occurred_at.desc(), AlertAction.id.desc()),
+            )
+            .label("rank"),
+        )
+        .where(AlertAction.alert_case_id.in_([alert.id for alert, _ in rows]))
+        .subquery()
+    )
+    actions = session.scalars(
+        select(AlertAction).where(AlertAction.id.in_(select(ranked.c.id).where(ranked.c.rank == 1)))
+    )
+    latest = {action.alert_case_id: action for action in actions}
+    return [_alert_read(session, alert, occurrence, latest) for alert, occurrence in rows]
 
 
 @router.get("/padrones/{padron}/alertas", response_model=list[AlertRead])
@@ -709,7 +775,7 @@ def list_padron_alerts(padron: str, session: DatabaseSession) -> list[AlertRead]
         )
         .order_by(DerivedAlertOccurrence.created_at.desc())
     )
-    return [_alert_read(session, alert, occurrence) for alert, occurrence in alerts]
+    return _alert_reads(session, alerts)
 
 
 @router.get("/alertas", response_model=list[AlertRead])
@@ -724,7 +790,7 @@ def list_all_alerts(session: DatabaseSession) -> list[AlertRead]:
         .where(DerivedAlertOccurrence.calculation_run_id == run.id)
         .order_by(AlertCase.padron, AlertCase.alert_code)
     )
-    return [_alert_read(session, alert, occurrence) for alert, occurrence in rows]
+    return _alert_reads(session, rows)
 
 
 @router.post("/alertas/{alert_id}/acciones", response_model=AlertRead)

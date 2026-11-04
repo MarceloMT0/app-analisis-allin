@@ -1,5 +1,5 @@
 import { openNavigation, openView } from './navigationHelpers';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './officeFixture';
 
 const vehicle = {
   padron: 'QA-001',
@@ -15,8 +15,27 @@ const vehicle = {
   component_attention_count: 1,
 };
 
-async function fixture(page: Page) {
+async function fixture(page: Page, withoutChange = false) {
   const writes: string[] = [];
+  await page.route('**/preventivos/componentes/compatibilidades/resultados?**', (route) =>
+    route.fulfill({
+      json: {
+        publication: {
+          status: 'updated',
+          calculation_id: 'qa-compatibility',
+          calculated_at: null,
+          batch_key: 'QA',
+        },
+        items: [],
+        total: 0,
+        policies: [],
+        candidates: [],
+        proposals: [],
+        counts: {},
+        states: {},
+      },
+    }),
+  );
   await page.route('**/preventivos/panel?**', async (route) => {
     if (route.request().isNavigationRequest()) return route.continue();
     await route.fulfill({
@@ -48,6 +67,9 @@ async function fixture(page: Page) {
       return route.fulfill({ status: 405, json: { detail: 'La Ficha es de consulta.' } });
     }
     const path = new URL(route.request().url()).pathname;
+    if (path === '/ficha/catalogo-tecnico') {
+      return route.fulfill({ json: { attributes: [], values: [], aliases: [] } });
+    }
     if (path === '/ficha/componentes') {
       return route.fulfill({
         json: {
@@ -86,7 +108,11 @@ async function fixture(page: Page) {
       });
     }
     if (path === '/ficha/componentes/comparacion') {
-      const selectedComponents = new URL(route.request().url()).searchParams.getAll('component');
+      const params = new URL(route.request().url()).searchParams;
+      const selectedComponents =
+        params.get('scope') === 'preventive_plan'
+          ? ['ACEITE MOTOR', 'FILTRO DE AIRE']
+          : params.getAll('component');
       return route.fulfill({
         json: {
           rules_version: 'critical-component-comparison-v1',
@@ -168,6 +194,45 @@ async function fixture(page: Page) {
       });
     }
     if (path === '/ficha/componentes/detalle') {
+      const selectedCode = new URL(route.request().url()).searchParams.get('code') || null;
+      const codeUsage = selectedCode
+        ? {
+            code: selectedCode,
+            status:
+              selectedCode === 'QA-ACEITE.N'
+                ? 'en_uso'
+                : selectedCode === 'OLD.N'
+                  ? 'reemplazado'
+                  : 'sin_registro',
+            distance_km:
+              selectedCode === 'QA-ACEITE.N' ? 9500 : selectedCode === 'OLD.N' ? 4000 : null,
+            start:
+              selectedCode === 'NEVER.N'
+                ? null
+                : {
+                    date: '2026-08-15',
+                    work_order: 'OT-CODE',
+                    odometer_km: 4300,
+                    codes: [selectedCode],
+                    kind: 'erp_evidence',
+                    source_rows: [12],
+                    maintenance_record_ids: [],
+                  },
+            end:
+              selectedCode === 'OLD.N'
+                ? {
+                    date: '2026-08-25',
+                    work_order: 'OT-REPLACEMENT',
+                    odometer_km: 8300,
+                    codes: ['QA-ACEITE.N'],
+                    kind: 'erp_evidence',
+                    source_rows: [15],
+                    maintenance_record_ids: [],
+                  }
+                : null,
+            issues: [],
+          }
+        : null;
       return route.fulfill({
         json: {
           rules_version: 'component-fleet-sheet-v1',
@@ -177,6 +242,14 @@ async function fixture(page: Page) {
           attention_count: 1,
           state_counts: { Proximo: 1, Vigente: 1 },
           families: ['FAMILIA QA'],
+          code_options: ['QA-ACEITE.N', 'OLD.N', 'NEVER.N'],
+          code_descriptions: {
+            'QA-ACEITE.N': 'Aceite ERP actual',
+            'OLD.N': 'Aceite ERP anterior',
+            'NEVER.N': 'Aceite ERP sin cambios',
+          },
+          code_usage_available: true,
+          selected_code: selectedCode,
           items: [
             {
               padron: 'QA-001',
@@ -187,6 +260,7 @@ async function fixture(page: Page) {
               last_reading_date: '2026-09-02',
               cutoff_date: '2026-09-03',
               state: 'Proximo',
+              code_usage: codeUsage,
               planned: true,
               catalog_codes: ['QA-ACEITE.N'],
               plan_codes: ['QA-ACEITE.N'],
@@ -241,7 +315,7 @@ async function fixture(page: Page) {
               {
                 component: 'ACEITE MOTOR',
                 system: 'MOTOR',
-                state: 'Proximo',
+                state: withoutChange ? 'Sin registro' : 'Proximo',
                 planned: true,
                 catalog_codes: ['QA-ACEITE.N'],
                 plan_codes: ['QA-ACEITE.N'],
@@ -257,17 +331,19 @@ async function fixture(page: Page) {
                   over_plan: false,
                   distance_label: 'Km desde el último cambio',
                   reason: '',
-                  evidence: {
-                    date: '2026-08-15',
-                    work_order: 'OT-QA-15',
-                    odometer_km: 4300,
-                    quantity: 5,
-                    unit: 'GL',
-                    codes: ['QA-ACEITE.N'],
-                    condition: 'NUEVO',
-                    resolution: 'direct',
-                    kind: 'erp_evidence',
-                  },
+                  evidence: withoutChange
+                    ? null
+                    : {
+                        date: '2026-08-15',
+                        work_order: 'OT-QA-15',
+                        odometer_km: 4300,
+                        quantity: 5,
+                        unit: 'GL',
+                        codes: ['QA-ACEITE.N'],
+                        condition: 'NUEVO',
+                        resolution: 'direct',
+                        kind: 'erp_evidence',
+                      },
                 },
               },
               {
@@ -414,6 +490,48 @@ test('consulta un componente en toda la flota y abre el último registro del pad
   expect(writes).toEqual([]);
 });
 
+test('filtra por código conservando tarjetas, último uso y regreso a Todos', async ({ page }) => {
+  const writes = await fixture(page);
+  await page.goto(
+    '/app/ficha/componentes/detalle?entity_component=ACEITE+MOTOR&entity_system=MOTOR',
+  );
+  const code = page.getByLabel('Código de la ficha del componente');
+  const card = page.locator('.ficha-component-vehicle-card').first();
+  await expect(code).toHaveValue('');
+  await expect(code.locator('option[value="OLD.N"]')).toHaveText('OLD.N · Aceite ERP anterior');
+  await expect(card).toContainText('Próximo');
+  await code.selectOption('OLD.N');
+  await expect(card).toContainText('Duración final');
+  await expect(card).toContainText('4,000 km');
+  await expect(card).toContainText('Reemplazado');
+  await expect(page.getByText('Aceite ERP anterior', { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/code=OLD.N/);
+  await card.click();
+  await expect(page.getByRole('dialog')).toContainText('OT-REPLACEMENT');
+  await expect(page.getByRole('dialog')).toContainText('Aceite ERP anterior');
+  await expect(page.getByRole('dialog')).toContainText('QA-ACEITE.N');
+  await page.getByRole('dialog').getByRole('button', { name: 'Cerrar' }).click();
+  await page.reload();
+  await expect(code).toHaveValue('OLD.N');
+  await expect(card).toContainText('4,000 km');
+  await code.selectOption('QA-ACEITE.N');
+  await expect(card).toContainText('Km acumulados');
+  await expect(card).toContainText('9,500 km');
+  await expect(card).toContainText('En uso');
+  await code.selectOption('NEVER.N');
+  await expect(card).toContainText('Sin cambio registrado');
+  await expect(card).not.toContainText('9,500');
+  await page.getByRole('button', { name: 'Limpiar', exact: true }).click();
+  await expect(code).toHaveValue('');
+  await expect(card).toContainText('Último registro');
+  await expect(card).not.toContainText('Duración final');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: /^Filtros/ }).click();
+  await expect(code).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(writes).toEqual([]);
+});
+
 test('compara varios componentes críticos y desglosa el desfase por padrón', async ({ page }) => {
   const writes = await fixture(page);
   await page.goto('/');
@@ -510,38 +628,89 @@ test('el detalle por componente conserva la identidad y permite abrir el anális
   ).toHaveAttribute('aria-current', 'page');
 });
 
-test('la navegación se revela en el borde, funciona con teclado y el logo vuelve a Inicio', async ({
+test('la barra queda abierta y se pliega solo con su botón, también con teclado', async ({
   page,
 }) => {
   await fixture(page);
   await page.goto('/app/ficha/vehiculos?lista=1');
   const reveal = page.getByRole('button', { name: 'Abrir navegación', exact: true });
   const navigation = page.getByRole('navigation', { name: 'Vistas de Ficha', exact: true });
-  await expect(reveal).toHaveAttribute('aria-expanded', 'false');
-  await expect(navigation).toBeHidden();
+  const hide = page.getByRole('button', { name: 'Ocultar navegación', exact: true });
+  await expect(navigation).toBeVisible();
+  await expect(hide).toHaveAttribute('aria-expanded', 'true');
   const width = await page
     .locator('.workspace')
     .evaluate((element) => element.getBoundingClientRect().width);
-  await page.mouse.move(2, 300);
+  await page.mouse.move(1000, 300);
+  await page.locator('#main').click({ position: { x: 4, y: 4 } });
   await expect(navigation).toBeVisible();
-  await expect(reveal).toHaveAttribute('aria-expanded', 'true');
+  await hide.click();
+  await expect(navigation).toBeHidden();
+  await expect(reveal).toBeFocused();
+  await expect(reveal).toHaveAttribute('aria-expanded', 'false');
   expect(
     await page.locator('.workspace').evaluate((element) => element.getBoundingClientRect().width),
-  ).toBe(width);
-  await page.mouse.move(1000, 300);
+  ).toBeGreaterThan(width + 200);
+  await page.mouse.move(2, 300);
   await expect(navigation).toBeHidden();
   await reveal.focus();
   await page.keyboard.press('Enter');
   await expect(navigation).toBeVisible();
-  await page.keyboard.press('Tab');
-  await expect(page.getByRole('button', { name: 'Cerrar navegación' })).toBeFocused();
-  await page.keyboard.press('Escape');
+  await expect(hide).toBeFocused();
+  await page.keyboard.press('Enter');
   await expect(navigation).toBeHidden();
   await expect(reveal).toBeFocused();
   await page.keyboard.press('Enter');
   await page.getByRole('link', { name: 'AllinGroup · Ir a Inicio', exact: true }).click();
   await expect(page).toHaveURL('/app');
   await expect(page.getByRole('heading', { name: 'Tu espacio de trabajo' })).toBeVisible();
+});
+
+test('recuerda la barra plegada al navegar y recargar sin alterar la navegación móvil', async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.goto('/app/ficha/vehiculos?lista=1');
+  const hide = page.getByRole('button', { name: 'Ocultar navegación', exact: true });
+  const reveal = page.getByRole('button', { name: 'Abrir navegación', exact: true });
+  const navigation = page.getByRole('navigation', { name: 'Vistas de Ficha', exact: true });
+  await hide.click();
+  await page.reload();
+  await expect(reveal).toBeVisible();
+  await expect(navigation).toBeHidden();
+  await page.goto('/app/ficha/componentes');
+  await expect(reveal).toBeVisible();
+  await expect(navigation).toBeHidden();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(reveal).toHaveCount(0);
+  await openView(page, 'Vehículos');
+  await expect(page).toHaveURL(/\/app\/ficha\/vehiculos/);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await expect(reveal).toBeVisible();
+  await expect(navigation).toBeHidden();
+  await reveal.click();
+  await page.reload();
+  await expect(hide).toBeVisible();
+  await expect(navigation).toBeVisible();
+});
+
+test('la barra funciona aunque el navegador bloquee el almacenamiento local', async ({ page }) => {
+  await fixture(page);
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'localStorage', {
+      get: () => {
+        throw new Error('Storage blocked');
+      },
+    });
+  });
+  await page.goto('/app/ficha/vehiculos?lista=1');
+  const navigation = page.getByRole('navigation', { name: 'Vistas de Ficha', exact: true });
+  await expect(navigation).toBeVisible();
+  await page.getByRole('button', { name: 'Ocultar navegación', exact: true }).click();
+  await expect(navigation).toBeHidden();
+  await page.getByRole('button', { name: 'Abrir navegación', exact: true }).click();
+  await expect(navigation).toBeVisible();
 });
 
 test('el logo vuelve a Inicio en móvil y las vistas siguen disponibles por toque', async ({
@@ -562,4 +731,167 @@ test('muestra un error de ubicación y permite volver a Inicio', async ({ page }
   await expect(page.getByText('Página no encontrada')).toBeVisible();
   await page.getByRole('link', { name: 'Volver a Inicio' }).click();
   await expect(page.getByRole('heading', { name: 'Tu espacio de trabajo' })).toBeVisible();
+});
+
+test('distingue sin cambio de las salidas pequeñas y pagina solo al abrir el detalle', async ({
+  page,
+}) => {
+  await fixture(page, true);
+  const calls: URL[] = [];
+  await page.route('**/salidas-bajo-minimo?**', async (route) => {
+    const url = new URL(route.request().url());
+    calls.push(url);
+    const offset = Number(url.searchParams.get('offset'));
+    return route.fulfill({
+      json: {
+        items: Array.from({ length: offset === 0 ? 10 : 1 }, (_, i) => ({
+          date: '2026-09-02',
+          work_order: `SMALL-${offset + i}`,
+          code: 'QA-ACEITE.N',
+          description: 'Aceite de motor',
+          quantity: 0.5,
+          minimum_quantity: 2,
+          units: ['GLN'],
+          movement_count: 1,
+          source_rows: [offset + i + 2],
+        })),
+        total: 11,
+        offset,
+        limit: 10,
+        available: true,
+        batch_key: 'QA',
+        calculation_id: url.searchParams.get('calculation_id'),
+        calculated_at: '2026-09-03T15:00:00Z',
+      },
+    });
+  });
+  await page.goto('/app/ficha/vehiculos/QA-001');
+  await expect(page.getByRole('heading', { name: 'Padrón QA-001' })).toBeVisible();
+  expect(calls).toHaveLength(0);
+  await expect(page.getByRole('button', { name: 'Abrir sistema MOTOR' })).toContainText(
+    'Sin cambio registrado',
+  );
+  await page.getByRole('button', { name: 'Abrir sistema MOTOR' }).click();
+  await page.getByText('ACEITE MOTOR', { exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.locator('.badge')).toHaveText('Sin cambio registrado');
+  const section = dialog.getByRole('region', { name: 'Salidas por debajo del mínimo' });
+  await expect(section.getByRole('heading')).toHaveText('Salidas por debajo del mínimo (11)');
+  await expect(section.getByText('OT SMALL-0', { exact: true })).toBeVisible();
+  await expect(section.getByRole('cell', { name: '0.5 GLN', exact: true }).first()).toBeVisible();
+  await expect(section.getByRole('cell', { name: '2 GLN', exact: true }).first()).toBeVisible();
+  await expect(section).toContainText('no cuentan como cambio ni reinician el recorrido');
+  await section.getByRole('button', { name: 'Siguiente' }).click();
+  await expect(section).toContainText('OT SMALL-10');
+  expect(
+    calls.every(
+      (url) => url.searchParams.get('calculation_id') === '00000000-0000-0000-0000-000000000001',
+    ),
+  ).toBe(true);
+  expect(calls.every((url) => url.searchParams.get('component') === 'ACEITE MOTOR')).toBe(true);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(section.getByRole('button', { name: 'Anterior' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+});
+
+test('no confunde evidencia no disponible con ausencia de salidas', async ({ page }) => {
+  await fixture(page);
+  await page.route('**/salidas-bajo-minimo?**', (route) =>
+    route.fulfill({
+      json: {
+        items: [],
+        total: 0,
+        offset: 0,
+        limit: 10,
+        available: false,
+        batch_key: 'QA',
+        calculation_id: '00000000-0000-0000-0000-000000000001',
+        calculated_at: null,
+      },
+    }),
+  );
+  await page.goto('/app/ficha/vehiculos/QA-001');
+  await page.getByText('ACEITE MOTOR', { exact: true }).click();
+  await expect(page.getByRole('dialog')).toContainText(
+    'El detalle de salidas no está disponible para esta publicación.',
+  );
+  await expect(
+    page.getByText('No hay salidas por debajo del mínimo en esta publicación.'),
+  ).toHaveCount(0);
+});
+
+test('idle Ficha polls only small publication state and refreshes on a new calculation', async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.clock.install();
+  let calculation = 'first';
+  let statusCalls = 0;
+  let fichaCalls = 0;
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/ficha/componentes') fichaCalls++;
+  });
+  await page.route('**/preventivos/publicaciones/estado', (route) => {
+    statusCalls++;
+    return route.fulfill({
+      json: {
+        batch_key: 'QA',
+        active: false,
+        revisions: {},
+        import: null,
+        publications: {
+          preventive_status: { status: 'updated', calculation_id: calculation },
+          component_compatibility: { status: 'updated', calculation_id: 'compatibility' },
+        },
+      },
+    });
+  });
+  await page.goto('/app/ficha/componentes');
+  await expect(page.locator('.ficha-component-card').first()).toBeVisible();
+  await page.waitForLoadState('networkidle');
+  const initialStatusCalls = statusCalls;
+  expect(initialStatusCalls).toBeGreaterThan(0);
+  const initialCalls = fichaCalls;
+  await page.clock.fastForward(35000);
+  await expect.poll(() => statusCalls).toBe(initialStatusCalls + 1);
+  expect(fichaCalls).toBe(initialCalls);
+  calculation = 'second';
+  await page.clock.fastForward(30000);
+  await expect.poll(() => fichaCalls).toBe(initialCalls + 1);
+});
+
+test('selecciona todos los componentes de planes preventivos y conserva la selección manual', async ({
+  page,
+}) => {
+  const writes = await fixture(page);
+  await page.goto('/app/ficha/componentes-criticos');
+  await page.getByRole('checkbox', { name: /ACEITE MOTOR/ }).click();
+  await expect(page.getByText('1 seleccionados', { exact: true })).toBeVisible();
+  const allPlans = page.getByRole('checkbox', {
+    name: 'Todos los componentes de planes preventivos',
+    exact: true,
+  });
+  const response = page.waitForResponse(
+    (r) => new URL(r.url()).searchParams.get('scope') === 'preventive_plan',
+  );
+  await allPlans.check();
+  const requestUrl = new URL((await response).url());
+  expect(requestUrl.searchParams.getAll('component')).toEqual([]);
+  await expect(page.getByText('2 seleccionados', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Padrón QA-001/ })).toBeVisible();
+  await expect(page.locator('.ficha-critical-plan-toggle')).toHaveCSS('flex-direction', 'row');
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
+  await page.reload();
+  await expect(allPlans).toBeChecked();
+  await expect(page.getByText('2 seleccionados', { exact: true })).toBeVisible();
+  await allPlans.uncheck();
+  await expect(page.getByRole('checkbox', { name: /ACEITE MOTOR/ })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+  await expect(page.getByText('1 seleccionados', { exact: true })).toBeVisible();
+  expect(writes).toEqual([]);
 });

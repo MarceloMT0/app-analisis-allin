@@ -1,11 +1,98 @@
 # Ficha del vehiculo
 
+## Consumo de líquidos
+
+`/app/ficha/consumo-liquidos` ordena los buses por galones retirados en sus últimos
+15.000 km, hasta la fecha de corte elegida. No utiliza un periodo por días ni
+extrapola ventanas incompletas. Familia y flota muestran el promedio aritmético de
+otros buses comparables, excluyendo el propio padrón, con el mínimo de muestra
+configurado. Los ceros con ventana válida cuentan; filtrar familias o paginar no
+altera las referencias.
+
+Los datos diarios se recorren hacia atrás hasta cubrir 15.000 km. Cada salida se
+ubica al kilometraje de cierre de su día (la misma granularidad de la fuente ERP).
+Se incluyen salidas cuyo cierre está estrictamente dentro de los últimos 15.000 km;
+una salida sobre el borde exacto queda fuera. No se prorratea una OT. Los kilómetros
+mostrados para ventanas completas son 15.000, aunque el día límite aporte recorrido
+anterior al borde. Faltantes diarios, km inválidos, cantidades inciertas, unidades
+no convertibles e historial insuficiente producen Por revisar, sin tasa ni posición.
+
+Abrir un padrón muestra 3, 6 (inicial) o 12 cierres mensuales: para cada cierre
+se evalúan los últimos 15.000 km del bus y los de los pares en ese corte. No es
+la suma de salidas de ese mes. El detalle conserva comienzo/fin de cada ventana,
+promedios, evidencia ERP, OT, código, descripción y fila original.
+
+La vista usa GLN: litros y abreviaturas explícitas se dividen entre 3,785411784
+(galón US). Conserva cantidad/unidad original; no infiere volumen de UN ni de
+descripciones de envases. Incluye cambios, rellenos y la última salida abierta;
+las confirmaciones MP no son consumo. No modifica alertas, frecuencias ni las
+medianas o tasas de Vida histórica/Salidas repetidas.
+
+La fase `liquid_consumption` publica hechos diarios y evidencia tipados (0034)
+en la transacción preventiva. El lector reutiliza esos hechos, sin migración ni
+recálculo de las fuentes, con `conversion_version=liquid-volume-us-gallon-v1` y
+`window_version=liquid-last-15000-km-mean-v1`. El núcleo resuelve límites,
+calidad y promedios. HTTP recupera kilómetros por bloques ampliables para buses
+que todavía no alcanzan 15.000 km y agrega cantidades mediante una unión de
+límites por padrón, sin consultas por bus ni lecturas de filas importadas. El
+historial no se limita artificialmente a un año. La caché acotada identifica
+publicación de origen, versiones, líquido y corte.
+
+Los días recuperados se comparten entre líquidos y cortes mediante un índice
+compacto de kilómetros por origen inmutable (LRU de dos orígenes). Se amplían
+solo los rangos faltantes, con coordinación por origen y descarte ante fallo.
+El histórico copia únicamente el padrón solicitado; las referencias conservan
+el alcance completo. Ver la [auditoría de carga](../reviews/loading-performance-2026-11-02.md).
+
+Las consultas fijan `calculation_id` y siguen el origen explícito del producto.
+La interfaz conserva su publicación hasta actualizar y usa el estado pequeño
+existente para detectar otra. Una publicación sin hechos muestra Pendiente de cálculo.
+
+La ficha separa Estado de componentes y Datos tecnicos en pestanas.
+Datos tecnicos agrupa atributos relacionados y permite corregir cada uno, con
+procedencia, auditoria, diferencias con Excel y restauracion. Dentro del detalle de cada
+componente del bus aparece el atajo «Componente ↗», que abre ese
+componente en Productos y uso. No monta filtros, tabla, paginación ni consultas de
+compatibilidad dentro de Ficha. La consulta y gestión permanecen en Componentes,
+separadas de los estados de desgaste. Los demas
+calculos de Ficha mantienen su alcance de consulta. Ver
+[ficha tecnica y compatibilidad](technical-compatibility.md).
+
 Los filtros de consulta admiten varias familias y estados operativos en Por vehiculo y en la
 comparacion de componentes criticos, varios sistemas en el catalogo de componentes y varias
 familias y estados en la ficha de un componente. Dentro de un vehiculo, Sistema y Estado tambien
 permiten varias opciones; los contadores de estado activan o desactivan cada opcion sin sustituir
 las demas. Se aplica OR dentro de cada filtro y AND entre filtros. Sin seleccion no se restringe
 esa dimension; los cambios de filtros paginados vuelven a la primera pagina.
+
+En la ficha de un componente, **Código** aparece a la derecha de Estado y admite
+una referencia ERP exacta o **Todos**. El selector muestra código y descripción ERP
+del mismo lote publicado,
+priorizando la descripción observada en Salidas (cantidad, fecha y texto) y usando
+Maestro cuando no existe esa evidencia. La descripción seleccionada queda visible
+debajo de los filtros y en el detalle del uso, sin modificar las fuentes.
+Todos conserva las tarjetas y la evidencia
+actuales. Una referencia muestra, para cada padrón relacionado con el componente,
+su último cambio con ese código y el recorrido hasta el siguiente cambio del
+componente, aunque utilice otra referencia. Sin cambio posterior, muestra kilómetros
+acumulados al corte; sin antecedente, «Sin cambio registrado». La selección no elimina
+los padrones sin antecedente de ese código ni amplía la relación componente/padrón.
+Familia, Estado y los contadores siguen filtrando el estado de mantenimiento actual
+del componente; el estado de uso del código se presenta en cada tarjeta.
+
+El detalle de una tarjeta con código seleccionado conserva fecha, OT, kilometraje,
+referencias del cambio siguiente y advertencias de esa misma publicación. Usa cambios
+operativos reconocidos (mínimos y anulaciones aplicados), no intervalos de consumo de
+líquidos. Los eventos multicódigo, el orden diario no verificable y los kilometrajes
+ausentes o decrecientes requieren revisión y no muestran una duración ficticia.
+Son evidencias de cambios, no una comprobación física de instalación.
+
+`allin_core.component_code_usage` resuelve estos intervalos. El worker publica
+`ficha-code-use`, opciones por componente y un marcador de disponibilidad dentro de la
+transacción del cálculo preventivo. La API lee solo los padrones de la página solicitada.
+No se consultan movimientos individuales ni se aplican reglas operativas actuales sobre
+un cálculo antiguo. Las publicaciones anteriores sin esta representación conservan
+Todos; necesitan un nuevo cálculo para habilitar usos por código.
 
 La navegacion actual ofrece Vehiculos, Componentes en flota y Componentes criticos.
 Vehiculos abre directamente la ficha del ultimo bus consultado en la sesion, o del primero
@@ -17,7 +104,8 @@ Ver [rutas y regreso con filtros](../reference/navigation.md).
 
 Ficha es un modulo principal de la misma appAllin. Su primera version ofrece dos consultas
 complementarias sobre datos ya importados y resultados publicados: **Vehiculos** y
-**Componentes en flota**. No modifica Excel ni agrega campos operativos editables.
+**Componentes en flota**. Este primer corte no modifica Excel. DEC-062 agrega despues
+los datos tecnicos editables y la consulta de compatibilidad descritos arriba.
 
 La pantalla permite:
 
@@ -33,6 +121,30 @@ La pantalla permite:
 - seleccionar varios componentes criticos y comparar los padrones con mayor desfase.
 
 ## Ficha por componente
+
+### Salidas que no alcanzan el mínimo de cambio
+
+La etiqueta visible «Sin cambio registrado» sustituye a «Sin registro» en tarjetas,
+contadores, filtros y detalles. El identificador publicado `Sin registro` se conserva
+para leer históricos y filtros guardados. No significa que no existan movimientos ERP.
+
+Al abrir el detalle de un componente, «Salidas por debajo del mínimo» consulta solo
+ese padrón/componente/sistema y la publicación capturada al abrirlo. Muestra fecha,
+OT, código, descripción, cantidad neta, unidad original y mínimo utilizado, en páginas
+de diez grupos ordenados desde el más reciente. Incluye salidas anteriores y posteriores
+al último cambio válido; no reinicia recorrido ni sustituye su evidencia.
+
+El mismo evaluador ERP recoge los grupos rechazados al aplicar el umbral, después de
+conciliar anulaciones y antes de expandir grupos. Conserva agrupación por fecha, OT,
+padrón, código y descripción; no convierte unidades. Unidades mezcladas o ausentes se
+indican sin atribuirles una unidad común. No se multiplican grupos por filas duplicadas
+del catálogo que produzcan la misma evidencia. Las filas originales quedan referenciadas.
+
+El worker publica estas consultas de manera atómica en `published_query_data` junto al
+cálculo, desde las mismas entradas capturadas. HTTP no recorre las Salidas ni reevalúa
+con mínimos actuales. Publicaciones anteriores sin esta evidencia muestran «detalle
+no disponible», diferenciándolo de una consulta completa con cero salidas. Los procesos
+genéricos de preparación conservan esta evidencia; no la reconstruyen retrospectivamente.
 
 DEC-036 agrega una lectura transversal del mismo snapshot. La identidad se forma con
 `Componente Controlado + Sistema`, para no mezclar piezas homonimas de sistemas distintos.
@@ -53,6 +165,15 @@ los componentes relacionados coincide con las situaciones elegidas: Vencido, Pro
 Revisar; Vencido queda marcado inicialmente. Si un componente seleccionado no pertenece
 al plan ni tiene evidencia para ese padron, no se inventa una relacion ni se presenta como
 vigente: el resumen indica cuantos de los seleccionados estan realmente relacionados.
+
+«Todos los componentes de planes preventivos» selecciona automáticamente los pares
+componente/sistema incluidos en al menos un plan de la publicación de Ficha. Abarca
+todos los sistemas y familias, sin depender de la búsqueda o de la primera página
+del selector, y no está limitado a los 20 componentes de la selección manual.
+Al desmarcar vuelve a la selección manual anterior. La opción se conserva al
+recargar. Familia, estado operativo y situación siguen filtrando el ranking.
+La selección utiliza la misma publicación que el resultado; no consulta planes
+editables posteriores ni modifica configuraciones o mantenimientos.
 
 El orden recomendado es determinista:
 
@@ -161,3 +282,57 @@ instalacion. Los porcentajes expresan recorrido contra una frecuencia, no desgas
 - `apps/web/tests/ficha.spec.ts`: navegacion por fila, detalle, filtros, ausencia de
   escrituras, agrupacion/despliegue por sistemas, consulta por componente y vista movil.
 - `npm run smoke:ficha`: datos reales en escritorio y movil, bloqueando toda escritura.
+
+## Representaciones de consulta (DEC-068)
+
+Las publicaciones nuevas preparan filas por componente/padrón, metadatos y resúmenes
+indexados en `published_query_data`. La API filtra, ordena y pagina esas filas; no necesita
+materializar todas las fichas JSON para abrir la lista. La comparación recupera únicamente
+los componentes seleccionados y conserva estados/prioridades calculados en el núcleo.
+El detalle individual conserva su evidencia y publicación. Una representación incompleta
+no se activa: los cálculos anteriores mantienen el adaptador compatible.
+
+Los ítems de ejecución de los mantenimientos se recuperan en una consulta para el conjunto
+de registros y se agrupan en memoria, evitando una consulta adicional por registro.
+
+
+## Intervenciones y campañas (DEC-073)
+
+`/app/ficha/intervenciones` permite crear/editar campañas y registrar intervenciones
+externas por padrón, fecha y km. El detalle de cualquier componente de Ficha ofrece
+«Registrar reparación o reemplazo» con su padrón y componente seleccionados.
+Nuevo renueva el 100 % de la frecuencia aplicable; reparación usa el 50 % de la
+frecuencia de nuevo, editable. Permite observaciones y código opcional. Sin frecuencia
+válida, se exige indicar vida en km. Anular conserva historia y requiere versión/motivo.
+
+La ejecución admite varios componentes y padrones con fechas/km propios. Conserva lo
+realizado aunque se edite la plantilla. No genera Salidas ERP ni cantidades de consumo.
+El worker captura estas operaciones y publica todos los vencimientos juntos, conservando
+el resultado anterior durante el cálculo. La vida cuenta desde el kilometraje intervenido;
+una salida/cambio posterior vuelve a ser referencia. Reemplazo externo cierra el uso del
+código previo; reparación no fabrica un cambio de código. Los porcentajes de recorrido
+muestran también km recorridos.
+
+
+El editor de intervenciones muestra los km automáticos para nuevo y reparación mediante
+`GET /ficha/intervenciones/frecuencias`, usando el mismo resolutor que el guardado.
+Con varios padrones muestra valores individuales si difieren. «Personalizar km» abre
+un campo numérico obligatorio, y «Usar automática» elimina el ajuste. En campañas se
+puede seleccionar un padrón de referencia para previsualizar sin registrar ejecución.
+Los componentes con sistema por definir también consultan la frecuencia. Cuando no
+existe una frecuencia aplicable, el editor muestra «Sin frecuencia configurada» y
+permite personalizar los km; no presenta un porcentaje como si fuera una vida calculada.
+
+Cada trabajo permite indicar Cantidad (entero positivo, 1 por defecto), por ejemplo
+6 bujías. La plantilla propone esa cantidad para cada padrón y la ejecución puede
+ajustarla sin modificar la campaña. El historial muestra la cantidad realizada.
+Se conserva como dato de intervención: no multiplica la vida asignada ni genera
+salidas o consumo ERP. Los registros y plantillas anteriores usan cantidad 1.
+
+Al registrar una intervención o ejecutar una campaña, el kilometraje se completa
+por padrón y fecha desde Kilometraje importado (acumulado de recorridos hasta esa
+fecha). Se muestra la fecha de la última lectura usada; no se extrapolan días sin
+datos ni se usa una lectura posterior. Si no hay lectura válida queda vacío.
+El campo permite editarlo y «Usar km importados» restaura el valor automático.
+Cambiar padrón o fecha consulta de nuevo; una respuesta tardía no sustituye un
+valor que el usuario ya haya escrito.

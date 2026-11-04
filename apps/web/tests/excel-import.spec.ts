@@ -1,5 +1,5 @@
 import { openView } from './navigationHelpers';
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page } from './officeFixture';
 import { Buffer } from 'node:buffer';
 
 const fileName = 'BD_Kilometraje_Allin.xlsx';

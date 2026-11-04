@@ -1,0 +1,231 @@
+.content-panel:has(.interventions-workspace) {
+  border: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.interventions-workspace {
+  display: grid;
+  gap: 24px;
+}
+
+.interventions-panel {
+  min-width: 0;
+  padding: 24px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--panel);
+}
+
+.interventions-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.interventions-section-heading h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.35;
+  font-weight: 650;
+}
+
+.interventions-section-heading h2 svg {
+  color: var(--muted);
+}
+
+.interventions-workspace .button {
+  min-height: var(--control-height);
+  font-size: 14px;
+  gap: 8px;
+}
+
+.interventions-empty {
+  display: grid;
+  place-items: center;
+  min-height: 104px;
+  padding: 24px 16px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 14px;
+  text-align: center;
+}
+
+.interventions-search {
+  display: grid;
+  gap: 6px;
+  max-width: 280px;
+  margin-bottom: 20px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.interventions-search > span {
+  position: relative;
+}
+
+.interventions-search svg {
+  position: absolute;
+  top: 50%;
+  left: 12px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.interventions-search input {
+  height: var(--control-height);
+  padding-left: 38px;
+  font-size: 14px;
+}
+
+.interventions-campaign {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 18px 0;
+  border-top: 1px solid var(--border);
+}
+
+.interventions-campaign-content {
+  min-width: 0;
+}
+
+.interventions-campaign h3 {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.interventions-campaign p {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.interventions-campaign-actions,
+.interventions-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.interventions-campaign-actions {
+  flex-shrink: 0;
+}
+
+.interventions-pagination {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.interventions-workspace td {
+  vertical-align: top;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.interventions-workspace td small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+}
+
+.interventions-workspace td:first-child {
+  min-width: 180px;
+}
+
+.interventions-workspace td:nth-child(2),
+.interventions-workspace td:nth-child(3) {
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .interventions-workspace {
+    gap: 16px;
+  }
+
+  .interventions-panel {
+    padding: 18px 16px;
+  }
+
+  .interventions-section-heading,
+  .interventions-campaign {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .interventions-search {
+    max-width: none;
+  }
+
+  .interventions-campaign-actions {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+}
+
+.intervention-form fieldset,
+.intervention-form .form-grid > label,
+.intervention-form .form-grid > section {
+  min-width: 0;
+}
+
+.intervention-form .form-grid > section {
+  grid-column: 1 / -1;
+}
+
+.intervention-form .cw-frequency-variant {
+  margin-block: 12px;
+  padding: 16px;
+}
+
+.intervention-form select {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.intervention-life {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.intervention-life strong {
+  display: block;
+  margin-top: 6px;
+  font-size: 20px;
+  line-height: 1.4;
+}
+
+.intervention-life > button {
+  justify-self: start;
+}
+
+.intervention-life ul {
+  padding-left: 18px;
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+
+.intervention-form > fieldset > label {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 640px) {
+  .intervention-form .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

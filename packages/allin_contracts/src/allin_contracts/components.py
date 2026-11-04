@@ -22,6 +22,8 @@ class ComponentPlanUsageRead(BaseModel):
 class FamilyPlanPartRead(BaseModel):
     code: str
     associated_codes: list[str]
+    is_active: bool = True
+    inactive_associated_codes: list[str] = Field(default_factory=list)
     substitution_version: int | None = None
     description: str
     component: str
@@ -131,8 +133,13 @@ class ComponentCatalogItemRead(BaseModel):
     plan_usages: list[ComponentPlanUsageRead]
     frequency_km: float | None
     status: Literal["correct", "pending", "conflict", "unclassified", "corrected"]
+    frequency_state: Literal["uniform", "variable", "missing", "undefined"] = "undefined"
+    frequency_min_km: float | None = None
+    frequency_max_km: float | None = None
     issues: list[str]
     classification_version: int | None
+    is_active: bool = True
+    activity_version: int | None = None
     affected_vehicle_count: int = 0
 
 
@@ -169,12 +176,41 @@ class ErpDescriptionEvidenceRead(BaseModel):
     last_movement_date: date | None = None
 
 
+class CurrentFamilyConfigurationRead(BaseModel):
+    family: str
+    vehicles: int
+    compatibility: dict[str, int]
+    frequency_km: float | None
+    frequency_min_km: float | None
+    frequency_max_km: float | None
+    frequency_state: Literal["uniform", "variable", "missing", "undefined"]
+    frequency_source: str
+
+
+class CurrentComponentConfigurationRead(BaseModel):
+    frequency_km: float | None
+    frequency_min_km: float | None
+    frequency_max_km: float | None
+    frequency_state: Literal["uniform", "variable", "missing", "undefined"]
+    frequency_source: str
+    variant_name: str | None
+    compatibility_defined: bool
+    alternatives: list[str]
+    exclusions: list[str]
+    policy_version: int | None
+    variant_version: int | None
+    families: list[CurrentFamilyConfigurationRead]
+    batch_key: str
+    revisions: dict[str, int]
+
+
 class ComponentDetailRead(BaseModel):
     item: ComponentCatalogItemRead
     classification_id: UUID | None = None
     classification_reason: str | None = None
     frequency_overrides: list[ComponentFrequencyRead] = Field(default_factory=list)
     erp_descriptions: list[ErpDescriptionEvidenceRead] = Field(default_factory=list)
+    current_configuration: CurrentComponentConfigurationRead | None = None
 
 
 class ControlledComponentGroupRead(BaseModel):
@@ -249,9 +285,7 @@ class IndependentComponentPolicyWrite(BaseModel):
     frequency_rules: list[IndependentFrequencyRuleValue] = Field(
         default_factory=list, max_length=5_000
     )
-    code_families: list[ComponentCodeFamiliesValue] = Field(
-        default_factory=list, max_length=500
-    )
+    code_families: list[ComponentCodeFamiliesValue] = Field(default_factory=list, max_length=500)
     expected_version: int | None = Field(default=None, ge=1)
 
 
@@ -312,18 +346,31 @@ class ControlledComponentFrequencyWrite(BaseModel):
         return value.strip()
 
 
+class ComponentVariantAssignment(BaseModel):
+    code: str = Field(min_length=1, max_length=200)
+    variant_id: UUID
+    variant_expected_version: int = Field(ge=1)
+    expected_version: int | None = Field(default=None, ge=1)
+
+
 class ControlledComponentCorrectionWrite(BaseModel):
     current_component: str = Field(min_length=1, max_length=300)
+    expected_batch_key: str | None = Field(default=None, min_length=1, max_length=300)
     component: str = Field(min_length=1, max_length=300)
     system: str = Field(min_length=1, max_length=300)
-    codes: list[str] = Field(min_length=1, max_length=500)
-    expected_codes: list[str] = Field(min_length=1, max_length=500)
+    codes: list[str] = Field(max_length=500)
+    expected_codes: list[str] = Field(max_length=500)
     classification_versions: dict[str, int | None] = Field(default_factory=dict)
+    require_unclassified_codes: list[str] = Field(default_factory=list, max_length=500)
     frequencies: list[ControlledComponentFrequencyWrite] = Field(
         default_factory=list, max_length=100
     )
     independent_policy: IndependentComponentPolicyWrite | None = None
     output_quota_policies: list[RepeatedOutputQuotaPolicyWrite] = Field(
+        default_factory=list, max_length=500
+    )
+    expected_output_quota_versions: dict[str, int] | None = None
+    variant_assignments: list[ComponentVariantAssignment] = Field(
         default_factory=list, max_length=500
     )
     reason: str = Field(default="", max_length=2_000)
@@ -345,6 +392,12 @@ class FrequencyCorrectionWrite(BaseModel):
     @classmethod
     def strip_text(cls, value: str) -> str:
         return value.strip()
+
+
+class ComponentCodeStateWrite(BaseModel):
+    active: bool
+    expected_version: int | None = Field(default=None, ge=1)
+    reason: str = Field(default="", max_length=2000)
 
 
 class ComponentCorrectionWrite(BaseModel):
@@ -375,7 +428,19 @@ class ComponentUndoWrite(BaseModel):
 
 class ComponentHistoryRead(BaseModel):
     id: UUID
-    entity_kind: Literal["classification", "frequency", "independent_policy", "output_quota"]
+    entity_kind: Literal[
+        "classification",
+        "frequency",
+        "independent_policy",
+        "output_quota",
+        "vehicle_technical",
+        "compatibility",
+        "technical_catalog",
+        "code_state",
+        "variant_keywords",
+        "component_workspace",
+        "minimum_quantity",
+    ]
     entity_id: str
     action: str
     actor: str

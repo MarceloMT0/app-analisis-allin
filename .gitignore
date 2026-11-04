@@ -61,3 +61,20 @@ Thumbs.db
 playwright-report/
 test-results/
 blob-report/
+
+# Imagenes responsivas derivadas de PNG versionados; conservar los originales.
+# Desde la raiz, regenerar antes del build si faltan en un checkout nuevo:
+# uv run --no-project --with pillow python scripts/optimize_ficha_image.py
+# uv run --no-project --with pillow python scripts/optimize_home_images.py
+apps/web/public/assets/ficha-modular/bus-urbano-384.webp
+apps/web/public/assets/ficha-modular/bus-urbano-768.webp
+apps/web/public/assets/home/analisis-384.webp
+apps/web/public/assets/home/analisis-768.webp
+apps/web/public/assets/home/componentes-384.webp
+apps/web/public/assets/home/componentes-768.webp
+apps/web/public/assets/home/ficha-384.webp
+apps/web/public/assets/home/ficha-768.webp
+apps/web/public/assets/home/preventivos-384.webp
+apps/web/public/assets/home/preventivos-768.webp
+apps/web/public/assets/home/proyeccion-384.webp
+apps/web/public/assets/home/proyeccion-768.webp

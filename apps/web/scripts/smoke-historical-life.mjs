@@ -49,10 +49,7 @@ try {
   await expect(page.locator('.historical-bar-row').first()).toBeVisible();
   await page.mouse.move(1100, 500);
   await page.locator('#main').focus();
-  await expect(page.getByRole('button', { name: 'Abrir navegación' })).toHaveAttribute(
-    'aria-expanded',
-    'false',
-  );
+  await expect(page.getByRole('button', { name: 'Ocultar navegación', exact: true })).toBeVisible();
   await page.screenshot({
     path: 'test-results/local-historical-life.png',
     fullPage: true,

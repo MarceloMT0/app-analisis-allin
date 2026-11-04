@@ -17,6 +17,7 @@ from allin_persistence import (
     DerivedHistoricalLifeInterval,
     DerivedHistoricalLifeSnapshot,
 )
+from allin_persistence.products import product_run_id
 from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import func, select
 
@@ -43,7 +44,8 @@ def historical_life(
         raise HTTPException(503, "No hay cálculo publicado.")
     marker = session.scalar(
         select(DerivedHistoricalLifeSnapshot).where(
-            DerivedHistoricalLifeSnapshot.calculation_run_id == run.id,
+            DerivedHistoricalLifeSnapshot.calculation_run_id
+            == product_run_id(session, run.id, "historical"),
             DerivedHistoricalLifeSnapshot.component == "",
             DerivedHistoricalLifeSnapshot.system == "",
         )
@@ -61,7 +63,8 @@ def historical_life(
             DerivedHistoricalLifeSnapshot.system,
         )
         .where(
-            DerivedHistoricalLifeSnapshot.calculation_run_id == run.id,
+            DerivedHistoricalLifeSnapshot.calculation_run_id
+            == product_run_id(session, run.id, "historical"),
             DerivedHistoricalLifeSnapshot.component != "",
         )
         .order_by(DerivedHistoricalLifeSnapshot.component, DerivedHistoricalLifeSnapshot.system)
@@ -70,7 +73,8 @@ def historical_life(
     if component and system:
         snapshot = session.scalar(
             select(DerivedHistoricalLifeSnapshot).where(
-                DerivedHistoricalLifeSnapshot.calculation_run_id == run.id,
+                DerivedHistoricalLifeSnapshot.calculation_run_id
+                == product_run_id(session, run.id, "historical"),
                 DerivedHistoricalLifeSnapshot.component == component,
                 DerivedHistoricalLifeSnapshot.system == system,
             )

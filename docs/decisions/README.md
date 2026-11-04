@@ -2,13 +2,15 @@
 
 Las decisiones confirmadas solo cambian con una razon explicita. Las cuestiones pendientes no deben tratarse como acuerdos.
 
-Este registro conserva la secuencia historica DEC-001 a DEC-061. Algunas filas describen
+Este registro conserva la secuencia historica DEC-001 a DEC-066. Algunas filas describen
 el estado al tomar la decision y fueron ampliadas o sustituidas por decisiones posteriores;
 no deben leerse como un inventario del estado actual. Para ese inventario consultar
 [ARCHITECTURE.md](../../ARCHITECTURE.md) y [requirements.md](../requirements.md).
 Los motivos aqui son los ya documentados; no se reconstruyen fechas ni alternativas que
 no constan en la fuente original. Si una decision estable cambia, agregar un nuevo ID y
 marcar expresamente la anterior como reemplazada, conservando su texto historico.
+
+DEC-073: [intervenciones externas, campañas y frecuencias integradas](073-component-interventions.md).
 
 ## Confirmadas
 
@@ -115,6 +117,7 @@ marcar expresamente la anterior como reemplazada, conservando su texto historico
 | DEC-059 | Mostrar estadisticas de liquidos como intervalo historico entre salidas, incluyendo rellenos | Solicitud aprobada por el usuario: sustituye la exclusion total de liquidos de DEC-057. `historical-life-v3` usa salidas netas directas sin cantidad minima de cambio para familias con politica liquid. Excluye solamente kilometrajes faltantes/invalidos o sin avance positivo; conserva limites consecutivos y no duplica multicodigos. Publica medianas exactas por familia/codigo/condicion, muestra y padrones, con `metric_kind` por alcance. No mide vida fisica ni consumo y mantiene el minimo de cuatro intervalos, las frecuencias vigentes, las exclusiones installed_units y los eventos operativos de piezas. Resultados anteriores inmutables; nueva publicacion mediante recalculo. |
 | DEC-060 | Agregar Salida de liquido por recorrido por unidad original, familia y codigo | Solicitud aprobada por el usuario. `historical-life-v4` suma cantidad neta de la primera salida y km del intervalo completo valido, y publica `sum(cantidad)/sum(km)*1000`, con totales, muestra y buses. No promedia tasas ni convierte unidades. Liquidos concilian anulaciones por unidad; anulacion sin unidad deja cantidades afectadas fuera de la tasa con evidencia de incertidumbre. Falta de cantidad/unidad no elimina intervalos de la mediana. Mantiene minimo de muestras, atribucion inicial, eventos abiertos fuera, no duplicacion multicodigo y frecuencias vigentes. Son salidas de almacen, no consumo real. Amplia payloads JSONB sin cambio de esquema; publicaciones anteriores inmutables. |
 | DEC-061 | Normalizar Salida de liquido por recorrido a 15.000 km | Solicitud expresa del usuario. `historical-life-v5` publica `rate_per_15000_km = sum(cantidad)/sum(km)*15000` desde los totales originales, por unidad y con las mismas muestras, exclusiones y atribucion de DEC-060. Resumen y desglose usan la nueva base. Sustituye la base de 1.000 km; mantiene publicaciones anteriores inmutables y requiere recalculo del worker. Sin cambio de esquema. |
+| DEC-062 | Incorporar ficha tecnica por padron y compatibilidades explicitas por codigo | Aprobado por el usuario al solicitar la implementacion del plan. Las correcciones tecnicas de la app prevalecen sobre Excel; alternativas OR con condiciones AND y valores explicitos. Solo se inicializan aceites: 15W40 para FPT, 10W40 para las otras marcas actuales declaradas y No aplica en electricos. La familia conserva planes/frecuencias. Publicacion independiente `component-compatibility-v1`; sin bloqueos de MP ni reinterpretacion historica. Contrato en [ficha tecnica y compatibilidad](../modules/technical-compatibility.md). |
 
 ## Trabajo operativo pendiente
 
@@ -125,14 +128,113 @@ marcar expresamente la anterior como reemplazada, conservando su texto historico
 - Continuar comprobando paridad con Excel para cada lote y contrato; la carga web de bases
   completas ya existe, mientras que una importacion incremental de filas sigue sin contrato.
 
+## DEC-063: variantes con nombre y uso heredado (2026-10-20)
+
+A solicitud del usuario para acercar Componentes a la maqueta aprobada, persistir
+componente > variante > codigos. Cada variante comparte una regla; cada codigo elige
+herencia o excepcion propia. No se infieren asociaciones desde descripciones ni desde
+igualdad de reglas. Las exclusiones conservan su alcance componente/sistema. Las
+frecuencias y planes conservan sus contratos actuales. Migracion 0020; el evaluador
+`component-compatibility-v2` resuelve y congela la variante con su version en cada
+publicacion independiente. Renombrar conserva identidades. La organizacion inicial
+se limita a los aceites ya autorizados y sin editar, con revision privada e idempotencia.
+
+## DEC-064: disponibilidad por codigo ERP (2026-10-20)
+
+El usuario solicita poder marcar un codigo como Inactivo. Guardar el estado por codigo
+exacto, separado de clasificacion, variantes, equivalencias y compatibilidad. Activo
+por defecto; Dejar de usar y Reactivar son reversibles y auditados con control de
+version. Migracion 0021. La importacion no sustituye este estado. Los nuevos selectores
+operativos omiten inactivos; los detalles y planes conservan las referencias marcadas.
+No se modifican frecuencias, planes ni resultados historicos ni se solicitan recalculos.
+
+## DEC-065: catalogo incluye codigos exclusivos de Salidas (2026-10-20)
+
+A solicitud del usuario, incluir todos los codigos no vacios de Salidas del lote
+publicado en la union del catalogo de Componentes. Los nuevos quedan Sin clasificar;
+los conocidos conservan clasificacion y estado. Se reutilizan fuentes importadas,
+normalizacion del nucleo y operaciones existentes. Una consulta de identidades
+JSON distintas evita cargar el ERP completo en HTTP; no hay nuevas filas de Maestro,
+clasificaciones inferidas ni cambio de esquema. La misma union se usa en gestion y
+compatibilidad. El lote publicado determina la vigencia y la clave de cache.
+
+## DEC-066: palabras clave como sugerencias, no clasificaciones (2026-10-20)
+
+El usuario solicita patrones como *10*w*40* por variante. Persistirlos y auditarlos
+separados de la compatibilidad, con version propia (0022). Comodines Excel y busqueda
+sin distinguir mayusculas sobre descripciones ERP/Maestro. Solo codigos activos Sin
+clasificar; evidencia por patron y aviso de coincidencias multiples. No hay asignacion
+ni cambio de frecuencia automatico. La accion Asociar es explicita y atomica, asigna
+componente/sistema y herencia, conserva el resto del componente y verifica versiones,
+estado y lote publicado. Los patrones se reutilizan en nuevas importaciones.
+
+## DEC-067: mesa de Componentes basada en el HTML aprobado (2026-10-22)
+
+El usuario autoriza trasladar a la app la distribucion, menus y edicion del HTML v7,
+conservando los colores de Allin. Sustituye el alcance anterior limitado al prototipo.
+Sin clasificar concentra sugerencias de componente y variantes; clasificar siempre es
+explicito, con arrastre o boton. Los codigos fuera de uso permanecen visibles y el check
+individual representa su disponibilidad, sin seleccion multiple. Eliminar una variante
+devuelve sus codigos al componente, conservando excepciones propias y auditoria.
+
+La frecuencia actual tiene precedencia codigo > variante > componente. Las frecuencias
+anteriores por familia se conservan como respaldo hasta definir la nueva configuracion;
+si difieren, la interfaz permite consultarlas y no inventa un valor comun. Los planes,
+secuencias de MP y publicaciones historicas conservan sus contratos. El worker aplica
+los nuevos valores al progreso actual y a los criterios actuales de salidas repetidas,
+con trazabilidad de version. Consumo configura un control general por componente;
+las politicas anteriores se conservan hasta guardar explicitamente ese control.
+
+Migracion 0023: ajustes operativos con FK al sujeto estable de compatibilidad y actor,
+version, auditoria, palabras clave generales, descartes, frecuencias y control de consumo.
+La compatibilidad general es heredable sin materializar una politica por cada codigo;
+variante o declaracion propia prevalecen. Electrico es una opcion explicita junto a los
+motores, mediante combustible ELECTRICO: sustituye la exclusion automatica inicial de
+DEC-062. Su normalizacion tiene revision privada y aplicacion idempotente separada.
+Los cambios de reglas solicitan al worker solo las publicaciones correspondientes;
+los cambios de palabras clave y descartes no recalculan mantenimientos.
+
+## DEC-068: consultas preparadas y reutilización verificable (2026-10-22)
+
+Se aprueba la optimización de los 28 hallazgos conservando diseño, reglas, históricos
+y auditoría. Componentes separa configuración/bandeja; Ficha publica índices; Proyección
+pagina y fija publicación. El worker conserva entradas consistentes, artefactos tipados,
+referencias de productos y todos los disparadores de trabajos agrupados. La compatibilidad
+nueva comparte evidencia inmutable. Ver [decisión completa](068-performance-publications.md).
+
+## DEC-069: mínimo de cambio por código ERP
+
+Consumo permite corregir el mínimo de Maestro por código exacto y restaurar Excel,
+con unidad visible, versión, auditoría y recálculo preventivo. No modifica el control
+de salidas repetidas ni introduce herencia. Ver [decisión completa](069-minimum-change-quantity.md).
+
+## DEC-070: mínimos con herencia de componente, variante y código
+
+La cantidad mínima adopta la estructura de Frecuencias: general, variantes y excepciones
+por código. 0029 agrega ajustes por sujeto estable sin transformar valores existentes.
+Amplía DEC-069. Ver [decisión completa](070-minimum-change-hierarchy.md).
+
+## DEC-071: excepciones técnicas de frecuencia por variante
+
+Productos y uso administra la estructura; Frecuencias presenta general, variantes y
+excepciones técnicas sin subvariantes. Migración 0030 y progreso por padrón v5. Ver
+[decisión completa](071-technical-frequency-exceptions.md).
+
 ## Decisiones futuras de identidad y alojamiento
+
+DEC-072 aprueba servidor Windows nativo de oficina, cuentas locales, paquetes
+offline y datos separados, capturas diarias verificadas, respaldo cifrado y
+actualizaciones por versiones. Ver [decision completa](072-oficina-windows.md).
 
 | ID | Pregunta | Estado |
 |---|---|---|
-| PEN-004 | Que identidad corporativa se usara online | Evaluar Entra ID u otro OIDC. |
-| PEN-005 | Que proveedor alojara la aplicacion | Elegir despues del piloto local. |
+| PEN-004 | Que identidad corporativa se usara online | OIDC futuro; oficina usa cuentas locales segun DEC-072. |
+| PEN-005 | Que proveedor alojara la aplicacion | Resuelto para esta entrega: PC de oficina, sin proveedor externo (DEC-072). |
 
 ## Como modificar este documento
 
 - Agregar una nueva decision cuando cambie arquitectura, contratos o responsabilidades.
 - No registrar preferencias temporales, errores ya resueltos o cifras del dia.
+
+DEC-074 añade [Alertas severas transversales](074-severe-alerts.md) con cuatro tipos,
+umbrales versionados, referencias prospectivas y atención independiente del cálculo.

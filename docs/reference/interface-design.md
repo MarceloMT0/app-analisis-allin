@@ -34,9 +34,10 @@ Inicio aplica la fusión de las opciones 1 y 5 aprobada por el usuario: fondo ne
 El logo oficial AllinGroup Javier Prado sustituye la marca anterior en Inicio y en la cabecera de cada módulo, sin modificar sus proporciones ni transparencia. `ModuleHome.tsx` y `module-home.css`, cargado al final de los estilos globales, definen la presentación del selector. La procedencia de los recursos y los prompts se registran en [Recursos visuales de Inicio](home-assets.md).
 
 El logo permite volver a Inicio. `AutoSidebar.tsx` y `styles/auto-sidebar.css` presentan
-la navegación como una barra que se revela desde el borde izquierdo en escritorio, dejando
-todo el ancho disponible para la consulta. La apertura superpuesta respeta movimiento
-reducido y ofrece controles explícitos para teclado y toque; en móvil conserva la cabecera.
+la navegacion como una barra fija, abierta inicialmente en escritorio, con un pequeno
+control para plegar/desplegar y preferencia persistente. El contenido se adapta al ancho
+disponible y la barra no se superpone ni se activa por hover. Los botones conservan
+acceso por teclado y foco visible; en movil se mantiene la cabecera compacta.
 Ver [interacciones de navegación](navigation.md).
 
 ## Consultas en móvil
@@ -68,3 +69,13 @@ columnas en móvil, y la cobertura de Análisis ocupa una cuadrícula compacta d
 Los formularios extensos en diálogo mantienen sus acciones de cancelar y guardar al pie durante el desplazamiento. El contenido y los controles conservan sus validaciones, errores, confirmación y auditoría existentes.
 
 La verificación se describe en el [plan de modernización](../plans/active/interface-modernization.md). No acredita paridad adicional con Excel ni una evaluación de usabilidad con personas.
+
+
+## Intervenciones y campañas
+
+La página conserva un único título global. Campañas e Intervenciones registradas
+son superficies separadas, con encabezados de 18 px y sus acciones locales alineadas.
+El buscador de padrón tiene ancho acotado y los estados vacíos son compactos. La
+paginación solo aparece con más páginas. Las campañas agrupan identidad/trabajos y
+acciones; en móvil se apilan y la tabla mantiene desplazamiento horizontal interno.
+Se reutilizan tokens Allin y controles de 44 px, sin alterar reglas ni formularios.

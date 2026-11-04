@@ -380,20 +380,23 @@ def _liquid_window(
     policy: OutputQuotaPolicy,
 ) -> tuple[list[RepeatedOutputEvent], list[RepeatedOutputEvent]]:
     """Return comparable and non-comparable events in the strict kilometre window."""
-    window = [
-        item
-        for item in events
-        if item.odometer_km is not None
-        and current.odometer_km is not None
-        and 0 <= current.odometer_km - item.odometer_km < policy.window_km
-        and (item.movement_date, item.work_order) <= (current.movement_date, current.work_order)
-    ]
-    valid = [
-        item
-        for item in window
-        if item.unit == _normalized(policy.unit) and item.quantity is not None
-    ]
-    return valid, [item for item in window if item not in valid]
+    valid, invalid = [], []
+    current_km = current.odometer_km
+    if current_km is None:
+        return valid, invalid
+    cutoff = (current.movement_date, current.work_order)
+    unit = _normalized(policy.unit)
+    for item in events:
+        if (
+            item.odometer_km is not None
+            and 0 <= current_km - item.odometer_km < policy.window_km
+            and (item.movement_date, item.work_order) <= cutoff
+        ):
+            if item.unit == unit and item.quantity is not None:
+                valid.append(item)
+            else:
+                invalid.append(item)
+    return valid, invalid
 
 
 def _liquid_cases(

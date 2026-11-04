@@ -1,4 +1,4 @@
-param([switch]$NoOpen)
+param([switch]$NoOpen, [switch]$Prepare)
 
 $ErrorActionPreference = 'Stop'
 $appRoot = Split-Path -Parent $PSScriptRoot
@@ -36,17 +36,7 @@ if (Get-NetTCPConnection -State Listen -LocalPort 8002 -ErrorAction SilentlyCont
 Push-Location $appRoot
 try {
     & (Join-Path $PSScriptRoot 'start_local.ps1')
-    uv sync --frozen --all-packages
-    if ($LASTEXITCODE -ne 0) { throw 'No se pudieron preparar las dependencias Python.' }
-    uv run alembic upgrade head
-    if ($LASTEXITCODE -ne 0) { throw 'No se pudo actualizar el esquema de PostgreSQL.' }
-    Push-Location $webRoot
-    try {
-        npm ci --no-fund --no-audit
-        if ($LASTEXITCODE -ne 0) { throw 'No se pudieron preparar las dependencias web.' }
-        npm run build
-        if ($LASTEXITCODE -ne 0) { throw 'La web no pudo compilarse.' }
-    } finally { Pop-Location }
+    & (Join-Path $PSScriptRoot 'prepare_app.ps1') -Force:$Prepare
     New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
     $pythonExe = Join-Path $appRoot '.venv\Scripts\python.exe'
     $supervisor = Join-Path $PSScriptRoot 'serve_local.py'
