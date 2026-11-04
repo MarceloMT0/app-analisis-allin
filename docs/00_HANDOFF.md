@@ -26,8 +26,11 @@ appAllin migra gradualmente Ficha, Analisis, Preventivos y Proyeccion a una sola
 ## Punto de partida
 
 Reorganización propuesta de la web: [plan gradual](plans/active/app-reorganization.md).
-Su implementación está pendiente. Define Inicio, Alertas, Flota, Mantenimiento,
-Catálogo y Datos; no sustituye aún la navegación vigente ni el plan de migración XLSM.
+Su etapa 0 está completada: código etiquetado, respaldo restaurado y verificado,
+y rama `codex/reorganizacion-app`. Ver el
+[informe de recuperación](reviews/reorganization-stage0-2026-11-04.md).
+Las etapas 1–8 siguen pendientes. El plan define Inicio, Alertas, Flota,
+Mantenimiento, Catálogo y Datos; no sustituye aún la navegación vigente ni el plan de migración XLSM.
 
 Lee [ARCHITECTURE.md](../ARCHITECTURE.md) para entender lo implementado, [requirements.md](requirements.md) para las reglas vigentes y [decisions/](decisions/) para el historial de acuerdos. Consulta despues solo el modulo y el plan pertinentes a la tarea. El codigo y las pruebas describen la implementacion real; si contradicen un requisito, registra la diferencia antes de resolverla.
 

@@ -133,3 +133,20 @@ y `smoke:components` verifican consultas reales. Sus capturas quedan fuera de Gi
   PostgreSQL 5433 siguieron saludables. La copia se volvio a iniciar con sus datos.
 - 296 archivos existentes del proyecto original verificados sin cambios por SHA-256.
 - Datos, credenciales, dependencias, capturas y logs excluidos del nuevo Git.
+
+## Línea base anterior a la reorganización: 2026-11-04
+
+El estado acumulado posterior a la recuperación inicial quedó consolidado en
+`4ff7c8ea8b06ca96b9688c7c74e233dd452f1576`, con la etiqueta anotada
+`pre-reorganizacion-app-20261104`. La rama `codex/reorganizacion-app` añade el cierre
+documental de la etapa 0; no cambia pantallas ni inicia la etapa 1.
+
+Esta referencia corresponde al esquema `0039_alert_query_indexes`, no al 0017
+del corte histórico descrito arriba. El respaldo privado de PostgreSQL se restauró
+en una base aislada y coincidieron las 66 tablas y sus huellas, 20.808.751 filas y
+10 secuencias. Fuentes y manifiestos también se copiaron y verificaron.
+
+Consultar el [informe de etapa 0](reviews/reorganization-stage0-2026-11-04.md) para
+ubicaciones privadas, comprobaciones, fallos preexistentes y regeneración de WebP.
+El respaldo no se restaura automáticamente para deshacer cambios de interfaz:
+cualquier recuperación debe considerar las operaciones posteriores al corte.

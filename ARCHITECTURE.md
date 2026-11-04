@@ -33,7 +33,7 @@ Los XLSM vigentes siguen operando en paralelo. La fotografia de codigo en `legac
 | `packages/allin_contracts` | Contratos Pydantic compartidos entre servicios. |
 | `packages/allin_imports` | Lectura, manifiestos y validacion de fuentes XLSX. |
 | `packages/allin_persistence` | Modelos SQLAlchemy y sesiones compartidas por API y worker. |
-| `migrations` | Evolucion del esquema mediante Alembic; la cadena actual llega a `0028_cantidad_minima_cambio`. |
+| `migrations` | Evolucion del esquema mediante Alembic; la cadena actual llega a `0039_alert_query_indexes`. |
 | `infra/compose.yaml` | PostgreSQL 17 local, con puerto ligado a `127.0.0.1` y volumen persistente. |
 
 `apps/api/src/allin_api/main.py` registra las rutas de Preventivos, importaciones, Componentes, Ficha, Analisis y Proyeccion. `apps/worker/src/allin_worker/main.py` ofrece `import-batch`, `calculate-preventivos`, `run-next` y `work`. `apps/web/src/App.tsx` contiene la navegacion principal.

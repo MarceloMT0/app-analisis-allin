@@ -1,6 +1,6 @@
 # Plan de reorganización gradual de Allin
 
-Fecha: 2026-11-04. Estado: propuesta de ejecución; implementación pendiente.
+Fecha: 2026-11-04. Estado: etapa 0 completada; etapas 1–8 pendientes.
 
 Reorganizar la aplicación existente en Inicio, Alertas, Flota, Mantenimiento,
 Catálogo y Datos. Cada tema tendrá una ubicación principal, con sus consultas,
@@ -278,7 +278,7 @@ estables en ADR y conservar las reglas vigentes en los contratos del núcleo.
 
 ## 6. Seguimiento
 
-- [ ] 0. Línea base, respaldo verificado y rama.
+- [x] 0. Línea base, respaldo verificado y rama.
 - [ ] 1. Inventario, destinos y recorridos validados.
 - [ ] 2. Navegación, adaptadores y patrones comunes.
 - [ ] 3. Catálogo y clasificación.
@@ -287,3 +287,25 @@ estables en ADR y conservar las reglas vigentes en los contratos del núcleo.
 - [ ] 6. Datos e importaciones.
 - [ ] 7. Alertas e Inicio.
 - [ ] 8. Retirada de pantallas anteriores y cierre.
+
+### Cierre de la etapa 0: 2026-11-04
+
+- Commit consolidado: `4ff7c8ea8b06ca96b9688c7c74e233dd452f1576`.
+- Etiqueta anotada: `pre-reorganizacion-app-20261104`.
+- Rama creada y activa: `codex/reorganizacion-app`; `codex/analisis-base` conserva
+  el commit consolidado. No se sobrescribieron referencias ni se configuraron remotos.
+- Esquema operativo comprobado: `0039_alert_query_indexes`; Alembic sin diferencias,
+  tanto en el origen como en la restauración aislada. No se aplicaron migraciones.
+- Línea base: 413 pruebas Python, Ruff, build y formato aprobados. Web: 88/89 en
+  el primer intento por un timeout; prueba aislada y suite completa con dos procesos
+  aprobadas (89/89). Dos vulnerabilidades npm de severidad alta siguen pendientes.
+- Respaldo privado: `data/local/reorganization-stage0-20261104/postgresql/database.dump`,
+  dentro de esta copia. Restaurado en una base temporal separada de la operativa:
+  66 tablas, 20.808.751 filas y 10 secuencias coincidentes; SHA-256 por tabla y archivo.
+  El destino temporal se eliminó después de verificarlo.
+- Lote vigente: `import-9fc8ec92-63d3-4ad6-8a4a-0e8ca3ca29e3`. Publicación preventiva:
+  `4ce757d1-9d94-4de5-8722-bc2ebd1dc3c3`; compatibilidad, Alertas, fuentes,
+  ubicaciones absolutas, huellas y recuperación en el
+  [informe de etapa 0](../../reviews/reorganization-stage0-2026-11-04.md).
+- Datos operativos, fuentes originales y legacy conservados. API/worker permanecieron
+  detenidos; PostgreSQL se devolvió al estado detenido inicial. No se inició la etapa 1.
