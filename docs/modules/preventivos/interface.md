@@ -20,22 +20,20 @@ Para cerrar tambien el PostgreSQL de esta copia, usar `scripts/stop_local.ps1`. 
 
 ## Uso
 
-Desde Inicio elegir Preventivos. Cambiar modulo abre el selector; el menu lateral
-solo muestra las vistas del espacio actual. Ver [navegacion](../../reference/navigation.md).
+Desde Inicio elegir Mantenimiento → Programación. Los accesos clásicos se adaptan
+a la misma interfaz; se retiran su selector y sus vistas reemplazadas (DEC-083).
+Ver [navegacion](../../reference/navigation.md).
 
 1. Buscar un padron o placa; opcionalmente filtrar por familia, Estado y Proximo MP. Los tres permiten marcar varias opciones.
 2. Abrir el detalle para consultar kilometraje, ultimo/proximo MP, historial y procedencia del calculo.
 3. Registrar MP, inicialmente como confirmado. Solo los confirmados participan en los calculos. La fecha inicia en el dia calendario anterior y no se ingresa kilometraje. Seleccionar padron y MP carga trabajos independientes y repuestos de la familia; desmarcar lo no realizado y explicar el motivo.
 4. Confirmar o anular los registros de la app desde su historial. Los importados de Excel son de solo lectura.
 5. Usar Alertas para registrar revision, accion en curso, resolucion o descarte. Descartar exige motivo. Las alertas atendidas siguen consultables por su estado.
-6. Revisar Importar archivos para conocer el lote que respalda los resultados.
-7. Abrir **Componentes** desde el menu principal para revisar codigos, corregir una clasificacion, declarar
-   equivalencias o ajustar la frecuencia familiar. Todo cambio exige un motivo y puede
-   deshacerse desde el historial. El detalle muestra por separado la referencia del
-   Maestro/Plan y las descripciones realmente observadas en las Salidas ERP. **Codigos ERP**
-   conserva la revision individual y muestra en su lista la descripcion ERP mas frecuente;
-   **Componentes controlados** permite editar el componente controlado completo y agregar o quitar
-   sus codigos con la misma evidencia.
+6. Revisar Datos → Importaciones para conocer las fuentes y el lote publicado.
+7. Abrir Catálogo → Componentes para clasificar códigos, gestionar variantes,
+   compatibilidad, frecuencias y control de salidas. Las correcciones del bus
+   permanecen en Flota → Datos técnicos; valores y alias compartidos se administran
+   en Catálogo → Catálogos técnicos. No hay excepciones de frecuencia por familia.
 
 La interfaz muestra si existe un recalculo pendiente o en ejecucion. Conserva el ultimo resultado publicado hasta que el worker termina. Un fallo de guardado no limpia el formulario ni se informa como exito. Una respuesta incierta no se reintenta automaticamente: se pide revisar el historial para evitar duplicados.
 
@@ -238,3 +236,12 @@ La comparacion fue verificada sobre la aplicacion local con componentes publicad
 incluido el desglose y la ausencia de desborde en movil. El smoke bloquea escrituras y no
 registro operaciones. La validacion completa termino con 109 pruebas Python y 21 pruebas
 de navegador, ademas de compilacion, formato, Ruff y esquema Alembic sincronizado.
+
+
+### Protección y regreso (2026-11-11)
+
+Registrar, confirmar y anular MP conservan el borrador en memoria. Cancelar, X,
+Escape, clic fuera o salir con campos modificados requieren descarte explícito.
+La petición en curso bloquea el cierre; una respuesta incierta no se reintenta.
+Programación conserva pestaña y repuesto abierto al recargar, y enlaza a la ficha
+canónica del bus con regreso a la consulta y página originales.

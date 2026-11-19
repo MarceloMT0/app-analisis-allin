@@ -1,6 +1,7 @@
 """Prepare bounded query slices of immutable worker publications."""
 
 import json
+from collections import defaultdict
 from hashlib import sha256
 
 from allin_core.component_fleet_sheet import (
@@ -15,7 +16,7 @@ from allin_persistence.models import (
     DerivedProjectionSnapshot,
     ImportedVehicle,
 )
-from allin_persistence.performance_models import PublishedQueryData
+from allin_persistence.performance_models import CalculationProductReference, PublishedQueryData
 from allin_persistence.products import product_run_expression, product_run_id
 
 VERSION = "published-queries-v1"
@@ -25,39 +26,66 @@ def identity(component, system):
     return sha256((component.strip().upper() + "\0" + system.strip().upper()).encode()).hexdigest()
 
 
+def query_product(kind):
+    if kind in {"analysis-options", "analysis-components"}:
+        return "analysis_queries"
+    if kind.startswith("projection-"):
+        return "projection_queries"
+    if kind.startswith("ficha-small-output"):
+        return "insufficient_outputs"
+    if kind.startswith("ficha-code-"):
+        return "code_usage"
+    if kind.startswith("ficha-"):
+        return "ficha_queries"
+    return None
+
+
+def projection_query_origin(session, run_id):
+    reference = session.get(CalculationProductReference, (run_id, "projection_queries"))
+    return reference.source_run_id if reference else product_run_id(session, run_id, "projection")
+
+
+def mark_projection_queries(session, run_id, signature):
+    session.merge(
+        CalculationProductReference(
+            calculation_run_id=run_id,
+            product="projection_queries",
+            source_run_id=run_id,
+            signature=signature,
+        )
+    )
+
+
 def get_payload(session, run_id, kind, key=""):
-    row = session.get(PublishedQueryData, (run_id, kind, key))
-    if row is None and kind.startswith("projection-"):
-        source = product_run_id(session, run_id, "projection")
-        if source != run_id:
-            row = session.get(PublishedQueryData, (source, kind, key))
+    product = query_product(kind)
+    if product == "projection_queries":
+        origin = projection_query_origin(session, run_id)
+    else:
+        origin = product_run_id(session, run_id, product) if product else run_id
+    row = session.get(PublishedQueryData, (origin, kind, key))
     return row.payload if row else None
 
 
 def query_rows(run_id, kind):
+    product = query_product(kind)
+    origin = (
+        product_run_expression(
+            run_id, product, fallback=product_run_expression(run_id, "projection")
+        )
+        if product == "projection_queries"
+        else product_run_expression(run_id, product)
+        if product
+        else run_id
+    )
     return select(PublishedQueryData).where(
-        PublishedQueryData.calculation_run_id
-        == (
-            product_run_expression(run_id, "projection")
-            if kind.startswith("projection-")
-            else run_id
-        ),
+        PublishedQueryData.calculation_run_id == origin,
         PublishedQueryData.kind == kind,
     )
 
 
-def prepare_publication(session, run):
-    """Independent backfill or part of the worker's atomic publication transaction."""
-    if get_payload(session, run.id, "ready") == {"version": VERSION}:
-        return False
-    records = []
-
-    def add(kind, key, payload):
-        records.append(
-            {"calculation_run_id": run.id, "kind": kind, "identity": key, "payload": payload}
-        )
-
+def _ficha(session, run, add):
     sources = []
+    component_sources = defaultdict(list)
     for padron, plate, family, operational_status, sheet in session.execute(
         select(
             ImportedVehicle.padron,
@@ -88,27 +116,29 @@ def prepare_publication(session, run):
         add("ficha-vehicle", padron, base)
         for component in sheet.get("components", []):
             key = identity(component["component"], component.get("system", ""))
-            add(
-                "ficha-source",
-                key + "|" + padron,
-                {**base, "sheet": {**base["sheet"], "components": [component]}},
-            )
+            component_source = {**base, "sheet": {**base["sheet"], "components": [component]}}
+            component_sources[key].append(component_source)
+            add("ficha-source", key + "|" + padron, component_source)
     for position, item in enumerate(build_component_fleet_index(sources)):
         key = identity(item["component"], item["system"])
         add("ficha-index", f"{position:06}", item)
         detail = build_component_fleet_detail(
-            sources, component=item["component"], system=item["system"]
+            component_sources[key], component=item["component"], system=item["system"]
         )
         add("ficha-detail", key, {k: v for k, v in detail.items() if k != "items"})
         for rank, vehicle in enumerate(detail["items"]):
             add("ficha-detail-row", key + f"|{rank:06}", vehicle)
+
+
+def _projection(session, run, add):
     snapshot = session.scalar(
         select(DerivedProjectionSnapshot).where(
-            DerivedProjectionSnapshot.calculation_run_id == run.id,
+            DerivedProjectionSnapshot.calculation_run_id
+            == product_run_id(session, run.id, "projection"),
             DerivedProjectionSnapshot.horizon_days == 90,
         )
     )
-    if snapshot and product_run_id(session, run.id, "projection") == run.id:
+    if snapshot:
         projection = snapshot.payload
         vehicles, demand = projection["vehicles"], projection["demand"]
         add(
@@ -123,6 +153,7 @@ def prepare_publication(session, run):
                 "known_cost": sum(v["known_cost"] for v in demand),
                 "missing_price_events": sum(v["missing_price_events"] for v in demand),
                 "unresolved_code_events": sum(v["unresolved_code_events"] for v in demand),
+                "unresolved_count": len(projection.get("unresolved", [])),
             },
         )
         for position, vehicle in enumerate(vehicles):
@@ -143,8 +174,17 @@ def prepare_publication(session, run):
             )
             for rank, line in enumerate(lines):
                 add("projection-line", vehicle["padron"] + f"|{rank:06}", line)
-        for rank, item in enumerate(demand):
-            add("projection-demand", f"{rank:06}", item)
+        for need in projection.get("needs", []):
+            add("projection-need", need["need_id"], need)
+        for period, items in projection.get("demand_periods", {"90": demand}).items():
+            for rank, item in enumerate(items):
+                add("projection-demand", f"{int(period):03}|{rank:06}", item)
+        for period, items in projection.get("unresolved_periods", {}).items():
+            for rank, item in enumerate(items):
+                add("projection-unresolved", f"{int(period):03}|{rank:06}", item)
+
+
+def _analysis(session, run, add):
     dimensions = {"family": set(), "system": set(), "component": set(), "padron": set()}
     component_options = set()
     min_date = max_date = None
@@ -187,24 +227,68 @@ def prepare_publication(session, run):
         "",
         {"items": [{"component": c, "system": s} for c, s in sorted(component_options)]},
     )
-    add("ready", "", {"version": VERSION})
-    session.execute(
-        delete(PublishedQueryData).where(
-            PublishedQueryData.calculation_run_id == run.id,
-            PublishedQueryData.kind.not_in(
-                (
-                    "ficha-small-output",
-                    "ficha-small-outputs-ready",
-                    "ficha-code-use",
-                    "ficha-code-options",
-                    "ficha-code-usage-ready",
-                    "liquid-consumption-ready",
-                )
-            ),
+
+
+GROUPS = {"ficha": _ficha, "projection": _projection, "analysis": _analysis}
+
+
+def prepare_group(session, run, group):
+    records = []
+    count = 0
+
+    def add(kind, key, payload):
+        nonlocal count
+        records.append(
+            {"calculation_run_id": run.id, "kind": kind, "identity": key, "payload": payload}
+        )
+        count += 1
+        if len(records) == 500:
+            session.execute(insert(PublishedQueryData), records)
+            records.clear()
+
+    GROUPS[group](session, run, add)
+    if records:
+        session.execute(insert(PublishedQueryData), records)
+    return count
+
+
+def mark_prepared(session, run):
+    session.merge(
+        PublishedQueryData(
+            calculation_run_id=run.id, kind="ready", identity="", payload={"version": VERSION}
         )
     )
-    for start in range(0, len(records), 500):
-        session.execute(insert(PublishedQueryData), records[start : start + 500])
+
+
+def prepare_publication(session, run):
+    """Independent maintenance backfill for previously unprepared publications."""
+    if get_payload(session, run.id, "ready") == {"version": VERSION}:
+        return False
+    kinds = (
+        "ficha-vehicle",
+        "ficha-source",
+        "ficha-index",
+        "ficha-detail",
+        "ficha-detail-row",
+        "projection-summary",
+        "projection-vehicle",
+        "projection-line",
+        "projection-need",
+        "projection-demand",
+        "projection-unresolved",
+        "analysis-options",
+        "analysis-components",
+    )
+    session.execute(
+        delete(PublishedQueryData).where(
+            PublishedQueryData.calculation_run_id == run.id, PublishedQueryData.kind.in_(kinds)
+        )
+    )
+    for group in GROUPS:
+        count = prepare_group(session, run, group)
+        if group == "projection" and count:
+            mark_projection_queries(session, run.id, VERSION)
+    mark_prepared(session, run)
     return True
 
 

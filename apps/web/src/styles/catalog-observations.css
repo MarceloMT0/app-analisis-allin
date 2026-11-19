@@ -1,0 +1,36 @@
+.catalog-observation-context {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-panel);
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  background: var(--panel);
+}
+.catalog-observation-context p {
+  margin: 6px 0;
+}
+.catalog-observation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 8px;
+}
+.catalog-observation-links {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 0;
+}
+.catalog-observation-links li + li {
+  margin-top: 6px;
+}
+.catalog-observation-links a {
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.catalog-observation-vehicle {
+  display: grid;
+  gap: 6px;
+  max-width: 340px;
+  margin-top: 10px;
+}

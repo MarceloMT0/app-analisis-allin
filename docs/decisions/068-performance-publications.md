@@ -1,6 +1,173 @@
 # DEC-068: consultas preparadas y productos inmutables reutilizables
 
 Fecha: 2026-10-22. Estado: implementada y verificada el 2026-10-23.
+Actualización de la memoria de rendimiento con 309 buses el 2026-11-19.
+
+## Fundamento de las decisiones
+
+El objetivo es reducir el trabajo que se repite al consultar, importar o recalcular,
+con equivalencia de resultados y trazabilidad hasta sus fuentes. La unidad de
+reutilización se elige por el alcance real del cambio, la procedencia que necesita
+el lector y el costo de comprobar y recuperar lo existente. La
+[implementación vigente](#decisión), las [comprobaciones de regresión](#conservación-en-cambios-futuros)
+y las [mediciones comparables](#referencia-de-la-copia-80025434-con-309-buses) están más abajo.
+
+### Preparar para consultas frecuentes y cargar detalle cuando se usa
+
+Catálogo ERP, Ficha y agregados de Análisis se consultan muchas veces entre
+publicaciones. Prepararlos en el worker amortiza el cálculo y permite responder
+desde la publicación que abrió el usuario. Componentes, Proyección y Stock tienen
+detalle que depende de la acción o el filtro, por lo que se carga al abrirlo o por
+páginas. El sondeo solo necesita conocer qué publicación está disponible. En la
+[medición de interfaz](../reviews/performance-optimization-2026-10-22.md), paginar
+y separar el detalle redujo los datos iniciales de Proyección de 4,43 MB a 16,47 kB.
+Al añadir una vista, usar su frecuencia de consulta y medir bytes, trabajo del
+servidor y primera apertura para decidir qué conviene preparar. Una caché de
+consulta debe distinguir la publicación y los filtros que cambian su respuesta.
+
+### Fijar la entrada del trabajo y publicar el conjunto de forma atómica
+
+Las operaciones se pueden confirmar mientras el worker calcula. Una instantánea
+consistente y un corte fijado permiten reproducir qué se consideró. Agrupar
+solicitudes pendientes equivalentes evita cálculos repetidos sin perder sus
+disparadores de auditoría. Cambiar las entradas de un trabajo activo haría que
+sus fases vieran estados distintos. El marcador final y la transacción hacen
+visible el resultado completo y preservan la última publicación válida si falla
+una fase. Un producto nuevo debe definir en qué momento se fijan sus entradas,
+qué solicitudes se pueden agrupar y cómo se recupera una escritura interrumpida.
+
+### Firmar las dependencias efectivas antes de cargar datos
+
+La huella global responde con qué código se hizo el cálculo. Una firma por fase
+responde si cambiarían esa salida, su orden o la evidencia que la respalda.
+Usar una huella global para ambas preguntas invalidaba productos ajenos al
+cambio. Por ejemplo, la unidad asumida de un líquido afecta su consumo y la
+evidencia de Alertas, mientras que un aviso de Proyección puede variar sin cambiar
+las cantidades, fechas ni otros datos que usa Demanda. En sentido inverso, omitir
+la versión del formato, una regla compartida o una referencia de origen puede
+servir un resultado obsoleto. Una dependencia nueva entra en la firma de los
+productos que la consumen, con pruebas de cambios relevantes y ajenos.
+
+La comprobación solo ahorra trabajo cuando antecede a la lectura costosa. Las
+huellas y conteos preparados permiten decidir antes de traer Salidas, KM o un
+artefacto grande. Cuando hacen falta las filas, una lectura ordenada de KM pasó
+de 309 consultas a una en la muestra. Generar una firma más fina también tiene
+costo. Conviene medir el tiempo de preparar huellas y recuperar datos conservados
+junto con el trabajo que evitan.
+Las huellas por fila comparten un codificador JSON configurado una vez. Con una
+fecha de calendario, una distancia finita y un número de fila entero, la huella
+de KM emite directamente los mismos bytes JSON canónicos. Conservar esos
+bytes preserva las firmas de contenido, incluidas las secuencias de lecturas
+repetidas y su procedencia.
+
+### Separar hechos, reglas operativas y formatos de Eventos y Análisis
+
+- **Eventos y KM.** Una lectura de KM agregada después de la última evidencia
+  puede cambiar la serie publicada sin alterar los eventos de ERP ya reconocidos.
+  Guardar ambos por padrón permite actualizar la serie sola. Un KM antiguo,
+  una orden corregida o un corte que cambie la evidencia sí pueden invalidar el
+  bloque. Sede forma parte de la procedencia de Análisis. Eventos puede conservarse
+  si solo varía Sede, mientras se reconstruyen las asociaciones que la consultan.
+- **Mínimos, seguimiento y frecuencias.** El mínimo decide qué salidas cuentan
+  para reconocer un cambio, y Activo en Ficha decide qué se sigue en esa vista.
+  La conciliación neta y las frecuencias efectivas tienen dependencias propias.
+  Una corrección en una salida puede alterar la anulación de otra fecha o la
+  expansión de un kit, por lo que se vuelve a conciliar la OT completa en su
+  ámbito. El ajuste de mínimos referencia el contexto base y guarda la diferencia
+  porque volver a guardar todo el contexto repetía la evidencia y el KM. La
+  restauración debe respetar el orden y las filas repetidas.
+- **Análisis neto.** La misma base conciliada sirve para publicar y para aplicar
+  las frecuencias efectivas. Serializarla otra vez tras ese enriquecimiento
+  duplicaba trabajo. Una publicación puede registrar el origen y recuperar
+  la base cuando se necesita en memoria. Separar los movimientos por padrón
+  evita decodificar y reescribir la lista completa en un recálculo parcial.
+  El manifiesto conserva el orden global. Una regla que combine varios padrones
+  debe declarar ese alcance antes de reutilizar bloques individuales.
+- **Codificación y guardado.** El perfil separó CPU de codificación y compresión,
+  traslado y escritura. Para la evidencia de Eventos, los mapas de texto nativos
+  redujeron el costo dominante y las etiquetas conservaron los tipos necesarios,
+  como fechas y claves compuestas. La lectura del formato anterior permite
+  reutilizar bloques ya probados. En el ensayo intermedio, COPY binario a una
+  tabla temporal dejó el guardado alrededor de un segundo. Las cargas ya eran
+  bytes comprimidos y aún había que pasar de la tabla temporal a la definitiva.
+  La inserción binaria directa conservó la transacción y la reparación por firma,
+  con el menor tiempo medido en este bloque. En otra fase la vía de escritura
+  se debe elegir según el volumen, la forma del dato y si PostgreSQL tiene que
+  combinar o reasociar filas antes de publicarlas.
+
+### Reutilizar en el ámbito que permite la regla de negocio
+
+- **Vida histórica.** Una corrección intermedia puede unir dos intervalos o
+  cambiar ambos extremos. Se reconstruye la cadena del padrón, componente y
+  sistema exactos. Los resúmenes afectados se forman con todas sus observaciones
+  vigentes, porque combinar medianas o percentiles parciales cambia el resultado.
+  Las huellas de fase y cadena comparten el codificador canónico. Los campos
+  escalares de los eventos ya son valores JSON y pueden pasar directamente al
+  codificador de salida. Los demás tipos conservan su conversión habitual.
+  Mantener los mismos bytes permite acelerar la codificación y seguir usando
+  las claves y los artefactos existentes.
+- **Repeticiones y Líquidos.** Cuando la regla compara familias o flota, un padrón
+  conservado puede seguir siendo necesario como referencia de otros. Los índices
+  de kilometraje reducen búsquedas dentro de cada ventana y los acumulados se
+  comparten solo cuando coinciden sus entradas. Las ventanas de Demanda por bus
+  también se comparten entre componentes que usan las mismas lecturas y límites.
+- **Compatibilidad y repuesto proyectado.** Un cambio de perfil, regla o prioridad
+  puede cambiar quién cumple una excepción o qué opción queda primera. Reutilizar
+  una evaluación requiere mantener la identidad del perfil y las reglas congeladas.
+  Reutilizar una elección también requiere los mismos candidatos y el mismo orden.
+  Una necesidad efectiva distinta se propaga a Demanda o Stock según lo que cada
+  producto consume.
+
+### Referenciar resultados con origen verificable y escribir en conjunto
+
+Una publicación puede conservar su propia identidad y leer filas de un origen
+inmutable. Esto ahorra materialización cuando todos sus lectores resuelven ese
+origen y las referencias de negocio siguen siendo válidas. Movimientos, intervalos
+y evidencias que reciben identificadores nuevos requieren copiar o reconstruir las
+asociaciones. Una identidad igual solo es suficiente si también coinciden la
+procedencia, la regla de atribución y la observación publicada. Las inserciones
+masivas y las operaciones por conjunto reducen los viajes a PostgreSQL y permiten
+verificar y enlazar dentro de la misma transacción. Para una referencia nueva,
+comprobar lista, filtros, detalle y cualquier exportación que use el producto,
+además de probar una publicación anterior fijada.
+
+### Separar la revisión de Excel del trabajo que la confirmación puede ahorrar
+
+Leer y normalizar un libro grande cuesta tiempo. La revisión ya recorre la tabla
+para validar y puede guardar sus filas tipadas junto con las huellas. La
+confirmación verifica contenido, lector y lote base para preservar lo que el
+usuario revisó. Si el preparado falla, el Excel de huella verificada sigue siendo
+la fuente para repetir la lectura. Dos archivos con la misma fecha máxima pueden
+contener una corrección antigua, un traslado de padrón o dos filas idénticas.
+Por eso las huellas de origen conservan identidad, orden y multiplicidad y
+permiten comparar ámbitos de negocio. Una fuente sin cambios puede copiarse con
+procedencia del nuevo lote. Las fases posteriores eligen qué recalcular con sus
+propias dependencias. Al acelerar una confirmación, medir verificación, lectura o
+decodificación, normalización y escritura por separado permite localizar el
+costo que queda.
+
+### Distinguir la identidad de Stock de su cobertura efectiva
+
+Una publicación preventiva nueva puede tener las mismas necesidades, posiciones,
+alternativas y reglas de cobertura. La firma permite recuperar esa cobertura con
+los metadatos de la pareja solicitada. Si cambia el corte, la captura, el alcance,
+una necesidad o la compatibilidad efectiva, se comprueba la nueva combinación.
+En un cálculo de cobertura nuevo, la demanda y las revisiones globales se pueden
+compartir por horizonte porque cada alcance aporta sus propias posiciones e
+incidencias. Cualquier regla nueva que haga variar la demanda por sede obliga
+a revisar qué parte se puede compartir y qué entradas debe incluir la firma.
+
+### Criterio para cambiar una decisión
+
+Registrar qué costo se quiere reducir, el alcance mínimo que mantiene la
+equivalencia, las alternativas consideradas y qué observación justificaría
+cambiar de enfoque. Contrastar la ruta propuesta con el cálculo completo o la
+publicación de referencia, según el cambio. Medir con las mismas entradas y una
+base preparada comparable, incluyendo lectura, escritura y memoria cuando puedan
+desplazar el costo. Una mejora aislada es evidencia de ese tramo. Para atribuir
+una mejora a toda la importación o al recálculo diario hace falta observar el
+flujo completo. Usar las [comprobaciones de regresión](#conservación-en-cambios-futuros)
+para elegir los casos que corresponden a la decisión.
 
 ## Decisión
 
@@ -23,11 +190,116 @@ reutilizando productos con entradas verificables. La auditoría de referencia es
 - Cada cálculo preventivo captura operaciones consistentes con REPEATABLE READ y conserva
   una instantánea. Los artefactos usan JSON tipado con un decodificador cerrado y gzip;
   no se utiliza pickle ni se ejecutan nombres de clases recibidos de las fuentes.
-- Las firmas incluyen lote, fuentes realmente leídas, reglas y dependencias de cada fase.
-  Análisis, histórico, salidas repetidas y proyección pueden referenciar productos de una
-  publicación anterior del mismo lote. Las consultas resuelven esas referencias de forma
-  explícita; el identificador de la publicación visible sigue siendo el del nuevo cálculo.
-- Una ejecución completa sigue disponible mediante `calculate-preventivos --full`.
+  El corte toma el mayor de los relojes del worker y PostgreSQL dentro de esa
+  instantánea. Así considera las ediciones confirmadas antes de iniciar el cálculo.
+- Las firmas incluyen el contenido de las fuentes, las reglas y las dependencias de cada fase.
+  Los productos con referencias propias del lote se materializan con la procedencia de ese lote.
+  Vida histórica, Repeticiones, Proyección y Demanda pueden conservar su origen entre lotes
+  si coinciden sus entradas efectivas. Las consultas exponen el identificador solicitado.
+- Las firmas de fase v2 separan la huella global de auditoría del código y las entradas de cada
+  producto. Un lote anterior prepara sus firmas en la siguiente publicación válida. La reutilización
+  apunta al origen que contiene las filas. Análisis, Ficha, usos, mínimos, Proyección y evidencia
+  de Sede resuelven sus orígenes por grupo. Cada URL conserva el cálculo solicitado.
+- El worker comparte una lectura ordenada de KM por lote cuando necesita cargar las lecturas.
+  Consulta la huella y los conteos de fuentes antes de cargar Salidas o KM para un lote preparado.
+  La lectura agrupa por padrón, fecha y fila de origen. Conserva varias lecturas del mismo
+  día y mantiene los días ausentes como faltantes.
+  Eventos y Análisis comparten el índice de filas de Salidas por padrón y fecha de corte.
+  Las huellas de Eventos excluyen la Sede y las de Análisis conservan esa procedencia.
+  Eventos guarda un índice con referencias separadas a la evidencia y al kilometraje de cada
+  padrón. El orden de la evidencia se reconstruye con tramos del índice, incluidas las
+  filas repetidas. Cuando solo cambia la serie de KM, conserva el bloque de eventos y
+  vuelve a guardar la serie en su formato compacto. La primera ejecución con las nuevas
+  firmas prepara el índice y los bloques de referencia.
+  Los bloques nuevos de evidencia usan JSON tipado compacto y gzip. PostgreSQL recibe las
+  cargas comprimidas como arreglos binarios en inserciones por lotes, dentro de la
+  transacción del cálculo. La lectura admite ambos formatos de evidencia en un mismo índice.
+  Las firmas identifican bloques inmutables y la escritura permite reparar un bloque
+  marcado por una lectura fallida.
+  Cuando se aplica un mínimo operativo, el artefacto conserva una referencia al contexto
+  base y registra solo las diferencias de los campos y el orden de sus filas.
+  Vida histórica compara cadenas por padrón, componente y sistema. Cuando una cadena cambia,
+  recompone sus intervalos y obtiene los resúmenes afectados a partir del conjunto publicado.
+  Un cambio exclusivo de Sede conserva los cálculos de mantenimiento y vuelve a enlazar
+  la evidencia con el origen correcto de Análisis.
+- PostgreSQL copia los bloques de Análisis cuyo padrón conserva la firma de movimientos,
+  procedencia y frecuencia efectiva. La publicación asigna identificadores nuevos en el
+  orden del cálculo y reasocia las atribuciones de Sede. La correspondencia por ordinal
+  conserva solo los identificadores durante la copia. Los movimientos nuevos y sus
+  atribuciones se escriben con COPY directo en la misma transacción, con sus identificadores
+  ya reservados.
+  El modo completo materializa todos los movimientos desde las entradas actuales.
+  El worker guarda una sola base de movimientos netos y registra la publicación de Análisis
+  con un marcador. Si una fase necesita los movimientos en memoria, recupera la base y aplica
+  las frecuencias efectivas.
+  La base conserva un índice del orden publicado y un bloque de movimientos por padrón con
+  sus atribuciones de Sede. Un recálculo parcial lee los bloques con la misma firma y guarda
+  los reconstruidos. Se pueden leer los artefactos anteriores de lista completa.
+- La evidencia por Sede reutiliza filas de los padrones conservados cuando coinciden su
+  procedencia y los datos del intervalo o caso. La publicación reasigna los identificadores
+  y restringe la búsqueda a esos padrones en ambos lados de la comparación. Las evidencias
+  nuevas y sus asociaciones se cargan en lotes con COPY directo. Repeticiones conserva casos
+  de padrones con las mismas entradas y políticas y combina en PostgreSQL los casos
+  conservados y los recalculados
+  en el orden publicado. Los componentes con política de líquidos incluyen los padrones
+  que participan en la comparación de flota, aunque se conserven sus otros casos. Un
+  índice por kilometraje acota la ventana y conserva el orden de las OT. Las familias con
+  el mismo componente, unidad y ventana comparten los acumulados de flota.
+- Vida histórica guarda un índice de firmas y estadísticas separado de los intervalos de
+  cada cadena. Lee los intervalos de las cadenas coincidentes en bloque y guarda solo el
+  contenido recalculado. La huella de la cadena y la posición identifican cada observación.
+  El primer cálculo que usa el formato separado prepara el índice y sus cadenas. El
+  registro mide por separado la lectura del índice, la de las cadenas y su codificación.
+  Al publicar, PostgreSQL copia los intervalos de las cadenas conservadas desde su origen
+  y carga con COPY los recalculados. Para la publicación parcial ordena las claves
+  de cadena y los identificadores de origen, asigna los identificadores definitivos
+  en ese orden y recupera después los valores y la evidencia de cada intervalo.
+- Las frecuencias efectivas controlan el enriquecimiento de movimientos y las vistas de cada bus.
+  La conciliación ERP tiene su propia firma por OT, padrón y modo de separación de unidades.
+  Una corrección obliga a conciliar el grupo completo, con las anulaciones tardías,
+  los kits y las filas repetidas. Compatibilidad reaprovecha evaluaciones cuando
+  coinciden los perfiles y las reglas de evaluación congeladas y escribe referencias nuevas.
+  Proyección y Demanda reutilizan una elección de repuesto si coinciden los candidatos,
+  su orden, las reglas aplicables y el perfil efectivo del destinatario.
+- PostgreSQL escribe con COPY las filas y evidencias de Demanda histórica y las cantidades,
+  distancias y evidencias de Consumo de líquidos. Ambas escrituras usan la transacción del
+  cálculo y conservan las identidades y los metadatos de cada publicación.
+- `uv run allin-worker calculate-preventivos --full` lee de nuevo las fuentes importadas,
+  registra su comprobación de integridad y ejecuta las funciones completas de negocio.
+- Activo en Ficha reutiliza las fichas base y los paquetes. La ficha publicada quita
+  los componentes desactivados y calcula los recién habilitados por componente y
+  sistema exactos. Los ámbitos base de los demás productos se conservan.
+- Cantidad mínima reutiliza el contexto de mínimos importados y vuelve a reconocer
+  cambios en las órdenes de los códigos con umbral distinto. Una orden se procesa
+  completa para conservar anulaciones entre fechas y la expansión de kits. Las
+  salidas netas y las repeticiones tienen firmas independientes del mínimo.
+  Proyección, demanda y líquidos se reutilizan cuando sus entradas efectivas coinciden.
+- Vida histórica usa las entradas efectivas del cálculo para decidir si reutiliza una
+  publicación. Incluye los límites de cada intervalo, sus referencias, el corte,
+  las familias, los tipos de políticas, las cantidades de líquidos y el mínimo de
+  observaciones. En familias con política de líquidos, el historial toma salidas
+  netas incluso por debajo del mínimo y la firma usa esas mismas salidas.
+  Al cambiar una entrada relevante se reconstruyen los intervalos y resúmenes.
+  El origen publicado conserva la evidencia por sede asociada a sus movimientos.
+- Demanda histórica comparte las lecturas válidas por bus para sus ventanas de
+  12 y 24 meses. Indexa la flota por familia y las necesidades de MP por padrón,
+  componente y sistema. Un índice de destinos por familia, componente y sistema
+  evita volver a recorrer todas las necesidades para cada unidad. El orden de
+  las unidades conserva los destinos incorporados por los eventos de las unidades
+  anteriores. La pertenencia al conjunto de buses aplicables se consulta por padrón
+  y las sumas de exposición conservan el orden de la flota. Los tres horizontes
+  comparten las conversiones, el precio y la selección de repuesto, y cada uno
+  filtra y suma sus necesidades de MP en el orden publicado para conservar la
+  precisión y la procedencia. Su firma incluye las necesidades de MP en ese orden
+  (padrón, familia, componente y sistema, fecha, cantidad, unidad, tipo e identidad),
+  junto a las demás entradas de selección y los componentes aplicables. Un cambio
+  de avisos del paquete puede publicar una proyección nueva y reutilizar la demanda.
+  El artefacto de Proyección conserva la parte necesaria para ese cruce. La demanda
+  conserva su referencia y las filas consultables en su publicación de origen.
+- Las lecturas derivadas conservan sus referencias y se publican en una transacción.
+  Cuando el producto y su fuente de atribución coinciden, la preparación de Sede
+  copia la evidencia ya validada. La primera ejecución para un lote o versión de
+  reglas puede necesitar preparar la base antes de poder reutilizarla.
 - Los trabajos pendientes equivalentes se agrupan, con debounce de 2 segundos y máximo
   de 10. Cada solicitud conserva un disparador. Los trabajos activos no cambian de entrada.
   Las importaciones fijan lote; las operaciones dirigidas a la publicación vigente registran
@@ -35,6 +307,115 @@ reutilizando productos con entradas verificables. La auditoría de referencia es
   con su sucesor pendiente cuando lo hay, sin perder disparadores ni violar unicidad.
 - Compatibilidad nueva conserva perfiles y declaraciones compartidos e inmutables. La
   explicación pública se expande desde esas copias, nunca desde operaciones actuales.
+- La revisión de Excel lee cada tabla seleccionada una vez y prepara filas tipadas
+  comprimidas y un índice de huellas por bloque y ámbito. La confirmación verifica el
+  lote base, la huella del Excel, la versión del lector y la integridad de lo preparado.
+  Si el preparado falla, se relee el Excel verificado. Si cambió el Excel, hace falta
+  una revisión nueva. Una fuente idéntica con lector compatible copia sus filas crudas
+  y normalizadas al nuevo lote y aprovecha el informe anterior compatible.
+  Los Excel de Salidas y KM siguen siendo instantáneas completas. Las huellas conservan
+  multiplicidad y fila de origen. El resumen ERP copia los códigos verificados y
+  recompone los afectados con las filas del lote nuevo, incluida la primera descripción
+  válida. PostgreSQL carga por COPY las filas crudas de Salidas y KM y las lecturas
+  normalizadas de KM cuando cambia su fuente. El resumen ERP recupera por conjunto
+  las filas afectadas y limita la lectura a código, descripción y fecha cuando
+  dispone de las huellas de origen o solo necesita preparar el resumen. La
+  importación directa mantiene el lector completo de Excel. Ver
+  [contrato de importaciones](../modules/preventivos/excel-imports.md).
+- En la revisión diaria con ambos libros modificados y el resto de las fuentes
+  reutilizables, cada libro se valida y prepara en un proceso separado. Los
+  procesos reciben rutas de archivos y metadatos de revisión. El worker conserva el
+  trabajo y su conexión a la base, reúne ambos informes en orden y mueve los
+  preparados desde una carpeta aislada tras terminar ambas revisiones. Si
+  falla el grupo de procesos, la ruta secuencial puede reconstruir los
+  preparados desde los libros verificados. La verificación del lote base y las
+  huellas sigue en el worker.
+- Stock publica las huellas de sus entradas junto al recálculo preventivo y comparte
+  `coverage_signature` entre la cola y el cálculo. La firma incluye captura y alcance,
+  corte, demanda efectiva, compatibilidad y los demás datos congelados que afectan la
+  cobertura. Una firma equivalente crea una asociación ligera con sus propios metadatos
+  y un origen de cobertura compartido. La publicación preventiva y la captura de Stock
+  disparan la cola, con recuperación al arrancar y bloqueo por firma al preparar.
+  Cuando la cobertura cambia, se prepara la demanda una vez por horizonte y se guarda
+  una sola revisión global por horizonte. Cada alcance reutiliza esa base y publica sus
+  incidencias propias. Se comparten las comprobaciones de compatibilidad durante la
+  ejecución. Los lectores reúnen la revisión global y la del alcance con filtros,
+  orden y paginación estables. Ver [contrato de Stock](../modules/stock.md).
+
+## Conservación en cambios futuros
+
+- **Firmas y carga diferida.** Identificar la fase productora, sus entradas efectivas,
+  el formato y los lectores antes de añadir una dependencia. Mantener separada la
+  huella global de auditoría. Consultar primero la firma y cargar fuentes o bloques
+  voluminosos bajo demanda. Verificar un cambio relevante y otro ajeno al producto.
+  Cuando corresponda, comprobar una consulta de KM por lote y una lectura por tabla de
+  Excel revisada con un preparado válido.
+- **Identidad y alcance.** Conservar las claves exactas, el orden, las filas repetidas,
+  los nulos y la procedencia. Revisar altas, bajas, cambios de ámbito, fechas antiguas,
+  cambios de corte y dependencias de familia o flota. Si una huella o un bloque previo
+  falta, está dañado o resulta incompatible, reconstruir el ámbito afectado.
+- **Escritura y lectura publicadas.** Reutilizar los lectores de origen por producto y las
+  escrituras por lotes de PostgreSQL. Verificar la procedencia de las filas copiadas y
+  reasociar los identificadores que cambien. Publicar el marcador al final de la
+  transacción. Comprobar una publicación anterior fijada y la recuperación tras un fallo.
+  Las lecturas web deben seguir usando la publicación solicitada y sus evidencias congeladas.
+- **Equivalencia y medición.** Al modificar una ruta de reutilización, contrastar el
+  resultado parcial con `--full` sobre las mismas entradas y configuración. Incluir
+  conteos, valores, orden, origen y evidencia del ámbito afectado. Para un cambio de
+  formato o de escritura, comprobar restauración desde PostgreSQL, formatos anteriores
+  cuando correspondan y reversión ante fallos. Medir el bloque afectado con una base
+  preparada comparable. Registrar duración, volumen y fases calculadas, parciales y
+  reutilizadas. Separar cola, revisión, importación, cálculo y escritura.
+
+Las comprobaciones de referencia están en
+[recálculo parcial](../../tests/worker/test_partial_recalculation.py),
+[Eventos](../../tests/worker/test_event_artifacts.py),
+[Análisis](../../tests/worker/test_analysis_artifacts.py),
+[Demanda](../../tests/worker/test_historical_demand_worker.py),
+[Sede](../../tests/api/test_site_queries.py),
+[Excel](../../tests/worker/test_excel_uploads.py) y
+[Stock](../../tests/api/test_stock_view.py).
+
+## Registro de optimizaciones y oportunidades
+
+Actualiza esta memoria en la misma tarea que aplica una optimización o detecta
+una oportunidad concreta, aunque el trabajo consista solo en revisar o perfilar.
+
+- **Aplicada.** Actualiza la decisión o su fundamento con el costo que se redujo,
+  por qué funciona en ese ámbito y qué comportamiento debe conservarse. Registra
+  la comprobación de equivalencia y, si hay medición, su alcance, referencia y
+  resultado. Indica qué verificación sigue pendiente, si corresponde.
+- **Pendiente.** Anota el tramo afectado, el síntoma o evidencia disponible y la
+  próxima comprobación que permite decidir si vale la pena intervenir. Identifica
+  las hipótesis como tales. Mantén su implementación dentro del alcance de trabajo
+  autorizado.
+
+Actualiza la entrada existente cuando cambie su estado o la evidencia. Mantén los
+datos reales y las trazas en el almacenamiento privado y usa cifras agregadas en
+la memoria.
+
+### Oportunidades pendientes
+
+- **Publicación de Vida histórica.** La escritura tomó entre 35,36 y 41,18 s
+  tras ordenar solo las claves, una reducción entre 4,9 % y 5,4 % en ensayos pareados.
+  Para ahorrar la copia de 250.586 de 267.999 intervalos por referencia,
+  evaluar el costo de resolver el origen al leer y conservar la identidad
+  con la que se enlaza Sede. Ver [perfil de publicación](#publicación-de-vida-histórica).
+- **Confirmación de Salidas y KM.** COPY de texto conserva el menor tiempo medido.
+  Los índices añadieron 1,29 s en el ensayo de tablas temporales. Si se retoma
+  esta etapa, perfilar la escritura con WAL y claves foráneas activas para
+  explicar el resto del costo en el flujo real. Ver [contraste de KM](#contraste-de-escritura-de-km).
+- **Eventos base.** El perfil refinado atribuyó el costo a las huellas y dejó
+  0,69 s sin atribuir después de optimizarlas. La conciliación todavía insumió
+  16,11 s, incluidos 5,70 s al decodificar su caché anterior. Perfilar ese
+  costo por separado antes de cambiar el formato de conciliación. Ver
+  [perfil de huellas](#huellas-de-eventos-base).
+- **Análisis y Sede.** La publicación con COPY directo conserva las identidades
+  que esperan los lectores. Una referencia parcial en Análisis requeriría
+  resolver los bloques de distintos orígenes en agregaciones, detalles, Alertas
+  y Stock, y preservar el vínculo con la atribución. Antes de adoptarla,
+  comparar el ahorro de escritura con el costo de esas lecturas. Ver
+  [ensayo de publicación](#publicación-de-análisis-y-sede).
 
 ## Operación
 
@@ -61,8 +442,393 @@ capturas, mediciones e informes con datos reales permanecen en `data/local`, fue
 Pruebas de equivalencia, paginación, fuentes corruptas, versiones, agrupación y recuperación;
 comparación completa/reutilizada y smoke de los cinco módulos. Los presupuestos de tiempo
 se comprueban en un equipo controlado; las pruebas ordinarias verifican estructura y bytes.
+`tests/worker/test_partial_recalculation.py` ejecuta ambos cambios individualmente,
+primero por la cola y después con recálculo completo sobre cada configuración.
+Compara productos y consultas publicadas, incluyendo atribución y evidencia por sede.
+
+Comprobación del 17 de noviembre de 2026 con 28 buses y 36 600 filas de Salidas
+en un esquema aislado de PostgreSQL. Primero se corrió cada cambio parcial y luego
+cada configuración con `--full`. Coincidieron los 36 conjuntos de resultados por
+comparación. Con la base preparada, Activo en Ficha tomó 16,87 s frente a 123,68 s
+del completo. Cantidad mínima tomó 63,52 s frente a 128,16 s. Los tiempos excluyen
+cola y verificación. El informe queda en `data/local/partial-recalculation-20261117.json`.
+
+El 18 de noviembre se repitió la comparación de 36 conjuntos con la misma muestra.
+El cambio de mínimo reutilizó la demanda histórica incluso al variar la proyección.
+Tomó 45,31 s frente a 101,78 s del completo. Activo en Ficha tomó 8,95 s frente
+a 109,45 s. Son tiempos de esa ejecución, excluida la cola. Una prueba separada
+cambia la cantidad planificada de 2 a 7 y compara las filas de la demanda
+actualizada con las del completo. Evidencia en `data/local/demand-performance-verification/`.
+
+Con la reutilización de Vida histórica, el mismo cambio de mínimo duró 19,22 s
+frente a 92,51 s del completo. Coincidieron los 36 conjuntos, incluidos los
+25.446 intervalos. Preparar la firma, resolver el historial y preparar sedes
+sumó 2,43 s en el parcial. Al retirar una salida intermedia en la prueba del
+worker, los dos intervalos anteriores se unieron y la evidencia conservó las
+sedes de ambos extremos. Evidencia en `data/local/historical-reuse-verification/`.
 
 La reversión de una pantalla puede utilizar los adaptadores anteriores, conservando
 el backend que resuelve referencias de productos. Un backend anterior a DEC-068 no
 puede leer publicaciones reutilizadas y no constituye una reversión segura. Consultar
 el [informe de implementación](../reviews/performance-optimization-2026-10-22.md).
+
+### Verificación integral con 309 buses
+
+En el esquema aislado de la copia 8002/5434 se ejecutó el recálculo completo
+y se repitió el mismo lote por la ruta normal con caché. La comprobación de
+fuentes del recálculo completo coincidió con las huellas de Salidas y KM del
+lote importado. Se compararon las publicaciones efectivas resolviendo sus
+referencias y traduciendo los identificadores de fila a su contenido.
+
+Coincidieron los 38 grupos de resultados y evidencia, con 3.209.005 registros
+entre tablas y consultas preparadas. La comparación cubrió Ficha y MP,
+Análisis, Repeticiones, Vida histórica, Líquidos, Proyección, Demanda
+histórica, Alertas MP y Sede. También se comprobó el orden publicado de
+los 373.025 movimientos y los 267.999 intervalos. El ensayo con caché usó
+las mismas entradas y comprobó su reutilización. Las pruebas de recálculo
+parcial del worker contrastan además ediciones individuales con el modo
+completo. Evidencia privada en `verify-all-calculations-309.json`.
+
+Los 11.638 cambios planificados de MP del lote archivado coincidieron con
+el generador de Excel al aplicar las clasificaciones operativas guardadas.
+Estas explicaron las diferencias de componente y sistema en 18 paquetes.
+Evidencia privada en `verify-legacy-next-mp-309.json`.
+
+Stock recibió la misma huella de entrada de ambos recálculos. La escritura
+nueva generó 335.948 registros y la segunda asociación reutilizó esa
+cobertura. El contraste independiente con la cobertura archivada verificó
+30 páginas de revisión y las filas de inventario, posiciones, necesidades,
+productos y alternativas. Se revirtieron las escrituras de la prueba
+integral. Evidencia privada en `verify-all-calculations-309.json` y
+`verify-archived-stock.log`.
+
+### Referencia de la copia 8002/5434 con 309 buses
+
+Ensayos del 18 y 19 de noviembre de 2026 en un esquema aislado de PostgreSQL.
+Cada fila corresponde a su propio alcance y versión de referencia. Los tiempos
+son segundos de ese ensayo. Hay fases anidadas y cambios sucesivos, así que
+para obtener un tiempo de punta a punta hace falta medir el flujo completo.
+
+| Bloque medido | Antes (s) | Después (s) | Informe local |
+|---|---:|---:|---|
+| Cambio de regla de Líquidos con el mismo lote, recálculo | 1.396,97 | 160,03 | `results.json` |
+| Confirmación de Salidas y KM hasta iniciar el cálculo | 278,52 | 247,72 | `results.json` |
+| Confirmación de Salidas y KM hasta publicar, primera medición conjunta | 1.657,46 | 1.921,54 | `results.json` |
+| Publicación de movimientos y atribuciones, flujo original a escritura masiva | 334,86 | 54,04 | `optimization-daily-blocks.json`, `optimization-publication-blocks.json` |
+| Preparación de Sede, ensayo de copia y escritura de evidencia | 85,46 | 52,85 | `optimization-next-blocks.json` |
+| Cálculo de Repeticiones con reutilización por padrón | 37,77 | 20,03 | `optimization-next-blocks.json` |
+| Vida histórica, cálculo e índice con bloques por cadena | 80,06 | 52,27 | `optimization-publication-blocks.json` |
+| Vida histórica, escritura de intervalos y resúmenes | 57,49 | 41,87 | `optimization-next-blocks.json` |
+| Eventos, separación de Eventos base y serie de KM por padrón | 180,08 | 121,99 | `optimization-event-analysis-20261119.json` |
+| Análisis, índice de Salidas compartido con Eventos | 147,37 | 135,79 | `optimization-event-analysis-20261119.json` |
+| Ajuste de mínimos de Eventos y su artefacto, excluida la fase base | 56,39 | 11,02 | `optimization-analysis-minimums-20261119.json` |
+| Análisis, eliminación de la segunda codificación del producto | 140,27 | 104,91 | `optimization-analysis-minimums-20261119.json` |
+| Análisis neto con bloques por padrón | 103,47 | 46,17 | `optimization-net-blocks-events-profile-20261119.json` |
+| Demanda histórica, cálculo aislado, mediana de dos ejecuciones por versión | 36,89 | 24,07 | `profile-historical-demand-calculation-309.json` |
+| Demanda histórica, escritura con filas preparadas | 22,78 | 11,49 | `optimization-demand-liquid-write-20261119.json` |
+| Consumo de líquidos, escritura con filas preparadas | 42,53 | 21,35 | `optimization-demand-liquid-write-20261119.json` |
+| Eventos base, codificación y compresión de artefactos | 28,25 | 7,62 | `optimization-event-artifact-codec-20261119.json` |
+| Eventos base, guardado de artefactos | 0,92 | 0,72 | `optimization-event-artifact-codec-20261119.json` |
+| Eventos base, suma de codificación, compresión y guardado | 29,16 | 8,34 | `optimization-event-artifact-codec-20261119.json` |
+| Stock, preparación de cobertura nueva | 983,73 | 53,25 | `optimization-stock.json` |
+
+La revisión de Salidas y KM abrió las dos tablas seleccionadas y tomó 171,71 s.
+La primera medición conjunta redujo la lectura de KM de 309 consultas a una.
+La asociación posterior de una cobertura de Stock equivalente tomó 0,032 s.
+En el último ensayo de Eventos base se reutilizaron 95 referencias de evidencia,
+se codificaron 214 bloques nuevos de evidencia y 309 series de KM, y se restauró
+el contexto completo con igualdad exacta en ambas versiones. La preparación y
+la comprobación quedaron fuera del cronómetro. Se verificó la reversión de las
+escrituras del ensayo. El ensayo intermedio con COPY binario a una tabla temporal
+midió 1,06 s y 1,08 s de guardado, respectivamente. Esta referencia permite distinguir
+el ahorro de codificación del ahorro de la inserción binaria directa.
+
+Los informes y scripts reproducibles de esta ronda están bajo
+`data/local/performance-309-20261118/`, excluido de Git. La serie conjunta inicial
+de `results.json` precede las mediciones aisladas posteriores. Conservar una
+referencia comparable cuando se actualice esta tabla y registrar la comprobación
+de equivalencia junto a cada resultado nuevo.
+
+### Perfil de confirmación diaria de Salidas y KM
+
+Medición del 19 de noviembre de 2026 con los mismos 309 buses y los mismos archivos,
+filas revisadas y lote anterior del ensayo de referencia. Se reprodujo la confirmación
+en PostgreSQL 5434, en un esquema temporal de la copia 8002/5434, con las transacciones
+del importador. El reloj empezó al tomar el trabajo confirmado y se detuvo en el
+punto de llamada al recálculo. La revisión inicial, la espera en cola y la comparación
+de resultados quedaron fuera. Es una ejecución instrumentada para localizar costos.
+
+| Tramo | Segundos | Porcentaje del total |
+|---|---:|---:|
+| Inserciones de Salidas y KM | 97,23 | 74,5 % |
+| Preparación del resumen ERP | 15,67 | 12,0 % |
+| Lectura y decodificación de filas preparadas | 7,94 | 6,1 % |
+| Construcción de filas crudas y normalización | 4,71 | 3,6 % |
+| Copia de fuentes heredadas | 0,25 | 0,2 % |
+| Verificación de manifiestos y archivos preparados de filas | 0,12 | 0,1 % |
+| Resto del tramo y costo de instrumentación | 4,64 | 3,6 % |
+| **Total** | **130,56** | **100 %** |
+
+**Escritura de fuentes modificadas.** Se hicieron 1.772 ejecuciones de INSERT por
+lotes de hasta 1.000 filas. KM ocupó 76,77 s, de los cuales 39,84 s fueron para
+671.937 filas crudas y 36,93 s para sus lecturas normalizadas. Salidas ocupó
+20,46 s para 427.234 filas crudas. El reloj de inserción incluye adaptación de
+parámetros, envío y ejecución en PostgreSQL. El siguiente contraste es medir
+COPY y los INSERT actuales sobre los mismos datos, conservando la fila de origen,
+los tipos, los duplicados y la reversión si falla el lote.
+
+**Lectura para el resumen ERP.** De 6.038 códigos se reutilizaron 5.738. La lectura
+y entrega a Python de 128.532 filas de los códigos afectados consumió 14,31 de
+los 15,67 s del resumen. Recuperar únicamente las filas afectadas ya evita leer
+el resto de Salidas. Conviene comparar una lectura por conjunto y una proyección
+con solo los campos que usa el resumen, midiendo consultas y datos transferidos
+y verificando conteos, descripciones y primera fila de origen.
+
+El worker consumió ambos preparados y abrió cero tablas de Excel durante la
+confirmación. Se verificaron las 1.107.079 filas crudas, las filas normalizadas
+y los resúmenes ERP contra el lote de referencia. El lote de prueba quedó en
+`staged`, no se inició el recálculo y se eliminó el esquema temporal.
+El detalle y la reproducción privada están en `profile-daily-import-309.json`
+y `profile-daily-import-309.py` dentro del directorio de esta ronda.
+
+### Optimización de la confirmación diaria
+
+Se repitió el mismo tramo con los archivos preparados, el lote anterior y los 309
+buses del perfil. COPY directo a las tablas de destino reduce las llamadas de
+inserción de 1.772 a 179. Los lotes de hasta 10.000 filas permiten alternar la
+escritura cruda y normalizada de KM durante el mismo recorrido, con memoria
+acotada y una transacción común. Se conserva la numeración de origen y se comprobó
+que un duplicado revierte también las escrituras previas del tramo transaccional
+afectado.
+
+Para el resumen ERP, PostgreSQL recibe los números de fila afectados como un
+solo parámetro de arreglo. La consulta devuelve el código, la descripción y la
+fecha con sus tipos JSON y conserva el orden por número de fila. Esto evita
+repetir la consulta por grupos de 1.000 y transferir datos que el resumen no
+consume. Cuando hace falta reconstruir las huellas, se lee el JSON completo para
+incluir también las columnas ajenas al resumen. Las consultas SELECT dentro de
+la preparación ERP pasaron de 133 a 5, incluidas las consultas de control.
+
+| Tramo | Antes (s) | Después (s) |
+|---|---:|---:|
+| Escritura de Salidas y KM | 97,23 | 39,17 |
+| Escritura de KM, incluida en la fila anterior | 76,77 | 28,10 |
+| Preparación del resumen ERP | 15,67 | 2,96 |
+| Lectura de filas ERP, incluida en la fila anterior | 14,31 | 1,85 |
+| **Confirmación hasta el recálculo** | **130,56** | **55,99** |
+
+La confirmación se redujo un 57,1 %. Las 1.107.079 filas crudas, las filas
+normalizadas, las huellas y los resúmenes ERP coincidieron con la referencia.
+El ensayo terminó en `staged` y se eliminó el esquema temporal. El registro
+privado está en `profile-optimized-daily-import-309.json`, con reproducción en
+`profile-optimized-daily-import-309.py`.
+
+### Huellas de Eventos base
+
+Con los mismos 309 buses y la misma referencia preparada, se midió solo Eventos
+base con el formato compacto vigente en ambas variantes. Se cronometraron
+la preparación del índice y las huellas de Salidas, las huellas del prefijo
+de KM, la serialización del ámbito, las lecturas, la conciliación y la
+recomposición del contexto.
+
+| Tramo | Antes (s) | Después (s) |
+|---|---:|---:|
+| Huellas de Salidas | 11,43 | 10,12 |
+| Huellas de prefijos de KM | 4,74 | 1,17 |
+| Preparación total de huellas | 16,64 | 11,79 |
+| **Eventos base completo** | **88,60** | **82,37** |
+
+La ruta rápida de KM emite la misma fecha ISO, representación de la distancia
+finita y fila de origen que la codificación canónica. Los demás valores usan el
+codificador compartido con las mismas opciones. Se conservaron 95 padrones y se
+reconstruyeron 214 en ambas variantes. Los contextos resultantes coincidieron con
+el archivado, y se verificó la reversión de las escrituras de prueba.
+Evidencia en `profile-events-fingerprints-309.json`.
+
+### Publicación de Análisis y Sede
+
+Se midieron dos tramos por separado con los mismos 309 buses y resultados
+preparados. En Análisis se mantiene la materialización porque los lectores
+consultan el lote de publicación y enlazan atribuciones por el identificador
+del movimiento. Reservar esos identificadores permite cargar directamente los
+movimientos nuevos y luego sus atribuciones. La copia de padrones usa un mapa
+estrecho de identificadores y conserva la procedencia. En Sede se limita el
+emparejamiento a los padrones conservados en ambos orígenes y se cargan en
+conjunto la evidencia nueva y sus membresías mediante COPY directo.
+
+| Tramo | Antes (s) | Después (s) |
+|---|---:|---:|
+| Publicación de movimientos y atribuciones de Análisis | 41,96 | 41,31 |
+| Preparación y publicación de Sede | 55,27 | 33,89 |
+| Identificación y copia de evidencia de Sede, incluido en la fila anterior | 17,87 | 7,30 |
+
+En Análisis la diferencia total fue pequeña y el tramo de copiar movimientos
+conservados quedó cerca de 13,8 s. La eliminación de las tablas intermedias
+simplifica la escritura manteniendo los lectores existentes. Coincidieron el
+orden y los valores de 373.025 movimientos, sus 373.026 atribuciones, la
+evidencia de Sede y todas sus membresías. La comparación usó una base de firmas
+preparada para conservar los mismos 95 padrones en ambas variantes.
+Evidencia en `profile-publication-direct-309.json`.
+
+### Contraste de escritura de KM
+
+Se probaron tres formas de transmitir las filas crudas y normalizadas del mismo
+lote. COPY de texto tomó 28,10 s en la escritura de KM, el binario 28,53 s y
+el CSV preparado 39,66 s. Preparar el CSV consumió 9,96 s del total de esa
+variante. Las tres conservaron el contenido del lote. Dado que los cambios
+de formato no mostraron ahorro, la importación conserva COPY de texto.
+
+También se compararon tablas temporales con los índices de destino y sin
+ellos, con las mismas 671.937 filas de cada tabla. Este ensayo acota el
+efecto de los índices en esa carga. Las tablas temporales tienen condiciones
+distintas de WAL y claves foráneas respecto del destino permanente.
+
+| Escritura de KM en tablas temporales | Con índices (s) | Sin índices (s) |
+|---|---:|---:|
+| Filas crudas | 3,48 | 3,24 |
+| Lecturas normalizadas | 2,93 | 1,87 |
+| **Total** | **6,41** | **5,12** |
+
+Se verificó la equivalencia en ambas variantes de tablas temporales y se
+revirtieron las escrituras de todos los ensayos. Evidencia privada en
+`profile-optimized-daily-import-309.json`, `profile-binary-copy-daily-import-309.json`,
+`profile-buffered-copy-daily-import-309.json` y `profile-copy-km-indexes-309.json`.
+
+Las [oportunidades pendientes](#oportunidades-pendientes) recogen los tramos de esta
+copia que requieren otro perfil.
+
+### Revisión diaria de Salidas y KM en paralelo
+
+Se repitió la revisión previa a la confirmación con los mismos 309 buses, el
+mismo lote anterior y los dos libros del día. La prueba usó el esquema de
+ensayo de PostgreSQL 5434 en solo lectura. Se midió la revisión con el flujo
+secuencial y con un prototipo que abre un proceso por libro modificado.
+La carga inicial de los archivos y la comprobación de equivalencia quedaron
+fuera del cronómetro.
+
+| Orden del ensayo | Secuencial (s) | Dos procesos (s) | Reducción |
+|---|---:|---:|---:|
+| Secuencial primero | 119,95 | 54,12 | 54,9 % |
+| Paralelo primero | 78,80 | 49,92 | 36,7 % |
+
+La lectura de filas XLSX tomó 63,44 s y la preparación de huellas 28,93 s
+en la primera referencia secuencial. Cada libro se puede validar y preparar
+por separado porque ambos usan la misma base anterior de solo lectura. Se
+combinan los informes al terminar ambos, siguiendo el orden habitual de
+las fuentes. Así se solapa la parte costosa sin cambiar la validación ni
+el formato de los archivos preparados.
+
+En ambas comparaciones coincidieron las 1.099.171 filas preparadas y su
+orden, los índices de origen, las huellas del contenido descomprimido y
+el informe de revisión. Se verificaron también las huellas individuales
+de los archivos comprimidos y se eliminaron los directorios temporales.
+Evidencia del prototipo en `profile-daily-review-309.json`,
+`profile-daily-review-309-reverse.json` y `profile-daily-review-309.py`.
+
+En la ruta integrada del worker, la revisión tomó **79,09 s frente a
+124,90 s** en secuencial, una reducción de **36,7 %** en el mismo tramo.
+El pico observado al sumar los conjuntos de trabajo de Windows pasó de
+245,4 a 439,0 MiB, incluyendo páginas compartidas. Se verificaron dos
+procesos, los mismos 309 buses, las 1.099.171 filas preparadas, los índices
+y el informe completo. Los ensayos se ejecutaron en solo lectura y sus
+directorios temporales se eliminaron.
+
+Cada intento prepara en una carpeta temporal propia. Los preparados
+pasan a la carpeta del trabajo tras completar las dos revisiones, antes
+de que el worker pueda marcarlo listo. Se verificó que un libro dañado
+impida publicar los preparados del intento y que un fallo del grupo de procesos
+permita repetir la revisión en modo secuencial. La ruta secuencial
+atiende las cargas con un solo libro modificado o con otras fuentes
+pendientes de revisar. Evidencia en `profile-integrated-daily-review-309.json`.
+
+### Cálculo de Demanda histórica
+
+Se usó el mismo lote archivado de 309 buses en la copia 8002/5434, con corte
+al 17 de noviembre de 2026. El worker preparó las entradas una vez y cada
+ejecución partió del mismo estado de elecciones de repuesto. El reloj cubrió
+solo `build_historical_demand` y excluyó la preparación, la escritura de
+Demanda histórica y las comprobaciones.
+
+| Orden del ensayo | Antes (s) | Después (s) | Reducción |
+|---|---:|---:|---:|
+| Referencia primero | 33,98 | 24,06 | 29,2 % |
+| Variante optimizada primero | 39,80 | 24,08 | 39,5 % |
+
+En las cuatro ejecuciones coincidieron las 326.760 filas y los 19.245 eventos
+de evidencia con el producto archivado, incluidos el orden, las cantidades,
+los motivos y las referencias de MP. Se comprobó la reversión de la ejecución
+de prueba en el esquema aislado. Evidencia privada en
+`profile-historical-demand-calculation-309.json` y
+`profile-historical-demand-calculation-309.py`.
+
+### Huellas de Vida histórica
+
+Se reprodujo la generación de la huella de fase con un prefijo común y de las
+huellas de las 67.925 cadenas sobre los mismos 335.924 eventos de los 309
+buses. El ensayo leyó las entradas archivadas de la copia 8002/5434 en una
+transacción de solo lectura. El reloj incluyó la codificación y el hash, con
+la preparación y la comparación fuera del reloj.
+
+| Orden del ensayo | Codificador actual (s) | Prototipo (s) | Ahorro (s) |
+|---|---:|---:|---:|
+| Actual primero | 9,96 | 7,31 | 2,65 |
+| Prototipo primero | 15,99 | 7,07 | 8,92 |
+
+El prototipo recorre directamente los campos escalares de cada evento y
+reutiliza el codificador general para fechas y otros tipos. Conserva las
+etiquetas y el orden de la representación canónica. Todas las huellas
+coincidieron en los cuatro ensayos. El resultado mide ese tramo aislado.
+Evidencia privada en `profile-historical-signatures-309.json` y
+`profile-historical-signatures-309.py`.
+
+El codificador integrado se comparó en la fase de cálculo del worker con
+los mismos 309 buses. Cada ejecución partió de la misma caché del lote
+anterior, generada por el codificador original. La fase cronometrada
+incluye la consulta de caché, la reconstrucción y el guardado de artefactos.
+La preparación, la publicación de intervalos y la verificación quedaron
+fuera del reloj.
+
+| Orden del ensayo | Fase anterior (s) | Fase optimizada (s) | Huella de fase y comparación de cadenas antes (s) | Después (s) |
+|---|---:|---:|---:|---:|
+| Versión optimizada primero | 40,11 | 38,75 | 10,28 | 10,22 |
+| Versión anterior primero | 34,99 | 35,80 | 11,74 | 7,52 |
+
+La mediana del tramo de huellas y cadenas pasó de 11,01 a 8,87 s.
+La fase completa fue más rápida en un par y más lenta en el otro.
+Coincidieron la firma de fase, el artefacto byte a byte, los 267.999
+intervalos en orden y los 940 resúmenes. Se conservaron 67.106 cadenas y se
+reconstruyeron 819 en cada ensayo. La versión nueva reutilizó una fase
+publicada por el codificador anterior. Se verificaron también la evidencia
+y las membresías de Sede para los 267.999 intervalos y se revirtieron las
+escrituras del ensayo. Evidencia privada en
+`profile-integrated-historical-signatures-309.json` y
+`profile-integrated-historical-signatures-309.py`.
+
+### Publicación de Vida histórica
+
+Se usaron las cadenas y los resultados archivados de los 309 buses en
+8002/5434. La publicación incluyó 267.999 intervalos, de los cuales 250.586
+procedían de 38.911 cadenas conservadas, además de 940 resúmenes y el
+marcador. El reloj cubrió la escritura y dejó fuera la preparación de
+entradas y la comprobación. La inserción final tomó 35,83 s de los 37,17 s
+de la primera referencia, así que el cambio se concentró en esa consulta.
+
+| Orden del ensayo con la configuración habitual | Antes (s) | Después (s) | Reducción |
+|---|---:|---:|---:|
+| Referencia primero | 37,17 | 35,36 | 4,9 % |
+| Variante optimizada primero | 43,52 | 41,18 | 5,4 % |
+
+Ordenar solo las claves de cadena y los identificadores de origen evita que
+el ordenamiento cargue los JSON de evidencia. Los identificadores definitivos
+se asignan en el mismo orden y cada fila se recupera por su identificador de
+origen. Se conserva la materialización porque el detalle, la paginación y
+Sede usan esos identificadores en sus consultas. Un contraste con 64 MB
+de memoria local para la consulta produjo 39,89 s y 40,95 s. Se conservó
+la configuración habitual.
+
+Coincidieron los valores, el orden y los resúmenes del recálculo. También
+se reprodujeron las evidencias y membresías por Sede de los 267.999
+intervalos. Se revirtieron los ensayos en el esquema aislado. Evidencia
+privada en `profile-historical-publication-309.json`,
+`profile-historical-publication-reverse-309.json` y
+`profile-historical-publication-planner-309.json`.

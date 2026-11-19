@@ -1,0 +1,37 @@
+{
+  "version": "sites-v1",
+  "warehouses": {
+    "COGORNO": [
+      "D001"
+    ],
+    "BERLIN": [
+      "D008"
+    ],
+    "MANCHAY": [
+      "D011"
+    ],
+    "CANTA": [
+      "D007"
+    ],
+    "CAMIONETA": [
+      "D009"
+    ]
+  },
+  "aliases": {
+    "BERLÍN": "BERLIN"
+  },
+  "scope_by_domain": {
+    "outputs": "direct",
+    "recurrence": "direct",
+    "historical": "participation",
+    "cases": "participation",
+    "liquids": "participation",
+    "life_reference": "participation"
+  },
+  "legacy_readers": [
+    "summary",
+    "ranking",
+    "repeated",
+    "historical"
+  ]
+}

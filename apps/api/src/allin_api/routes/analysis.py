@@ -2,21 +2,39 @@
 
 from datetime import date
 from typing import Annotated, Literal
+from uuid import UUID
 
 from allin_contracts import AnalysisComponentRead, AnalysisGeneralRead, RepeatedOutputPanelRead
+from allin_contracts.analysis import (
+    AnalysisOutputDetailRead,
+    AnalysisOutputPageRead,
+    RepeatedOutputCaseRead,
+    RepeatedOutputDetailRead,
+)
 from allin_core import (
     ANALYSIS_COMPONENT_RULES_VERSION,
     ANALYSIS_RULES_VERSION,
     REPEATED_OUTPUTS_RULES_VERSION,
     normalize_identifier,
 )
+from allin_core.repeated_outputs import REPEATED_OUTPUT_SEVERITY_ORDER
 from allin_persistence import DerivedAnalysisMovement, DerivedRepeatedOutputCase
 from allin_persistence.products import product_run_id
-from fastapi import APIRouter, HTTPException, Query, status
+from allin_persistence.sites import (
+    evidence_map,
+    movement_model,
+    output_sites,
+    participation,
+    publication_sites,
+)
+from allin_persistence.text_search import search_fields_condition
+from fastapi import APIRouter, HTTPException, Path, Query, status
 from pydantic import Field
-from sqlalchemy import distinct, func, select
+from sqlalchemy import Text, case, cast, distinct, func, select
+from sqlalchemy.orm import defer
 
 from allin_api.published_cache import cached_publication_read
+from allin_api.published_context import preventive_publication
 from allin_api.routes.preventivos import DatabaseSession, _latest_batch, _latest_calculation_run
 
 router = APIRouter(prefix="/analisis", tags=["analisis"])
@@ -81,7 +99,16 @@ def _options(session: DatabaseSession, run_id) -> dict:
 
     prepared = get_payload(session, run_id, "analysis-options")
     if prepared is not None:
-        return prepared
+        return {
+            **prepared,
+            **{
+                k: v
+                for k, v in publication_sites(session, run_id).items()
+                if k in ("sites", "sites_available")
+            },
+        }
+
+    site_meta = publication_sites(session, run_id)
 
     def values(column) -> list[str]:
         return list(
@@ -107,6 +134,7 @@ def _options(session: DatabaseSession, run_id) -> dict:
         )
     ).one()
     return {
+        **{k: v for k, v in site_meta.items() if k in ("sites", "sites_available")},
         "families": values(DerivedAnalysisMovement.family),
         "systems": values(DerivedAnalysisMovement.system),
         "components": values(DerivedAnalysisMovement.component),
@@ -136,10 +164,169 @@ def _component_options(session: DatabaseSession, run_id) -> list[dict[str, str]]
     return [{"component": component, "system": system} for component, system in rows]
 
 
+def _output_read(row, sites=()):
+    return {
+        **{
+            key: getattr(row, key)
+            for key in (
+                "id",
+                "movement_date",
+                "work_order",
+                "padron",
+                "family",
+                "code",
+                "description",
+                "unit",
+                "component",
+                "system",
+                "condition",
+            )
+        },
+        "sites": list(sites),
+        "quantity": float(row.quantity),
+        "odometer_km": _optional_number(row.odometer_km),
+    }
+
+
+def _output_context(session, calculation_id):
+    batch, run = preventive_publication(session, calculation_id)
+    source = product_run_id(session, run.id, "analysis")
+    return run, {
+        "batch_key": batch.batch_key,
+        "calculation_id": run.id,
+        "source_calculation_id": source,
+        "calculated_at": run.published_at,
+    }
+
+
+@router.get("/movimientos", response_model=AnalysisOutputPageRead)
+def list_analysis_outputs(
+    session: DatabaseSession,
+    site: Annotated[list[str] | None, Query()] = None,
+    component_scope: str | None = None,
+    condition: str | None = None,
+    exact_system: str | None = None,
+    calculation_id: UUID | None = None,
+    query: str = Query("", max_length=200),
+    date_from: date | None = None,
+    date_to: date | None = None,
+    component: Annotated[
+        list[Annotated[str, Field(max_length=300)]] | None, Query(max_length=500)
+    ] = None,
+    padron: Annotated[
+        list[Annotated[str, Field(max_length=50)]] | None, Query(max_length=500)
+    ] = None,
+    family: Annotated[
+        list[Annotated[str, Field(max_length=200)]] | None, Query(max_length=500)
+    ] = None,
+    system: Annotated[
+        list[Annotated[str, Field(max_length=300)]] | None, Query(max_length=500)
+    ] = None,
+    sort: Literal["date_desc", "date_asc"] = "date_desc",
+    offset: int = Query(0, ge=0),
+    limit: int = Query(25, ge=1, le=100),
+):
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(422, "La fecha inicial no puede ser posterior a la fecha final.")
+    run, context = _output_context(session, calculation_id)
+    DerivedAnalysisMovement = movement_model(session, run.id, site)
+    statement = select(DerivedAnalysisMovement).where(
+        DerivedAnalysisMovement.calculation_run_id == context["source_calculation_id"]
+    )
+    if condition:
+        statement = statement.where(DerivedAnalysisMovement.condition == condition)
+    if exact_system is not None:
+        statement = statement.where(DerivedAnalysisMovement.system == exact_system)
+    if component_scope is not None:
+        from allin_api.analysis_panel import scope_filter
+
+        statement = statement.where(*scope_filter(DerivedAnalysisMovement, component_scope))
+    if query.strip():
+        statement = statement.where(
+            search_fields_condition(
+                (
+                    DerivedAnalysisMovement.description,
+                    DerivedAnalysisMovement.code,
+                    DerivedAnalysisMovement.component,
+                    DerivedAnalysisMovement.system,
+                    DerivedAnalysisMovement.padron,
+                    DerivedAnalysisMovement.work_order,
+                ),
+                query,
+                joined=True,
+            )
+        )
+    if date_from:
+        statement = statement.where(DerivedAnalysisMovement.movement_date >= date_from)
+    if date_to:
+        statement = statement.where(DerivedAnalysisMovement.movement_date <= date_to)
+    for column, values in (
+        (DerivedAnalysisMovement.component, component),
+        (DerivedAnalysisMovement.padron, padron),
+        (DerivedAnalysisMovement.family, family),
+        (DerivedAnalysisMovement.system, system),
+    ):
+        normalized = [normalize_identifier(value) for value in values or [] if value.strip()]
+        if normalized:
+            statement = statement.where(column.in_(normalized))
+    total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
+    order = (DerivedAnalysisMovement.movement_date, DerivedAnalysisMovement.id)
+    rows = session.scalars(
+        statement.order_by(
+            *[value.desc() if sort == "date_desc" else value.asc() for value in order]
+        )
+        .offset(offset)
+        .limit(limit)
+    )
+    rows = list(rows)
+    site_map = output_sites(session, [row.id for row in rows])
+    return AnalysisOutputPageRead(
+        items=[_output_read(row, site_map[row.id]) for row in rows],
+        total=total,
+        offset=offset,
+        limit=limit,
+        options=_options(session, run.id),
+        **context,
+    )
+
+
+@router.get("/movimientos/{identity}", response_model=AnalysisOutputDetailRead)
+def get_analysis_output(
+    identity: Annotated[int, Path(ge=1)],
+    session: DatabaseSession,
+    calculation_id: UUID,
+):
+    _, context = _output_context(session, calculation_id)
+    row = session.scalar(
+        select(DerivedAnalysisMovement).where(
+            DerivedAnalysisMovement.id == identity,
+            DerivedAnalysisMovement.calculation_run_id == context["source_calculation_id"],
+        )
+    )
+    if row is None:
+        raise HTTPException(404, "La salida no pertenece a esta publicación.")
+    from allin_persistence.models import DerivedAnalysisSite
+
+    attributions = list(
+        session.scalars(
+            select(DerivedAnalysisSite)
+            .where(DerivedAnalysisSite.movement_id == row.id)
+            .order_by(DerivedAnalysisSite.site)
+        )
+    )
+    item = _output_read(row, output_sites(session, [row.id])[row.id])
+    item["site_attributions"] = [
+        dict(site=a.site, quantity=str(a.quantity), source_rows=a.source_rows) for a in attributions
+    ]
+    return AnalysisOutputDetailRead(item=item, **context)
+
+
 @router.get("/general", response_model=AnalysisGeneralRead)
 @cached_publication_read
 def get_analysis_general(
     session: DatabaseSession,
+    site: Annotated[list[str] | None, Query()] = None,
+    calculation_id: UUID | None = None,
     date_from: Annotated[date | None, Query()] = None,
     date_to: Annotated[date | None, Query()] = None,
     family: Annotated[
@@ -160,14 +347,18 @@ def get_analysis_general(
     if date_from and date_to and date_from > date_to:
         raise HTTPException(422, "La fecha inicial no puede ser posterior a la fecha final.")
 
-    batch = _latest_batch(session)
-    run = _latest_calculation_run(session, batch.id)
+    if calculation_id is not None:
+        batch, run = preventive_publication(session, calculation_id)
+    else:
+        batch = _latest_batch(session)
+        run = _latest_calculation_run(session, batch.id)
     if run is None or run.published_at is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Todavía no existe un cálculo publicado para Análisis.",
         )
 
+    DerivedAnalysisMovement = movement_model(session, run.id, site)
     filters = [
         DerivedAnalysisMovement.calculation_run_id == product_run_id(session, run.id, "analysis")
     ]
@@ -295,6 +486,8 @@ def get_analysis_general(
 @cached_publication_read
 def get_analysis_component(
     session: DatabaseSession,
+    site: Annotated[list[str] | None, Query()] = None,
+    calculation_id: UUID | None = None,
     component: Annotated[str, Query(max_length=300)] = "",
     system: Annotated[str, Query(max_length=300)] = "",
     date_from: Annotated[date | None, Query()] = None,
@@ -319,11 +512,15 @@ def get_analysis_component(
     if system and not component:
         raise HTTPException(422, "Selecciona primero un componente.")
 
-    batch = _latest_batch(session)
-    run = _latest_calculation_run(session, batch.id)
+    if calculation_id is not None:
+        batch, run = preventive_publication(session, calculation_id)
+    else:
+        batch = _latest_batch(session)
+        run = _latest_calculation_run(session, batch.id)
     if run is None or run.published_at is None:
         raise HTTPException(503, "Todavía no existe un cálculo publicado para Análisis.")
 
+    DerivedAnalysisMovement = movement_model(session, run.id, site)
     component_value = normalize_identifier(component)
     system_value = normalize_identifier(system)
     if component_value and not system_value:
@@ -576,6 +773,13 @@ def get_analysis_component(
 @cached_publication_read
 def get_repeated_outputs(
     session: DatabaseSession,
+    site: Annotated[list[str] | None, Query()] = None,
+    component_scope: str | None = None,
+    system: str | None = None,
+    calculation_id: UUID | None = None,
+    query: str = Query("", max_length=200),
+    sort: Literal["priority", "date_desc"] = "date_desc",
+    include_events: bool = True,
     date_from: Annotated[date | None, Query()] = None,
     date_to: Annotated[date | None, Query()] = None,
     family: Annotated[
@@ -598,8 +802,11 @@ def get_repeated_outputs(
 ) -> RepeatedOutputPanelRead:
     if date_from and date_to and date_from > date_to:
         raise HTTPException(422, "La fecha inicial no puede ser posterior a la fecha final.")
-    batch = _latest_batch(session)
-    run = _latest_calculation_run(session, batch.id)
+    if calculation_id is not None:
+        batch, run = preventive_publication(session, calculation_id)
+    else:
+        batch = _latest_batch(session)
+        run = _latest_calculation_run(session, batch.id)
     if run is None or run.published_at is None:
         raise HTTPException(503, "Todavía no existe un cálculo publicado para Análisis.")
 
@@ -607,6 +814,27 @@ def get_repeated_outputs(
         DerivedRepeatedOutputCase.calculation_run_id == product_run_id(session, run.id, "repeated")
     ]
     filters = list(base)
+    if system is not None:
+        filters.append(DerivedRepeatedOutputCase.system == system)
+    if component_scope is not None:
+        from allin_api.analysis_panel import scope_filter
+
+        filters.extend(scope_filter(DerivedRepeatedOutputCase, component_scope))
+    if query.strip():
+        filters.append(
+            search_fields_condition(
+                (
+                    DerivedRepeatedOutputCase.component,
+                    DerivedRepeatedOutputCase.system,
+                    DerivedRepeatedOutputCase.padron,
+                    DerivedRepeatedOutputCase.family,
+                    cast(DerivedRepeatedOutputCase.codes, Text),
+                    cast(DerivedRepeatedOutputCase.events, Text),
+                ),
+                query,
+                joined=True,
+            )
+        )
     if date_from:
         filters.append(DerivedRepeatedOutputCase.end_date >= date_from)
     if date_to:
@@ -631,6 +859,10 @@ def get_repeated_outputs(
             session.scalars(select(column).where(*base, column != "").distinct().order_by(column))
         )
 
+    if site:
+        filters.append(
+            participation(session, run.id, "repeated", DerivedRepeatedOutputCase.id, site)
+        )
     count_rows = session.execute(
         select(DerivedRepeatedOutputCase.case_type, func.count())
         .where(*filters)
@@ -640,54 +872,35 @@ def get_repeated_outputs(
         session.scalar(select(func.count()).select_from(DerivedRepeatedOutputCase).where(*filters))
         or 0
     )
+    ordering = [DerivedRepeatedOutputCase.end_date.desc(), DerivedRepeatedOutputCase.id.desc()]
+    if sort == "priority":
+        ordering.insert(
+            0,
+            case(
+                {key: rank for rank, key in enumerate(REPEATED_OUTPUT_SEVERITY_ORDER)},
+                value=func.lower(DerivedRepeatedOutputCase.severity),
+                else_=len(REPEATED_OUTPUT_SEVERITY_ORDER),
+            ),
+        )
+    statement = select(DerivedRepeatedOutputCase)
+    if not include_events:
+        statement = statement.options(defer(DerivedRepeatedOutputCase.events))
     rows = session.scalars(
-        select(DerivedRepeatedOutputCase)
-        .where(*filters)
-        .order_by(DerivedRepeatedOutputCase.end_date.desc(), DerivedRepeatedOutputCase.id.desc())
-        .offset(offset)
-        .limit(limit)
+        statement.where(*filters).order_by(*ordering).offset(offset).limit(limit)
     ).all()
 
-    def value(number) -> float | None:
-        return float(number) if number is not None else None
-
+    site_evidence = evidence_map(session, run.id, "repeated", [r.id for r in rows])
     return RepeatedOutputPanelRead(
+        **{
+            k: v
+            for k, v in publication_sites(session, run.id).items()
+            if k in ("sites", "sites_available")
+        },
         rules_version=REPEATED_OUTPUTS_RULES_VERSION,
         items=[
-            {
-                "id": row.id,
-                "case_type": row.case_type,
-                "reason_code": row.reason_code,
-                "severity": row.severity,
-                "padron": row.padron,
-                "family": row.family,
-                "component": row.component,
-                "system": row.system,
-                "start_date": row.start_date,
-                "end_date": row.end_date,
-                "start_km": value(row.start_km),
-                "end_km": value(row.end_km),
-                "quantity_total": value(row.quantity_total),
-                "unit": row.unit,
-                "event_count": row.event_count,
-                "codes": row.codes,
-                "median_quantity": value(row.median_quantity),
-                "median_scope": row.median_scope,
-                "median_sample_count": row.median_sample_count,
-                "days_between": row.days_between,
-                "km_between": value(row.km_between),
-                "frequency_km": value(row.frequency_km),
-                "life_percent": value(row.life_percent),
-                "quota_quantity": value(row.quota_quantity),
-                "tolerance_percent": value(row.tolerance_percent),
-                "effective_limit": value(row.effective_limit),
-                "window_km": value(row.window_km),
-                "excess_quantity": value(row.excess_quantity),
-                "usage_percent": value(row.usage_percent),
-                "incomplete": row.incomplete,
-                "issues": row.issues,
-                "events": row.events,
-            }
+            _repeated_case_read(
+                row, include_events=include_events, site_evidence=site_evidence.get(str(row.id), {})
+            )
             for row in rows
         ],
         total=total,
@@ -702,4 +915,53 @@ def get_repeated_outputs(
         batch_key=batch.batch_key,
         calculation_id=run.id,
         calculated_at=run.published_at,
+        source_calculation_id=product_run_id(session, run.id, "repeated"),
     )
+
+
+def _repeated_case_read(row, *, include_events=True, site_evidence=None):
+    site_evidence = site_evidence or {}
+    return RepeatedOutputCaseRead.model_validate(
+        {
+            **{
+                key: getattr(row, key)
+                for key in RepeatedOutputCaseRead.model_fields
+                if key not in ("events", "sites")
+            },
+            "sites": site_evidence.get("sites", []),
+            "events": site_evidence.get("events", row.events) if include_events else [],
+        }
+    )
+
+
+@router.get("/salidas-repetidas/{identity}", response_model=RepeatedOutputDetailRead)
+def get_repeated_output_detail(
+    identity: Annotated[int, Path(ge=1)], session: DatabaseSession, calculation_id: UUID
+):
+    batch, run = preventive_publication(session, calculation_id)
+    source = product_run_id(session, run.id, "repeated")
+    row = session.scalar(
+        select(DerivedRepeatedOutputCase).where(
+            DerivedRepeatedOutputCase.id == identity,
+            DerivedRepeatedOutputCase.calculation_run_id == source,
+        )
+    )
+    if row is None:
+        raise HTTPException(404, "El caso no pertenece a esta publicación.")
+    return RepeatedOutputDetailRead(
+        item=_repeated_case_read(
+            row,
+            site_evidence=evidence_map(session, run.id, "repeated", [row.id]).get(str(row.id), {}),
+        ),
+        calculation_id=run.id,
+        source_calculation_id=source,
+        batch_key=batch.batch_key,
+        calculated_at=run.published_at,
+    )
+
+
+@router.get("/sedes")
+@cached_publication_read
+def site_options(session: DatabaseSession, calculation_id: UUID):
+    _, run = preventive_publication(session, calculation_id)
+    return {"calculation_id": run.id, **publication_sites(session, run.id)}

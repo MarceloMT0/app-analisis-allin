@@ -1,9 +1,13 @@
+import { kilometers } from './distanceFormat';
 import { useId, useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowLeft, ChevronRight, ClipboardList } from 'lucide-react';
 import { date, number, type MaintenancePackage, type PlannedItem } from './api';
-import { Modal } from './ui';
+import { PartEvidenceView } from './PartEvidenceView';
+import { RecentOutputs } from './RecentComponentOutputs';
+import { CompatibleParts } from './CompatibleParts';
+import { useDetailQuery, useLocation } from './navigation';
 
-const km = (value: number | null | undefined) => (value == null ? '—' : number(value) + ' km');
+const km = (value: number | null | undefined) => (value == null ? '—' : kilometers(value) + ' km');
 // Short labels are presentation only. Full descriptions remain in the detail.
 const name = (item: PlannedItem) =>
   item.description.split('|').slice(0, 2).join(' · ').trim() || item.component || 'Sin descripción';
@@ -19,109 +23,103 @@ function PartDetail({
   padron: string;
   onClose: () => void;
 }) {
-  const p = item.progress;
-  const evidence = p?.evidence;
+  const progress = item.progress;
   return (
-    <Modal
-      open
-      wide
-      layer={1}
-      title={name(item)}
-      description={[item.code || 'Sin código', 'Padrón ' + padron, data.family].join(' · ')}
+    <PartEvidenceView
+      title={item.component || name(item)}
+      description={['Padrón ' + padron, item.system || data.family].filter(Boolean).join(' · ')}
+      progress={progress}
+      frequencyLabel="Frecuencia del plan"
+      codeDescriptions={{
+        ...(item.code ? { [item.code]: item.description } : {}),
+        ...data.code_descriptions,
+      }}
       onClose={onClose}
-    >
-      <div className="part-detail">
+      actions={
         <button className="text-button" onClick={onClose}>
-          <ArrowLeft size={16} />
-          Volver a repuestos
+          <ArrowLeft size={16} /> Volver a repuestos
         </button>
-        <p className="part-description">{item.description}</p>
-        <div className="detail-metrics">
-          <div>
-            <span>Frecuencia del plan</span>
-            <strong>{p?.frequency_km == null ? 'Sin frecuencia' : km(p.frequency_km)}</strong>
-          </div>
-          <div>
-            <span>Desde el último cambio</span>
-            <strong>
-              {p?.distance_km == null ? p?.distance_label || 'No disponible' : km(p.distance_km)}
-            </strong>
-          </div>
-          <div>
-            <span>Recorrido / plan</span>
-            <strong className={p?.over_plan ? 'text-danger' : ''}>
-              {p?.percent == null ? 'No calculable' : number(p.percent) + ' %'}
-            </strong>
-          </div>
-        </div>
-        {p?.percent != null && (
-          <div className={'part-progress ' + (p.over_plan ? 'over' : '')}>
-            <div className="part-bar" aria-hidden="true">
-              <span style={{ width: p.bar_percent + '%' }} />
-            </div>
-            <p>
-              {p.remaining_km! < 0
-                ? 'Supera el intervalo del plan por ' + km(Math.abs(p.remaining_km!)) + '.'
-                : p.remaining_km === 0
-                  ? 'Se alcanzó el intervalo del plan.'
-                  : 'Faltan ' + km(p.remaining_km) + ' para completar el intervalo del plan.'}
-            </p>
+      }
+    >
+      <CompatibleParts
+        padron={padron}
+        component={item.component}
+        system={item.system}
+        calculationId={data.calculation_id}
+      />
+      {!progress && (
+        <p className="notice">El recorrido estará disponible al publicar un nuevo cálculo.</p>
+      )}
+      <RecentOutputs
+        padron={padron}
+        component={item.component}
+        system={item.system}
+        calculationId={data.calculation_id}
+      />
+      <details className="part-evidence-outputs">
+        <summary>Detalle de la referencia del plan</summary>
+        {(!item.code || !progress?.evidence?.codes.includes(item.code)) && (
+          <div className="part-record-products">
+            <strong>{item.description || item.component || 'Sin descripción'}</strong>
+            {item.code && <small>Código ERP · {item.code}</small>}
           </div>
         )}
-        {!p && (
-          <p className="notice">El recorrido estará disponible al publicar un nuevo cálculo.</p>
-        )}
-        {p?.reason && <p className="notice">{p.reason}</p>}
         {item.warnings.map((warning, i) => (
           <p className="notice" key={i}>
             {warning}
           </p>
         ))}
-        <h3>Último cambio registrado</h3>
         <dl className="facts">
           <div>
-            <dt>Fecha del cambio</dt>
-            <dd>{evidence ? date(evidence.date) : 'Sin registro'}</dd>
-          </div>
-          <div>
-            <dt>Orden de trabajo</dt>
-            <dd>{evidence?.work_order || 'Sin registro'}</dd>
-          </div>
-          <div>
-            <dt>Km del vehículo al cambio</dt>
-            <dd>{evidence ? km(evidence.odometer_km) : 'Sin registro'}</dd>
-          </div>
-          <div>
-            <dt>Km del vehículo al corte</dt>
+            <dt>Kilometraje del bus al corte</dt>
             <dd>{km(data.cutoff_odometer_km)}</dd>
-          </div>
-          <div>
-            <dt>Cantidad registrada</dt>
-            <dd>
-              {evidence ? number(evidence.quantity) + ' ' + (evidence.unit || '—') : 'Sin registro'}
-            </dd>
           </div>
           <div>
             <dt>Fecha de corte</dt>
             <dd>{date(data.cutoff_date)}</dd>
           </div>
+          <div>
+            <dt>Última lectura disponible</dt>
+            <dd>{date(data.last_reading_date)}</dd>
+          </div>
+          <div>
+            <dt>Cantidad registrada</dt>
+            <dd>
+              {progress?.evidence?.quantity == null
+                ? 'Sin dato'
+                : number(progress.evidence.quantity) + ' ' + (progress.evidence.unit || '—')}
+            </dd>
+          </div>
         </dl>
-        {data.last_reading_date && data.last_reading_date !== data.cutoff_date && (
-          <p className="part-footnote">
-            Última lectura disponible: {date(data.last_reading_date)}.
-          </p>
-        )}
-        <p className="part-footnote">
+        <p className="muted">
           Avance respecto del plan, no desgaste físico medido ni vida útil garantizada.
         </p>
-      </div>
-    </Modal>
+      </details>
+    </PartEvidenceView>
   );
 }
 
 function PackageView({ data, padron }: { data: MaintenancePackage; padron: string }) {
-  const [tab, setTab] = useState<'parts' | 'tasks'>('parts');
-  const [selected, setSelected] = useState<PlannedItem | null>(null);
+  const contextual = new URL(useLocation(), window.location.origin).pathname.startsWith(
+    '/app/mantenimiento/programacion',
+  );
+  const [localTab, setLocalTab] = useState<'parts' | 'tasks'>('parts');
+  const [queryTab, setQueryTab] = useDetailQuery<string>('schedulePackageTab', 'parts', contextual);
+  const tab = contextual ? (queryTab === 'tasks' ? 'tasks' : 'parts') : localTab;
+  const setTab = (value: 'parts' | 'tasks') =>
+    contextual ? setQueryTab(value) : setLocalTab(value);
+  const [localSelected, setLocalSelected] = useState<PlannedItem | null>(null);
+  const [selectedRow, setSelectedRow] = useDetailQuery<string | null>(
+    'schedulePart',
+    null,
+    contextual,
+  );
+  const selected = contextual
+    ? ([...data.changes, ...data.pending].find((item) => String(item.source_row) === selectedRow) ??
+      null)
+    : localSelected;
+  const setSelected = (item: PlannedItem | null) =>
+    contextual ? setSelectedRow(item ? String(item.source_row) : null) : setLocalSelected(item);
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
   const id = useId();
   const inspections =
@@ -137,7 +135,14 @@ function PackageView({ data, padron }: { data: MaintenancePackage; padron: strin
     setTab(next === 0 ? 'parts' : 'tasks');
     tabs.current[next]?.focus();
   }
-  const parts = [...data.changes, ...data.pending];
+  // Order published progress without assigning new states or changing plan data.
+  const parts = [...data.changes, ...data.pending].sort((a, b) => {
+    const left = a.progress?.percent;
+    const right = b.progress?.percent;
+    if (left == null) return right == null ? 0 : 1;
+    if (right == null) return -1;
+    return right - left;
+  });
   return (
     <>
       <div className="part-tabs" role="tablist" aria-label="Secciones del próximo MP">
@@ -182,7 +187,7 @@ function PackageView({ data, padron }: { data: MaintenancePackage; padron: strin
                 </caption>
                 <thead>
                   <tr>
-                    <th>Repuesto</th>
+                    <th>Componente controlado</th>
                     <th>Cant.</th>
                     <th>Frecuencia del plan</th>
                     <th>Km desde el último cambio</th>
@@ -203,7 +208,7 @@ function PackageView({ data, padron }: { data: MaintenancePackage; padron: strin
                             setSelected(item);
                           }}
                         >
-                          {name(item)}
+                          {item.component.trim() || 'Sin componente asignado'}
                         </button>
                         <small>{item.code || 'Sin código'}</small>
                         {item.warnings.length > 0 && (

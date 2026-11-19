@@ -29,6 +29,8 @@ def validate_frequency_exceptions(rules, alternatives=()):
         )
 
     for index, rule in enumerate(rules):
+        if any(condition["attribute"] == "family" for condition in rule["conditions"]):
+            raise ValueError("Las excepciones de frecuencia por familia están retiradas.")
         if alternatives and not any(overlaps(rule["conditions"], b) for b in alternatives):
             raise ValueError("La excepción contradice la compatibilidad de la variante.")
         if any(overlaps(rule["conditions"], old["conditions"]) for old in rules[:index]):
@@ -57,24 +59,6 @@ def resolve_vehicle_frequency(settings, code, variant_id, profile, fallback=None
             "reason": "Excepción técnica de la variante",
             "exception_id": matches[0]["id"],
         }
-    family = profile.get("family", {}).get("value")
-    if (
-        family
-        and str(variant_id) not in settings.get("variant_frequencies", {})
-        and code not in settings.get("code_frequencies", {})
-    ):
-        from allin_core.preventive_status import normalize_family
-
-        values = settings.get("family_frequencies", {}).get(normalize_family(family), {})
-        if code in values:
-            km = values[code]
-            return {
-                "km": km,
-                "origin": "family_exception",
-                "reason": "Excepción por familia y código"
-                if km is not None
-                else "Frecuencia por revisar",
-            }
     km, origin = resolve_frequency(settings, code, variant_id, fallback)
     return {"km": km, "origin": origin, "reason": ""}
 

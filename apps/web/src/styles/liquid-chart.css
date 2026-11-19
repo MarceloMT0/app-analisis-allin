@@ -1,0 +1,134 @@
+.interactive-liquid-chart {
+  position: relative;
+  min-width: 0;
+}
+.liquid-chart-scroll {
+  overflow-x: auto;
+}
+.liquid-chart-plot {
+  position: relative;
+}
+.liquid-chart-plot.many-months {
+  min-width: 600px;
+}
+.liquid-chart-guide {
+  color: var(--muted);
+  opacity: 0.65;
+}
+.liquid-chart-targets {
+  position: absolute;
+  inset: 0;
+}
+.liquid-chart .liquid-chart-target {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  color: var(--muted);
+  background: transparent;
+  cursor: crosshair;
+  min-width: 0;
+  font: inherit;
+}
+.liquid-chart .liquid-chart-target:focus-visible {
+  outline: 2px dashed var(--accent);
+  outline-offset: -3px;
+  background: #bd481f08;
+}
+.liquid-chart-target > span {
+  position: absolute;
+  bottom: 0;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 400;
+}
+.liquid-chart-tip {
+  position: absolute;
+  z-index: 3;
+  top: 50px;
+  width: 280px;
+  max-width: calc(100% - 24px);
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 6px 20px #20382c26;
+  color: var(--ink);
+}
+.liquid-chart-tip.align-right {
+  right: 6%;
+}
+.liquid-chart-tip.align-left {
+  left: 6%;
+}
+.liquid-chart-tip > strong {
+  display: block;
+  font-size: 15px;
+  margin-bottom: 5px;
+}
+.liquid-chart-tip > strong::first-letter {
+  text-transform: uppercase;
+}
+.liquid-chart-tip > small {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.liquid-chart-tip dl {
+  margin: 14px 0 10px;
+  display: grid;
+  gap: 10px;
+}
+.liquid-chart-tip dl > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.liquid-chart-tip dt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.liquid-chart-tip dd {
+  margin: 0;
+  text-align: right;
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.liquid-chart-tip i {
+  flex-shrink: 0;
+}
+.liquid-chart-tip p,
+.liquid-chart-hint {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  margin: 10px 0 0;
+}
+@media (max-width: 640px) {
+  .liquid-chart-tip {
+    position: relative;
+    top: auto;
+    width: 100%;
+    max-width: 100%;
+    margin-top: 14px;
+    box-shadow: none;
+  }
+  .liquid-chart-tip.align-left,
+  .liquid-chart-tip.align-right {
+    left: auto;
+    right: auto;
+  }
+  .liquid-chart-target > span {
+    font-size: 10px;
+  }
+}

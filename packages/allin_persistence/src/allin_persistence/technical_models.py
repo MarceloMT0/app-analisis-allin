@@ -135,6 +135,7 @@ class ComponentWorkspaceSettings(Base):
     dismissed_codes: Mapped[list] = mapped_column(JSON_DOCUMENT, nullable=False, default=list)
     default_alternatives: Mapped[list] = mapped_column(JSON_DOCUMENT, nullable=False, default=list)
     consumption_policy: Mapped[dict | None] = mapped_column(JSON_DOCUMENT)
+    ficha_tracking: Mapped[bool | None] = mapped_column(Boolean)
     default_frequency_km: Mapped[float | None] = mapped_column(Numeric(14, 3))
     variant_frequencies: Mapped[dict] = mapped_column(JSON_DOCUMENT, nullable=False, default=dict)
     code_frequencies: Mapped[dict] = mapped_column(JSON_DOCUMENT, nullable=False, default=dict)

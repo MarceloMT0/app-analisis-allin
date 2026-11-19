@@ -25,7 +25,6 @@ def operational_frequencies(session, batch_id, cutoff=None, catalog=None, techni
         or row.variant_frequencies
         or row.code_frequencies
         or row.frequency_exceptions
-        or row.family_frequencies
     }
     if not settings:
         return {}
@@ -47,7 +46,7 @@ def operational_frequencies(session, batch_id, cutoff=None, catalog=None, techni
         if technical_profiles is not None
         else (
             profiles(session, batch_id)
-            if any(r.frequency_exceptions or r.family_frequencies for r in settings.values())
+            if any(r.frequency_exceptions for r in settings.values())
             else {}
         )
     )
@@ -69,7 +68,6 @@ def operational_frequencies(session, batch_id, cutoff=None, catalog=None, techni
             "variant_frequencies": row.variant_frequencies,
             "code_frequencies": row.code_frequencies,
             "frequency_exceptions": exception_rules[subject_id],
-            "family_frequencies": row.family_frequencies,
         }
         value, origin = resolve_frequency(
             config,
@@ -85,12 +83,11 @@ def operational_frequencies(session, batch_id, cutoff=None, catalog=None, techni
                     "code": "Frecuencia del código",
                 }[origin],
             )
-        if config["frequency_exceptions"].get(str(variant)) or row.family_frequencies:
+        if config["frequency_exceptions"].get(str(variant)):
             for padron, profile in fleet.items():
                 resolved = resolve_vehicle_frequency(config, code, variant, profile["fields"])
                 if resolved["origin"] in {
                     "exception",
-                    "family_exception",
                     "missing_data",
                     "conflict",
                 }:

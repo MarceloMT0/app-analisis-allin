@@ -3,7 +3,7 @@
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StrictBool, model_validator
 
 from allin_contracts.compatibility import Condition, Declaration
 
@@ -22,7 +22,7 @@ class FrequencyException(BaseModel):
 
 class WorkspaceChange(BaseModel):
     component: str = Field(min_length=1, max_length=300)
-    system: str = Field(min_length=1, max_length=300)
+    system: str = Field(default="", max_length=300)
     expected_version: int | None = Field(default=None, ge=1)
     action: Literal[
         "keywords",
@@ -30,7 +30,7 @@ class WorkspaceChange(BaseModel):
         "frequency",
         "compatibility",
         "frequency_exceptions",
-        "family_frequency",
+        "tracking",
     ]
     family: str = Field(default="", max_length=300)
     codes: list[str] = Field(default_factory=list, max_length=1000)
@@ -44,9 +44,18 @@ class WorkspaceChange(BaseModel):
     frequency_km: float | None = Field(default=None, gt=0, le=10_000_000)
     alternatives: list[list[Condition]] = Field(default_factory=list, max_length=30)
     frequency_exceptions: list[FrequencyException] = Field(default_factory=list, max_length=100)
+    ficha_tracking: StrictBool | None = None
 
     @model_validator(mode="after")
     def validate_conditions(self):
+        if self.action == "tracking":
+            if "ficha_tracking" not in self.model_fields_set:
+                raise ValueError("Indica Sí, No o restaurar el valor importado.")
+            if self.scope != "component" or self.code or self.variant_id:
+                raise ValueError("El seguimiento se configura por componente y sistema.")
+            return self
+        if not self.system.strip():
+            raise ValueError("Selecciona el sistema del componente.")
         if self.action == "frequency_exceptions" and (
             self.scope != "variant" or not self.variant_id or not self.variant_expected_version
         ):

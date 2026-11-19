@@ -1,5 +1,4 @@
 import { expect, test, type Page } from './officeFixture';
-import { openView } from './navigationHelpers';
 
 async function fixture(page: Page, outputInterval = false) {
   const writes: string[] = [];
@@ -126,30 +125,31 @@ async function fixture(page: Page, outputInterval = false) {
   return writes;
 }
 
-test('Vida histórica conserva filtros y abre evidencia válida o excluida con teclado', async ({
+test('canonical history preserves filters and opens excluded evidence with keyboard', async ({
   page,
 }) => {
   const writes = await fixture(page);
-  await page.goto('/app/analisis/resumen');
-  await openView(page, 'Vida histórica');
-  await expect(page.getByText('Elige un componente para comenzar')).toBeVisible();
-  await page
-    .getByRole('combobox', { name: 'Componente controlado', exact: true })
-    .selectOption('ALTERNADOR\u001fELÉCTRICO');
-  await expect(page.getByRole('heading', { name: 'Vida por familia', exact: true })).toBeVisible();
+  const reads: URL[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === '/analisis/vida-historica') reads.push(url);
+  });
+  await page.goto('/app/analisis/vida-historica');
+  await expect(page).toHaveURL(/\/app\/flota\/estado-piezas\/historico/);
   await expect(
-    page.getByRole('combobox', { name: 'Condición', exact: true }).locator('option'),
-  ).toHaveText(['Global · todas las condiciones', 'Nuevo', 'Reparado']);
-  await expect(page.getByText(/basta una pieza reparada/)).toBeVisible();
+    page.getByRole('heading', { name: 'Histórico por intervalos', level: 1 }),
+  ).toBeVisible();
+  await expect(page.getByText('Elige un componente para comenzar')).toBeVisible();
+  expect(reads.filter((url) => url.searchParams.has('calculation_id'))).toHaveLength(0);
+  await page.getByRole('button', { name: 'Componente controlado', exact: true }).click();
+  const search = page.getByRole('combobox', { name: 'Buscar componente histórico', exact: true });
+  await search.fill('*alter*');
+  await search.press('ArrowDown');
+  await search.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Por familia', exact: true })).toBeVisible();
   await page
     .getByRole('combobox', { name: 'Desglosar por', exact: true })
     .selectOption('family_code');
-  await expect(page.getByRole('heading', { name: 'Vida por familia y código' })).toBeVisible();
-  await expect(
-    page
-      .getByRole('table', { name: 'Comparación de vida histórica' })
-      .getByText('Historial insuficiente'),
-  ).toBeVisible();
   await page.getByRole('combobox', { name: 'Condición', exact: true }).selectOption('REPARADO');
   await page.getByRole('combobox', { name: 'Familia', exact: true }).selectOption('FAMILIA QA');
   await page.getByRole('combobox', { name: 'Código ERP', exact: true }).selectOption('ALT.R');
@@ -160,77 +160,52 @@ test('Vida histórica conserva filtros y abre evidencia válida o excluida con t
   await expect(page.getByRole('combobox', { name: 'Código ERP', exact: true })).toHaveValue(
     'ALT.R',
   );
-  const button = page.getByRole('button', { name: 'Ver intervalos FAMILIA QA ALT.R Reparado' });
-  await button.focus();
-  await button.press('Enter');
-  const dialog = page.getByRole('dialog');
-  await expect(dialog.getByText('OT OT-INICIO', { exact: false })).toBeVisible();
+  const trigger = page.getByRole('button', { name: 'Ver intervalos FAMILIA QA ALT.R Reparado' });
+  await trigger.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Intervalos · ALTERNADOR', exact: true });
+  await expect(dialog).toContainText('OT-INICIO');
   await dialog.getByRole('combobox', { name: 'Mostrar', exact: true }).selectOption('excluded');
   await expect(
     dialog.getByText('Falta kilometraje válido en un extremo del intervalo.'),
   ).toBeVisible();
-  await dialog.press('Escape');
-  await expect(dialog).not.toBeVisible();
-  await expect(button).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
   expect(writes).toEqual([]);
 });
 
-test('Vida histórica y detalle se adaptan a móvil sin desbordar la página', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  const writes = await fixture(page);
+test('canonical history and nested interval evidence fit narrow screens', async ({ page }) => {
+  await fixture(page);
   await page.goto('/app/analisis/vida-historica?component=ALTERNADOR&system=ELÉCTRICO');
-  await expect(page.getByRole('heading', { level: 1, name: 'Vida histórica' })).toBeVisible();
-  await page.getByRole('button', { name: 'Filtros', exact: true }).click();
-  await page.getByRole('combobox', { name: 'Familia', exact: true }).selectOption('FAMILIA QA');
-  await page.getByRole('button', { name: /^Cerrar filtros/ }).click();
-  await page.getByRole('button', { name: 'Ver todos los intervalos', exact: true }).click();
-  await expect(
-    page.getByRole('dialog').getByRole('table', { name: 'Evidencia de intervalos históricos' }),
-  ).toBeVisible();
-  expect(
-    await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
-  ).toBeTruthy();
-  expect(writes).toEqual([]);
+  for (const width of [1440, 1024, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(
+      page.getByRole('heading', { name: 'Histórico por intervalos', level: 1 }),
+    ).toBeVisible();
+    await page.getByRole('button', { name: 'Ver todos los intervalos', exact: true }).click();
+    const list = page.getByRole('dialog', { name: 'Intervalos · ALTERNADOR', exact: true });
+    await list.getByRole('button', { name: 'Padrón QA-001', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'ALTERNADOR', exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+    await page.keyboard.press('Escape');
+    await expect(list).toBeVisible();
+    await page.keyboard.press('Escape');
+  }
 });
 
-test('Los líquidos muestran intervalo entre salidas, rellenos y respaldo por familia y código', async ({
+test('liquid intervals retain unit-specific rates and distinguish movements from lifetime', async ({
   page,
 }) => {
   const writes = await fixture(page, true);
   await page.goto('/app/analisis/vida-historica?component=ALTERNADOR&system=ELÉCTRICO');
-  await expect(
-    page.getByText('Intervalo histórico entre salidas · mediana', { exact: true }),
-  ).toBeVisible();
-  await expect(page.getByText(/En líquidos incluye cambios y rellenos/)).toBeVisible();
-  const quantityPanel = page.locator('.historical-quantity-panel');
-  await expect(
-    quantityPanel.getByRole('heading', { name: 'Salida de líquido por recorrido' }),
-  ).toBeVisible();
-  await expect(quantityPanel.getByText('75 LT/15.000 km', { exact: true })).toBeVisible();
-  await expect(quantityPanel.getByText('100 LT · 20,000 km', { exact: true })).toBeVisible();
-  await expect(quantityPanel.getByText('Historial insuficiente', { exact: true })).toBeVisible();
-  await expect(quantityPanel.getByText(/cantidades o unidades incompletas/)).toBeVisible();
-  await expect(
-    page.getByRole('heading', { name: 'Intervalo por familia', exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole('columnheader', { name: 'Intervalo mediano', exact: true }),
-  ).toBeVisible();
-  await page.getByRole('combobox', { name: 'Desglosar por', exact: true }).selectOption('code');
-  await expect(
-    page.getByRole('heading', { name: 'Intervalo por código', exact: true }),
-  ).toBeVisible();
-  await page.getByRole('button', { name: 'Ver todos los intervalos', exact: true }).click();
-  await expect(
-    page.getByRole('dialog').getByText('Intervalo mediano', { exact: true }),
-  ).toBeVisible();
-  await expect(page.getByRole('dialog').getByText('9 intervalos · 5 padrones')).toBeVisible();
-  await expect(
-    page.getByRole('dialog').getByText('Cantidad neta: 12.5 LT', { exact: true }),
-  ).toBeVisible();
-  await page.getByRole('dialog').press('Escape');
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect(quantityPanel.getByText('75 LT/15.000 km', { exact: true })).toBeVisible();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await expect(page.getByText('Intervalo entre salidas · mediana', { exact: true })).toBeVisible();
+  await page.getByText('Salidas por recorrido', { exact: true }).click();
+  const quantities = page.locator('.historical-quantity-panel');
+  await expect(quantities.getByText('75 LT/15.000 km', { exact: true })).toBeVisible();
+  await expect(quantities.getByText('100 LT · 20,000 km', { exact: true })).toBeVisible();
+  await expect(quantities.getByText('Historial insuficiente', { exact: true })).toBeVisible();
+  await expect(quantities.getByText(/cantidades o unidades incompletas/)).toBeVisible();
   expect(writes).toEqual([]);
 });

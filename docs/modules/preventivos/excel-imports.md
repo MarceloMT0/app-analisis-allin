@@ -3,12 +3,34 @@
 ## Uso cotidiano
 
 1. Actualizar, recalcular y guardar las bases XLSX en Excel. Cerrar los libros.
-2. En Allin, abrir **Preventivos > Importaciones**.
+2. En Allin, abrir **Datos > Importaciones**. El acceso clásico de Preventivos sigue disponible.
 3. Elegir solo los Excel actualizados y pulsar **Cargar y revisar**.
 4. Revisar filas, fechas validas, errores y advertencias. Confirmar que son bases completas.
 5. Pulsar **Aplicar actualizacion** y mantener Allin encendido hasta finalizar.
 
 No hacen falta comandos ni ingreso fila por fila. No existe sincronizacion automatica al guardar un Excel: la app cambia al aplicar una importacion. No se escribe de regreso a las bases ni al XLSM.
+
+## Presentación en Datos (2026-11-11)
+
+`/app/datos/importaciones` ofrece **Actualizar desde Excel** e **Historial**.
+La primera vista separa elección, revisión y aplicación. El informe muestra filas,
+fechas, errores y advertencias; distingue archivos reemplazados y conservados.
+Aplicar requiere confirmar bases completas. Los estados de revisión y cálculo se
+consultan automáticamente cada dos segundos mientras están procesándose; no se
+reenvían escrituras. Una carga interrumpida conserva la recuperación existente.
+
+Historial reutiliza las últimas 20 cargas y los últimos 50 lotes del contrato
+actual, mostrando ese alcance explícitamente. Una fila completa abre el informe
+en una ventana de consulta, con cierre fuera/Escape y retorno del foco. `importView`
+y `importJob` conservan vista e informe al recargar o usar Atrás/Adelante. No se
+guardan archivos ni confirmaciones en la URL. El lote publicado se identifica
+cuando está entre los lotes disponibles. El historial no es un archivo paginado
+de todas las cargas anteriores.
+
+El perfil de consulta puede revisar informes sin controles de carga, aplicación o
+descarte. La presentación clásica comparte el mismo flujo. No se cambian fuentes,
+validaciones, confirmación, auditoría, esquema ni worker. La descarga de bases no
+forma parte de esta entrega. Ver [comprobaciones](../../reviews/data-imports-2026-11-11.md).
 
 ## Contrato y limites
 
@@ -30,7 +52,30 @@ Salidas alternativas: `unchanged`, `failed`, `cancelled`. Solo `ready` permite c
 
 - API: recibe bytes limitados por archivo y crea `excel_import_jobs`. No analiza libros ni ejecuta calculos dentro de HTTP.
 - Worker: verifica huellas, hereda fuentes no seleccionadas, revisa las tablas, importa y calcula.
-- Directorios privados: `ALLIN_SOURCE_BATCH_ROOT/import-<UUID>/`, sin rutas elegidas por el navegador. El manifiesto fija las huellas verificadas en la revision; se vuelven a verificar antes de importar.
+- En la carga diaria, cuando cambian Salidas y KM y se pueden reutilizar los
+  informes de las demás fuentes, el worker revisa ambos libros en dos procesos
+  independientes. Reúne los informes en el orden habitual y pone a disposición
+  sus preparados cuando terminan ambas revisiones. Si el grupo de procesos falla,
+  repite la revisión en modo secuencial. Los errores de validación siguen el
+  flujo de revisión fallida.
+- El directorio privado `ALLIN_SOURCE_BATCH_ROOT/import-<UUID>/` guarda el manifiesto y las
+  filas revisadas en registros JSON comprimidos y versionados. El worker verifica las huellas
+  del XLSX y el contenido preparado al confirmar. Si falla el archivo preparado, vuelve a leer
+  el XLSX cuya huella coincide. Una huella distinta del XLSX exige una revisión nueva.
+- Cuando coinciden la huella y la versión del lector, el worker puede copiar las filas crudas
+  y normalizadas de la fuente anterior al lote nuevo. Si conserva el informe compatible, también
+  lo reutiliza. Los archivos y números de fila siguen formando parte de la procedencia.
+- PostgreSQL carga por COPY en lotes las filas crudas de Salidas y KM y las lecturas
+  normalizadas de KM cuando cambia su fuente. La carga usa la transacción del importador
+  y conserva la identidad de cada fila, su contenido y su orden de origen.
+- Las importaciones son instantáneas completas. El worker compara el contenido por orden ERP,
+  código y padrón. La revisión guarda huellas por bloques y ámbitos en el directorio privado.
+  Conserva filas repetidas y reevalúa anulaciones cuando cambia su orden. Las huellas por
+  código permiten trasladar resúmenes ERP con la misma evidencia y consultar por número de
+  fila las salidas de los códigos afectados. Con el índice preparado, PostgreSQL puede
+  recuperar ese conjunto en una consulta y entregar al resumen solo el código, la
+  descripción y la fecha de movimiento. Con un índice ausente o inválido, el worker
+  usa los datos completos de las filas importadas para obtener sus huellas.
 - Alembic `0003_importacion_excel` agrega los trabajos y el estado `staged` sin borrar registros existentes.
 - Importacion y calculo son transacciones distintas, pero lote y resultado se hacen visibles juntos al publicar el calculo. Si falla antes, sigue vigente el ultimo lote publicado.
 - El worker comparte el bloqueo PostgreSQL `856710321` con los recalculos. Recupera trabajos interrumpidos; si la publicacion ya ocurrio, completa el trabajo sin volver a importar. Los recalculos de MP pendientes se redirigen al lote publicado vigente para incluir registros hechos durante una importacion.

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   alertsApi,
@@ -10,7 +11,11 @@ import {
 } from './alertsApi';
 import { canWrite } from './session';
 import { Empty, ErrorBox } from './ui';
-import { number } from './api';
+import { ApiError, number } from './api';
+import { AlertsNavigation } from './AlertsNavigation';
+import { useDraft } from './NavigationGuard';
+import { requestNavigation } from './navigationBlocker';
+import { navigate, useLocation } from './navigation';
 
 export function AlertConfiguration() {
   const client = useQueryClient();
@@ -18,40 +23,90 @@ export function AlertConfiguration() {
     queryKey: ['operational-alert-settings'],
     queryFn: ({ signal }) => alertsApi<AlertSettings>('/configuracion', { signal }),
   });
-  const [subject, setSubject] = useState('');
+  const location = useLocation();
+  const subject = new URLSearchParams(location.split('?')[1]).get('alertSubject') || '';
+  function setSubject(value: string) {
+    const params = new URLSearchParams(window.location.search);
+    if (value) params.set('alertSubject', value);
+    else params.delete('alertSubject');
+    navigate(window.location.pathname + (params.size ? `?${params}` : ''), false);
+  }
   const [epoch, setEpoch] = useState(0);
-  if (settings.error)
-    return <ErrorBox error={settings.error} retry={() => void settings.refetch()} />;
-  if (!settings.data) return <Empty title="Cargando configuración…" />;
   return (
-    <section className="severe-alerts">
-      <label className="sa-scope">
-        Aplicar a
-        <select value={subject} onChange={(e) => setSubject(e.target.value)}>
-          <option value="">Configuración general</option>
-          {settings.data.components.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.component} · {c.system}
-            </option>
-          ))}
-        </select>
-      </label>
-      <SettingsEditor
-        key={`${subject}:${epoch}`}
-        subject={subject}
-        settings={settings.data}
-        reload={async () => {
-          const next = await settings.refetch();
-          if (next.error) throw next.error;
-          return next.data!;
-        }}
-        saved={() => {
-          void client
-            .invalidateQueries({ queryKey: ['operational-alert-settings'] })
-            .then(() => setEpoch((e) => e + 1));
-          void client.invalidateQueries({ queryKey: ['operational-alert-summary'] });
-        }}
-      />
+    <section className="severe-alerts sa-workspace sa-settings-workspace">
+      <header className="page-heading">
+        <div className="page-title-group">
+          <span className="page-title-icon">
+            <SlidersHorizontal size={26} aria-hidden="true" />
+          </span>
+          <div>
+            <h1>Criterios de severidad</h1>
+            <p>Ajusta los umbrales y revisa su efecto antes de guardarlos.</p>
+          </div>
+        </div>
+        <button
+          className="button secondary"
+          disabled={settings.isFetching}
+          onClick={() =>
+            requestNavigation(() => {
+              void settings.refetch();
+            })
+          }
+        >
+          <RefreshCw size={18} aria-hidden="true" /> Actualizar datos
+        </button>
+      </header>
+      <AlertsNavigation settings />
+      {settings.error ? (
+        <ErrorBox error={settings.error} retry={() => void settings.refetch()} />
+      ) : !settings.data ? (
+        <Empty title="Cargando configuración…" />
+      ) : subject && !settings.data.components.some((c) => c.id === subject) ? (
+        <Empty title="Componente no disponible">
+          <button className="text-button" onClick={() => setSubject('')}>
+            Abrir configuración general
+          </button>
+        </Empty>
+      ) : (
+        <>
+          <div className="sa-panel sa-settings-scope">
+            <label className="sa-scope">
+              Aplicar a
+              <select
+                value={subject}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  setSubject(value);
+                }}
+              >
+                <option value="">Configuración general</option>
+                {settings.data.components.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.component} · {c.system}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p className="sa-caption">Los cambios requieren previsualización y motivo.</p>
+          </div>
+          <SettingsEditor
+            key={`${subject}:${epoch}`}
+            subject={subject}
+            settings={settings.data}
+            reload={async () => {
+              const next = await settings.refetch();
+              if (next.error) throw next.error;
+              return next.data!;
+            }}
+            saved={() => {
+              void client
+                .invalidateQueries({ queryKey: ['operational-alert-settings'] })
+                .then(() => setEpoch((e) => e + 1));
+              void client.invalidateQueries({ queryKey: ['operational-alert-summary'] });
+            }}
+          />
+        </>
+      )}
     </section>
   );
 }
@@ -77,6 +132,13 @@ function SettingsEditor({
   const [snapshot, setSnapshot] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error>();
+  const [uncertainSave, setUncertainSave] = useState(false);
+  const [initial] = useState(() => JSON.stringify(original.thresholds));
+  const releaseDraft = useDraft(
+    JSON.stringify(draft) !== initial || !!reason.trim() || restore,
+    canWrite(),
+  );
+  const uncertain = uncertainSave || (error instanceof ApiError && error.uncertain);
   const result = useQuery({
     queryKey: ['alert-simulation', simulation],
     queryFn: ({ signal }) =>
@@ -92,6 +154,7 @@ function SettingsEditor({
     setRestore(false);
   }
   async function preview(useGeneral = false) {
+    if (busy || uncertain || !canWrite()) return;
     setBusy(true);
     setError(undefined);
     try {
@@ -115,7 +178,7 @@ function SettingsEditor({
     }
   }
   async function save() {
-    if (!simulation) return;
+    if (!simulation || busy || uncertain || !canWrite()) return;
     setBusy(true);
     setError(undefined);
     try {
@@ -128,8 +191,10 @@ function SettingsEditor({
           reason,
         }),
       });
+      releaseDraft();
       saved();
     } catch (e) {
+      if (e instanceof ApiError && e.uncertain) setUncertainSave(true);
       setError(e instanceof Error ? e : new Error(String(e)));
     } finally {
       setBusy(false);
@@ -158,43 +223,56 @@ function SettingsEditor({
           </span>
         )}
       </header>
-      <div className="sa-toggle-list">
-        {Object.entries(alertKinds).map(([key, label]) => (
-          <label key={key}>
-            <input
-              type="checkbox"
-              disabled={!canWrite()}
-              checked={draft.enabled[key as AlertKind]}
-              onChange={(e) =>
-                changed({ ...draft, enabled: { ...draft.enabled, [key]: e.target.checked } })
-              }
-            />
-            {label}
-          </label>
-        ))}
-      </div>
-      <div className="sa-thresholds">
-        {fields.map(([key, label, unit]) => (
-          <label key={key}>
-            {label}
-            <span>
+      <div className="sa-settings-section">
+        <h3>Tipos de alerta</h3>
+        <div className="sa-toggle-list">
+          {Object.entries(alertKinds).map(([key, label]) => (
+            <label key={key}>
               <input
-                type="number"
-                aria-label={label}
-                min={key === 'overdue_percent' ? 101 : key === 'repeated_life_percent' ? 0.1 : 1.01}
-                max={key === 'repeated_life_percent' ? 75 : 10000}
-                step="any"
+                type="checkbox"
                 disabled={!canWrite()}
-                value={draft[key]}
-                onChange={(e) => changed({ ...draft, [key]: Number(e.target.value) })}
+                checked={draft.enabled[key as AlertKind]}
+                onChange={(e) =>
+                  changed({ ...draft, enabled: { ...draft.enabled, [key]: e.target.checked } })
+                }
               />
-              <small>{unit}</small>
-            </span>
-          </label>
-        ))}
+              {label}
+            </label>
+          ))}
+        </div>
+      </div>
+      <div className="sa-settings-section">
+        <h3>Umbrales</h3>
+        <div className="sa-thresholds">
+          {fields.map(([key, label, unit]) => (
+            <label key={key}>
+              {label}
+              <span>
+                <input
+                  type="number"
+                  aria-label={label}
+                  min={
+                    key === 'overdue_percent' ? 101 : key === 'repeated_life_percent' ? 0.1 : 1.01
+                  }
+                  max={key === 'repeated_life_percent' ? 75 : 10000}
+                  step="any"
+                  disabled={!canWrite()}
+                  value={draft[key]}
+                  onChange={(e) => changed({ ...draft, [key]: Number(e.target.value) })}
+                />
+                <small>{unit}</small>
+              </span>
+            </label>
+          ))}
+        </div>
       </div>
       {canWrite() && (
         <>
+          {uncertainSave && (
+            <p className="notice" role="status">
+              El envío está bloqueado. Revisa la configuración vigente antes de iniciar otro cambio.
+            </p>
+          )}
           <label>
             Motivo del cambio
             <input
@@ -204,11 +282,19 @@ function SettingsEditor({
             />
           </label>
           <div className="sa-actions">
-            <button className="button secondary" disabled={busy} onClick={() => void preview()}>
+            <button
+              className="button secondary"
+              disabled={busy || uncertain}
+              onClick={() => void preview()}
+            >
               Previsualizar
             </button>
             {component?.own && (
-              <button className="text-button" disabled={busy} onClick={() => void preview(true)}>
+              <button
+                className="text-button"
+                disabled={busy || uncertain}
+                onClick={() => void preview(true)}
+              >
                 Usar general
               </button>
             )}
@@ -216,7 +302,7 @@ function SettingsEditor({
           {simulation && (
             <div className="sa-preview" role="status">
               {result.error ? (
-                <ErrorBox error={result.error} />
+                <ErrorBox error={result.error} retry={() => void result.refetch()} />
               ) : result.data?.status === 'failed' ? (
                 <p>{result.data.error}</p>
               ) : !result.data?.result ? (
@@ -268,6 +354,7 @@ function SettingsEditor({
             className="button primary"
             disabled={
               busy ||
+              uncertain ||
               reason.trim().length < 3 ||
               result.data?.status !== 'completed' ||
               snapshot !== JSON.stringify(restore ? settings.thresholds : draft)

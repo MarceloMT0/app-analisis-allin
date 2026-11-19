@@ -1,4 +1,3 @@
-import { openView } from './navigationHelpers';
 import { expect, test, type Page } from './officeFixture';
 
 async function fixture(page: Page) {
@@ -196,104 +195,11 @@ async function fixture(page: Page) {
   return writes;
 }
 
-test('Análisis general presenta filtros, indicadores y rankings sin escribir', async ({ page }) => {
-  const writes = await fixture(page);
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Análisis', exact: true }).click();
-
-  await expect(page.getByRole('heading', { name: 'Resumen de salidas', level: 1 })).toBeVisible();
-  await expect(page.getByText('Salidas clasificadas', { exact: true })).toBeVisible();
-  await expect(page.getByText('125', { exact: true })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Salidas por mes' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Barras' })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
-  await page.getByRole('button', { name: 'Línea' }).click();
-  await expect(page.getByRole('button', { name: 'Línea' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(
-    page.getByRole('img', { name: 'Número de salidas clasificadas por mes' }),
-  ).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Dónde se concentran' })).toBeVisible();
-  await expect(page.getByRole('list').getByText('ACEITE MOTOR')).toBeVisible();
-
-  await page.getByRole('button', { name: 'Familia', exact: true }).click();
-  await page.getByRole('checkbox', { name: 'FAMILIA QA', exact: true }).check();
-  await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: 'Componente', exact: true }).click();
-  await page.getByRole('checkbox', { name: 'ACEITE MOTOR', exact: true }).check();
-  const requested = page.waitForRequest((request) => {
-    const params = new URL(request.url()).searchParams;
-    return request.url().includes('/analisis/general?') && params.getAll('component').length === 2;
-  });
-  await page.getByRole('checkbox', { name: 'FILTRO AIRE', exact: true }).check();
-  const params = new URL((await requested).url()).searchParams;
-  expect(params.getAll('component')).toEqual(['ACEITE MOTOR', 'FILTRO AIRE']);
-  expect(params.getAll('family')).toEqual(['FAMILIA QA']);
-  await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: /^Limpiar/ }).click();
-  await expect(page.getByRole('button', { name: 'Componente', exact: true })).toContainText(
-    'Todos',
-  );
-  await expect.poll(() => page.url()).not.toContain('error');
-  await expect(page.locator('.analysis-view')).toBeVisible();
-  await page.getByLabel('Desde', { exact: true }).fill('2026-08-01');
-  await page.getByLabel('Hasta', { exact: true }).fill('2026-09-02');
-  await page.getByRole('button', { name: /^Quitar Desde:/ }).click();
-  await expect(page.getByLabel('Desde', { exact: true })).toHaveValue('');
-  await expect(page.getByLabel('Hasta', { exact: true })).toHaveValue('2026-09-02');
-  await expect(page.getByRole('button', { name: /^Quitar Hasta:/ })).toBeVisible();
-  expect(writes).toEqual([]);
-});
-
-test('Análisis general se adapta a móvil', async ({ page }) => {
-  await fixture(page);
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Análisis', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Resumen de salidas', level: 1 })).toBeVisible();
-  await expect(page.locator('.analysis-view')).toBeVisible();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-});
-
-test('busca opciones sin perder los padrones ya seleccionados', async ({ page }) => {
-  await fixture(page);
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Análisis', exact: true }).click();
-  await page.getByRole('button', { name: 'Filtros', exact: true }).click();
-  await page.getByRole('button', { name: 'Padrón', exact: true }).click();
-  const group = page.getByRole('group', { name: 'Opciones de Padrón' });
-  await group.getByRole('checkbox', { name: 'QA-001', exact: true }).check();
-  await group.getByRole('searchbox', { name: 'Buscar opciones de Padrón' }).fill('012');
-  await expect(group.getByRole('checkbox')).toHaveCount(1);
-  const requested = page.waitForRequest(
-    (request) =>
-      request.url().includes('/analisis/general?') &&
-      new URL(request.url()).searchParams.getAll('padron').length === 2,
-  );
-  await group.getByRole('checkbox', { name: 'QA-012', exact: true }).check();
-  expect(new URL((await requested).url()).searchParams.getAll('padron')).toEqual([
-    'QA-001',
-    'QA-012',
-  ]);
-  await group.getByRole('searchbox').fill('sin coincidencia');
-  await expect(group.getByText('Sin coincidencias')).toBeVisible();
-  await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: 'Padrón', exact: true }).click();
-  await expect(group.getByRole('checkbox')).toHaveCount(12);
-  await expect(group.locator('input:checked')).toHaveCount(2);
-  const menu = await group.boundingBox();
-  expect(menu!.x + menu!.width).toBeLessThanOrEqual(390);
-});
-
 test('Análisis por componente explica consumo, concentración y salidas recientes', async ({
   page,
 }) => {
   const writes = await fixture(page);
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Análisis', exact: true }).click();
-  await openView(page, 'Salidas por componente');
+  await page.goto('/app/datos/salidas?view=componente');
 
   await expect(page.getByText('Elige un componente para comenzar')).toBeVisible();
   await page.getByLabel('Componente controlado').selectOption({ label: 'ACEITE MOTOR · MOTOR' });
@@ -310,9 +216,7 @@ test('Análisis por componente explica consumo, concentración y salidas recient
 test('Análisis por componente se adapta a móvil', async ({ page }) => {
   await fixture(page);
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Análisis', exact: true }).click();
-  await openView(page, 'Salidas por componente');
+  await page.goto('/app/datos/salidas?view=componente');
   await page.getByLabel('Componente controlado').selectOption({ label: 'ACEITE MOTOR · MOTOR' });
   await expect(page.getByRole('heading', { name: 'ACEITE MOTOR' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);

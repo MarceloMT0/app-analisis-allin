@@ -220,6 +220,68 @@ def test_worker_preparation_reuses_net_quantities_and_keeps_open_refills():
     assert context.historical_events == []  # Below change minimum, still counts here.
 
 
+@pytest.mark.parametrize(
+    ("observed_units", "expected"),
+    [(["GLN", "galón", "LTR"], "GLN"), (["GLN", "LTR"], ""), (["LT"], "LTR"), ([], "")],
+)
+def test_missing_liquid_units_use_the_unique_volume_mode(observed_units, expected):
+    from types import SimpleNamespace
+
+    from allin_core.liquid_consumption import prepare_facts
+    from allin_core.maintenance_package import PlanSourceRow
+    from allin_core.repeated_outputs import OutputQuotaPolicy
+
+    units = [*observed_units, " ", "BAL", ""]
+    context = SimpleNamespace(
+        km={},
+        cutoff=END,
+        liquid_net_rows=[
+            {
+                "_padron": "1",
+                "_code": "OIL",
+                "_fecha": END,
+                "_source_row": index,
+                "_ot": str(index),
+                "Unidad": unit,
+                "Cantidad": 1,
+                "_quantity_issue": "Anulación sin unidad" if index == len(units) else "",
+            }
+            for index, unit in enumerate(units, 1)
+        ],
+    )
+    master = [
+        PlanSourceRow(
+            2,
+            {"Codigo Producto": "OIL", "Componente Controlado": "ACEITE", "Sistema": "MOTOR"},
+        )
+    ]
+    policy = OutputQuotaPolicy(
+        component="ACEITE",
+        family="A",
+        policy_type="liquid",
+        unit="GLN",
+        quota_quantity=None,
+        window_km=15000,
+    )
+    facts = prepare_facts(
+        context,
+        master,
+        {"1": ["1", "", "OPERATIVO", "A"]},
+        {"1": {"components": [{"component": "ACEITE", "system": "MOTOR"}]}},
+        [policy],
+        [],
+    )
+    missing, explicit, uncertain = facts["evidence"][-3:]
+    assert missing["unit"] == expected
+    assert missing["payload"].get("assumed_unit", "") == expected
+    assert missing["payload"]["issue"] == ""
+    if expected:
+        assert missing["payload"]["original_unit"] == ""
+    assert explicit["unit"] == "BAL"
+    assert uncertain["unit"] == ""
+    assert uncertain["payload"]["issue"] == "Anulación sin unidad"
+
+
 def test_distance_window_boundary_and_average_instead_of_median():
     from allin_core.liquid_consumption import distance_windows, evaluate_distance_windows
 

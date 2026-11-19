@@ -1,39 +1,31 @@
 import pytest
-from allin_core.minimum_change import (
-    MinimumChangeOverride,
-    apply_minimum_change_overrides,
-    resolve_minimum_level,
-    resolve_minimum_quantity,
-)
-from test_component_progress import context, master, progress
+from allin_core.minimum_change import apply_component_minimums, resolve_component_minimum
+from test_component_progress import context, master, progress, sale
 
 
-def test_minimum_change_reuses_events_and_never_mutates_excel():
-    original = [master(**{"Cantidad Minima Cambio": 2})]
-    assert progress(context(masters=original))["evidence"] is None
-    effective = apply_minimum_change_overrides(original, [MinimumChangeOverride("FILTER.N", 1)])
-    assert progress(context(masters=effective))["evidence"] is not None
-    assert original[0].values["Cantidad Minima Cambio"] == 2
-    assert (
-        progress(context(masters=apply_minimum_change_overrides(original, [])))["evidence"] is None
-    )
-    other = apply_minimum_change_overrides(original, [MinimumChangeOverride("OTHER.N", 1)])
-    assert other == original
+def test_minimum_is_shared_by_codes_in_only_the_exact_component_and_system():
+    original = [
+        master(**{"Cantidad Minima Cambio": 2}),
+        master(3, **{"Codigo Producto": "SECOND.N", "Cantidad Minima Cambio": 1}),
+        master(4, **{"Codigo Producto": "OTHER.N", "Sistema": "", "Cantidad Minima Cambio": 4}),
+    ]
+    inherited = apply_component_minimums(original, {})
+    assert [r.values["Cantidad Minima Cambio"] for r in inherited] == [2, 2, 4]
+    effective = apply_component_minimums(original, {("FILTRO", "MOTOR"): 1})
+    assert [r.values["Cantidad Minima Cambio"] for r in effective] == [1, 1, 4]
+    assert [r.values["Cantidad Minima Cambio"] for r in original] == [2, 1, 4]
+    movement = sale(**{"Codigo Producto": "SECOND.N"})
+    assert progress(context(masters=inherited, sales=[movement]))["evidence"] is None
+    assert progress(context(masters=effective, sales=[movement]))["evidence"] is not None
 
 
 @pytest.mark.parametrize("quantity", [0, -1, float("inf"), float("nan")])
-def test_invalid_minimum_change_cannot_reach_the_calculation(quantity):
+def test_invalid_configured_minimum_cannot_reach_the_calculation(quantity):
     with pytest.raises(ValueError):
-        apply_minimum_change_overrides([master()], [MinimumChangeOverride("FILTER.N", quantity)])
+        apply_component_minimums([master()], {("FILTRO", "MOTOR"): quantity})
 
 
-def test_minimum_hierarchy_and_imported_conflicts():
-    assert resolve_minimum_quantity(2, 3, 4, [5]) == (4, "override")
-    assert resolve_minimum_quantity(2, 3, imported=[5]) == (3, "variant")
-    assert resolve_minimum_quantity(2, imported=[5]) == (2, "component")
-    assert resolve_minimum_quantity(imported=[5]) == (5, "excel")
-    assert resolve_minimum_quantity(imported=[2, 5]) == (None, "conflict")
-    assert resolve_minimum_quantity(2, imported=[2, 5]) == (2, "component")
-    assert resolve_minimum_quantity() == (1, "default")
-    assert resolve_minimum_level(None, None, [[2], [2]]) == (2, "excel")
-    assert resolve_minimum_level(None, None, [[2], [3]]) == (None, "conflict")
+def test_default_and_imported_minimum():
+    assert resolve_component_minimum(None, []) == (1, "default")
+    assert resolve_component_minimum(None, [1, 2]) == (2, "excel")
+    assert resolve_component_minimum(0.5, [1, 2]) == (0.5, "component")

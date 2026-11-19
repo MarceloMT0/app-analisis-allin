@@ -226,13 +226,6 @@
 .sa-settings > .button {
   justify-self: start;
 }
-.home-alert-art {
-  display: grid;
-  place-items: center;
-  color: #bc4a25;
-  background: #fff0e8;
-  min-height: 180px;
-}
 @media (max-width: 1000px) {
   .sa-row {
     grid-template-columns: 18px 1fr 1fr 18px;

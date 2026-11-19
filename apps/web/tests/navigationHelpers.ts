@@ -11,12 +11,34 @@ export async function openNavigation(page: Page) {
 
 export async function openView(page: Page, name: string) {
   await openNavigation(page);
-  const toggle = page.getByRole('button', { name: /^Vistas de / });
+  if (name === 'Planes por familia') {
+    await page.goto('/app/mantenimiento/planes');
+    return;
+  }
+  if (name === 'Importar archivos') {
+    await page.goto('/app/datos/importaciones');
+    return;
+  }
+  if (name === 'Salidas por componente') {
+    await page.goto('/app/datos/salidas?view=componente');
+    return;
+  }
+  const toggle = page.getByRole('button', { name: 'Menú de Allin', exact: true });
   if ((await toggle.isVisible()) && (await toggle.getAttribute('aria-expanded')) === 'false') {
     await toggle.click();
   }
+  const aliases: Record<string, string> = {
+    'Componentes en flota': 'Estado de piezas',
+    'Componentes críticos': 'Comparar críticos',
+    'Componentes controlados': 'Componentes',
+    'Planes por familia': 'Planes preventivos',
+    'Importar archivos': 'Importaciones',
+    'Resumen de salidas': 'Panel de análisis',
+    'Salidas por componente': 'Salidas ERP',
+    'Salidas repetidas': 'Repeticiones',
+  };
   await page
     .getByRole('navigation', { name: /^Vistas de / })
-    .getByRole('link', { name, exact: true })
+    .getByRole('link', { name: aliases[name] || name, exact: true })
     .click();
 }

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, Check, GripVertical, LoaderCircle, Plus, Search } from 'lucide-react';
 import { api, date, type ControlledComponentDetail, type ControlledComponentPanel } from './api';
-import { DetailTabs, Empty, ErrorBox, Modal } from './ui';
+import { DetailTabs, Empty, ErrorBox } from './ui';
 import { WorkspaceEditor, type Change, type Editor } from './ComponentLegacyEditor';
 import {
   CodeCompatibilityDialog,
@@ -15,6 +15,7 @@ import { WorkspaceMenu } from './WorkspaceMenu';
 import { OilProposals } from './OilProposals';
 import { WorkspaceFrequencies } from './WorkspaceFrequencies';
 import { WorkspaceConsumption } from './WorkspaceConsumption';
+import { WorkspaceTracking } from './WorkspaceTracking';
 import { WorkspaceDialogs, type WorkspaceDialog } from './WorkspaceDialogs';
 import {
   workspaceApi,
@@ -24,7 +25,9 @@ import {
 } from './componentWorkspaceApi';
 import type { CompatibilityPolicy, ComponentVariant } from './technicalApi';
 import './styles/component-board.css';
-import { useViewState } from './navigation';
+import { navigate, useViewState } from './navigation';
+import { DetailFrame } from './DetailFrame';
+import { textSearch, searchHint } from './textSearch';
 
 export function ComponentWorkspace({
   component,
@@ -33,22 +36,66 @@ export function ComponentWorkspace({
   onSaved,
   onRenamed,
   onCode,
+  page = false,
+  expectedSystem,
 }: {
   component: string;
   panel?: ControlledComponentPanel;
   onClose: () => void;
   onSaved: (message: string) => void;
-  onRenamed: (name: string) => void;
+  onRenamed: (name: string, system?: string) => void;
   onCode: (code: string) => void;
+  page?: boolean;
+  expectedSystem?: string | null;
 }) {
   const client = useQueryClient(),
     root = useRef<HTMLDivElement>(null);
   const [frequencyCode, setFrequencyCode] = useViewState('frequencyCode', '');
-  const [tab, setTab] = useState(frequencyCode ? 'frequencies' : 'products'),
-    [query, setQuery] = useState(''),
+  const [localTab, setLocalTab] = useState(frequencyCode ? 'frequencies' : 'products'),
+    [localQuery, setLocalQuery] = useState(''),
     [search, setSearch] = useState('');
-  const [inboxView, setInboxView] = useState('suggested'),
-    [offset, setOffset] = useState(0);
+  const [localInboxView, setLocalInboxView] = useState('suggested'),
+    [localOffset, setLocalOffset] = useState(0);
+  const [section] = useViewState('section', 'productos');
+  const [inboxQuery, setInboxQuery] = useViewState('inboxQuery', '');
+  const [urlInboxView, setUrlInboxView] = useViewState('inboxView', 'suggested');
+  const [inboxOffset, setInboxOffset] = useViewState('inboxOffset', 0);
+  const query = page ? inboxQuery : localQuery;
+  const setQuery = page ? setInboxQuery : setLocalQuery;
+  const inboxView = page ? urlInboxView : localInboxView;
+  const setInboxView = page ? setUrlInboxView : setLocalInboxView;
+  const offset = page ? inboxOffset : localOffset;
+  const setOffset = page ? setInboxOffset : setLocalOffset;
+  const tab = page
+    ? frequencyCode || section === 'frecuencias'
+      ? 'frequencies'
+      : section === 'control-salidas'
+        ? 'consumption'
+        : section === 'configuracion'
+          ? 'configuration'
+          : 'products'
+    : localTab;
+  function setTab(value: string, code?: string) {
+    if (!page) {
+      setLocalTab(value);
+      return;
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.set(
+      'section',
+      value === 'frequencies'
+        ? 'frecuencias'
+        : value === 'consumption'
+          ? 'control-salidas'
+          : value === 'configuration'
+            ? 'configuracion'
+            : 'productos',
+    );
+    url.searchParams.delete('frequencyCode');
+    url.searchParams.delete('frequencyFamily');
+    if (code) url.searchParams.set('frequencyCode', code);
+    navigate(url.pathname + url.search, false);
+  }
   const [dragging, setDragging] = useState<string | null>(null),
     [hover, setHover] = useState('');
   const [editor, setEditor] = useState<Editor | null>(null),
@@ -71,6 +118,7 @@ export function ComponentWorkspace({
   const knownGroup = data?.group ?? listedGroup;
   const system =
     knownGroup?.system || (knownGroup?.systems.length === 1 ? knownGroup.systems[0] : '') || '';
+  const canReadSettings = !!component && (!!system || knownGroup?.systems.length === 0);
   const [proposalsOpen, setProposalsOpen] = useState(false);
   useEffect(() => {
     const timer = window.setTimeout(() => setSearch(query), 250);
@@ -124,7 +172,7 @@ export function ComponentWorkspace({
       workspaceApi<WorkspaceData>('/configuracion?' + new URLSearchParams({ component, system }), {
         signal,
       }),
-    enabled: !!component && !!system,
+    enabled: canReadSettings,
   });
   const publishedCalculation = settings.data?.publication?.calculation_id;
   useEffect(() => {
@@ -209,7 +257,8 @@ export function ComponentWorkspace({
       }),
     });
     client.setQueryData(['controlled-component-detail', result.group.component], result);
-    if (result.group.component !== component) onRenamed(result.group.component);
+    if (result.group.component !== component || result.group.system !== system)
+      onRenamed(result.group.component, result.group.system);
     return result;
   }
   async function move(id: string, destination: string) {
@@ -264,6 +313,10 @@ export function ComponentWorkspace({
     });
   }
   function editFrequency(code: string) {
+    if (page) {
+      setTab('frequencies', code);
+      return;
+    }
     setFrequencyCode(code);
     setTab('frequencies');
   }
@@ -413,6 +466,7 @@ export function ComponentWorkspace({
       </article>
     );
   }
+  const matches = textSearch(query);
   const filtered = (scope: string) =>
     data?.group.codes.filter((id) => {
       const policy = policyByCode.get(id),
@@ -420,15 +474,10 @@ export function ComponentWorkspace({
       if ((owner ?? 'component') !== scope) return false;
       const row = sourceByCode.get(id);
       return (
-        `${id} ${row?.item.erp_name} ${row?.erp_descriptions.map((d) => d.description).join(' ') ?? ''}`
-          .toLocaleLowerCase('es')
-          .includes(query.toLocaleLowerCase('es').trim()) ||
-        Boolean(
-          variants
-            .find((v) => v.id === scope)
-            ?.name.toLocaleLowerCase('es')
-            .includes(query.toLocaleLowerCase('es').trim()),
-        )
+        matches.fields(
+          [id, row?.item.erp_name, ...(row?.erp_descriptions.map((d) => d.description) ?? [])],
+          true,
+        ) || Boolean(variants.find((v) => v.id === scope && matches(v.name)))
       );
     }) ?? [];
   function dropProps(id: string) {
@@ -521,14 +570,74 @@ export function ComponentWorkspace({
       </section>
     );
   }
+  if (
+    page &&
+    data &&
+    (data.group.systems.length > 1 ||
+      (expectedSystem && !data.group.systems.includes(expectedSystem)))
+  ) {
+    return (
+      <DetailFrame
+        page
+        open
+        title={component}
+        description="Identidad del componente por revisar"
+        onClose={onClose}
+      >
+        <div className="catalog-identity-review" role="alert">
+          <h2>Revisa el sistema antes de editar reglas compartidas</h2>
+          <p>
+            {expectedSystem && !data.group.systems.includes(expectedSystem)
+              ? 'El sistema del enlace no coincide con el componente actual.'
+              : 'Este nombre agrupa códigos de varios sistemas. Consulta cada código para revisar su clasificación.'}
+          </p>
+          <ul>
+            {data.codes.map((row) => (
+              <li key={row.item.code}>
+                <button className="text-button" onClick={() => onCode(row.item.code)}>
+                  {row.item.erp_description || row.item.erp_name}
+                  <small>
+                    {row.item.code} · {row.item.effective_system || 'Sin sistema'}
+                  </small>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </DetailFrame>
+    );
+  }
   const publications = [compatibility.panel.data?.publication, configuration?.publication];
   const publication =
     publications.find((value) => value?.status === 'calculating') ??
     publications.find((value) => value?.status === 'pending') ??
     publications.find((value) => value?.status === 'failed') ??
     compatibility.panel.data?.publication;
+  const outputsTab = tab === 'consumption';
+  const outputStatus = configuration?.publication?.status;
+  const outputStatusLabel =
+    outputStatus === 'calculating'
+      ? 'Actualizando'
+      : outputStatus === 'pending'
+        ? 'Actualización pendiente'
+        : outputStatus === 'failed'
+          ? 'No se pudo actualizar'
+          : null;
+  const outputStatusNotice = outputStatusLabel && (
+    <span className="cw-output-status" role="status">
+      {outputStatus === 'failed' ? (
+        <AlertCircle size={15} aria-hidden="true" />
+      ) : (
+        <LoaderCircle size={15} aria-hidden="true" />
+      )}
+      {outputStatusLabel}
+    </span>
+  );
   return (
-    <Modal
+    <DetailFrame
+      page={page}
+      compact={tab === 'configuration' || outputsTab}
+      headerStatus={outputsTab ? outputStatusNotice : null}
       title={component}
       description={
         data
@@ -547,74 +656,80 @@ export function ComponentWorkspace({
           !detail.error && <Empty title="Cargando componente…" />
         ) : (
           <>
-            <div className="cw-toolbar cw-board-toolbar">
-              <span className="cw-caption">
-                {data.is_in_plan ? 'En plan preventivo' : 'Control por kilometraje'}
-              </span>
-              <div className="cw-header-actions">
-                {publication && (
-                  <span
-                    className={`cw-publication cw-publication-${publication.status}`}
-                    tabIndex={0}
-                    aria-label={
-                      publication.status === 'updated'
-                        ? 'Actualizado'
-                        : publication.status === 'calculating'
-                          ? 'Calculando'
-                          : publication.status === 'failed'
-                            ? 'Error de actualización'
-                            : 'Actualización pendiente'
-                    }
-                  >
-                    {publication.status === 'updated' ? (
-                      <Check size={17} />
-                    ) : publication.status === 'failed' ? (
-                      <AlertCircle size={17} />
-                    ) : (
-                      <LoaderCircle size={17} />
-                    )}
-                    <span role="tooltip">
-                      <strong>
-                        {publication.status === 'updated'
+            {outputsTab && !page && outputStatusNotice}
+            {tab !== 'configuration' && !outputsTab && (
+              <div className="cw-toolbar cw-board-toolbar">
+                <span className="cw-caption">
+                  {data.is_in_plan ? 'En plan preventivo' : 'Control por kilometraje'}
+                </span>
+                <div className="cw-header-actions">
+                  {publication && (
+                    <span
+                      className={`cw-publication cw-publication-${publication.status}`}
+                      tabIndex={0}
+                      aria-label={
+                        publication.status === 'updated'
                           ? 'Actualizado'
                           : publication.status === 'calculating'
                             ? 'Calculando'
                             : publication.status === 'failed'
-                              ? 'No se pudo actualizar'
-                              : 'Actualización pendiente'}
-                      </strong>
-                      <small>
-                        {publication.calculated_at
-                          ? date(publication.calculated_at, true)
-                          : 'Pendiente de cálculo'}
-                      </small>
-                      {!!compatibility.panel.data?.proposals.length && (
-                        <small>
-                          {compatibility.panel.data.proposals.length} propuestas de aceite
-                          pendientes
-                        </small>
+                              ? 'Error de actualización'
+                              : 'Actualización pendiente'
+                      }
+                    >
+                      {publication.status === 'updated' ? (
+                        <Check size={17} />
+                      ) : publication.status === 'failed' ? (
+                        <AlertCircle size={17} />
+                      ) : (
+                        <LoaderCircle size={17} />
                       )}
+                      <span role="tooltip">
+                        <strong>
+                          {publication.status === 'updated'
+                            ? 'Actualizado'
+                            : publication.status === 'calculating'
+                              ? 'Calculando'
+                              : publication.status === 'failed'
+                                ? 'No se pudo actualizar'
+                                : 'Actualización pendiente'}
+                        </strong>
+                        <small>
+                          {publication.calculated_at
+                            ? date(publication.calculated_at, true)
+                            : 'Pendiente de cálculo'}
+                        </small>
+                        {!!compatibility.panel.data?.proposals.length && (
+                          <small>
+                            {compatibility.panel.data.proposals.length} propuestas de aceite
+                            pendientes
+                          </small>
+                        )}
+                      </span>
                     </span>
-                  </span>
-                )}
+                  )}
+                </div>
               </div>
-            </div>
+            )}
             <DetailTabs
               id="component-workspace"
               label="Configuración del componente"
               value={tab}
               onChange={(value) => {
                 setTab(value);
-                setFrequencyCode('');
+                if (!page) setFrequencyCode('');
               }}
               options={[
                 { value: 'products', label: 'Productos y uso' },
                 { value: 'frequencies', label: 'Frecuencias' },
-                { value: 'consumption', label: 'Consumo' },
+                { value: 'consumption', label: page ? 'Control de salidas' : 'Consumo' },
+                { value: 'configuration', label: 'Configuración' },
               ]}
             />
             {command.error && <ErrorBox error={command.error} />}
-            {configure.error && tab === 'products' && <ErrorBox error={configure.error} />}
+            {configure.error &&
+              tab === 'products' &&
+              configure.variables?.action !== 'tracking' && <ErrorBox error={configure.error} />}
             {compatibility.panel.error && (
               <ErrorBox
                 error={compatibility.panel.error}
@@ -624,7 +739,7 @@ export function ComponentWorkspace({
             {workspace.error && (
               <ErrorBox error={workspace.error} retry={() => void workspace.refetch()} />
             )}
-            {!system && tab !== 'products' && (
+            {!system && tab !== 'products' && tab !== 'configuration' && (
               <button className="text-button" onClick={() => setTab('products')}>
                 Definir sistema en Productos y uso
               </button>
@@ -645,6 +760,7 @@ export function ComponentWorkspace({
                   <Search size={17} />
                   <input
                     aria-label="Buscar código o producto"
+                    title={searchHint}
                     placeholder="Buscar código o producto"
                     value={query}
                     onChange={(e) => {
@@ -809,7 +925,7 @@ export function ComponentWorkspace({
                   variants={variants}
                   policies={policies}
                   onPatch={patch}
-                  busy={busy}
+                  busy={busy || !system}
                   error={configure.error}
                   initialCode={frequencyCode}
                   onEdited={() => {}}
@@ -830,6 +946,28 @@ export function ComponentWorkspace({
                   onSaved={(value) => {
                     client.setQueryData(['controlled-component-detail', component], value);
                     void refresh('Control de salidas repetidas actualizado.');
+                  }}
+                />
+              )}
+            </section>
+            <section
+              role="tabpanel"
+              id="component-workspace-configuration-panel"
+              aria-labelledby="component-workspace-configuration"
+              hidden={tab !== 'configuration'}
+            >
+              {tab === 'configuration' && (
+                <WorkspaceTracking
+                  workspace={configuration}
+                  onPatch={patch}
+                  busy={configure.isPending}
+                  error={
+                    settings.error ||
+                    (configure.variables?.action === 'tracking' ? configure.error : null)
+                  }
+                  onReload={() => {
+                    configure.reset();
+                    void settings.refetch();
                   }}
                 />
               )}
@@ -928,6 +1066,6 @@ export function ComponentWorkspace({
           />
         )}
       </div>
-    </Modal>
+    </DetailFrame>
   );
 }

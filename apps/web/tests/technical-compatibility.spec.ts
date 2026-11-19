@@ -7,6 +7,100 @@ const publication = {
   calculated_at: '2026-10-19T14:00:00Z',
   batch_key: 'QA',
 };
+
+test('technical catalogs have their own page, wildcard search, guarded editor and return to the bus', async ({
+  page,
+}) => {
+  const { writes } = await fixture(page);
+  await page.goto('/app/ficha/vehiculos/QA-1?vehicleSection=technical');
+  await page.getByRole('link', { name: /Administrar valores y equivalencias/ }).click();
+  await expect(
+    page.getByRole('heading', { name: 'Catálogos técnicos', exact: true, level: 1 }),
+  ).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Buscar', exact: true })).toBeVisible();
+  await page.getByRole('textbox', { name: 'Buscar', exact: true }).fill('*CUM*');
+  await expect(page.locator('.technical-catalog-card tbody tr')).toHaveCount(1);
+  await expect(page.locator('.technical-catalog-card tbody')).toContainText('CUMMINS');
+  await page.getByText('Añadir valor o equivalencia', { exact: true }).click();
+  await page.getByRole('textbox', { name: 'Nuevo valor o alias', exact: true }).fill('BORRADOR');
+  await page.getByRole('link', { name: 'Volver al bus', exact: true }).click();
+  await expect(
+    page.getByRole('dialog', { name: 'Cambios sin guardar', exact: true }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Seguir editando' }).click();
+  await expect(page.getByRole('textbox', { name: 'Nuevo valor o alias', exact: true })).toHaveValue(
+    'BORRADOR',
+  );
+  await page.getByRole('textbox', { name: 'Nuevo valor o alias', exact: true }).fill('');
+  await page.getByRole('link', { name: 'Volver al bus', exact: true }).click();
+  await expect(page).toHaveURL(/vehicleSection=technical/);
+  expect(writes).toEqual([]);
+});
+
+test('new navigation is the default home without temporary layout buttons', async ({ page }) => {
+  await fixture(page);
+  await page.goto('/app');
+  await expect(page.locator('.area-launcher .home-area')).toHaveCount(5);
+  await expect(
+    page.getByRole('button', { name: /^(Nueva navegación|Navegación anterior)$/ }),
+  ).toHaveCount(0);
+  await page.locator('.area-launcher').getByRole('link', { name: 'Catálogo', exact: true }).click();
+  await expect(page).toHaveURL(/\/app\/catalogo\/componentes/);
+  await page.getByRole('link', { name: 'Catálogos técnicos', exact: true }).click();
+  await expect(
+    page.getByRole('heading', { name: 'Catálogos técnicos', level: 1, exact: true }),
+  ).toBeVisible();
+});
+
+test('technical catalog pages all values, searches aliases and protects read-only and small-screen access', async ({
+  page,
+}) => {
+  const { writes } = await fixture(page);
+  await page.route('**/auth/me', (route) =>
+    route.fulfill({ json: { enabled: true, role: 'viewer', username: 'QA' } }),
+  );
+  await page.route('**/system/sources', (route) => route.fulfill({ json: [] }));
+  await page.route('**/ficha/catalogo-tecnico', (route) =>
+    route.fulfill({
+      json: {
+        ...catalog,
+        values: Array.from({ length: 61 }, (_, index) => ({
+          id: `value-${index}`,
+          attribute: 'engine_make',
+          label: `MOTOR ${index}`,
+        })),
+        aliases: [
+          {
+            id: 'alias',
+            attribute: 'engine_make',
+            value_id: 'value-60',
+            label: 'ALIAS FINAL',
+            version: 1,
+          },
+        ],
+      },
+    }),
+  );
+  await page.goto('/app/catalogo/tecnicos?technicalReturn=https://example.com');
+  const rows = page.locator('.technical-catalog-card tbody tr');
+  await expect(rows).toHaveCount(50);
+  await expect(page.getByRole('button', { name: 'Guardar en catálogo' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Volver al bus' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await page.reload();
+  await expect(rows).toHaveCount(11);
+  await page.getByRole('textbox', { name: 'Buscar', exact: true }).fill('*ALIAS*');
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('MOTOR 60');
+  expect(new URL(page.url()).searchParams.has('offset')).toBe(false);
+  for (const width of [1440, 1024, 390, 320]) {
+    await page.setViewportSize({ width, height: 1000 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+  }
+  expect(writes).toEqual([]);
+});
 const catalog = {
   attributes: [
     { key: 'engine_make', label: 'Motor' },
@@ -309,8 +403,10 @@ async function fixture(page: Page) {
 }
 
 async function openVehicleComponent(page: Page) {
-  await page.getByRole('button', { name: 'Abrir sistema MOTOR', exact: true }).click();
-  await page.getByRole('button', { name: 'Abrir componente ACEITE MOTOR', exact: true }).click();
+  const show = page.getByRole('checkbox', { name: 'Mostrar todos los componentes', exact: true });
+  await expect(show).toBeVisible();
+  await show.check();
+  await page.getByRole('button', { name: 'Abrir ACEITE MOTOR · MOTOR', exact: true }).click();
 }
 
 async function activityFixture(page: Page, reject = false) {
@@ -359,7 +455,7 @@ async function activityFixture(page: Page, reject = false) {
 test('inactive codes stay visible and can be reactivated from their checkbox', async ({ page }) => {
   const writes = await activityFixture(page);
   await page.goto('/app/componentes/controlados?edit_component=ACEITE%20MOTOR');
-  const workspace = page.getByRole('dialog', { name: 'ACEITE MOTOR', exact: true });
+  const workspace = page.getByRole('region', { name: 'ACEITE MOTOR', exact: true });
   await workspace.getByRole('checkbox', { name: 'En uso: OIL15', exact: true }).click();
   await expect(
     workspace
@@ -387,7 +483,7 @@ test('a conflicting checkbox change keeps the code visible and its saved state',
   const writes = await activityFixture(page, true);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/app/componentes/controlados?edit_component=ACEITE%20MOTOR');
-  const workspace = page.getByRole('dialog', { name: 'ACEITE MOTOR', exact: true });
+  const workspace = page.getByRole('region', { name: 'ACEITE MOTOR', exact: true });
   await workspace.getByRole('checkbox', { name: 'En uso: OIL15', exact: true }).click();
   await expect(workspace.getByRole('alert')).toContainText('El estado del código cambió');
   await expect(
@@ -418,55 +514,82 @@ test('technical correction and restore preserve source and work on mobile', asyn
   await page.getByRole('button', { name: 'Editar Motor', exact: true }).click();
   await page.getByRole('button', { name: 'Usar dato de Excel' }).click();
   await expect(page.getByText('Difiere de Excel')).toHaveCount(0);
-  await page.getByRole('tab', { name: 'Estado de componentes', exact: true }).click();
+  await page.getByRole('tab', { name: 'Resumen', exact: true }).click();
   await openVehicleComponent(page);
-  await expect(page.getByRole('link', { name: 'Componente', exact: false })).toBeVisible();
-  await page.setViewportSize({ width: 390, height: 844 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-});
-
-test('component editor previews in place and preserves conditions between views', async ({
-  page,
-}) => {
-  const { writes } = await fixture(page);
-  await page.goto('/app/componentes/controlados?edit_component=ACEITE%20MOTOR');
-  await expect(page.getByRole('tab', { name: 'Productos y uso', exact: true })).toBeVisible();
-  await page.getByLabel('Opciones de OIL15', { exact: true }).click();
-  await page
-    .locator('[data-code="OIL15"]')
-    .getByRole('button', { name: 'Compatibilidad…', exact: true })
-    .click();
-  const dialog = page.getByRole('dialog', { name: 'Compatibilidad del código', exact: true });
-  await dialog.getByRole('button', { name: 'Otras características', exact: true }).click();
-  await dialog.getByRole('button', { name: '+ Alternativa', exact: true }).click();
-  await dialog
-    .getByRole('group', { name: 'Valores permitidos 2.1', exact: true })
-    .getByRole('checkbox', { name: 'CUMMINS', exact: true })
-    .check();
-  await dialog.getByRole('tab', { name: 'Ver vehículos', exact: true }).click();
-  await dialog.getByRole('tab', { name: 'Regla de uso', exact: true }).click();
   await expect(
-    dialog
-      .getByRole('group', { name: 'Valores permitidos 2.1', exact: true })
-      .getByRole('checkbox', { name: 'CUMMINS', exact: true }),
-  ).toBeChecked();
-  await expect(
-    dialog.getByRole('region', { name: 'Previsualización de compatibilidad' }),
+    page.getByRole('link', { name: 'Configurar componente', exact: false }),
   ).toBeVisible();
-  expect(writes).toHaveLength(0);
-  await dialog.getByRole('button', { name: 'Guardar uso', exact: true }).click();
-  await expect.poll(() => writes.length).toBe(1);
-  await expect(dialog).toHaveCount(0);
-  const declarations = writes[0].body.declarations as { alternatives: unknown[] }[];
-  expect(declarations[0].alternatives).toEqual([
-    [{ attribute: 'engine_make', values: ['fpt'] }],
-    [{ attribute: 'engine_make', values: ['cummins'] }],
-  ]);
-  await expect(page.getByRole('tab', { name: 'Productos y uso', exact: true })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
+for (const [layout, componentUrl] of [
+  ['classic', '/app/componentes/controlados?edit_component=ACEITE%20MOTOR'],
+  [
+    'new catalog',
+    '/app/catalogo/componentes/detalle?entity_component=ACEITE%20MOTOR&entity_system=MOTOR',
+  ],
+]) {
+  test(`${layout}: component editor previews in place and preserves conditions between views`, async ({
+    page,
+  }) => {
+    const { writes } = await fixture(page);
+    await page.goto(componentUrl);
+    await expect(page.getByRole('tab', { name: 'Productos y uso', exact: true })).toBeVisible();
+    if (layout === 'new catalog') {
+      await page.getByRole('tab', { name: 'Frecuencias', exact: true }).click();
+      await page.getByRole('tab', { name: 'Productos y uso', exact: true }).click();
+    }
+    await page.getByLabel('Opciones de OIL15', { exact: true }).click();
+    await page
+      .locator('[data-code="OIL15"]')
+      .getByRole('button', { name: 'Compatibilidad…', exact: true })
+      .click();
+    const dialog = page.getByRole('dialog', { name: 'Compatibilidad del código', exact: true });
+    await dialog.getByRole('button', { name: 'Otras características', exact: true }).click();
+    await dialog.getByRole('button', { name: '+ Alternativa', exact: true }).click();
+    await dialog
+      .getByRole('group', { name: 'Valores permitidos 2.1', exact: true })
+      .getByRole('checkbox', { name: 'CUMMINS', exact: true })
+      .check();
+    if (layout === 'new catalog') {
+      await page.goBack();
+      await page
+        .getByRole('dialog', { name: 'Cambios sin guardar', exact: true })
+        .getByRole('button', { name: 'Seguir editando', exact: true })
+        .click();
+      await expect(
+        dialog
+          .getByRole('group', { name: 'Valores permitidos 2.1', exact: true })
+          .getByRole('checkbox', { name: 'CUMMINS', exact: true }),
+      ).toBeChecked();
+    }
+    await dialog.getByRole('tab', { name: 'Ver vehículos', exact: true }).click();
+    await dialog.getByRole('tab', { name: 'Regla de uso', exact: true }).click();
+    await expect(
+      dialog
+        .getByRole('group', { name: 'Valores permitidos 2.1', exact: true })
+        .getByRole('checkbox', { name: 'CUMMINS', exact: true }),
+    ).toBeChecked();
+    await expect(
+      dialog.getByRole('region', { name: 'Previsualización de compatibilidad' }),
+    ).toBeVisible();
+    expect(writes).toHaveLength(0);
+    await dialog.getByRole('button', { name: 'Guardar uso', exact: true }).click();
+    await expect.poll(() => writes.length).toBe(1);
+    await expect(dialog).toHaveCount(0);
+    const declarations = writes[0].body.declarations as { alternatives: unknown[] }[];
+    expect(declarations[0].alternatives).toEqual([
+      [{ attribute: 'engine_make', values: ['fpt'] }],
+      [{ attribute: 'engine_make', values: ['cummins'] }],
+    ]);
+    await expect(page.getByRole('tab', { name: 'Productos y uso', exact: true })).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+  });
+}
 const sharedVariant = { ...policy, id: 'variant-qa', name: 'Aceite 15W40' };
 
 async function keywordFixture(page: Page, conflict = false) {
@@ -735,23 +858,30 @@ test('a code can replace inherited use with an explicit own exception', async ({
   ]);
 });
 
-test('new variants are created with only a name and no automatic compatibility', async ({
-  page,
-}) => {
-  const { writes } = await fixture(page);
-  await page.goto('/app/componentes/controlados?edit_component=ACEITE%20MOTOR');
-  await page.getByRole('button', { name: 'Nueva variante', exact: true }).click();
-  await page
-    .getByRole('textbox', { name: 'Nombre de la variante', exact: true })
-    .fill('Aceite 15W40');
-  await page.getByRole('button', { name: 'Crear variante', exact: true }).click();
-  await expect.poll(() => writes.length).toBe(1);
-  expect(writes[0]).toMatchObject({
-    path: '/preventivos/componentes/compatibilidades/variantes',
-    body: { name: 'Aceite 15W40', expected_version: null, alternatives: [] },
+for (const [layout, componentUrl] of [
+  ['classic', '/app/componentes/controlados?edit_component=ACEITE%20MOTOR'],
+  [
+    'new catalog',
+    '/app/catalogo/componentes/detalle?entity_component=ACEITE%20MOTOR&entity_system=MOTOR',
+  ],
+]) {
+  test(`${layout}: new variants are created with only a name and no automatic compatibility`, async ({
+    page,
+  }) => {
+    const { writes } = await fixture(page);
+    await page.goto(componentUrl);
+    await page.getByRole('button', { name: 'Nueva variante', exact: true }).click();
+    await page
+      .getByRole('textbox', { name: 'Nombre de la variante', exact: true })
+      .fill('Aceite 15W40');
+    await page.getByRole('button', { name: 'Crear variante', exact: true }).click();
+    await expect.poll(() => writes.length).toBe(1);
+    expect(writes[0]).toMatchObject({
+      path: '/preventivos/componentes/compatibilidades/variantes',
+      body: { name: 'Aceite 15W40', expected_version: null, alternatives: [] },
+    });
   });
-});
-
+}
 test('a changed draft cannot be saved using the previous simulation', async ({ page }) => {
   const { writes } = await fixture(page);
   let release!: () => void;
@@ -809,10 +939,61 @@ test('vehicle tabs support direct links, keyboard and keep a technical draft', a
   await page.getByRole('combobox', { name: 'Valor de Motor', exact: true }).selectOption('cummins');
   await technical.focus();
   await page.keyboard.press('ArrowRight');
-  await expect(page.getByRole('tab', { name: 'Estado de componentes', exact: true })).toBeFocused();
+  await expect(page.getByRole('tab', { name: 'Resumen', exact: true })).toBeFocused();
   await expect(page.getByRole('tab', { name: 'Compatibilidad', exact: true })).toHaveCount(0);
   await expect(page.getByRole('combobox', { name: 'Filtrar Motor', exact: true })).toHaveCount(0);
   await page.keyboard.press('ArrowLeft');
+  await expect(page.getByRole('combobox', { name: 'Valor de Motor', exact: true })).toHaveValue(
+    'cummins',
+  );
+  expect(writes).toHaveLength(0);
+});
+
+test('Flota bus tabs retain a technical draft and guard leaving the canonical bus', async ({
+  page,
+}) => {
+  const { writes } = await fixture(page);
+  await page.route('**/preventivos/publicaciones/estado', (route) =>
+    route.fulfill({
+      json: {
+        batch_key: 'QA',
+        publications: {
+          preventive_status: { status: 'updated', calculation_id: null },
+          component_compatibility: { status: 'updated', calculation_id: null },
+          operational_alerts: { status: 'updated', calculation_id: null },
+        },
+        revisions: {},
+        active: false,
+        import: null,
+      },
+    }),
+  );
+  await page.goto('/app/flota/vehiculos/QA-1?vehicleSection=technical');
+  const technical = page.getByRole('tab', { name: 'Datos técnicos', exact: true });
+  await expect(technical).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('button', { name: 'Editar Motor', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Valor de Motor', exact: true }).selectOption('cummins');
+  await technical.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('tab', { name: 'Resumen', exact: true })).toBeFocused();
+  await technical.click();
+  await expect(page.getByRole('combobox', { name: 'Valor de Motor', exact: true })).toHaveValue(
+    'cummins',
+  );
+  await page.route(
+    (url) => url.pathname === '/ficha/padrones/QA-1',
+    (route) => route.fulfill({ status: 503, json: { detail: 'Fallo de actualización de prueba' } }),
+  );
+  await page.getByRole('button', { name: 'Actualizar datos', exact: true }).click();
+  await expect(page.getByText('Fallo de actualización de prueba', { exact: true })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Valor de Motor', exact: true })).toHaveValue(
+    'cummins',
+  );
+  await page.getByRole('button', { name: 'Vehículos', exact: true }).click();
+  await expect(
+    page.getByRole('dialog', { name: 'Cambios sin guardar', exact: true }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Seguir editando', exact: true }).click();
   await expect(page.getByRole('combobox', { name: 'Valor de Motor', exact: true })).toHaveValue(
     'cummins',
   );
@@ -869,14 +1050,13 @@ test('vehicle component offers only a shortcut to manage compatibility in Compon
   );
   await expect(page.getByLabel('Filtrar código ERP')).toHaveCount(0);
   expect(compatibilityRequests).toHaveLength(0);
-  const shortcut = page.getByRole('link', { name: 'Componente', exact: false });
-  await expect(shortcut).toHaveAttribute(
-    'href',
-    '/app/componentes/controlados?edit_component=ACEITE+MOTOR',
-  );
+  const shortcut = page.getByRole('link', { name: 'Configurar componente', exact: false });
+  const target = new URL((await shortcut.getAttribute('href'))!, 'http://localhost');
+  expect(target.pathname).toBe('/app/catalogo/componentes/detalle');
+  expect(target.searchParams.get('entity_component')).toBe('ACEITE MOTOR');
   await shortcut.click();
-  await expect(page).toHaveURL(/\/app\/componentes\/controlados\?edit_component=ACEITE\+MOTOR$/);
-  await expect(page.getByRole('tab', { name: 'Productos y uso', exact: true })).toHaveAttribute(
+  await expect(page).toHaveURL(/\/app\/catalogo\/componentes\/detalle/);
+  await expect(page.getByRole('tab', { name: 'Frecuencias', exact: true })).toHaveAttribute(
     'aria-selected',
     'true',
   );

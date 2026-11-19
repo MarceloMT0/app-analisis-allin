@@ -64,6 +64,13 @@ _proposal_cache = OrderedDict()
 _proposal_lock = Lock()
 
 
+def _enqueue_preventive_projection(session, batch, actor, entity_type: str, entity_id) -> None:
+    """Compatibility/profile edits also change the next published demand selection."""
+    from allin_persistence.job_queue import enqueue_job
+
+    enqueue_job(session, batch.id, actor.id, "preventive_status", entity_type, str(entity_id))
+
+
 def _cached_oil_proposals(session, batch, catalog=None):
     from allin_persistence.performance_models import QueryPreparation
     from allin_persistence.revisions import revision_key
@@ -250,6 +257,7 @@ def set_alias(payload: AliasWrite, session: DatabaseSession):
     audit(session, actor.id, "technical_catalog", alias.id, "technical_alias_saved", before, result)
     batch = _latest_batch(session)
     enqueue(session, batch.id, actor.id, "technical_catalog", alias.id)
+    _enqueue_preventive_projection(session, batch, actor, "technical_catalog", alias.id)
     session.commit()
     return result
 
@@ -344,6 +352,7 @@ def correct_profile(padron: str, payload: TechnicalChanges, session: DatabaseSes
             },
         )
     enqueue(session, batch.id, actor.id, "vehicle_technical", normalized(padron))
+    _enqueue_preventive_projection(session, batch, actor, "vehicle_technical", padron)
     session.commit()
     return technical_profile(padron, session)
 
@@ -389,6 +398,7 @@ def restore_profile(padron: str, payload: TechnicalRestore, session: DatabaseSes
         },
     )
     enqueue(session, batch.id, actor.id, "vehicle_technical", row.id)
+    _enqueue_preventive_projection(session, batch, actor, "vehicle_technical", row.id)
     session.commit()
     return technical_profile(padron, session)
 
@@ -416,14 +426,26 @@ def _compatibility_read(
         (row.component, row.system): row for row in session.scalars(select(CompatibilitySubject))
     }
     policies = []
-    current_codes = {
-        code
-        for code, item in catalog.items()
-        if component
-        and normalized(item.effective_component) == normalized(component)
-        and (not system or normalized(item.effective_system) == normalized(system))
+    component_key, system_key = normalized(component), normalized(system)
+    declaration_scope = {
+        key: row
+        for key, row in subjects.items()
+        if (not component or key[0] == component_key) and (not system or key[1] == system_key)
     }
-    for policy in declarations(session, batch.id, catalog=catalog):
+    declaration_catalog = {
+        code: item
+        for code, item in catalog.items()
+        if (not component or normalized(item.effective_component) == component_key)
+        and (not system or normalized(item.effective_system) == system_key)
+    }
+    current_codes = set(declaration_catalog) if component else set()
+    for policy in declarations(
+        session,
+        batch.id,
+        catalog=declaration_catalog,
+        subject_ids={row.id for row in declaration_scope.values()} if component or system else None,
+        codes=set(declaration_catalog) if component or system else None,
+    ):
         item = catalog.get(policy["code"])
         target = (
             (normalized(item.effective_component), normalized(item.effective_system))
@@ -440,12 +462,8 @@ def _compatibility_read(
             }
         )
         if (
-            not component
-            or policy["component"] == normalized(component)
-            or policy["code"] in current_codes
-        ) and (
-            not system or policy["system"] == normalized(system) or policy["code"] in current_codes
-        ):
+            not component or policy["component"] == component_key or policy["code"] in current_codes
+        ) and (not system or policy["system"] == system_key or policy["code"] in current_codes):
             policies.append(policy)
     from allin_persistence.compatibility_snapshots import expanded_payloads
 
@@ -576,9 +594,9 @@ def _compatibility_read(
         {"code": item.code, "description": item.erp_name}
         for item in catalog.values()
         if component
-        and normalized(item.effective_component) == normalized(component)
+        and normalized(item.effective_component) == component_key
         and item.code not in inactive
-        and (not system or normalized(item.effective_system) == normalized(system))
+        and (not system or normalized(item.effective_system) == system_key)
     ]
     proposals = (
         _cached_oil_proposals(session, batch, catalog=catalog)
@@ -629,6 +647,7 @@ def _save(payload, session, identity=None):
     except ValueError as exc:
         _error(exc)
     enqueue(session, batch.id, actor.id, "compatibility", result["id"])
+    _enqueue_preventive_projection(session, batch, actor, "compatibility", result["id"])
     session.commit()
     return result
 
@@ -701,6 +720,7 @@ def _save_variant(payload, session, identity=None):
     except ValueError as exc:
         _error(exc)
     enqueue(session, batch.id, actor.id, "compatibility", result["id"])
+    _enqueue_preventive_projection(session, batch, actor, "compatibility", result["id"])
     session.commit()
     return result
 
@@ -822,6 +842,7 @@ def save_declarations(payload: BulkDeclarations, session: DatabaseSession):
     except ValueError as exc:
         _error(exc)
     enqueue(session, batch.id, actor.id, "compatibility", "bulk")
+    _enqueue_preventive_projection(session, batch, actor, "compatibility", "bulk")
     session.commit()
     return {"policies": result}
 

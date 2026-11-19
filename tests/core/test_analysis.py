@@ -9,7 +9,7 @@ def source(row: int, **values) -> PlanSourceRow:
     return PlanSourceRow(row_number=row, values=values)
 
 
-def test_analysis_builds_classified_net_movements_at_cutoff() -> None:
+def test_analysis_builds_all_net_movements_at_cutoff() -> None:
     master = [
         source(
             2,
@@ -81,8 +81,11 @@ def test_analysis_builds_classified_net_movements_at_cutoff() -> None:
         date(2026, 9, 2),
     )
 
-    assert ANALYSIS_RULES_VERSION == "analysis-general-v2"
-    assert len(movements) == 1
+    assert ANALYSIS_RULES_VERSION == "analysis-general-v4-all-net-outputs"
+    assert len(movements) == 2
+    assert movements[1].code == "DESCONOCIDO.N"
+    assert movements[1].component == movements[1].system == ""
+    assert movements[1].estimated_cost is None
     movement = movements[0]
     assert movement.padron == "500"
     assert movement.family == "FAMILIA A"
@@ -90,6 +93,76 @@ def test_analysis_builds_classified_net_movements_at_cutoff() -> None:
     assert movement.quantity == 1
     assert movement.estimated_cost == 10
     assert movement.odometer_km == 1000
+
+
+def test_analysis_includes_untracked_codes_and_ambiguous_classification_only_once():
+    masters = [
+        source(
+            2,
+            **{
+                "Codigo Producto": "A.N",
+                "Componente Controlado": "FILTRO",
+                "Sistema": "MOTOR",
+                "Activo en Ficha": "NO",
+                "Precio Referencial": 0,
+            },
+        ),
+        source(
+            3,
+            **{
+                "Codigo Producto": "B.N",
+                "Componente Controlado": "FILTRO",
+                "Sistema": "MOTOR",
+                "Activo en Ficha": "SI",
+            },
+        ),
+        source(
+            4,
+            **{
+                "Codigo Producto": "B.N",
+                "Componente Controlado": "OTRO",
+                "Sistema": "",
+                "Activo en Ficha": "NO",
+            },
+        ),
+    ]
+    sales = [
+        source(
+            i + 10,
+            **{
+                "Fecha Movimiento": "2026-01-01",
+                "Padron": "671",
+                "Codigo Producto": code,
+                "Cantidad": 1,
+                "Unidad": "UN",
+                "Orden Mantenimiento": code,
+                "Sede": "COGORNO",
+            },
+        )
+        for i, code in enumerate(["A.N", "B.N", "UNKNOWN.N"])
+    ]
+    sales.append(
+        source(
+            20,
+            **{
+                **sales[2].values,
+                "Descripcion Formulario": "ANULACION",
+                "Fecha Movimiento": "2026-01-02",
+                "Cantidad": -1,
+                "Sede": "",
+            },
+        )
+    )
+    rows = build_analysis_movements(
+        [], masters, sales, {"671": ["671", "", "", "QA"]}, {}, date(2026, 1, 3)
+    )
+    assert len(rows) == 2
+    assert sum(row.quantity for row in rows) == 2
+    assert rows[0].component == "FILTRO"
+    assert rows[0].estimated_cost == 0
+    assert rows[1].component == rows[1].system == ""
+    assert rows[1].code == "B.N"
+    assert all(sum(float(s["quantity"]) for s in r.site_slices) == r.quantity for r in rows)
 
 
 def test_analysis_rejects_non_finite_quantities() -> None:

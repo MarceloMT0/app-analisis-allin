@@ -2,7 +2,7 @@ from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from allin_contracts.maintenance_package import ComponentProgressRead
 from allin_contracts.preventivos import PreventiveStatusRead
@@ -31,6 +31,40 @@ class FichaInsufficientOutputsRead(BaseModel):
     batch_key: str
     calculation_id: UUID
     calculated_at: datetime | None
+
+
+class FichaRecentOutputRead(BaseModel):
+    sites: list[str] = Field(default_factory=list)
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    id: int
+    date: date
+    work_order: str
+    code: str
+    description: str
+    quantity: float
+    unit: str
+
+
+class FichaRecentOutputsRead(BaseModel):
+    items: list[FichaRecentOutputRead]
+    batch_key: str
+    calculation_id: UUID
+    source_calculation_id: UUID
+    calculated_at: datetime | None
+
+
+class FichaVehicleOutputRead(FichaRecentOutputRead):
+    component: str
+    system: str
+    odometer_km: float | None
+
+
+class FichaVehicleOutputsRead(FichaRecentOutputsRead):
+    items: list[FichaVehicleOutputRead]
+    total: int
+    offset: int
+    limit: int
 
 
 class VehicleSheetComponentRead(BaseModel):
@@ -91,6 +125,7 @@ class FichaPanelRead(BaseModel):
 
 
 class FichaVehicleDetailRead(BaseModel):
+    code_descriptions: dict[str, str] = Field(default_factory=dict)
     vehicle: FichaVehicleRead
     preventive_status: PreventiveStatusRead | None
     component_sheet: VehicleComponentSheetRead | None
@@ -100,6 +135,7 @@ class FichaVehicleDetailRead(BaseModel):
 
 
 class FichaComponentSummaryRead(BaseModel):
+    matched_codes: list[str] = Field(default_factory=list)
     component: str
     system: str
     vehicle_count: int
@@ -112,6 +148,7 @@ class FichaComponentSummaryRead(BaseModel):
 
 
 class FichaComponentPanelRead(BaseModel):
+    code_search_available: bool = False
     items: list[FichaComponentSummaryRead]
     total: int
     offset: int
@@ -211,6 +248,7 @@ class FichaCriticalVehicleRead(BaseModel):
 
 
 class FichaCriticalComparisonRead(BaseModel):
+    code_descriptions: dict[str, str] = Field(default_factory=dict)
     rules_version: str
     selection_count: int
     included_states: list[str]

@@ -34,8 +34,10 @@ La seleccion de cambios procede de `build_preventive_tracking`, `parse_mp_list` 
 - El worker carga una vez PlanComponentes/Maestro del lote y publica el detalle con el calculo preventivo.
 - Alembic `0004_paquete_proximo_mp`: JSONB nullable `derived_preventive_status.next_maintenance_package`. Los calculos antiguos quedan inmutables con `null`; una nueva ejecucion genera el detalle.
 - `PadronDetail.next_maintenance_package` devuelve el detalle del mismo calculo publicado que el estado del vehiculo. La API y React no reconstruyen las reglas.
-- Version del paquete `maintenance-package-v1`; el estado base usa `preventive-status-v2`
-  desde DEC-043 para programar MP extraordinarios directamente por kilometraje.
+- Version del paquete `maintenance-package-v1`; `preventive-status-v2` conserva la regla
+  de MP extraordinarios de DEC-043. El worker publica ahora `preventive-status-v3`, que
+  limita el corte a la última fecha común con al menos 20 registros de Salidas y
+  Kilometraje; un `FECHA_CORTE` manual anterior se conserva.
 
 ## Recorrido al corte: `component-progress-v3`
 
@@ -93,3 +95,25 @@ Durante esta validacion reaparecio el fallo de sockets temporales de Docker. Se 
 DEC-028 agrega evidencia directa desde la lista de ejecucion de un MP confirmado, sin cambiar la conciliacion ERP. Solo filas CAMBIO realizadas y clasificadas son candidatas; no realizados, inspecciones, pendientes, borradores y anulados quedan fuera. La evidencia conserva registro, fila de plan, fecha, OT, kilometraje y cantidad. Si es posterior a la ultima lectura de km se muestra, pero el porcentaje espera datos suficientes.
 
 El calculo `9f3ccc00-9f03-4650-9a4d-5cb01b9f3b97` publico v2 para 309 vehiculos. Sin listas previas, conservo los 4415 repuestos, 2288 porcentajes calculables, 418 sobre el plan, 2127 no calculables y las 77 alertas del corte anterior. Las pruebas sinteticas verifican que una confirmacion mas reciente prevalece sobre ERP y que la lista no realizada no se usa.
+
+
+## Alternativas vigentes en el detalle de repuesto
+
+Programación muestra «Repuestos compatibles vigentes» mediante una lectura bajo demanda
+al abrir el componente del bus. Incluye todos los códigos activos con compatibilidad
+confirmada del mismo componente y sistema para ese padrón, aunque no figuren en el MP.
+Reutiliza la publicación del evaluador técnico del mismo lote, con control de vigencia
+de sus entradas. La compatibilidad es actual y tiene su propio identificador; el recorrido,
+la frecuencia y la evidencia siguen perteneciendo al cálculo preventivo abierto.
+
+Las descripciones destacan sobre los códigos. La referencia original y sus avisos
+quedan plegados en «Detalle de la referencia del plan»; no cambian las cantidades del MP,
+las listas para registrar su ejecución ni la evidencia del último cambio. Falta de cálculo,
+actualización pendiente, lista vacía y error se presentan por separado. Un resultado
+sin regla o pendiente de datos no constituye compatibilidad confirmada.
+
+La proyección de demanda es una consulta separada del paquete operativo. Según DEC-081,
+elige un código `.N` desde la salida compatible más reciente del padrón o, si no existe,
+de la flota; comprueba siempre la compatibilidad contra el destino. Sin candidato o con
+unidad no convertible la necesidad queda por resolver. Esta selección no cambia el plan
+que presenta el formulario Registrar MP.

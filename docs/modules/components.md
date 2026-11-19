@@ -1,10 +1,52 @@
 # Gestion de componentes
 
-Los filtros de consulta por componente, sistema, familia y estado del catalogo admiten varias
-opciones con casillas. En componentes controlados se pueden combinar varios sistemas y familias;
-en el plan por familia, varios tipos de trabajo y MP. Se aplica OR dentro de cada filtro y AND
+## Acceso desde Catálogo (2026-11-04)
+
+La nueva distribución optativa abre la consulta en `/app/catalogo/componentes` y
+el detalle como página con Productos y uso, Frecuencias y Control de salidas.
+La identidad del enlace incluye componente y sistema. El lector agrupado actual
+sigue recibiendo el nombre: cuando devuelve varios sistemas o no coincide con el
+sistema solicitado, se ofrece revisar códigos exactos sin habilitar reglas compartidas.
+No se añadió un lector ni se separaron grupos mediante inferencias.
+
+Código ERP tiene página propia en `/app/catalogo/codigos/:code`; dentro del componente
+conserva su apertura contextual. Ambos usan el mismo editor para asignar componente, sistema y, si existen, una variante opcional. No muestra
+equivalencias, disponibilidad, observaciones, pestañas Uso/Frecuencia, resumen de reglas
+ni Datos de origen. Al guardar conserva las equivalencias existentes y su control de versión.
+Uso y frecuencias se gestionan en Componentes. Variantes, patrones, asociación, simulaciones,
+disponibilidad, mínimos y versiones conservan sus contratos y endpoints.
+Por clasificar filtra exclusivamente códigos unclassified; la revisión conserva
+los códigos clasificados con observaciones vigentes, sin los códigos por clasificar. El regreso mantiene la consulta y sus filtros; los
+errores conservan el borrador. Ver [navegación](../reference/navigation.md) y
+[verificación de esta entrega](../reviews/reorganization-stage2-2026-11-04.md).
+
+Los filtros de consulta por componente, sistema y estado del catalogo admiten varias
+opciones con casillas. En componentes controlados se pueden combinar varios sistemas;
+en el plan clásico por familia, varios tipos de trabajo y MP. La nueva vista selecciona
+un MP o Todos, conservando los filtros múltiples de enlaces anteriores. Se aplica OR dentro de cada filtro y AND
 entre filtros; sin seleccion no hay restriccion. Los cambios de filtro de catalogo reinician la
 paginacion. La familia que define un plan y los campos de edicion mantienen seleccion unica.
+
+Catálogo no ofrece filtro de Familia ni lo envía en consultas. Las URL o consultas
+guardadas anteriores pierden ese parámetro al abrirse, conservando el resto del contexto.
+Por clasificar mantiene su alcance unclassified por la propia vista, sin una etiqueta
+fija dentro de la fila de filtros ni un selector de estado. La consulta muestra 30
+códigos por página, contador de rango/total y botones Anterior/Siguiente al pie.
+La revisión de pendientes comparte esa paginación; las listas generales mantienen
+50 por página. La URL conserva offset y filtros; buscar o cambiar filtros vuelve
+a offset cero y los botones se bloquean mientras carga la página. Planes por familia conserva
+su selección de familia en Mantenimiento.
+
+El selector de Componente controlado abre un buscador propio: no distingue tildes ni
+mayúsculas, admite palabras en cualquier orden sin comodín y respeta `*` según DEC-075.
+Seleccionar devuelve el nombre exacto; buscar no cambia el borrador de clasificación.
+Ofrece teclado, selección actual, conteo, resultados por bloques y estado vacío/error
+con reintento. Al abrir el editor carga nombres y sus sistemas mediante el lector existente
+`GET /preventivos/componentes?activity=all&limit=1`, incluso en enlaces directos, sin
+descargar todos los registros ERP. Nuevo componente permite introducir explícitamente
+un nombre; se asigna al guardar el código. Los sistemas proceden de las asociaciones
+exactas del catálogo, sin inferencias del texto ni coincidencias parciales del nombre.
+Se completa el único sistema, se elige entre varios o se admite vacío cuando no existe.
 
 ## Alcance aprobado
 
@@ -15,7 +57,7 @@ la misma aplicacion y reutiliza su API, base de datos, worker y reglas. No modif
 Maestro, el Plan, Salidas ni ningun otro Excel importado.
 
 La navegacion local ofrece **Componentes controlados**, **Codigos ERP**,
-**Planes por familia**, **Pendientes de clasificacion** e **Historial**.
+**Planes por familia**, **Con observaciones** e **Historial**.
 Ver [rutas y regreso con filtros](../reference/navigation.md).
 
 Sus tareas son:
@@ -24,24 +66,60 @@ Sus tareas son:
   El primero es la entrada recomendada y muestra los codigos asociados y las familias del
   plan donde se acepta/usa cada componente; el segundo permite revisar una referencia ERP
   individual. El historial tiene una entrada propia en la navegacion local.
-- **Planes por familia**: conserva el ciclo ordinario, los kilometros entre MPs, el retorno y
+- **Planes por familia (interfaz clásica)**: conserva el ciclo ordinario, los kilometros entre MPs, el retorno y
   los mantenimientos extraordinarios arriba. Debajo muestra una tabla de actividades con
   busqueda por actividad, componente o codigo ERP, filtros de tipo de trabajo y MP, y columnas
   que indican los MPs aplicables a cada actividad. El MP elegido arriba se resalta en la tabla.
   Una actividad ocupa una fila aun si contiene varios componentes. El detalle permanece
   cerrado hasta pulsar cualquier parte de una fila; entonces el panel lateral muestra sus
-  componentes con su codigo principal del plan y sus sustitutos compatibles. Inicialmente
+  componentes con su codigo principal del plan y sus sustitutos registrados. Inicialmente
   propone como sustitutos los otros codigos asociados al componente efectivo; cada lista
   puede ampliarse o reducirse y se guarda por codigo principal. El panel se puede cerrar
   desde su encabezado. `MP0` no se presenta
   como MP. Los puntos de la tabla indican pertenencia de la actividad a cada MP; no expresan
   frecuencia individual por codigo.
-- **Pendientes**: codigos sin clasificacion, clasificaciones ambiguas, frecuencias
-  contradictorias y posibles diferencias entre el componente del maestro y la actividad
-  del plan. Esta ultima deteccion es una ayuda para revision; no reclasifica por texto.
-  El filtro Estado permite ver solo Sin clasificar, Pendiente o Con conflicto, con
-  seleccion multiple. La seleccion se conserva al recargar y Limpiar la restablece.
-  Familia no aparece como filtro de esta vista; se conserva en los catálogos que la usan.
+- **Por clasificar**: códigos sin componente asignado.
+- **Con observaciones**: códigos clasificados con advertencias actuales de clasificación,
+  frecuencia, compatibilidad o datos técnicos. El filtro Estado admite Pendiente,
+  Con conflicto y Corregido; no ofrece Sin clasificar. Los filtros se conservan al
+  recargar y Limpiar los restablece. Familia no aparece como filtro de Catálogo.
+
+### Planes preventivos en Mantenimiento (2026-11-10)
+
+`/app/mantenimiento/planes` usa una presentación propia, cargada bajo demanda. El
+ciclo ordinario y los editores de intervalo/sustitutos se extraen a
+`MaintenancePlanShared.tsx`; son los mismos que usa la interfaz clásica. El ciclo
+mantiene origen, destino, km de cada transición y retorno al primer MP. Extraordinarios
+muestra objetivo y conserva base, repetición y tolerancia en Detalles.
+
+Familia admite teclado y búsqueda `*`. Mostrar MP permite un mantenimiento o Todos,
+incluido MP0 cuando figure en el contrato. Inicialmente selecciona el primer MP del
+ciclo; un enlace de revisión selecciona un MP de su actividad afectada. Los filtros
+antiguos `activityMp` múltiples se respetan y se muestran, sin restricción oculta.
+Limpiar muestra Todos y retira restricciones del contenido, conservando la familia.
+
+Repuestos muestra componente/sistema, cantidad/unidad del MP y frecuencia de referencia
+del plan. Inspecciones y otros trabajos conserva cada entrada de actividad/componente;
+una inspección no se presenta como un repuesto ni se inventa su cantidad. Las entradas
+con varias referencias conservan cada referencia por separado; no se suman unidades
+ni se fusionan por semejanza. Cada sección pagina 25 entradas de forma independiente.
+La API actual devuelve el plan completo de una familia, sin paginación: búsqueda y
+filtros se aplican a ese conjunto completo antes de paginar en el cliente. No se
+limita una descarga parcial como si fuera todo el plan.
+
+La fila completa abre el detalle: actividad, MP aplicables, rol de frecuencia,
+descripción/código, cantidades y avisos existentes. Las ausencias no se convierten en
+cero; se muestra Sin frecuencia definida. Referencias inactivas permanecen identificadas.
+Sustitutos del plan conserva su edición explícita y versión; no acredita compatibilidad
+ni sustituye la selección por historial de Proyección (DEC-081). El intervalo guarda
+motivo/versión, restaura el valor importado y solicita recálculo mediante el contrato
+existente. Ambos editores protegen borradores y bloquean reenvíos inciertos.
+
+Familia, MP, búsqueda, tipo, páginas y fila abierta se conservan en URL; abrir una fila
+no reinicia páginas. Catálogo conserva un regreso validado con `planReturn`. En móvil
+las filas apilan identidad, cantidad/tipo y referencia; el ciclo se desplaza dentro
+de su contenedor. Sin cambios de API, esquema, cálculos o fuentes.
+
 
 Las capacidades compartidas siguen siendo:
 
@@ -200,6 +278,13 @@ individual con alternativa Mover a. La casilla indica En uso/Fuera de uso; un co
 inactivo sigue visible. Los menus cierran al salir o pulsar Escape. El estado de
 publicacion se presenta como un icono con informacion al pasar el cursor o enfocar.
 
+En Palabras clave, Guardar incluye tanto las búsquedas añadidas como el texto aún
+escrito en el campo; Añadir y Enter siguen disponibles para preparar varias.
+Se eliminan duplicados sin distinguir mayúsculas y se valida el límite de veinte
+antes de enviar. Un error conserva la lista y el texto para reintentar. Componente
+y variante conservan ámbitos independientes; quitar todas las búsquedas permite
+guardar una lista vacía de forma explícita.
+
 Frecuencias muestra un valor general y tarjetas por variante, con los codigos
 desplegables en su contenedor. Se edita en el sitio, con Guardar/Cancelar, y se puede
 restaurar herencia. Prioridad: codigo > variante > componente. Los valores anteriores
@@ -226,9 +311,9 @@ anteriores que omiten este campo mantienen su contrato. Reenviar clasificaciones
 controles de consumo sin cambios no crea correcciones, no aumenta sus versiones y
 no agrega eventos de auditoria para esas operaciones.
 
-El detalle de Codigo ERP usa Datos, Uso y Frecuencia. Origen, equivalencias y usos del
-plan quedan en desplegables secundarios. La regla tecnica se edita en su contexto,
-sin abandonar el codigo. No existe una casilla adicional para confirmar la asociacion.
+El detalle de Codigo ERP permite asignar componente, sistema y una variante existente opcional, sin
+edición de equivalencias, pestañas de uso/frecuencia ni datos importados de origen. Las reglas técnicas y frecuencias se
+editan en el contexto del componente. No existe una casilla adicional para confirmar la asociacion.
 Ver [ficha tecnica y compatibilidad](technical-compatibility.md).
 
 `allin_core.component_management` construye una vista efectiva en memoria:
@@ -254,7 +339,7 @@ HTTP ni crea un servicio independiente.
 | Metodo y ruta | Funcion |
 |---|---|
 | `GET /` | Catalogo paginado, filtros, opciones y conteos de revision. |
-| `GET /historial` | Ultimos cambios de clasificacion y frecuencia. |
+| `GET /historial` | Cambios operativos, paginados con offset/limit y orden estable. |
 | `GET /planes?family=` | Secuencia ordinaria, MP especiales y cambios efectivos agrupados por familia y MP, con el rol de su intervalo. |
 | `POST /planes/secuencia/intervalo` | Guarda una correccion versionada del recorrido entre dos MP y solicita recalculo. |
 | `POST /planes/secuencia/intervalo/restaurar` | Desactiva la correccion y vuelve al valor importado, conservando auditoria. |
@@ -308,6 +393,47 @@ La busqueda filtra sin cambiar asociaciones.
 
 ## Disponibilidad de codigos
 
+### Controlar en Ficha
+
+El detalle de un componente incorpora la pestaña **Configuración**. «Controlar en
+Ficha» muestra y guarda Sí/No para el componente/sistema exactos. La casilla se
+deshabilita mientras guarda y para usuarios de consulta. Un error conserva el
+último valor confirmado y permite volver a consultar la configuración vigente.
+«Usar valor importado» restaura el valor del Maestro, indicando si es Sí o No.
+
+La presentación compacta aprobada muestra un interruptor y una explicación breve.
+**Opciones avanzadas**, plegado inicialmente, reúne el origen, la restauración del
+valor importado y la ayuda sobre recálculo y uso por código. La cabecera utiliza
+«Volver» y suprime la fila de metadatos decorativos en esta pestaña. Los errores y
+estados de actualización pendiente/fallida siguen visibles sin desplegar opciones.
+
+`PATCH /componentes/mesa/configuracion` admite `action: tracking` y
+`ficha_tracking: true|false|null`, con `expected_version`. `GET` devuelve origen,
+valor efectivo y valor importado en `tracking`; `settings.ficha_tracking` conserva
+la elección explícita. La migración 0041 añade únicamente una columna booleana
+nullable a la configuración existente. No transforma los estados de uso por código.
+La operación se audita como `workspace_tracking`, incrementa la revisión `tracking`
+y encola Preventivos sin solicitar un cálculo técnico de compatibilidad.
+
+El nuevo resultado actualiza Ficha, Estado de piezas y Comparar críticos al adoptar
+su publicación. Los lectores y cálculos históricos conservan sus ámbitos base;
+el siguiente MP, las cantidades del plan y la demanda no dependen del selector.
+Ver [DEC-089](../decisions/089-component-tracking-and-output-history.md) y
+[entrega](../reviews/component-tracking-control-2026-11-17.md).
+
+### En uso / Fuera de uso
+
+**Distinción confirmada el 2026-11-17:** la casilla En uso/Fuera de uso corresponde
+al código y se conserva como identificación para uso posterior. `Activo en Ficha`
+corresponde conceptualmente al componente que agrupa varios códigos: indica si
+requiere seguimiento en Ficha, Estado de piezas y Comparar críticos. No son dos
+formas de activar el mismo objeto. Desde DEC-089, el cálculo resuelve el seguimiento
+por componente y sistema exactos, incluyendo todos sus códigos clasificados si
+alguna declaración del componente es afirmativa. Si todas son negativas, no lo
+incorpora a Ficha. El historial neto conserva las salidas independientemente de
+ambos controles; el desuso actual no invalida cambios históricos válidos. Las
+fuentes originales y los estados de uso no se reescriben para conseguirlo.
+
 Dejar de usar marca un codigo ERP como Inactivo. Reactivar revierte ese estado.
 No es quitar su clasificacion, eliminarlo, desactivar el componente ni desactivar
 su regla de compatibilidad. Cada codigo tiene su propio estado; no se propaga a
@@ -320,8 +446,8 @@ la version vista; una edicion concurrente devuelve 409 y conserva el formulario.
 Repetir el mismo estado con la version vigente no crea versiones ni auditorias nuevas.
 
 Productos y uso ofrece la casilla En uso; al desmarcarla el codigo permanece visible
-como Fuera de uso y puede reactivarse en el mismo lugar. El detalle de Codigo ERP ofrece
-la misma operacion. La lista general de codigos ERP usa activos por defecto y permite incluir
+como Fuera de uso y puede reactivarse en el mismo lugar. El detalle de Codigo ERP
+se limita a clasificación. La lista general de codigos ERP usa activos por defecto y permite incluir
 inactivos. Las clasificaciones y asociaciones siguen completas en detalle para que
 un guardado de nombre, frecuencias o consumo no retire accidentalmente los inactivos.
 Los selectores de nuevos miembros de variantes y de nuevas excepciones por codigo
@@ -360,25 +486,27 @@ También entra en la bandeja y sugerencias; no crea un componente controlado con
 nombre. Una clasificación operativa válida conserva su precedencia. No se modifica
 el Excel, la fila importada ni las publicaciones históricas.
 
-Pendientes envía sus estados al servidor antes de paginar: por defecto Sin clasificar,
-Pendiente y Con conflicto, o solo los estados elegidos. El total y las páginas no
-incluyen códigos correctos o corregidos ocultados después de obtener la página.
+Por clasificar envía status=unclassified. Con observaciones envía observations_only=true
+antes de paginar y añade únicamente los estados elegidos, si hay selección. No mezcla
+códigos sin componente ni oculta filas después de obtener una página; los códigos con
+una corrección previa siguen apareciendo si conservan advertencias vigentes.
 
 En Códigos ERP y Pendientes, la descripción del producto es el texto principal y
 el código aparece debajo con menor énfasis. Se prioriza la descripción de Salidas
 ERP; si no existe, se usa la de Maestro/Plan sin mostrar una referencia duplicada.
 Las tarjetas de Productos y uso y el editor de código conservan esa misma jerarquía.
-Movimientos, fecha y observaciones siguen siendo secundarios; las fuentes completas
-permanecen disponibles en el detalle de origen, sin alterar clasificaciones ni reglas.
+Movimientos, fecha y observaciones siguen siendo secundarios. Las fuentes y la
+procedencia permanecen en los contratos de lectura, sin una sección de origen en el
+editor de código ni alteraciones de clasificaciones o reglas.
 
-El editor de código mantiene clasificación y guardado juntos. Las observaciones quedan
-visibles y cada uso en plan muestra su familia y frecuencia (o «Sin frecuencia»), con
-un acceso a la configuración del componente en otra pestaña para conservar el borrador.
-«Códigos equivalentes» permite añadir referencias mediante Añadir/Enter y quitarlas
-individualmente; se mantiene el contrato de equivalencias existente, sin conceder
-compatibilidad técnica ni sustituciones implícitas. «Datos de origen» empieza plegado
-y reúne descripción/clasificación importadas y variantes ERP con cantidad y última
-fecha. El editor conserva los datos escritos al cambiar de pestaña.
+El editor de código contiene Componente controlado, Sistema y las acciones
+Guardar/Cancelar. Si el componente/sistema tiene variantes activas, muestra Variante
+con las opciones existentes y Sin variante. Las observaciones, disponibilidad, uso, frecuencias y referencias del
+plan permanecen en sus contratos y contextos operativos. No muestra Códigos equivalentes:
+guardar la clasificación reenvía sin cambios las equivalencias existentes, junto con la
+versión leída, para conservar asociaciones y detectar conflictos concurrentes.
+El editor conserva el borrador ante errores, incluidos conflictos de versión.
+No muestra «Datos de origen» ni pestañas.
 
 Verificacion: tests/core/test_component_management.py y tests/api/test_compatibility_api.py
 cubren deduplicacion, ausencia de inferencias, clasificacion de un codigo exclusivo ERP,
@@ -421,10 +549,22 @@ El catálogo efectivo se comparte entre adaptadores y su caché usa revisiones e
 Las lecturas de clasificación, frecuencia y compatibilidad actuales usan revisiones
 de catálogo, frecuencia, compatibilidad y datos técnicos. Una corrección técnica
 invalida esta revisión porque puede resolver una condición o excepción vigente.
-El detalle de un código reutiliza esa instantánea y conserva el origen de la declaración
-propietaria cuando es equivalente. Sus pestañas se montan bajo demanda; los borradores
-permanecen en el editor padre. Las sugerencias de componente/sistema aparecen al enfocar
-el campo y se filtran por el texto introducido, sin limitar la entrada libre.
+El contrato de lectura de un código conserva esa instantánea y la procedencia de la
+declaración, aunque el editor de clasificación ya no muestre el resumen de reglas.
+Al abrir el editor se cargan nombres y asociaciones completas componente/sistema
+con `GET /componentes?activity=all&limit=1`, independientemente de la página o filtros.
+El selector conserva el borrador al buscar o reintentar; crear un nombre requiere una
+acción explícita. Al cambiar componente se descarta el sistema anterior: si tiene
+uno, se completa automáticamente; si tiene varios, se exige elegir entre ellos;
+si no tiene ninguno, el sistema es opcional y admite texto libre o sugerencias.
+También puede guardarse un componente nuevo sin sistema. Mientras las asociaciones
+cargan o fallan, Guardar queda bloqueado y se ofrece reintento.
+
+La API acepta sistema vacío u omitido. La regla reutilizable de `allin_core` resuelve
+el único sistema conocido, conserva vacío si no hay asociaciones y rechaza con 422
+una selección ambigua sin sistema. Un sistema explícito conserva el contrato de
+edición anterior. La clasificación sin sistema persiste, se audita y aparece como
+corregida; no se confunde con un código sin componente. No cambia el esquema.
 
 Configuración, resultados de compatibilidad y propuestas tienen lecturas independientes;
 las propuestas se consultan al abrir su diálogo. Las publicaciones nuevas comparten
@@ -432,20 +572,25 @@ perfiles y declaraciones inmutables, conservando las explicaciones históricas y
 anterior. Frecuencias monta solo la pestaña y los grupos abiertos; los borradores sobreviven
 a su desmontaje. El estado de actualización proviene del endpoint pequeño de publicaciones.
 
-## Cantidad mínima para reconocer un cambio (DEC-069)
+## Cantidad mínima para reconocer un cambio (DEC-090)
 
-Componentes → detalle → Consumo muestra primero «Mínimo general». Permite editarlo una
-vez para todo el componente, ajustar variantes y desplegar los códigos solo para excepciones.
-Hereda código > variante > componente > Excel, como Frecuencias. «Usar variante», «Usar
-general» y «Usar dato de Excel» eliminan solo el ajuste elegido y conservan los de sus hijos.
-Las correcciones prevalecen sobre importaciones posteriores, con versión y auditoría.
-Se muestran unidades observadas en resultados de Salidas o las del plan como respaldo;
-no se realizan conversiones. Salidas repetidas conserva su propio editor independiente.
+Componentes → detalle → Control de salidas muestra el valor compartido y permite
+editarlo en el mismo apartado. «Origen del mínimo» reúne la regla importada y la
+restauración. El ajuste vigente corresponde al componente y sistema exactos. El
+respaldo toma el mayor mínimo válido del Maestro efectivo o 1 cuando no hay dato.
+«Usar mínimo del Maestro» elimina el ajuste operativo. Las correcciones prevalecen
+sobre importaciones posteriores, con versión y auditoría. Si hay varias unidades,
+se muestran y cada cantidad se compara en la unidad ERP de su propia salida.
+Salidas repetidas conserva su editor. Ver [DEC-090](../decisions/090-component-change-minimum.md).
+
+El mínimo y Salidas repetidas se presentan juntos en «Reglas de salida», en dos
+columnas cuando hay espacio y apilados en pantallas estrechas. El filtro de sede
+acompaña a «Últimas salidas» y conserva la publicación de esta consulta.
 
 Guardar/restaurar encola cálculo preventivo y mantiene la publicación anterior hasta
 completarlo. No cambia frecuencias, planes, compatibilidades ni filas importadas. La
 regla del mínimo sigue procediendo del núcleo y las salidas menores permanecen como
-consumo. La entrega no cambia los valores vigentes sin una edición explícita.
+consumo. Las publicaciones anteriores conservan sus mínimos originales.
 
 ## Frecuencias y excepciones técnicas (DEC-071)
 
@@ -467,15 +612,14 @@ Ver DEC-071 y API. Esta estructura sustituye la edición por código de DEC-067.
 ## Frecuencias integradas (DEC-073)
 
 Se elimina «Ver valores anteriores»: general, variantes y excepciones muestran las
-frecuencias operativas. Diferencias heredadas por familia/código se agrupan por valor,
-permiten editar el grupo y Usar general, con control de versión. Ausencias o ambigüedades
-se conservan Por revisar. Excepciones técnicas de variantes y ajustes explícitos por
-código siguen prevaleciendo según el contrato vigente.
+frecuencias operativas. DEC-076 retira los grupos heredados de excepciones por familia
+que introdujo DEC-073. Las excepciones técnicas de variantes y ajustes explícitos por
+código conservan su precedencia y control de versión.
 
-La adaptación idempotente es `uv run python scripts/adapt_component_frequencies.py`:
-genera revisión privada y no guarda. `--apply` exige equivalencia por padrón/código,
-auditada, dentro de una transacción; conserva ajustes editados. Está limitada a esta
-copia (5434/allin_analisis), no a oficina. No introducir datos privados en Alembic.
+La adaptación histórica `scripts/adapt_component_frequencies.py` conserva ajustes
+editados y exige equivalencia antes de guardar; desde DEC-076 aborta si necesitara
+crear excepciones por familia. Está limitada a esta copia (5434/allin_analisis), no a
+oficina. No introducir datos privados en Alembic.
 
 ## Revisión de códigos con configuración actual
 
@@ -489,10 +633,109 @@ datos técnicos necesarios ausentes o asociación contradictoria conserva su avi
 La compatibilidad no se infiere del uso en planes ni de equivalencias. Los padrones
 incompatibles o excluidos no generan un pendiente de frecuencia. Un código de inventario
 sin control de mantenimiento no requiere frecuencia por el solo hecho de estar clasificado.
+Tampoco la requiere por pertenecer a un MP (DEC-078). Si no hay valor conocido, se
+muestra «Sin frecuencia definida», sin aviso de frecuencia por esa pertenencia.
+Las reglas de frecuencia explícitas conservan su revisión técnica y de cobertura.
 
-Datos muestra «Configuración actual», variante, condiciones de uso, frecuencia uniforme
-o rango y un desglose por familia bajo demanda. Las referencias del plan importado quedan
-dentro de «Datos de origen»; se conserva `plan_usages` sin reinterpretar sus filas.
+La instantánea `current_configuration` y las referencias `plan_usages` se conservan
+en los contratos de lectura, sin reinterpretar sus filas. El editor de clasificación
+ya no muestra «Configuración actual» ni «Datos de origen»; la gestión de uso y
+frecuencias queda en el componente.
 La revisión es operativa actual, distinta del último resultado publicado del worker.
 No reescribe publicaciones históricas, reglas, planes ni auditorías. La preparación se
 comparte por lote y revisiones; no hay consultas por padrón/código ni lecturas ERP nuevas.
+
+
+## Variante desde el detalle del código (2026-11-04)
+
+Elegir componente y sistema consulta sus variantes activas exactas mediante
+`GET /{codigo}/clasificacion-variantes?component=...&system=...`; devuelve identificador,
+nombre, versión, asociación actual y versión de la política del código, sin cargar
+resultados de compatibilidad ni escribir. La consulta se cancela y se distingue por
+código/componente/sistema; cambiar componente o sistema limpia la elección anterior.
+La variante es opcional y no se crea desde este selector. Se espera su lectura antes
+de habilitar Guardar; los errores permiten reintentar sin perder el borrador.
+
+Una elección modificada se envía como `variant_assignment` en el mismo POST de
+clasificación. Reutiliza el guardado de políticas y una sola transacción: variante
+activa del destino exacto, versiones de variante/política/clasificación, auditoría
+y recálculo. Un conflicto revierte también la clasificación. Se conservan reglas
+propias y actividad de la política; si no hay regla propia, se hereda la variante.
+Seleccionar Sin variante desde una asociación actual la retira explícitamente.
+Omitir `variant_assignment` conserva el comportamiento anterior y las asociaciones
+existentes; no se reasignan otras referencias equivalentes ni se crean variantes.
+No hay cambio de esquema.
+
+
+## Acceso a todos los resultados de Catálogo (2026-11-04)
+
+Componentes controlados y Códigos ERP paginan 50 registros; Por clasificar y Con observaciones, 30; la bandeja Sin clasificar dentro de Productos y uso, 25. Filtros y
+búsqueda reinician el desplazamiento y los botones respetan el tamaño de cada consulta.
+Variantes, códigos asociados, frecuencias y reglas se entregan completos en sus lectores;
+el selector de componente ofrece Mostrar más para las opciones que exceden su bloque.
+Últimas salidas es un resumen explícito de los 15 movimientos recientes.
+
+Historial general y el diálogo contextual de componente comparten una lectura incremental
+de 50 cambios con Mostrar más cambios. La API conserva la respuesta de lista y su límite
+predeterminado de 100 para otros clientes; incorpora offset y un desempate por id en la
+fecha de ordenación. La web pide 51 filas, muestra 50 y usa la adicional para saber si hay
+otra página, sin un techo de 100 eventos. El historial contextual filtra sobre los eventos
+cargados y permite seguir buscando cambios anteriores aunque todavía no haya coincidencias.
+Los eventos acumulados mantienen la identificación de la revisión más reciente de cada
+entidad; cargar páginas antiguas no habilita Deshacer sobre revisiones anteriores.
+
+
+## Con observaciones y acceso al origen del problema (2026-11-04)
+
+Por clasificar contiene únicamente códigos sin componente. Con observaciones contiene
+códigos clasificados con advertencias vigentes, incluidas las que permanezcan después
+de una corrección previa. Su URL conserva `codigos?view=revision`; la navegación anterior
+usa el mismo nombre y alcance en `componentes/pendientes`. El filtro de servidor
+`observations_only=true` se aplica antes de paginar, junto con búsqueda y filtros exactos.
+Los estados heredados incompatibles (por ejemplo unclassified) se retiran de la URL.
+La pertenencia se decide en `allin_core`, no filtrando la página descargada en React.
+
+Cada observación ofrece su propio enlace; pulsar el código abre la primera. El núcleo
+entrega tipo y contexto (familia, actividad, fila o padrones afectados); React traduce
+ese contexto a destinos existentes sin interpretar textos de advertencia:
+
+- Clasificación contradictoria en el maestro: editor del código. Las diferencias con
+  actividades de MP no generan observaciones (DEC-077).
+- Frecuencia vigente o excepción técnica: Frecuencias del componente, enfocada en ese
+  código. Las antiguas excepciones por familia están retiradas por DEC-076 y no generan
+  avisos ni abren un editor.
+- Asociación o regla técnica conflictiva: regla de compatibilidad del código en el componente.
+- Datos técnicos faltantes: ficha de un padrón afectado, en Datos técnicos, con selector
+  de los demás padrones afectados.
+- Observación del plan, cuando corresponda: familia y actividad del plan, acotadas al
+  código exacto, con acceso separado a la frecuencia operativa.
+
+El contexto visible conserva la advertencia y un retorno a Con observaciones con búsqueda,
+filtros y página originales, también tras recargar. Si ya se resolvió, se informa sin
+presentarla como vigente. El enfoque transitorio no se guarda como filtro del menú.
+Las observaciones actuales mantienen la precedencia de la configuración operativa: no
+reintroducen advertencias de frecuencia del plan que una regla vigente ya resolvió.
+No se alteran fuentes importadas, reglas de compatibilidad, frecuencias ni esquema.
+
+
+## Retiro de excepciones por familia (DEC-076)
+
+Se vacía `family_frequencies` con respaldo privado, comparación de estado, versión,
+auditoría y recálculo por worker. El núcleo ignora cualquier JSON antiguo de esa
+capa. La API responde con el campo vacío por compatibilidad, rechaza
+`action=family_frequency` y no permite condiciones `family` en excepciones técnicas
+nuevas. La web no muestra el editor por familia ni lo abre desde enlaces antiguos.
+Las frecuencias generales, variantes, códigos, consumo y compatibilidad permanecen
+intactos; si falta una frecuencia actual se conserva el respaldo del plan o el aviso
+correspondiente, sin elegir valores de las excepciones retiradas.
+
+
+## Catálogo independiente de actividades de MP (DEC-077)
+
+Se elimina la comparación entre palabras del componente y de la actividad del plan.
+Las clasificaciones no quedan pendientes por esa diferencia; `activity_mismatch`
+deja de emitirse en todos los lectores. Los contadores y Con observaciones reflejan
+las advertencias vigentes del maestro y de la configuración operativa, antes de
+paginar. Se conservan la clasificación asignada, las referencias importadas y sus
+MP. No hace falta guardar correcciones para limpiar ese aviso ni recalcular las
+publicaciones. Los enlaces antiguos muestran el aviso como retirado del estado actual.

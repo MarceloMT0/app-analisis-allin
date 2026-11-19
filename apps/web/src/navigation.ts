@@ -1,4 +1,7 @@
 import { useMemo, useSyncExternalStore, type SetStateAction } from 'react';
+import { featureLocation, reorganizedLocation } from './reorganization';
+import { hasDrafts, requestNavigation } from './navigationBlocker';
+export { areas } from './reorganization';
 
 export const modules = [
   {
@@ -28,9 +31,12 @@ export const modules = [
     description: 'Investigar salidas y casos repetidos',
     views: [
       ['resumen', 'Resumen de salidas'],
+      ['panel', 'Panel de análisis'],
+      ['stock', 'Stock y cobertura'],
       ['por-componente', 'Salidas por componente'],
       ['vida-historica', 'Vida histórica'],
       ['salidas-repetidas', 'Salidas repetidas'],
+      ['kilometraje', 'Kilometraje'],
     ],
   },
   {
@@ -51,8 +57,9 @@ export const modules = [
       ['controlados', 'Componentes controlados'],
       ['codigos', 'Códigos ERP'],
       ['planes', 'Planes por familia'],
-      ['pendientes', 'Pendientes de clasificación'],
+      ['pendientes', 'Con observaciones'],
       ['historial', 'Historial'],
+      ['tecnicos', 'Catálogos técnicos'],
     ],
   },
   {
@@ -65,21 +72,96 @@ export const modules = [
 
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((listener) => listener());
+const snapshot = () => window.location.pathname + window.location.search;
+// Normalize incoming bookmarks before any screen mounts or starts a request.
+const initialLocation = reorganizedLocation(snapshot());
+if (initialLocation !== snapshot())
+  window.history.replaceState(window.history.state, '', initialLocation);
+let position = Number(window.history.state?.allinPosition ?? 0);
+let previousLocation = snapshot();
+let previousState = window.history.state;
+let restoring: { delta: number } | null = null;
+let permittedPop = false;
+window.history.replaceState({ ...previousState, allinPosition: position }, '');
+previousState = window.history.state;
+function onPop(event: PopStateEvent) {
+  if (restoring) {
+    const { delta } = restoring;
+    restoring = null;
+    requestNavigation(() => {
+      permittedPop = true;
+      window.history.go(delta);
+    });
+    return;
+  }
+  if (!permittedPop && hasDrafts()) {
+    const delta =
+      typeof event.state?.allinPosition === 'number' ? event.state.allinPosition - position : 0;
+    if (delta) {
+      restoring = { delta };
+      window.history.go(-delta);
+    } else {
+      const target = snapshot();
+      window.history.pushState(previousState, '', previousLocation);
+      requestNavigation(() => commit(target, true));
+    }
+    return;
+  }
+  permittedPop = false;
+  position = Number(event.state?.allinPosition ?? position);
+  previousLocation = snapshot();
+  previousState = event.state;
+  notify();
+}
 function subscribe(listener: () => void) {
-  if (!listeners.size) window.addEventListener('popstate', notify);
+  if (!listeners.size) window.addEventListener('popstate', onPop);
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
-    if (!listeners.size) window.removeEventListener('popstate', notify);
+    if (!listeners.size) window.removeEventListener('popstate', onPop);
   };
 }
-const snapshot = () => window.location.pathname + window.location.search;
 export function useLocation() {
   return useSyncExternalStore(subscribe, snapshot);
 }
 
+function commit(target: string, replace: boolean, state?: Record<string, unknown>) {
+  if (!replace) {
+    window.history.replaceState(
+      { ...window.history.state, allinFocus: document.activeElement?.id || undefined },
+      '',
+    );
+    position++;
+  }
+  const next = { ...window.history.state, ...state, allinPosition: position };
+  window.history[replace ? 'replaceState' : 'pushState'](next, '', target);
+  previousLocation = snapshot();
+  previousState = next;
+  notify();
+}
+export function restoreNavigationFocus() {
+  const id = window.history.state?.allinFocus;
+  if (typeof id === 'string' && id) document.getElementById(id)?.focus({ preventScroll: true });
+}
+export function backToQuery(fallback: string) {
+  const origin = window.history.state?.allinOrigin;
+  const safe =
+    typeof origin?.path === 'string' &&
+    origin.path.startsWith('/app/') &&
+    !origin.path.includes('://');
+  requestNavigation(() => {
+    const target = safe ? origin.path : fallback;
+    commit(reorganizedLocation(target), false, {
+      allinOrigin: undefined,
+      allinFocus: safe ? origin.focus : undefined,
+    });
+  });
+}
+
 export function resolveRoute(location: string) {
-  const url = new URL(location, window.location.origin);
+  const adapted = featureLocation(location);
+  const url = new URL(adapted.location, window.location.origin);
+  const actual = new URL(location, window.location.origin);
   const parts = url.pathname.split('/').filter(Boolean);
   const home = url.pathname === '/' || url.pathname === '/app' || url.pathname === '/app/';
   const module = modules.find((item) => item.id === parts[1]);
@@ -115,41 +197,145 @@ export function resolveRoute(location: string) {
     entity,
     params: url.searchParams,
     base: module && view ? `/app/${module.id}/${view[0]}` : '/app',
+    area: adapted.area,
+    catalogDetail: adapted.catalogDetail,
+    codeDetail: adapted.codeDetail,
+    unclassified: adapted.unclassified,
+    actualParams: actual.searchParams,
+    listPath: adapted.catalogDetail
+      ? '/app/catalogo/componentes'
+      : adapted.codeDetail
+        ? '/app/catalogo/codigos'
+        : actual.pathname,
+    displayView:
+      actual.pathname.startsWith('/app/flota/estado-piezas') && view?.[0] === 'componentes'
+        ? 'Estado de piezas'
+        : adapted.unclassified
+          ? 'Por clasificar'
+          : adapted.catalogDetail
+            ? 'Componentes'
+            : adapted.codeDetail
+              ? 'Códigos ERP'
+              : [...(adapted.area?.views ?? [])]
+                  .sort(
+                    (left, right) => Number(right[1].includes('?')) - Number(left[1].includes('?')),
+                  )
+                  .find(([, href]) => {
+                    const candidate = new URL(href, window.location.origin);
+                    return (
+                      candidate.pathname === actual.pathname &&
+                      (!candidate.search ||
+                        candidate.searchParams.get('view') === actual.searchParams.get('view'))
+                    );
+                  })?.[0] || view?.[1],
     valid:
       home ||
       (parts[0] === 'app' &&
-        Boolean(module && view && validDetail) &&
+        Boolean(
+          module &&
+          view &&
+          validDetail &&
+          (!(adapted.catalogDetail || adapted.codeDetail) || entity),
+        ) &&
         (!detail.length || Boolean(entity))),
   };
 }
 
+export function catalogQueryLocation(route: ReturnType<typeof resolveRoute>) {
+  const params = new URLSearchParams(route.actualParams);
+  for (const key of [
+    'reviewCode',
+    'reviewIssue',
+    'reviewFamily',
+    'reviewActivity',
+    'reviewPadron',
+    'reviewReturn',
+    'partsReturn',
+    'outputsReturn',
+    'repeatedReturn',
+    'mileageReturn',
+    'alertsReturn',
+    'vehicleReturn',
+    'entity_component',
+    'entity_system',
+    'edit_component',
+    'edit_code',
+    'section',
+    'frequencyCode',
+    'frequencyFamily',
+    'compatibilityCode',
+    'codeTab',
+    'inboxQuery',
+    'inboxView',
+    'inboxOffset',
+  ])
+    params.delete(key);
+  return route.listPath + (params.size ? '?' + params : '');
+}
+function viewStorageKey(route: ReturnType<typeof resolveRoute>) {
+  return `${route.listPath}:${route.actualParams.get('view') || ''}`;
+}
 function remember() {
   const route = resolveRoute(snapshot());
-  if (!route.module || !route.view || route.entity || window.location.pathname !== route.base)
+  if (
+    !route.module ||
+    !route.view ||
+    route.entity ||
+    (window.location.pathname !== route.base && window.location.pathname !== route.listPath)
+  )
     return;
   const params = new URLSearchParams(window.location.search);
-  for (const key of ['entity_component', 'entity_system', 'vehicle', 'edit_code', 'edit_component'])
+  for (const key of [
+    'entity_component',
+    'entity_system',
+    'vehicle',
+    'edit_code',
+    'edit_component',
+    'reviewCode',
+    'reviewIssue',
+    'reviewFamily',
+    'reviewActivity',
+    'reviewPadron',
+    'reviewReturn',
+    'partsReturn',
+    'outputsReturn',
+    'repeatedReturn',
+    'mileageReturn',
+    'alertsReturn',
+    'vehicleReturn',
+    ...(params.has('reviewCode') ? ['activity'] : []),
+  ])
     params.delete(key);
   try {
-    sessionStorage.setItem(`allin.navigation.v1:${route.base}`, params.toString());
+    sessionStorage.setItem(`allin.navigation.v2:${viewStorageKey(route)}`, params.toString());
   } catch {
     /* storage can be disabled */
   }
 }
-export function navigate(path: string, restore = true, replace = false) {
-  remember();
-  const url = new URL(path, window.location.origin);
-  if (restore && !url.search) {
+export function navigate(path: string, restore = true, replace = false, force = false) {
+  const url = new URL(reorganizedLocation(path), window.location.origin);
+  const targetRoute = resolveRoute(url.pathname + url.search);
+  const onlyStructural = [...url.searchParams.keys()].every(
+    (key) => key === 'view' || key === 'lista',
+  );
+  if (restore && (!url.search || onlyStructural)) {
     try {
-      const saved = sessionStorage.getItem(`allin.navigation.v1:${url.pathname}`);
+      const saved = sessionStorage.getItem(`allin.navigation.v2:${viewStorageKey(targetRoute)}`);
       if (saved !== null) {
+        const explicit = new URLSearchParams(url.search);
         url.search = saved;
+        explicit.forEach((value, key) => url.searchParams.set(key, value));
         if (
           url.pathname === '/app/ficha/vehiculos' &&
           resolveRoute(snapshot()).base !== url.pathname
         )
           url.searchParams.delete('lista');
-      } else if (resolveRoute(snapshot()).base === url.pathname) {
+      } else if (
+        resolveRoute(snapshot()).base === targetRoute.base &&
+        !resolveRoute(snapshot()).entity &&
+        resolveRoute(snapshot()).unclassified === targetRoute.unclassified &&
+        resolveRoute(snapshot()).actualParams.get('view') === targetRoute.actualParams.get('view')
+      ) {
         const params = new URLSearchParams(window.location.search);
         for (const key of [
           'entity_component',
@@ -166,16 +352,43 @@ export function navigate(path: string, restore = true, replace = false) {
     }
   }
   if (snapshot() === url.pathname + url.search) return;
-  if (replace) window.history.replaceState(null, '', url.pathname + url.search);
-  else window.history.pushState(null, '', url.pathname + url.search);
-  notify();
+  requestNavigation(() => {
+    remember();
+    const origin = { path: snapshot(), focus: document.activeElement?.id || '' };
+    const carryOrigin = resolveRoute(snapshot()).catalogDetail && targetRoute.catalogDetail;
+    commit(url.pathname + url.search, replace, {
+      allinOrigin: carryOrigin ? window.history.state?.allinOrigin : origin,
+      allinFocus: undefined,
+    });
+  }, force);
 }
 
 export function clearViewState(keys: string[]) {
   const url = new URL(window.location.href);
   keys.forEach((key) => url.searchParams.delete(key));
-  window.history.replaceState(null, '', url.pathname + url.search);
-  notify();
+  commit(url.pathname + url.search, true);
+}
+
+/** Change contextual state together, preserving the list page and unrelated filters. */
+export function updateDetailQuery(values: Record<string, string | string[] | null>) {
+  const url = new URL(window.location.href);
+  for (const [key, value] of Object.entries(values)) {
+    if (value === null) url.searchParams.delete(key);
+    else if (Array.isArray(value)) {
+      url.searchParams.delete(key);
+      value.forEach((item) => url.searchParams.append(key, item));
+    } else url.searchParams.set(key, value);
+  }
+  commit(url.pathname + url.search, true);
+}
+
+export function useDetailQuery<T extends string | null>(key: string, initial: T, enabled: boolean) {
+  const location = useLocation();
+  const value = new URL(location, window.location.origin).searchParams.get(key);
+  return [
+    enabled ? ((value as T) ?? initial) : initial,
+    (next: T) => updateDetailQuery({ [key]: next }),
+  ] as const;
 }
 
 function read<T>(params: URLSearchParams, key: string, initial: T): T {
@@ -221,13 +434,24 @@ export function useViewState<T>(key: string, initial: T): [T, (value: SetStateAc
           typeof item === 'object' ? JSON.stringify(item) : String(item),
         );
     }
-    const entity = ['vehicle', 'edit_code', 'edit_component'].includes(key);
-    if (key !== 'offset' && !entity) url.searchParams.delete('offset');
+    const entity = [
+      'vehicle',
+      'edit_code',
+      'edit_component',
+      'compatibilityCode',
+      'frequencyCode',
+      'frequencyFamily',
+    ].includes(key);
+    if (
+      key !== 'offset' &&
+      !entity &&
+      !['section', 'codeTab', 'inboxQuery', 'inboxView', 'inboxOffset'].includes(key)
+    )
+      url.searchParams.delete('offset');
     if (entity) {
       remember();
-      window.history.pushState(null, '', url.pathname + url.search);
-    } else window.history.replaceState(null, '', url.pathname + url.search);
-    notify();
+      commit(url.pathname + url.search, false);
+    } else commit(url.pathname + url.search, true);
   }
   return [value, setValue];
 }

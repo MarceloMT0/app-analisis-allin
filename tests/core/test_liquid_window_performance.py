@@ -4,7 +4,7 @@ from dataclasses import replace
 from datetime import date, timedelta
 from random import Random
 
-from allin_core.repeated_outputs import OutputQuotaPolicy, RepeatedOutputEvent, _liquid_window
+from allin_core.repeated_outputs import OutputQuotaPolicy, RepeatedOutputEvent, _LiquidWindows
 
 
 def test_window_matches_original_with_missing_units_resets_duplicates_and_boundaries():
@@ -25,6 +25,7 @@ def test_window_matches_original_with_missing_units_resets_duplicates_and_bounda
         for _ in range(200)
     ]
     events.extend(events[:10])
+    windows = _LiquidWindows(events, "GLN", policy.window_km)
     for current in events:
         window = [
             item
@@ -35,7 +36,7 @@ def test_window_matches_original_with_missing_units_resets_duplicates_and_bounda
             and (item.movement_date, item.work_order) <= (current.movement_date, current.work_order)
         ]
         valid = [i for i in window if i.unit == "GLN" and i.quantity is not None]
-        assert _liquid_window(events, current, policy) == (
+        assert windows.at(current) == (
             valid,
             [i for i in window if i not in valid],
         )

@@ -46,3 +46,16 @@ def test_failed_parity_rolls_back_preparation(db):
     with factory() as session:
         assert session.scalar(select(func.count()).select_from(AuditEvent)) == 0
         assert session.scalar(select(func.count()).select_from(RecalculationJob)) == 0
+
+
+def test_snapshot_release_does_not_adapt_business_configuration(db):
+    factory, _, _ = db
+
+    def forbidden(*args):
+        raise AssertionError("Una copia actual no debe readaptar sus frecuencias.")
+
+    with factory() as session:
+        result = office.prepare(session, forbidden, "1.2.0", preserve_data=True)
+        session.commit()
+        assert result["business_configuration"] == "preserved"
+        assert session.scalar(select(func.count()).select_from(RecalculationJob)) == 1

@@ -1,0 +1,375 @@
+import { test, expect, type Page } from './officeFixture';
+import { documentCatalog } from '../src/analysisCardCatalog';
+import { defaultTile } from '../src/analysisDashboardLayout';
+
+const calculation = '00000000-0000-4000-8000-000000000071';
+const root = '/app/datos/panel?analysisCalculation=' + calculation;
+
+async function fixture(page: Page, id: `doc_${string}`, geometry = { w: 12, h: 8 }) {
+  const reads: URL[] = [],
+    writes: string[] = [];
+  await page.addInitScript(
+    ({ tile }) =>
+      localStorage.setItem(
+        'allin.analysis.layout.v1',
+        JSON.stringify({ version: 1, widgets: [tile] }),
+      ),
+    { tile: { ...defaultTile(id), ...geometry } },
+  );
+  await page.route('**/*', async (route) => {
+    const req = route.request(),
+      url = new URL(req.url()),
+      path = url.pathname;
+    if (!['GET', 'HEAD'].includes(req.method())) {
+      writes.push(req.method());
+      return route.abort();
+    }
+    if (path === '/analisis/panel/opciones')
+      return route.fulfill({
+        json: {
+          calculation_id: calculation,
+          batch_key: 'QA',
+          min_date: '2025-01-01',
+          max_date: '2026-10-28',
+          families: ['VW'],
+          padrones: [{ padron: '805', family: 'VW' }],
+          systems: ['MOTOR'],
+          conditions: ['NUEVO'],
+          components: [{ component: 'FILTRO', system: 'MOTOR' }],
+        },
+      });
+    if (path === '/preventivos/publicaciones/estado')
+      return route.fulfill({
+        json: {
+          active: false,
+          publications: { preventive_status: { calculation_id: calculation, status: 'updated' } },
+        },
+      });
+    if (path === '/preventivos/publicaciones/cobertura')
+      return route.fulfill({ json: { calculation_id: calculation } });
+    if (path === '/analisis/panel/elemento') {
+      reads.push(url);
+      const offset = Number(url.searchParams.get('offset') || 0),
+        spec = documentCatalog[id];
+      return route.fulfill({
+        json: {
+          calculation_id: calculation,
+          available: spec.domain !== 'grease',
+          reason: spec.domain === 'grease' ? 'El ciclo de engrase aún no está publicado.' : null,
+          value: 15,
+          unit:
+            spec.visual === 'histogram' ? 'observaciones' : spec.measure === 'cost' ? 'PEN' : 'km',
+          x_unit: spec.visual === 'histogram' ? 'km' : undefined,
+          total: spec.visual === 'table' ? 63 : 2,
+          sample: 63,
+          offset,
+          limit: 25,
+          warnings: [],
+          priced: 60,
+          unpriced: 3,
+          context: 'Período seleccionado',
+          cutoff: '2026-10-28',
+          columns: [],
+          rows:
+            spec.visual === 'table'
+              ? Array.from({ length: 25 }, (_, i) => ({
+                  padron: String(offset + i),
+                  date: '2026-10-01',
+                  component: 'FILTRO',
+                  cost: i === 0 ? null : i,
+                  distance: 12000.248,
+                  quantity: 6.5,
+                }))
+              : [
+                  {
+                    label: 'Grupo A',
+                    date: '2026-10-01',
+                    component: 'FILTRO',
+                    padron: '805',
+                    value: 15,
+                    x: 4,
+                    cumulative: 75,
+                    low: spec.visual === 'histogram' ? 0.25 : 0,
+                    q1: 5,
+                    q3: 20,
+                    high: spec.visual === 'histogram' ? 30.75 : 30,
+                    n: 10,
+                    series: [
+                      { label: 'MOTOR', value: 15 },
+                      { label: 'DIRECCIÓN', value: 4 },
+                    ],
+                  },
+                  {
+                    label: 'Grupo B',
+                    date: '2026-10-02',
+                    component: 'ACEITE',
+                    padron: '806',
+                    value: 5,
+                    x: 10,
+                    cumulative: 100,
+                    low: 0,
+                    q1: 3,
+                    q3: 8,
+                    high: 15,
+                    n: 8,
+                    series: [
+                      { label: 'MOTOR', value: 5 },
+                      { label: 'DIRECCIÓN', value: null },
+                    ],
+                  },
+                ],
+        },
+      });
+    }
+    if (path.startsWith('/analisis/') || path.startsWith('/preventivos/'))
+      return route.fulfill({ json: {} });
+    return route.fallback();
+  });
+  return { reads, writes };
+}
+
+for (const visual of [
+  'bars',
+  'grouped',
+  'stacked',
+  'pareto',
+  'matrix',
+  'histogram',
+  'box',
+  'scatter',
+  'waterfall',
+  'timeline',
+  'calendar',
+  'line',
+  'columns',
+  'coverage',
+  'diverging',
+]) {
+  test('advanced visual: ' + visual, async ({ page }) => {
+    const id = Object.values(documentCatalog).find(
+      (c) => c.visual === visual && !['grease', 'overhaul', 'historical_demand'].includes(c.domain),
+    )!.id as `doc_${string}`;
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(String(error)));
+    const { reads, writes } = await fixture(page, id);
+    await page.goto(root);
+    const card = page.locator(`[data-widget="${id}"]`);
+    await expect(card.getByRole('button', { name: 'Ver datos', exact: true })).toBeVisible();
+    if (visual === 'histogram') await expect(card).toContainText('0–31 km');
+    await expect.poll(() => reads.length).toBe(1);
+    expect(reads[0].searchParams.get('calculation_id')).toBe(calculation);
+    await card.getByRole('button', { name: 'Ver datos', exact: true }).click();
+    await expect(page.getByRole('dialog').getByRole('table')).toBeVisible();
+    await page.keyboard.press('Escape');
+    for (const width of [1024, 390, 320]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), {
+          message: `${visual} at ${width}px`,
+        })
+        .toBe(true);
+    }
+    expect(errors).toEqual([]);
+    expect(writes).toEqual([]);
+  });
+}
+
+test('table pages, local wildcard searches and persisted query are independent of layout', async ({
+  page,
+}) => {
+  const id = Object.values(documentCatalog).find(
+    (c) => c.domain === 'outputs' && c.visual === 'table' && !c.dimension,
+  )!.id as `doc_${string}`;
+  const { reads, writes } = await fixture(page, id);
+  await page.goto(root);
+  const card = page.locator(`[data-widget="${id}"]`);
+  await expect(card).toContainText('12,000');
+  await expect(card).not.toContainText('12,000.248');
+  await expect(card).toContainText('6.5');
+  await card.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await expect(card).toContainText('26–50 de 63');
+  await expect.poll(() => reads.at(-1)?.searchParams.get('offset')).toBe('25');
+  await page.reload();
+  await expect(card).toContainText('26–50 de 63');
+  await card.getByRole('button', { name: /Filtros de/ }).click();
+  await page.getByRole('searchbox', { name: 'Buscar en esta tarjeta', exact: true }).fill('*filt*');
+  await expect.poll(() => reads.at(-1)?.searchParams.get('query')).toBe('*filt*');
+  expect(writes).toEqual([]);
+});
+
+test('non-migrated data never appear as a zero', async ({ page }) => {
+  const id = Object.values(documentCatalog).find((c) => c.domain === 'grease')!
+    .id as `doc_${string}`;
+  await fixture(page, id);
+  await page.goto(root);
+  const card = page.locator(`[data-widget="${id}"]`);
+  await expect(card).toContainText('El ciclo de engrase aún no está publicado');
+  await expect(card.locator('.dashboard-kpi')).toHaveCount(0);
+});
+
+test('historical-demand scope, paging and nested evidence preserve the pinned consultation', async ({
+  page,
+}) => {
+  const id = 'doc_13_product';
+  const { reads, writes } = await fixture(page, id, { w: 6, h: 5 });
+  await page.goto(root);
+  const card = page.locator(`[data-widget=${id}]`);
+  await expect(card).toContainText('respaldo 12/24 meses');
+  await card.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await expect(card).toContainText('26–50 de 63');
+  await card.getByRole('button', { name: 'Ver datos', exact: true }).click();
+  await page.getByRole('button', { name: 'Ver eventos de respaldo', exact: true }).click();
+  const evidence = page.getByRole('dialog', { name: 'Eventos del respaldo histórico' });
+  await expect(evidence.getByRole('table')).toBeVisible();
+  await expect.poll(() => reads.at(-1)?.searchParams.get('evidence')).toBe('true');
+  expect(reads.at(-1)?.searchParams.get('calculation_id')).toBe(calculation);
+  await evidence.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await expect.poll(() => reads.at(-1)?.searchParams.get('offset')).toBe('25');
+  await page.keyboard.press('Escape');
+  await expect(evidence).not.toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Producto nuevo y precio' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(card).toContainText('26–50 de 63');
+  expect(writes).toEqual([]);
+});
+
+test('a historical indicator keeps its value and details reachable in a saved two-row tile', async ({
+  page,
+}) => {
+  const id = 'doc_13_events';
+  await fixture(page, id, { w: 4, h: 2 });
+  await page.goto(root);
+  const card = page.locator(`[data-widget=${id}]`);
+  const value = card.locator('.dashboard-kpi strong');
+  await expect(value).toHaveText('15');
+  const visible = await value.evaluate((node) => {
+    const bounds = node.getBoundingClientRect();
+    const viewport = node.closest('.dashboard-card-content')!.getBoundingClientRect();
+    return {
+      top: bounds.top,
+      bottom: bounds.bottom,
+      viewportTop: viewport.top,
+      viewportBottom: viewport.bottom,
+    };
+  });
+  expect(visible.bottom, JSON.stringify(visible)).toBeLessThanOrEqual(visible.viewportBottom + 1);
+  expect(visible.top).toBeGreaterThanOrEqual(visible.viewportTop - 1);
+  await card.getByRole('button', { name: 'Ver datos', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Eventos históricos válidos' })).toBeVisible();
+});
+
+test('historical rates offer an explicit backing unit even when product options omit it', async ({
+  page,
+}) => {
+  const id = 'doc_13_rate';
+  const { reads, writes } = await fixture(page, id);
+  await page.goto(root);
+  const card = page.locator(`[data-widget=${id}]`);
+  await card.getByRole('button', { name: /Filtros de/ }).click();
+  await page.getByRole('combobox', { name: 'Unidad del respaldo', exact: true }).selectOption('L');
+  await expect.poll(() => reads.at(-1)?.searchParams.get('unit')).toBe('L');
+  expect(reads.at(-1)?.searchParams.get('calculation_id')).toBe(calculation);
+  expect(writes).toEqual([]);
+});
+
+// Count real scroll surfaces, not elements which only have overflow styling.
+const verticalScrollers = (element: HTMLElement) =>
+  [...element.querySelectorAll<HTMLElement>('*')]
+    .filter(
+      (node) =>
+        ['auto', 'scroll'].includes(getComputedStyle(node).overflowY) &&
+        node.scrollHeight > node.clientHeight + 1,
+    )
+    .map((node) => node.className);
+
+test('one table viewport keeps every row reachable and header/paging fixed, including the dialog', async ({
+  page,
+}) => {
+  const id = 'doc_06_identity';
+  const { reads, writes } = await fixture(page, id, { w: 6, h: 5 });
+  await page.goto(root);
+  const card = page.locator(`[data-widget=${id}]`);
+  const viewport = card.getByRole('region', { name: 'Contenido de Identificación del bus' });
+  const next = card.getByRole('button', { name: 'Siguiente', exact: true });
+  await expect(next).toBeVisible();
+  await expect(card.getByRole('row')).toHaveCount(26);
+  await expect.poll(() => card.evaluate(verticalScrollers)).toEqual(['dashboard-card-content']);
+  await expect(card).not.toHaveClass(/is-new/);
+  const headingBefore = await card.locator('article > header').boundingBox();
+  const footerBefore = await card.locator('.dashboard-card-bottom').boundingBox();
+  await viewport.focus();
+  await page.keyboard.press('Control+End');
+  await expect.poll(() => viewport.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+  const headingAfter = await card.locator('article > header').boundingBox();
+  const footerAfter = await card.locator('.dashboard-card-bottom').boundingBox();
+  expect(headingAfter?.y).toBeCloseTo(headingBefore!.y, 0);
+  expect(footerAfter?.y).toBeCloseTo(footerBefore!.y, 0);
+  await next.click();
+  await expect(card).toContainText('26–50 de 63');
+  await expect.poll(() => reads.at(-1)?.searchParams.get('offset')).toBe('25');
+  await card.getByRole('button', { name: 'Ver datos', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect.poll(() => dialog.evaluate(verticalScrollers)).toEqual(['dashboard-dialog-content']);
+  await dialog.getByRole('region', { name: 'Datos de Identificación del bus' }).focus();
+  await page.keyboard.press('Control+End');
+  await dialog.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await expect(dialog).toContainText('51–63 de 63');
+  await page.keyboard.press('Escape');
+  expect(writes).toEqual([]);
+});
+
+for (const visual of ['table', 'matrix', 'bars', 'timeline']) {
+  test(`one scroll owner for ${visual} after resize and on mobile`, async ({ page }) => {
+    const id = Object.values(documentCatalog).find(
+      (c) => c.visual === visual && c.domain === (visual === 'matrix' ? 'parts' : 'outputs'),
+    )!.id as `doc_${string}`;
+    const { writes } = await fixture(page, id, { w: 6, h: 4 });
+    // Populate long bodies to expose the nested-scroll regression in each visual.
+    await page.route('**/analisis/panel/elemento?*', (route) =>
+      route.fulfill({
+        json: {
+          calculation_id: calculation,
+          available: true,
+          value: null,
+          unit: '',
+          total: 25,
+          sample: 25,
+          columns: [],
+          offset: 0,
+          limit: 25,
+          warnings: [],
+          priced: 0,
+          unpriced: 0,
+          context: 'QA',
+          cutoff: '2026-10-28',
+          rows: Array.from({ length: 25 }, (_, i) => ({
+            label: 'Componente ' + i,
+            value: i + 1,
+            date: '2026-10-01',
+            padron: String(i),
+            description: 'Descripción del producto ' + i,
+            family: 'Familia ' + i,
+            series: Array.from({ length: 12 }, (_, j) => ({ label: 'Sistema ' + j, value: i + j })),
+          })),
+        },
+      }),
+    );
+    await page.goto(root);
+    const card = page.locator(`[data-widget=${id}]`);
+    await expect(card.getByRole('button', { name: 'Ver datos', exact: true })).toBeVisible();
+    for (const width of [1440, 1024, 390, 320]) {
+      await page.setViewportSize({ width, height: 950 });
+      await expect.poll(() => card.evaluate(verticalScrollers)).toEqual(['dashboard-card-content']);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+      ).toBe(true);
+    }
+    await page.setViewportSize({ width: 1440, height: 950 });
+    await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+    const resize = card.getByRole('button', { name: /Cambiar tamaño/ });
+    await resize.focus();
+    await resize.press('ArrowDown');
+    await expect.poll(() => card.evaluate(verticalScrollers)).toEqual(['dashboard-card-content']);
+    expect(writes).toEqual([]);
+  });
+}

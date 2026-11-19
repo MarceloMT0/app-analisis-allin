@@ -4,7 +4,11 @@ from allin_core import ComponentCodeFamilies, IndependentComponentPolicy
 from allin_core.component_progress import RecordedComponentChange, build_component_context
 from allin_core.maintenance_package import PlanSourceRow
 from allin_core.preventive_status import OdometerReading
-from allin_core.vehicle_sheet import build_vehicle_component_sheet, component_upcoming_threshold
+from allin_core.vehicle_sheet import (
+    build_vehicle_component_sheet,
+    component_upcoming_threshold,
+    update_vehicle_sheet_tracking,
+)
 
 
 def row(number: int, **values) -> PlanSourceRow:
@@ -55,6 +59,91 @@ def sources():
     return plans, masters
 
 
+def test_tracking_is_by_exact_component_system_and_includes_codes_with_negative_row_flag():
+    plans, masters = sources()
+    masters.extend(
+        [
+            row(
+                12,
+                **{
+                    "Codigo Producto": "FILTER-NEW.N",
+                    "Componente Controlado": "Filtro",
+                    "Sistema": "Motor",
+                    "Activo en Ficha": "NO",
+                },
+            ),
+            row(
+                13,
+                **{
+                    "Codigo Producto": "NOT-TRACKED.N",
+                    "Componente Controlado": "Filtro",
+                    "Sistema": "Otro",
+                    "Activo en Ficha": "NO",
+                },
+            ),
+        ]
+    )
+    sales = [
+        row(
+            20 + i,
+            **{
+                "Padron": "QA-1",
+                "Codigo Producto": code,
+                "Cantidad": 1,
+                "Fecha Movimiento": "2026-09-01",
+                "Orden Mantenimiento": code,
+                "Descripcion": "Salida",
+                "Unidad": "UN",
+            },
+        )
+        for i, code in enumerate(["FILTER-NEW.N", "NOT-TRACKED.N"])
+    ]
+    ctx = build_component_context(
+        plans,
+        masters,
+        sales,
+        {"QA-1": ["QA-1", "", "OPERATIVO", "QA"]},
+        {"QA-1": [OdometerReading(date(2026, 9, 1), 1000, 1)]},
+        date(2026, 9, 1),
+    )
+    sheet = build_vehicle_component_sheet(
+        padron="QA-1",
+        family="QA",
+        operational_status="OPERATIVO",
+        plan_rows=plans,
+        master_rows=masters,
+        context=ctx,
+    )
+    assert [(r["component"], r["system"]) for r in sheet["components"]] == [("Filtro", "Motor")]
+    item = sheet["components"][0]
+    assert item["catalog_codes"] == ["FILTER-NEW.N", "FILTER.N"]
+    assert item["progress"]["evidence"]["codes"] == ["FILTER-NEW.N"]
+    explicit = build_vehicle_component_sheet(
+        padron="QA-1",
+        family="QA",
+        operational_status="OPERATIVO",
+        plan_rows=plans,
+        master_rows=masters,
+        context=ctx,
+        tracking_overrides={("FILTRO", "MOTOR"): False, ("FILTRO", "OTRO"): True},
+    )
+    assert [(r["component"], r["system"]) for r in explicit["components"]] == [("Filtro", "Otro")]
+    assert sum(explicit["state_counts"].values()) == 1
+    assert sheet["components"][0] == item
+    added = build_vehicle_component_sheet(
+        padron="QA-1",
+        family="QA",
+        operational_status="OPERATIVO",
+        plan_rows=plans,
+        master_rows=[masters[-1]],
+        context=ctx,
+        tracking_overrides={("FILTRO", "OTRO"): True},
+    )
+    assert (
+        update_vehicle_sheet_tracking(sheet, {("FILTRO", "MOTOR")}, added["components"]) == explicit
+    )
+
+
 def test_sheet_includes_family_plan_and_uses_shared_progress():
     plans, masters = sources()
     context = build_component_context(
@@ -91,7 +180,7 @@ def test_sheet_includes_family_plan_and_uses_shared_progress():
         master_rows=masters,
         context=context,
     )
-    assert sheet["rules_version"] == "vehicle-sheet-v3"
+    assert sheet["rules_version"] == "vehicle-sheet-v5-explicit-tracking"
     assert sheet["current_odometer_km"] == 1095
     assert [item["component"] for item in sheet["components"]] == ["Filtro"]
     component = sheet["components"][0]
@@ -182,9 +271,7 @@ def test_sheet_uses_independent_policy_for_observed_component_outside_plan():
         },
         date(2026, 9, 2),
         independent_policies=[
-            IndependentComponentPolicy(
-                component="Alternador", default_frequency_km=180
-            )
+            IndependentComponentPolicy(component="Alternador", default_frequency_km=180)
         ],
     )
     sheet = build_vehicle_component_sheet(

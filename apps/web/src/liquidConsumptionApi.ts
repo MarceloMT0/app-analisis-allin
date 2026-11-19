@@ -4,6 +4,7 @@ export interface LiquidReference {
   minimum_samples: number;
 }
 export interface LiquidRow {
+  sites?: string[];
   window_start?: string | null;
   window_end?: string | null;
   padron: string;
@@ -53,6 +54,7 @@ export interface LiquidOutputs {
   conversion_version?: string;
   calculation_id: string;
   items: {
+    site?: string | null;
     day: string;
     work_order: string;
     code: string;
@@ -60,6 +62,7 @@ export interface LiquidOutputs {
     quantity: number | null;
     original_quantity?: number;
     original_unit?: string;
+    assumed_unit?: string | null;
     unit: string;
     issue: string;
     source_row: number;

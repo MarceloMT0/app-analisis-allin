@@ -13,11 +13,12 @@ from typing import Any
 
 from allin_core import erp_events as erp
 from allin_core.component_progress import ComponentContext, item_progress
+from allin_core.component_tracking import component_scope, tracked_scopes
 from allin_core.identifiers import normalize_identifier
 from allin_core.maintenance_package import PlannedItem, PlanSourceRow
 from allin_core.preventive_status import STATUS_OPERATIVE, is_active, normalize_family
 
-VEHICLE_SHEET_VERSION = "vehicle-sheet-v3"
+VEHICLE_SHEET_VERSION = "vehicle-sheet-v5-explicit-tracking"
 DEFAULT_UPCOMING_THRESHOLD = 0.10
 STATE_PRIORITY = {
     "Vencido": 0,
@@ -49,12 +50,14 @@ def _activity_types(row: dict[str, Any]) -> set[str]:
 
 def _component_definitions(
     master_rows: list[PlanSourceRow],
+    tracking_overrides: dict[tuple[str, str], bool] | None = None,
 ) -> tuple[dict[tuple[str, str], dict[str, Any]], dict[str, set[tuple[str, str]]]]:
     definitions: dict[tuple[str, str], dict[str, Any]] = {}
     by_code: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    followed = tracked_scopes((source.values for source in master_rows), tracking_overrides)
     for source in master_rows:
         row = source.values
-        if not is_active(row.get("Activo en Ficha")):
+        if component_scope(row) not in followed:
             continue
         component = normalize_identifier(row.get("Componente Controlado"))
         system = normalize_identifier(row.get("Sistema"))
@@ -182,6 +185,41 @@ def _state_for_progress(
     return "Vigente"
 
 
+def _sheet_items(items):
+    ordered = sorted(
+        items,
+        key=lambda item: (
+            STATE_PRIORITY.get(item["state"], 99),
+            item["progress"]["remaining_km"]
+            if item["progress"]["remaining_km"] is not None
+            else float("inf"),
+            item["system"].upper(),
+            item["component"].upper(),
+        ),
+    )
+    return {
+        "state_counts": dict(sorted(Counter(item["state"] for item in ordered).items())),
+        "components": ordered,
+    }
+
+
+def update_vehicle_sheet_tracking(sheet, hidden, added):
+    return {
+        **sheet,
+        **_sheet_items(
+            [
+                item
+                for item in sheet["components"]
+                if component_scope(
+                    {"Componente Controlado": item["component"], "Sistema": item["system"]}
+                )
+                not in hidden
+            ]
+            + added
+        ),
+    }
+
+
 def build_vehicle_component_sheet(
     *,
     padron: str,
@@ -191,6 +229,7 @@ def build_vehicle_component_sheet(
     master_rows: list[PlanSourceRow],
     context: ComponentContext,
     upcoming_threshold: float = DEFAULT_UPCOMING_THRESHOLD,
+    tracking_overrides: dict[tuple[str, str], bool] | None = None,
 ) -> dict[str, Any]:
     """Publish relevant planned/observed components for one vehicle.
 
@@ -199,7 +238,7 @@ def build_vehicle_component_sheet(
     entries as if they belonged to the selected vehicle.
     """
 
-    definitions, by_code = _component_definitions(master_rows)
+    definitions, by_code = _component_definitions(master_rows, tracking_overrides)
     selected, plan_codes, plan_source_rows = _selected_components(
         padron, family, plan_rows, definitions, by_code, context
     )
@@ -243,24 +282,12 @@ def build_vehicle_component_sheet(
                 "progress": progress,
             }
         )
-    items.sort(
-        key=lambda item: (
-            STATE_PRIORITY.get(item["state"], 99),
-            item["progress"]["remaining_km"]
-            if item["progress"]["remaining_km"] is not None
-            else float("inf"),
-            item["system"].upper(),
-            item["component"].upper(),
-        )
-    )
     readings = [row for row in context.km.get(padron, []) if row[0] <= context.cutoff]
-    counts = Counter(item["state"] for item in items)
     return {
         "rules_version": VEHICLE_SHEET_VERSION,
         "cutoff_date": context.cutoff.isoformat(),
         "current_odometer_km": round(readings[-1][2], 3) if readings else None,
         "last_reading_date": readings[-1][0].isoformat() if readings else None,
         "upcoming_threshold": upcoming_threshold,
-        "state_counts": dict(sorted(counts.items())),
-        "components": items,
+        **_sheet_items(items),
     }

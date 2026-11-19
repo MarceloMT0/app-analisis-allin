@@ -18,6 +18,10 @@ def main():
     parser.add_argument("--samples", type=int, default=20)
     parser.add_argument("--critical-samples", type=int, default=100)
     parser.add_argument(
+        "--read-only", action="store_true", help="Only GET requests; omit simulations"
+    )
+    parser.add_argument("--only", action="append", help="Measure only these operation labels")
+    parser.add_argument(
         "--output",
         type=Path,
         default=Path("data/local/performance-optimization-20261022/http.json"),
@@ -102,7 +106,19 @@ def main():
             ("projection-demand", f"/proyeccion/preventiva/demanda?calculation_id={calculation}"),
             ("publication-state", "/preventivos/publicaciones/estado"),
             ("imports", "/preventivos/importaciones/excel"),
+            ("analysis-panel-options", f"/analisis/panel/opciones?calculation_id={calculation}"),
+            ("analysis-panel-summary", f"/analisis/panel/resumen?calculation_id={calculation}"),
+            ("analysis-panel-components", f"/analisis/panel/ranking?calculation_id={calculation}"),
+            (
+                "analysis-panel-buses",
+                f"/analisis/panel/ranking?calculation_id={calculation}&dimension=padron",
+            ),
         ]
+        if args.only:
+            unknown = set(args.only) - {label for label, _ in routes}
+            if unknown:
+                raise ValueError("Unknown operation labels: " + ", ".join(sorted(unknown)))
+            routes = [(label, path) for label, path in routes if label in args.only]
 
         def measure(connection, path):
             start = perf_counter()
@@ -156,6 +172,8 @@ def main():
             print(label, round(row["median_ms"], 2), "ms", samples[-1]["status"], flush=True)
             if any(sample["status"] != 200 for sample in samples):
                 raise RuntimeError("Invalid response in " + label)
+        if args.read_only:
+            return
         # The only POST is the non-persisting simulation, matching the audit protocol.
         policies = client.get(
             "/preventivos/componentes/compatibilidades/configuracion?component=ACEITE%20MOTOR"

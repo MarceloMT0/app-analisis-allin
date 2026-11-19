@@ -1,13 +1,19 @@
 from dataclasses import replace
 from datetime import date, timedelta
+from types import SimpleNamespace
 
-from allin_core import OdometerReading, PreventiveStatus, build_preventive_projection
+from allin_core import (
+    AnalysisMovement,
+    OdometerReading,
+    PreventiveStatus,
+    build_preventive_projection,
+)
 from allin_core.maintenance_package import PlanSourceRow
 
 
-def status() -> PreventiveStatus:
+def status(padron="564") -> PreventiveStatus:
     return PreventiveStatus(
-        padron="564",
+        padron=padron,
         family="FAMILIA A",
         operational_status="OPERATIVO",
         current_odometer_km=10_000,
@@ -45,6 +51,7 @@ def sources():
                 "status": "ready",
                 "changes": [
                     {
+                        "source_row": 17,
                         "code": "A.R",
                         "component": "FILTRO",
                         "system": "MOTOR",
@@ -64,52 +71,119 @@ def sources():
                     "Componente Controlado": "FILTRO",
                     "Sistema": "MOTOR",
                     "Precio Referencial": 50,
+                    "Unidad Medida": "UN",
+                    "Descripcion ERP": "Filtro nuevo",
                 },
             )
         ],
     )
 
 
-def test_projection_uses_continuous_recent_travel_and_new_code_price() -> None:
-    package, master = sources()
-    result = build_preventive_projection(
-        [status()], package, {"564": readings(61)}, master, date(2026, 3, 3)
+def movement(
+    *,
+    code="A.N",
+    padron="564",
+    movement_date=date(2026, 3, 1),
+    unit="UN",
+    ot="OT-1",
+    description="Filtro",
+):
+    return AnalysisMovement(
+        movement_date=movement_date,
+        movement_month=movement_date.strftime("%Y-%m"),
+        work_order=ot,
+        padron=padron,
+        family="FAMILIA A",
+        code=code,
+        description=description,
+        quantity=1,
+        unit=unit,
+        condition="Nuevo",
+        movement_count=1,
+        component="FILTRO",
+        system="MOTOR",
+        frequency_km=None,
+        reference_price=50,
+        currency="PEN",
+        estimated_cost=50,
+        odometer_km=10_000,
     )
+
+
+def selection():
+    return {
+        "movements": [movement()],
+        "catalog": {
+            "A.N": SimpleNamespace(
+                code="A.N",
+                effective_component="FILTRO",
+                effective_system="MOTOR",
+                is_active=True,
+                status="correct",
+            )
+        },
+        "technical_profiles": {
+            "564": {"fields": {"engine_make": {"state": "known", "value_id": "fpt"}}}
+        },
+        "compatibility_policies": [
+            {
+                "code": "A.N",
+                "component": "FILTRO",
+                "system": "MOTOR",
+                "active": True,
+                "alternatives": [[{"attribute": "engine_make", "values": ["fpt"]}]],
+                "exclusions": [],
+            }
+        ],
+    }
+
+
+def project(package, master, *, selected=None, statuses=None, cutoff=date(2026, 3, 3), days=61):
+    return build_preventive_projection(
+        statuses or [status()],
+        package,
+        {"564": readings(days)},
+        master,
+        cutoff,
+        **(selected or selection()),
+    )
+
+
+def test_projection_uses_continuous_travel_and_compatible_vehicle_history():
+    package, master = sources()
+    result = project(package, master)
     vehicle = result["vehicles"][0]
     assert vehicle["projected_date"] == "2026-03-13"
     assert vehicle["within_horizon"]
     assert vehicle["lines"][0]["code"] == "A.N"
     assert vehicle["lines"][0]["estimated_cost"] == 100
+    assert vehicle["lines"][0]["selection_origin"] == "padron"
+    assert vehicle["lines"][0]["selection_evidence"]["work_order"] == "OT-1"
     assert result["demand"][0]["quantity"] == 2
     assert result["demand"][0]["known_cost"] == 100
+    assert result["demand"][0]["buses"] == 1
 
 
-def test_projection_due_from_recent_reading_is_shown_on_cutoff_date() -> None:
+def test_projection_due_from_recent_reading_is_shown_on_cutoff_date():
     package, master = sources()
     due = replace(status(), remaining_km=100)
-    result = build_preventive_projection(
-        [due], package, {"564": readings(61)}, master, date(2026, 3, 5)
-    )
+    result = project(package, master, statuses=[due], cutoff=date(2026, 3, 5))
     assert result["vehicles"][0]["projected_date"] == "2026-03-05"
 
 
-def test_projection_does_not_invent_date_without_sixty_continuous_days() -> None:
+def test_projection_does_not_invent_date_without_sixty_continuous_days():
     package, master = sources()
-    result = build_preventive_projection(
-        [status()], package, {"564": readings(59)}, master, date(2026, 3, 3)
-    )
+    result = project(package, master, days=59)
     vehicle = result["vehicles"][0]
     assert vehicle["projected_date"] is None
     assert vehicle["issues"] == ["PROMEDIO_INSUFICIENTE"]
     assert not result["demand"]
 
 
-def test_projection_keeps_quantity_but_no_cost_when_new_code_has_no_price() -> None:
+def test_projection_keeps_resolved_demand_without_unknown_price():
     package, master = sources()
     master[0].values["Precio Referencial"] = None
-    result = build_preventive_projection(
-        [status()], package, {"564": readings(61)}, master, date(2026, 3, 3)
-    )
+    result = project(package, master)
     line = result["vehicles"][0]["lines"][0]
     assert line["quantity"] == 2
     assert line["estimated_cost"] is None
@@ -117,26 +191,132 @@ def test_projection_keeps_quantity_but_no_cost_when_new_code_has_no_price() -> N
     assert result["demand"][0]["missing_price_events"] == 1
 
 
-def test_projection_keeps_unresolved_code_quantity_visible_for_review() -> None:
-    package, _ = sources()
-    result = build_preventive_projection(
-        [status()], package, {"564": readings(61)}, [], date(2026, 3, 3)
-    )
+def test_projection_keeps_unresolved_need_out_of_usable_demand():
+    package, master = sources()
+    selected = selection()
+    selected["movements"] = []
+    result = project(package, master, selected=selected)
     line = result["vehicles"][0]["lines"][0]
     assert line["code"] == ""
-    assert line["issues"] == ["CODIGO_NUEVO_NO_RESUELTO"]
-    demand = result["demand"][0]
-    assert demand["code"] == "A.R"
-    assert demand["quantity"] == 2
-    assert demand["unresolved_code_events"] == 1
-    assert demand["missing_price_events"] == 1
+    assert line["issues"] == ["CODIGO_COMPATIBLE_NO_RESUELTO"]
+    assert result["demand"] == []
+    assert result["needs"][0]["selection_origin"] == "unresolved"
 
 
-def test_projection_shows_missing_real_mp_as_a_root_issue() -> None:
+def test_projection_skips_repaired_and_incompatible_recent_output():
+    package, master = sources()
+    selected = selection()
+    selected["movements"] = [
+        movement(movement_date=date(2026, 3, 2), ot="OT-2"),
+        movement(code="A.R", movement_date=date(2026, 3, 3), ot="OT-3"),
+    ]
+    selected["compatibility_policies"][0]["alternatives"] = [
+        [{"attribute": "engine_make", "values": ["other"]}]
+    ]
+    result = project(package, master, selected=selected)
+    line = result["vehicles"][0]["lines"][0]
+    assert line["code"] == ""
+    assert line["issues"][0] == "CODIGO_COMPATIBLE_NO_RESUELTO"
+
+
+def test_projection_skips_recent_incompatible_code_and_finds_older_compatible_output():
+    package, master = sources()
+    selected = selection()
+    selected["catalog"]["B.N"] = SimpleNamespace(
+        code="B.N",
+        effective_component="FILTRO",
+        effective_system="MOTOR",
+        is_active=True,
+        status="correct",
+    )
+    selected["compatibility_policies"].append(
+        {
+            "code": "B.N",
+            "component": "FILTRO",
+            "system": "MOTOR",
+            "active": True,
+            "alternatives": [[{"attribute": "engine_make", "values": ["other"]}]],
+            "exclusions": [],
+        }
+    )
+    selected["movements"] = [
+        movement(movement_date=date(2026, 3, 1), ot="OT-OLD"),
+        replace(movement(movement_date=date(2026, 3, 2), ot="OT-NEW"), code="B.N"),
+    ]
+    result = project(package, master, selected=selected)
+    assert result["vehicles"][0]["lines"][0]["code"] == "A.N"
+    assert result["vehicles"][0]["lines"][0]["selection_evidence"]["work_order"] == "OT-OLD"
+
+
+def test_projection_rejects_inactive_ambiguous_or_misclassified_history():
+    package, master = sources()
+    selected = selection()
+    selected["catalog"]["A.N"].is_active = False
+    result = project(package, master, selected=selected)
+    assert result["vehicles"][0]["lines"][0]["code"] == ""
+
+    selected = selection()
+    selected["catalog"]["A.N"].status = "conflict"
+    result = project(package, master, selected=selected)
+    assert result["vehicles"][0]["lines"][0]["code"] == ""
+
+    selected = selection()
+    selected["catalog"]["A.N"].effective_component = "ACEITE MOTOR"
+    result = project(package, master, selected=selected)
+    assert result["vehicles"][0]["lines"][0]["code"] == ""
+
+
+def test_projection_rejects_fleet_output_when_incompatible_for_recipient():
+    package, master = sources()
+    selected = selection()
+    selected["movements"] = [movement(padron="999", ot="OT-FLEET")]
+    selected["compatibility_policies"][0]["alternatives"] = [
+        [{"attribute": "engine_make", "values": ["other"]}]
+    ]
+    result = project(package, master, selected=selected)
+    assert result["vehicles"][0]["lines"][0]["code"] == ""
+
+
+def test_projection_keeps_suggested_code_pending_when_unit_is_not_verifiable():
+    package, master = sources()
+    package["564"]["changes"][0].update(quantity=2, unit="UN")
+    selected = selection()
+    selected["movements"] = [movement(unit="CAJA")]
+    result = project(package, master, selected=selected)
+    line = result["vehicles"][0]["lines"][0]
+    assert line["code"] == "A.N"
+    assert line["quantity"] is None
+    assert "UNIDAD_NO_CONVERTIBLE" in line["issues"]
+    assert result["demand"] == []
+    assert result["unresolved"][0]["code"] == "A.N"
+
+
+def test_projection_uses_fleet_fallback_only_when_compatible_with_target():
+    package, master = sources()
+    selected = selection()
+    selected["movements"] = [movement(padron="999", ot="OT-FLEET")]
+    result = project(package, master, selected=selected)
+    line = result["vehicles"][0]["lines"][0]
+    assert line["code"] == "A.N"
+    assert line["selection_origin"] == "flota"
+    assert line["selection_evidence"]["padron"] == "999"
+
+
+def test_projection_converts_liters_to_us_gallons_without_rounding_early():
+    package, master = sources()
+    package["564"]["changes"][0].update(quantity=3.785411784, unit="L")
+    selected = selection()
+    selected["movements"] = [movement(unit="GLN")]
+    result = project(package, master, selected=selected)
+    line = result["vehicles"][0]["lines"][0]
+    assert line["quantity"] == 1
+    assert line["unit"] == "GLN"
+    assert line["conversion"]
+
+
+def test_projection_shows_missing_mp_as_root_issue():
     package, master = sources()
     missing = replace(status(), target_odometer_km=None, remaining_km=None)
-    result = build_preventive_projection(
-        [missing], package, {"564": readings(61)}, master, date(2026, 3, 3)
-    )
+    result = project(package, master, statuses=[missing])
     assert result["vehicles"][0]["issues"] == ["MP_NO_PROYECTABLE"]
     assert not result["demand"]

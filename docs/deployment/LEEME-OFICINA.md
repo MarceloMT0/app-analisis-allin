@@ -1,5 +1,9 @@
 # appAllin: candidato Windows para oficina
 
+Entrega 1.2.0 con BD elegida por el usuario: seguir
+[ACTUALIZAR-1.2.0.md](ACTUALIZAR-1.2.0.md). Usa una BD nueva y conserva la anterior;
+la política automática se limita a salidas y kilometraje.
+
 Este paquete instala una copia independiente en `C:\AppAllin`. La BD de desarrollo
 no se conecta a los usuarios de oficina. El estado definitivo de pruebas figura en
 `release.json`; la aceptacion de oficina se registra con INFORME-RETORNO.md.
@@ -143,7 +147,7 @@ servidor entre actualizaciones. Nunca distribuyas `shared\pki` a clientes.
 
 ## 5. Versiones futuras
 
-Construye en desarrollo con `uv run python scripts/office/build_release.py --version 1.1.1 --validation-report data/local/office-install/validation-1.1.1.json`
+Construye en desarrollo con `uv run python scripts/office/build_release.py --version 1.2.0 --validation-report data/local/office-install/validation-1.2.0.json`
 despues de fijar las pruebas específicas de la versión en ese informe y revisar
 `scripts/office/release-policy.json`. El constructor incluye los archivos guardados
 reales, aunque todavia no esten en un commit. Cada dependencia externa tiene version

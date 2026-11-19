@@ -1,0 +1,404 @@
+import { expect, test } from './officeFixture';
+
+const a = '11111111-1111-4111-8111-111111111111';
+const b = '22222222-2222-4222-8222-222222222222';
+const options = {
+  calculation_id: a,
+  latest_calculation_id: a,
+  status: 'completed',
+  captured_at: '2026-10-29T17:00:00Z',
+  cutoff: '2026-10-28',
+  different_dates: true,
+  preventive_calculation_id: b,
+  scope: { kind: 'all' },
+  warehouses: ['CENTRAL'],
+  sectors: { CENTRAL: ['A'] },
+  components: [['FILTRO', 'MOTOR']],
+  families: ['VW'],
+};
+const product = {
+  code: 'P.N',
+  unit: 'UN',
+  description: 'FILTRO PRINCIPAL',
+  component: 'FILTRO',
+  system: 'MOTOR',
+  prepare: '10',
+  stock: '6',
+  shortage: '4',
+  remaining: '0',
+  state: 'shortage',
+  partial: false,
+  issues: [],
+};
+
+test.beforeEach(async ({ page }) => {
+  await page.route('**/preventivos/publicaciones/estado', (route) =>
+    route.fulfill({
+      json: {
+        batch_key: 'QA',
+        active: false,
+        revisions: {},
+        import: null,
+        publications: {
+          preventive_status: { status: 'updated', calculation_id: b },
+          component_compatibility: { status: 'updated', calculation_id: b },
+          operational_alerts: { status: 'updated', calculation_id: b },
+        },
+      },
+    }),
+  );
+  await page.route('**/stock/**', (route) => {
+    const url = new URL(route.request().url()),
+      path = url.pathname;
+    if (!['GET', 'HEAD'].includes(route.request().method())) return route.abort();
+    if (path === '/stock/opciones') return route.fulfill({ json: options });
+    if (path === '/stock/resumen')
+      return route.fulfill({ json: { products: 60, shortage: 60, covered: 0, review: 0 } });
+    if (path === '/stock/productos')
+      return route.fulfill({
+        json: {
+          items: [
+            {
+              ...product,
+              description:
+                url.searchParams.get('offset') === '50'
+                  ? 'FILTRO SEGUNDA PÁGINA'
+                  : product.description,
+            },
+          ],
+          total: 60,
+          offset: Number(url.searchParams.get('offset') || 0),
+          limit: 50,
+        },
+      });
+    if (path === '/stock/por-revisar') return route.fulfill({ json: { items: [], total: 0 } });
+    if (path === '/stock/detalle') return route.fulfill({ json: { item: product } });
+    const items = path.endsWith('alternativas')
+      ? [
+          {
+            code: 'P.R',
+            unit: 'UN',
+            description: 'FILTRO REPARADO',
+            condition: 'Reparado',
+            stock: '4',
+            compatible_buses: ['805'],
+          },
+        ]
+      : path.endsWith('posiciones')
+        ? [
+            {
+              warehouse: 'CENTRAL',
+              sector: 'A',
+              quantity: '6',
+              source_unit: 'UN',
+              row_number: 2,
+              issues: [],
+            },
+          ]
+        : [
+            {
+              padron: '805',
+              family: 'VW',
+              maintenance: 'MP2',
+              preventive_quantity: '8',
+              additional_quantity: '2',
+              total_quantity: '10',
+              unit: 'UN',
+              origin: 'padron',
+            },
+          ];
+    return route.fulfill({ json: { items, total: items.length, offset: 0, limit: 25 } });
+  });
+});
+
+test('full row, independent detail, repaired alternatives and preserved second page', async ({
+  page,
+}) => {
+  await page.goto('/app/datos/stock');
+  await expect(page).toHaveURL(new RegExp('stockCalculation=' + a));
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Stock y cobertura');
+  await expect(page.getByText('Stock y demanda de fechas distintas')).toBeVisible();
+  await page.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await expect(page).toHaveURL(/offset=50/);
+  await page.getByRole('cell', { name: '4 UN de faltante' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText('Padrón 805', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Alternativas compatibles' }).click();
+  await expect(dialog.getByText('FILTRO REPARADO', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('4 UN', { exact: true })).toHaveCount(2);
+  await page.reload();
+  await expect(
+    page.getByRole('dialog').getByText('FILTRO REPARADO', { exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page).toHaveURL(/offset=50/);
+  await expect(page.getByRole('button', { name: 'Abrir FILTRO SEGUNDA PÁGINA' })).toBeFocused();
+});
+
+test('wildcard and location filters use the server and cleaning is atomic', async ({ page }) => {
+  const reads: string[] = [];
+  page.on('request', (r) => {
+    if (new URL(r.url()).pathname === '/stock/productos') reads.push(r.url());
+  });
+  await page.goto('/app/datos/stock');
+  await page.getByPlaceholder('Descripción o código…').fill('fil*prin');
+  await expect
+    .poll(() => reads.some((r) => new URL(r).searchParams.get('query') === 'fil*prin'))
+    .toBeTruthy();
+  await page.getByRole('combobox', { name: 'Sede', exact: true }).click();
+  await page.getByRole('option', { name: 'CENTRAL' }).click();
+  await expect(page).toHaveURL(/site=CENTRAL/);
+  await expect.poll(() => new URL(reads.at(-1)!).searchParams.get('warehouse')).toBe('CENTRAL');
+  await page.getByRole('button', { name: 'Limpiar', exact: true }).click();
+  await expect(page.getByPlaceholder('Descripción o código…')).toHaveValue('');
+  await expect(page).not.toHaveURL(/site=|warehouse=|sector=|query=/);
+  await expect(page).toHaveURL(new RegExp('stockCalculation=' + a));
+});
+
+test('unavailable pinned publication does not switch silently and errors are retryable', async ({
+  page,
+}) => {
+  await page.route('**/stock/opciones?*', (route) =>
+    route.fulfill({ status: 404, json: { detail: 'Publicación no disponible' } }),
+  );
+  await page.goto('/app/datos/stock?stockCalculation=' + a);
+  await expect(page.getByRole('alert')).toContainText('Publicación no disponible');
+  await expect(page).toHaveURL(new RegExp(a));
+  await expect(page.getByRole('button', { name: 'Abrir versión actual' })).toBeVisible();
+});
+
+test('one site selector names known locations and preserves unknown codes individually', async ({
+  page,
+}) => {
+  const reads: URL[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === '/stock/productos') reads.push(url);
+  });
+  await page.route('**/stock/opciones*', (route) =>
+    route.fulfill({
+      json: {
+        ...options,
+        warehouses: ['D011', 'D008', 'D001', 'D007', 'D009', 'D0090', 'G01'],
+        warehouse_sites: {
+          MANCHAY: ['D011'],
+          BERLIN: ['D008'],
+          COGORNO: ['D001'],
+          CANTA: ['D007'],
+          CAMIONETA: ['D009'],
+        },
+        sectors: { D011: ['S001'] },
+      },
+    }),
+  );
+  await page.goto('/app/datos/stock');
+  await expect(page.getByRole('combobox', { name: /^(Depósito|Sector)$/ })).toHaveCount(0);
+  await page.getByRole('combobox', { name: 'Sede', exact: true }).click();
+  await expect(page.getByRole('option', { name: 'COGORNO', exact: true })).toBeVisible();
+  await expect(page.getByRole('option', { name: 'CAMIONETA', exact: true })).toBeVisible();
+  await expect(page.getByRole('option', { name: 'D0090', exact: true })).toBeVisible();
+  await expect(page.getByRole('option', { name: 'G01', exact: true })).toBeVisible();
+  await page.getByRole('combobox', { name: 'Buscar sede', exact: true }).fill('man*');
+  await page.getByRole('combobox', { name: 'Buscar sede', exact: true }).press('Enter');
+  await expect(page).toHaveURL(/site=MANCHAY/);
+  await expect.poll(() => reads.at(-1)?.searchParams.get('site')).toBe('MANCHAY');
+  await expect(page.getByRole('combobox', { name: 'Sede', exact: true })).toContainText('MANCHAY');
+  await page.getByRole('combobox', { name: 'Sede', exact: true }).click();
+  await page.getByRole('option', { name: 'D0090', exact: true }).click();
+  await expect.poll(() => reads.at(-1)?.searchParams.get('warehouse')).toBe('D0090');
+  expect(reads.at(-1)?.searchParams.has('site')).toBe(false);
+  await page.reload();
+  await expect(page.getByRole('combobox', { name: 'Sede', exact: true })).toContainText('D0090');
+  await expect(page).toHaveURL(/site=D0090/);
+});
+
+test('old warehouse and sector links become a visible site without a hidden sector filter', async ({
+  page,
+}) => {
+  const reads: URL[] = [];
+  await page.route('**/stock/opciones*', (route) =>
+    route.fulfill({
+      json: {
+        ...options,
+        warehouses: ['D009'],
+        warehouse_sites: { CAMIONETA: ['D009'] },
+      },
+    }),
+  );
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === '/stock/productos') reads.push(url);
+  });
+  await page.goto(`/app/datos/stock?stockCalculation=${a}&warehouse=D009&sector=S001&offset=50`);
+  await expect(page.getByRole('combobox', { name: 'Sede', exact: true })).toContainText(
+    'CAMIONETA',
+  );
+  await expect(page).toHaveURL(/site=CAMIONETA/);
+  await expect(page).toHaveURL(/offset=50/);
+  await expect(page).not.toHaveURL(/warehouse=|sector=/);
+  await expect.poll(() => reads.at(-1)?.searchParams.get('site')).toBe('CAMIONETA');
+  expect(reads.every((url) => !url.searchParams.has('sector'))).toBe(true);
+});
+
+test('empty stock explains the missing source and viewer cannot import', async ({ page }) => {
+  await page.route('**/auth/me', (route) =>
+    route.fulfill({ json: { enabled: true, role: 'viewer', username: 'consulta' } }),
+  );
+  await page.route('**/stock/opciones', (route) =>
+    route.fulfill({
+      json: {
+        calculation_id: null,
+        latest_calculation_id: null,
+        status: 'no_stock',
+        warehouses: [],
+        sectors: {},
+        components: [],
+      },
+    }),
+  );
+  await page.goto('/app/datos/stock');
+  await expect(page.getByText('Todavía no hay stock importado')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Importar stock', exact: true })).toHaveCount(0);
+});
+
+test('a newer publication is adopted only on explicit update and resets detail/page', async ({
+  page,
+}) => {
+  const calls: string[] = [];
+  await page.route('**/stock/opciones*', (route) => {
+    const pinned = new URL(route.request().url()).searchParams.get('calculation_id');
+    return route.fulfill({
+      json: { ...options, calculation_id: pinned || b, latest_calculation_id: b },
+    });
+  });
+  page.on('request', (r) => {
+    if (new URL(r.url()).pathname === '/stock/productos')
+      calls.push(new URL(r.url()).searchParams.get('calculation_id') || '');
+  });
+  await page.goto(`/app/datos/stock?stockCalculation=${a}&offset=50&stockProduct=P.N&stockUnit=UN`);
+  await expect(page.getByRole('dialog')).toBeVisible();
+  expect([...new Set(calls)]).toEqual([a]);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Actualizar datos', exact: true }).click();
+  await expect(page).toHaveURL(new RegExp('stockCalculation=' + b));
+  await expect(page).not.toHaveURL(/offset=|stockProduct=/);
+  await expect.poll(() => calls.at(-1)).toBe(b);
+});
+
+test('import form protects a draft before leaving', async ({ page }) => {
+  await page.route('**/preventivos/importaciones/excel?kind=stock', (route) =>
+    route.fulfill({ json: { jobs: [] } }),
+  );
+  await page.goto('/app/datos/importaciones?tipo=stock');
+  await page.getByLabel('Fecha y hora real de captura').fill('2026-10-28T12:00');
+  await page.getByRole('link', { name: 'Ver Stock y cobertura', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Cambios sin guardar' })).toBeVisible();
+  await page.getByRole('button', { name: 'Seguir editando' }).click();
+  await expect(page.getByLabel('Fecha y hora real de captura')).toHaveValue('2026-10-28T12:00');
+});
+
+test('an uncertain upload is not automatically posted twice', async ({ page }) => {
+  let posts = 0;
+  await page.route('**/preventivos/importaciones/excel**', (route) => {
+    if (route.request().method() === 'POST') {
+      posts++;
+      return route.fulfill({ status: 503, json: { detail: 'Resultado incierto' } });
+    }
+    return route.fulfill({ json: { jobs: [] } });
+  });
+  await page.goto('/app/datos/importaciones?tipo=stock');
+  await page.getByLabel('Excel de stock', { exact: true }).setInputFiles({
+    name: 'stock.xlsx',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.from('mock'),
+  });
+  await page.getByLabel('Fecha y hora real de captura').fill('2026-10-28T12:00');
+  await page.getByRole('button', { name: 'Subir y revisar' }).click();
+  await expect(page.getByText(/El envío está bloqueado/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Subir y revisar' })).toBeDisabled();
+  expect(posts).toBe(1);
+});
+
+test('manual upload and review are intercepted; confirmation retains warnings', async ({
+  page,
+}) => {
+  const job = '33333333-3333-4333-8333-333333333333';
+  let status = 'receiving';
+  const calls: string[] = [];
+  await page.route('**/preventivos/importaciones/excel**', (route) => {
+    const url = new URL(route.request().url()),
+      method = route.request().method();
+    calls.push(method + ' ' + url.pathname);
+    const value = {
+      id: job,
+      status,
+      report: {
+        row_count: 3,
+        warehouses: ['CENTRAL'],
+        warnings: ['Posición ambigua'],
+        stock_metadata: {
+          captured_at: '2026-10-28T12:00:00-05:00',
+          timezone: 'America/Lima',
+          scope: { kind: 'all' },
+        },
+      },
+    };
+    if (url.searchParams.get('kind') === 'stock') return route.fulfill({ json: { jobs: [] } });
+    if (method === 'POST' && url.pathname === '/preventivos/importaciones/excel')
+      expect(route.request().postDataJSON().stock_metadata.scope).toEqual({
+        kind: 'all',
+        warehouse: '',
+      });
+    if (url.pathname.endsWith('/validar')) status = 'ready';
+    if (url.pathname.endsWith('/confirmar')) {
+      expect(route.request().postDataJSON()).toMatchObject({
+        capture_confirmed: true,
+        accept_warnings: true,
+      });
+      status = 'completed';
+    }
+    return route.fulfill({ json: { ...value, status } });
+  });
+  await page.goto('/app/datos/importaciones?tipo=stock');
+  await page.getByLabel('Excel de stock', { exact: true }).setInputFiles({
+    name: 'stock.xlsx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    buffer: Buffer.from('intercepted test; no real upload'),
+  });
+  await page.getByLabel('Fecha y hora real de captura').fill('2026-10-28T12:00');
+  await expect(page.getByRole('combobox', { name: 'Alcance', exact: true })).toHaveCount(0);
+  await expect(
+    page.getByText('Reporte completo de todas las sedes.', { exact: true }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Subir y revisar' }).click();
+  await expect(page.getByRole('heading', { name: 'Listo para confirmar' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Guardar captura' })).toBeDisabled();
+  await page.getByLabel('Confirmo la fecha de esta captura.').check();
+  await page
+    .getByLabel('Revisé las advertencias; las posiciones dudosas quedarán por revisar.')
+    .check();
+  await page.getByRole('button', { name: 'Guardar captura' }).click();
+  await expect(page.getByRole('heading', { name: 'Stock guardado' })).toBeVisible();
+  expect(calls.filter((c) => c.includes('/confirmar'))).toHaveLength(1);
+});
+
+for (const width of [1440, 1024, 390, 320])
+  test(`layout remains contained at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1000 });
+    await page.goto('/app/datos/stock?stockCalculation=' + a);
+    await expect(page.getByRole('button', { name: 'Abrir FILTRO PRINCIPAL' })).toBeVisible();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
+    ).toBeTruthy();
+    await page.screenshot({
+      path: `../../data/local/stock-coverage/stock-${width}.png`,
+      fullPage: true,
+    });
+    const sidebar = page.getByRole('button', { name: 'Ocultar navegación', exact: true });
+    if (await sidebar.isVisible()) await sidebar.click();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
+    ).toBeTruthy();
+  });

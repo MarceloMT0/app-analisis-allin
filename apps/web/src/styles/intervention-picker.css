@@ -1,0 +1,96 @@
+.intervention-picker {
+  position: relative;
+  min-width: 0;
+}
+.intervention-picker > .filter-label {
+  margin-bottom: 8px;
+}
+.intervention-picker-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px;
+  min-height: 48px;
+  width: 100%;
+  border: 1px solid #b9c8c0;
+  background: var(--panel);
+  color: var(--ink);
+  text-align: left;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.intervention-picker-trigger > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.intervention-picker strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.intervention-picker small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.intervention-picker-trigger svg {
+  flex-shrink: 0;
+}
+.intervention-picker-trigger[aria-expanded='true'] {
+  border-color: var(--accent);
+}
+.intervention-picker-popover {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  z-index: 6;
+  width: 100%;
+  background: var(--panel);
+  border: 1px solid #bdcbc4;
+  border-radius: 10px;
+  box-shadow: 0 8px 24px #2636301f;
+}
+.intervention-picker-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.intervention-picker-search input {
+  min-width: 0;
+  width: 100%;
+  padding-inline: 10px;
+  min-height: 38px;
+}
+.intervention-picker-popover [role='listbox'] {
+  max-height: 230px;
+  overflow-y: auto;
+}
+.intervention-picker-popover [role='option'] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 11px 14px;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.intervention-picker-popover [role='option'].active,
+.intervention-picker-popover [role='option']:hover {
+  background: var(--accent-soft);
+}
+.intervention-picker-popover > p {
+  padding: 12px;
+  font-size: 13px;
+}
+.intervention-picker-popover > .text-button {
+  margin: 8px 12px;
+}

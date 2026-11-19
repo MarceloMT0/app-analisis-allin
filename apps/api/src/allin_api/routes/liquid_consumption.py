@@ -16,10 +16,12 @@ from allin_core.liquid_consumption import (
     gallons,
     month_periods,
 )
+from allin_core.text_search import text_search
 from allin_persistence import CalculationRun
 from allin_persistence.liquid_models import LiquidOutputEvidence as Evidence
 from allin_persistence.products import product_run_id
 from allin_persistence.published_queries import get_payload
+from allin_persistence.sites import select_liquid_windows
 from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import func, select
 
@@ -62,9 +64,14 @@ from allin_persistence.liquid_windows import window_rows  # noqa: E402
 
 
 @router.get("/opciones", response_model=LiquidOptionsRead)
-def options(session: DatabaseSession):
-    batch = _latest_batch(session)
-    run = _latest_calculation_run(session, batch.id)
+def options(session: DatabaseSession, calculation_id: UUID | None = None):
+    if calculation_id is not None:
+        run = session.get(CalculationRun, calculation_id)
+        if not run or run.status != "published" or run.calculation_type != "preventive_status":
+            raise HTTPException(404, "Publicación de Ficha no encontrada.")
+    else:
+        batch = _latest_batch(session)
+        run = _latest_calculation_run(session, batch.id)
     if run is None:
         return {"calculation_id": None, "available": False}
     source = product_run_id(session, run.id, "liquid_consumption")
@@ -86,17 +93,26 @@ def ranking(
     calculation_id: UUID,
     liquid_id: str,
     date_to: date,
+    site: Annotated[list[str] | None, Query()] = None,
     unit: str = "GLN",
     family: Annotated[list[str] | None, Query()] = None,
     view: Literal["comparable", "review"] = "comparable",
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    query: Annotated[str, Query(max_length=100)] = "",
 ):
     source, metadata, liquid = selected(session, calculation_id, liquid_id, unit)
     validate_period(date_to, date_to, metadata)
     all_rows = window_rows(session, source, metadata, liquid, unit, date_to)
+    all_rows = select_liquid_windows(session, calculation_id, source, liquid_id, all_rows, site)
     start = min((r["window_start"] for r in all_rows if r["window_start"]), default=date_to)
-    filtered = [r for r in all_rows if not family or r["family"] in family]
+    search = text_search(query)
+    filtered = [
+        r
+        for r in all_rows
+        if (not family or r["family"] in family)
+        and search.matches_fields((r["padron"], r["family"]), joined=True)
+    ]
     comparable = sum(r["status"] == "comparable" for r in filtered)
     review = len(filtered) - comparable
     rows = [r for r in filtered if r["status"] == view]
@@ -120,6 +136,7 @@ def history(
     calculation_id: UUID,
     liquid_id: str,
     date_to: date,
+    site: Annotated[list[str] | None, Query()] = None,
     unit: str = "GLN",
     months: Annotated[int, Query(ge=3, le=12)] = 6,
 ):
@@ -134,6 +151,9 @@ def history(
 
     for start, end in month_periods(date_to, months):
         rows = window_rows(session, source, metadata, liquid, unit, end, only_padron=padron)
+        rows = select_liquid_windows(session, calculation_id, source, liquid_id, rows, site)
+        if not rows:
+            continue
         items.append(
             {
                 "date_from": start,
@@ -153,6 +173,7 @@ def evidence(
     liquid_id: str,
     date_from: date,
     date_to: date,
+    site: Annotated[list[str] | None, Query()] = None,
     unit: str = "GLN",
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
@@ -179,11 +200,11 @@ def evidence(
             {
                 "day": r.day,
                 "source_row": r.source_row,
+                **r.payload,
                 "unit": "GLN",
                 "quantity": gallons(r.quantity, r.unit),
                 "original_quantity": float(r.quantity),
-                "original_unit": r.unit,
-                **r.payload,
+                "original_unit": r.payload.get("original_unit", r.unit),
                 "issue": r.payload.get("issue", "")
                 or (
                     "Unidad no convertible a galones" if gallons(r.quantity, r.unit) is None else ""

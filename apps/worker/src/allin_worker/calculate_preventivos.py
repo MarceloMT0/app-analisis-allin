@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from pathlib import Path
 from time import perf_counter
 from typing import Any
 from uuid import UUID
@@ -14,19 +16,18 @@ from allin_contracts.maintenance_package import MaintenancePackageRead
 from allin_core import (
     AnalysisMovement,
     MaintenanceEvent,
-    OdometerReading,
     PreventiveIssue,
     PreventiveStatus,
     apply_component_overrides,
-    build_analysis_movements,
     build_preventive_plan,
     build_preventive_projection,
-    build_repeated_output_cases,
     build_vehicle_component_sheet,
     calculate_preventive_status,
     component_upcoming_threshold,
     infer_plan_component_frequencies,
+    latest_reliable_source_date,
     normalize_identifier,
+    parse_excel_date,
     preventive_cutoff_date,
 )
 from allin_core import (
@@ -48,13 +49,17 @@ from allin_core import (
 )
 from allin_core.component_progress import (
     RecordedComponentChange,
-    build_component_context,
+    apply_change_minimums_to_context,
+    cumulative_readings,
     enrich_package,
 )
+from allin_core.component_tracking import component_scope, tracked_scopes
+from allin_core.historical_demand import RULES_VERSION as HISTORY_DEMAND_VERSION
+from allin_core.historical_demand import demand_projection
 from allin_core.historical_life import (
     HISTORICAL_LIFE_VERSION,
-    build_historical_life,
     historical_minimum_intervals,
+    prepare_historical_life_inputs,
 )
 from allin_core.maintenance_package import (
     PlanSourceRow,
@@ -62,6 +67,7 @@ from allin_core.maintenance_package import (
     next_maintenance_package,
 )
 from allin_core.preventive_status import normalize_family
+from allin_core.vehicle_sheet import update_vehicle_sheet_tracking
 from allin_imports.source_specs import PREVENTIVOS_SOURCE_SPECS
 from allin_persistence import (
     Actor,
@@ -71,15 +77,11 @@ from allin_persistence import (
     ComponentClassificationOverride,
     ComponentFrequencyOverride,
     DerivedAlertOccurrence,
-    DerivedAnalysisMovement,
-    DerivedHistoricalLifeInterval,
     DerivedHistoricalLifeSnapshot,
     DerivedPreventiveStatus,
     DerivedProjectionSnapshot,
-    DerivedRepeatedOutputCase,
     ImportBatch,
     ImportedMaintenance,
-    ImportedOdometerReading,
     ImportedSourceRow,
     ImportedVehicle,
     ImportFile,
@@ -94,11 +96,18 @@ from allin_persistence import (
 )
 from allin_persistence.component_workspace import operational_frequencies, workspace_consumption
 from pydantic import BaseModel
-from sqlalchemy import insert, or_, select, text
+from sqlalchemy import func, insert, or_, select, text
 from sqlalchemy.orm import Session
 
+from allin_worker.analysis_artifacts import AnalysisArtifacts
+from allin_worker.analysis_incremental import reconcile_analysis
 from allin_worker.compatibility import CompatibilityResult, calculate_compatibility
+from allin_worker.event_artifacts import EventArtifacts
+from allin_worker.event_context import build_scoped_context
+from allin_worker.order_reconciliation import OrderReconciliation
 from allin_worker.phase_cache import timed_phase
+from allin_worker.replacement_choices import ReplacementChoices
+from allin_worker.vehicle_sales import prepare_vehicle_sales
 
 calculate_preventive_status = timed_phase("state")(calculate_preventive_status)
 apply_component_overrides = timed_phase("normalization")(apply_component_overrides)
@@ -107,7 +116,7 @@ build_vehicle_component_sheet = timed_phase("vehicle_sheets")(build_vehicle_comp
 
 
 CALCULATION_TYPE = "preventive_status"
-RULES_VERSION = "preventive-status-v2"
+RULES_VERSION = "preventive-status-v3"
 INSERT_CHUNK_SIZE = 500
 LOCAL_ACTOR_ID = UUID("00000000-0000-0000-0000-000000000001")
 
@@ -299,36 +308,6 @@ def _maintenance_by_padron(
 
 
 @timed_phase("source_reads")
-def _readings_for_vehicle(
-    session: Session,
-    batch_id: UUID,
-    padron: str,
-) -> list[OdometerReading]:
-    rows = session.execute(
-        select(
-            ImportedOdometerReading.reading_date,
-            ImportedOdometerReading.distance_km,
-            ImportedOdometerReading.source_row_number,
-        )
-        .where(
-            ImportedOdometerReading.batch_id == batch_id,
-            ImportedOdometerReading.padron == padron,
-        )
-        .order_by(
-            ImportedOdometerReading.reading_date,
-            ImportedOdometerReading.source_row_number,
-        )
-    )
-    return [
-        OdometerReading(
-            reading_date=reading_date,
-            distance_km=float(distance_km),
-            source_order=source_order,
-        )
-        for reading_date, distance_km, source_order in rows
-    ]
-
-
 def _recorded_component_changes(
     session: Session, operations_cutoff_at: datetime
 ) -> list[RecordedComponentChange]:
@@ -610,9 +589,16 @@ def calculate_preventivos(
                     "plan",
                     "maintenance",
                     "consumption",
+                    "tracking",
                 ),
             )
             operations_cutoff_at = datetime.now(UTC)
+            if engine.dialect.name == "postgresql":
+                # Committed rows can be stamped by either clock. The MVCC snapshot
+                # already fixes visibility, even if PostgreSQL is slightly ahead.
+                operations_cutoff_at = max(
+                    operations_cutoff_at, session.scalar(select(func.clock_timestamp()))
+                )
             run.operations_cutoff_at = operations_cutoff_at
             frozen_operations = {}
             for table in Base.metadata.sorted_tables:
@@ -621,7 +607,10 @@ def calculate_preventivos(
                     and table.name != "operation_domain_revisions"
                 ):
                     frozen_operations[table.name] = [
-                        json_safe(dict(row)) for row in session.execute(select(table)).mappings()
+                        json_safe(dict(row))
+                        for row in session.execute(
+                            select(table).order_by(*table.primary_key.columns)
+                        ).mappings()
                     ]
             input_data = {
                 "batch_id": str(batch.id),
@@ -629,6 +618,16 @@ def calculate_preventivos(
                 "revisions": revisions,
                 "operations": frozen_operations,
                 "operations_cutoff_at": operations_cutoff_at.isoformat(),
+            }
+            operation_subjects = {
+                str(row["id"]): (row["component"], row["system"])
+                for row in frozen_operations.get("operation_compatibility_subjects", [])
+            }
+            ficha_tracking = {
+                operation_subjects[str(row["subject_id"])]: row["ficha_tracking"]
+                for row in frozen_operations.get("operation_component_workspace", [])
+                if row.get("ficha_tracking") is not None
+                and str(row["subject_id"]) in operation_subjects
             }
             session.add(
                 CalculationInputSnapshot(
@@ -638,6 +637,17 @@ def calculate_preventivos(
                 )
             )
             phases = CachedPhases(session, run, force=force_full)
+
+            def load_order_index():
+                from allin_imports.prepared_rows import read_source_index
+
+                entry = batch.manifest.get("review_indexes", {}).get("Salidas")
+                if entry is None:
+                    return {}
+                spec = next(spec for spec in PREVENTIVOS_SOURCE_SPECS if spec.alias == "Salidas")
+                return read_source_index(Path(batch.source_path), spec, *entry).get("scopes", {})
+
+            reconciliation = OrderReconciliation(phases, load_order_index)
             sequence_overrides = tuple(
                 CorePlanSequenceOverride(
                     family=row.family,
@@ -647,8 +657,12 @@ def calculate_preventivos(
                     version=row.version,
                 )
                 for row in session.scalars(
-                    select(PlanSequenceIntervalOverride).where(
-                        PlanSequenceIntervalOverride.is_active.is_(True)
+                    select(PlanSequenceIntervalOverride)
+                    .where(PlanSequenceIntervalOverride.is_active.is_(True))
+                    .order_by(
+                        PlanSequenceIntervalOverride.family,
+                        PlanSequenceIntervalOverride.current_maintenance,
+                        PlanSequenceIntervalOverride.next_maintenance,
                     )
                 )
             )
@@ -658,7 +672,7 @@ def calculate_preventivos(
                 sequence_overrides,
             )
             parameter_rows = _source_rows(session, batch.id, "Parametros")
-            cutoff = preventive_cutoff_date(parameter_rows, today=date.today())
+            requested_cutoff = preventive_cutoff_date(parameter_rows, today=date.today())
             maintenance_events = _maintenance_by_padron(
                 session,
                 batch.id,
@@ -669,22 +683,170 @@ def calculate_preventivos(
                 .where(ImportedVehicle.batch_id == batch.id)
                 .order_by(ImportedVehicle.padron)
             ).all()
-            readings = {
-                vehicle.padron: _readings_for_vehicle(session, batch.id, vehicle.padron)
-                for vehicle in vehicles
-            }
-            results = [
-                calculate_preventive_status(
-                    padron=vehicle.padron,
-                    family=vehicle.family or "",
-                    operational_status=vehicle.operational_status or "",
-                    readings=readings[vehicle.padron],
-                    maintenance_events=maintenance_events.get(vehicle.padron, []),
-                    plan=plan,
-                    cutoff_date=cutoff,
+            from allin_core.source_fingerprints import VERSION as SOURCE_VERSION
+            from allin_core.source_fingerprints import digest_sale, odometer_digest
+            from allin_persistence.odometer import read_odometer_batch
+
+            sales_rows = None
+            readings = None
+            reading_counts = None
+
+            def get_sales():
+                nonlocal sales_rows
+                if sales_rows is None:
+                    sales_rows = _package_rows(session, batch.id, "Salidas")
+                return sales_rows
+
+            def get_readings():
+                nonlocal readings, reading_counts
+                if readings is None:
+                    readings, reading_counts = timed_phase("read_odometer")(read_odometer_batch)(
+                        session, batch.id, (vehicle.padron for vehicle in vehicles)
+                    )
+                return readings
+
+            source_manifest = batch.manifest.get("calculation_sources", {})
+            erp_manifest = batch.manifest.get("erp_sources", {})
+            prepared = source_manifest.get("version") == SOURCE_VERSION and not force_full
+            erp_prepared = erp_manifest.get("source_version") == SOURCE_VERSION and not force_full
+            if prepared:
+                km_signatures = source_manifest["km_padrones"]
+                odometer_date_counts = {
+                    date.fromisoformat(day): count
+                    for day, count in source_manifest["km_dates"].items()
+                }
+            else:
+                km_signatures = {
+                    padron: odometer_digest(
+                        (r.reading_date, r.distance_km, r.source_order) for r in rows
+                    )
+                    for padron, rows in get_readings().items()
+                }
+                odometer_date_counts = reading_counts
+
+            if prepared or erp_prepared:
+                source = source_manifest if prepared else erp_manifest
+                sales_signature = source["erp_digest" if prepared else "digest"]
+                operative_sales = source[
+                    "erp_operational_digest" if prepared else "operational_digest"
+                ]
+                output_date_counts = {
+                    date.fromisoformat(day): count
+                    for day, count in source["salidas_dates" if prepared else "dates"].items()
+                }
+            else:
+                output_date_counts = defaultdict(int)
+                sales_digest = hashlib.sha256()
+                operative_digest = hashlib.sha256()
+                for row in get_sales():
+                    digest_sale(sales_digest, operative_digest, row.row_number, row.values)
+                    movement_date = parse_excel_date(row.values.get("Fecha Movimiento"))
+                    if movement_date is not None:
+                        output_date_counts[movement_date] += 1
+                sales_signature = sales_digest.hexdigest()
+                operative_sales = operative_digest.hexdigest()
+            if (
+                not prepared
+                and not force_full
+                and (erp_prepared or engine.dialect.name == "postgresql")
+            ):
+                # Imported source content becomes reusable only with a valid publication.
+                batch.manifest = {
+                    **batch.manifest,
+                    "calculation_sources": {
+                        "version": SOURCE_VERSION,
+                        "erp_digest": sales_signature,
+                        "erp_operational_digest": operative_sales,
+                        "km_padrones": km_signatures,
+                        "salidas_dates": {
+                            day.isoformat(): count for day, count in output_date_counts.items()
+                        },
+                        "km_dates": {
+                            day.isoformat(): count for day, count in odometer_date_counts.items()
+                        },
+                    },
+                }
+            if force_full and source_manifest.get("version") == SOURCE_VERSION:
+                phases.metrics["verify_source_content"] = {
+                    "matches_import": (
+                        sales_signature == source_manifest["erp_digest"]
+                        and km_signatures == source_manifest["km_padrones"]
+                    ),
+                }
+            reliable_source_date = latest_reliable_source_date(
+                output_date_counts,
+                odometer_date_counts,
+            )
+            if reliable_source_date is None:
+                raise ValueError(
+                    "No hay una fecha común con al menos 20 registros de Salidas y "
+                    "Kilometraje; no se puede fijar el corte preventivo."
                 )
-                for vehicle in vehicles
-            ]
+            cutoff = min(requested_cutoff, reliable_source_date)
+            input_data["preventive_cutoff"] = {
+                "requested_date": requested_cutoff.isoformat(),
+                "latest_reliable_source_date": reliable_source_date.isoformat(),
+                "effective_date": cutoff.isoformat(),
+                "minimum_records_per_source": 20,
+                "outputs_on_source_date": output_date_counts[reliable_source_date],
+                "odometer_readings_on_source_date": odometer_date_counts[reliable_source_date],
+            }
+
+            state_index = {}
+            state_counts = {}
+
+            def build_states():
+                previous = phases.previous_payload("state", entry=1) or {}
+                rules_hash = hashlib.sha256(
+                    canonical((phases.rules("state", build_states), plan, cutoff))
+                ).hexdigest()
+                kept = 0
+                for vehicle in vehicles:
+                    identity = vehicle.padron
+                    maintenance = maintenance_events.get(identity, [])
+                    key = hashlib.sha256(
+                        canonical(
+                            (
+                                rules_hash,
+                                km_signatures[identity],
+                                maintenance,
+                                vehicle.family,
+                                vehicle.operational_status,
+                            )
+                        )
+                    ).hexdigest()
+                    old = previous.get(identity)
+                    if old and old[0] == key:
+                        result = old[1]
+                        kept += 1
+                    else:
+                        result = calculate_preventive_status(
+                            padron=identity,
+                            family=vehicle.family or "",
+                            operational_status=vehicle.operational_status or "",
+                            readings=get_readings()[identity],
+                            maintenance_events=maintenance,
+                            plan=plan,
+                            cutoff_date=cutoff,
+                        )
+                    state_index[identity] = key, result
+                state_counts.update(conserved=kept, rebuilt=len(state_index) - kept)
+                return [result for _, result in state_index.values()], state_index
+
+            results, _ = phases.call(
+                "state",
+                (
+                    km_signatures,
+                    plan,
+                    maintenance_events,
+                    cutoff,
+                    [(v.padron, v.family, v.operational_status) for v in vehicles],
+                ),
+                build_states,
+            )
+            phases.metrics["state"].update(state_counts)
+            if state_counts.get("conserved"):
+                phases.metrics["state"].update(status="partial", reason="matching vehicle inputs")
             plan_rows = _package_rows(session, batch.id, "PlanComponentes")
             master_rows = _package_rows(session, batch.id, "Maestro")
             component_classifications = [
@@ -696,9 +858,9 @@ def calculate_preventivos(
                     version=row.version,
                 )
                 for row in session.scalars(
-                    select(ComponentClassificationOverride).where(
-                        ComponentClassificationOverride.is_active.is_(True)
-                    )
+                    select(ComponentClassificationOverride)
+                    .where(ComponentClassificationOverride.is_active.is_(True))
+                    .order_by(ComponentClassificationOverride.code)
                 )
             ]
             _seed_current_plan_frequencies(
@@ -715,8 +877,10 @@ def calculate_preventivos(
                     version=row.version,
                 )
                 for row in session.scalars(
-                    select(ComponentFrequencyOverride).where(
-                        ComponentFrequencyOverride.is_active.is_(True)
+                    select(ComponentFrequencyOverride)
+                    .where(ComponentFrequencyOverride.is_active.is_(True))
+                    .order_by(
+                        ComponentFrequencyOverride.component, ComponentFrequencyOverride.family
                     )
                 )
             ]
@@ -757,16 +921,43 @@ def calculate_preventivos(
                 component_frequencies,
                 require_current_frequencies=True,
             )
-            from allin_core.minimum_change import apply_minimum_change_overrides
+            from allin_core.component_management import apply_code_activity
+            from allin_core.minimum_change import apply_component_minimums
+            from allin_persistence.code_activity import inactive_codes
+            from allin_persistence.compatibility import declarations as compatibility_declarations
             from allin_persistence.compatibility import effective_catalog
-            from allin_persistence.minimum_change import minimum_change_overrides
+            from allin_persistence.compatibility import profiles as compatibility_profiles
 
             operational_catalog = effective_catalog(session, batch.id)
-            master_rows = apply_minimum_change_overrides(
-                master_rows, minimum_change_overrides(session, batch.id, operational_catalog)
+            inactive = inactive_codes(session)
+            # Activo en Ficha controls component tracking, never code lifecycle.
+            inactive_codes_for_projection = inactive
+            compatibility_catalog = {
+                item.code: item
+                for item in apply_code_activity(
+                    list(operational_catalog.values()),
+                    {code: (False, 0) for code in inactive_codes_for_projection},
+                )
+            }
+            # Freeze the target profiles and effective inherited/variant rules in the
+            # same calculation transaction; projection never consults a newer run.
+            technical_profiles_for_projection = compatibility_profiles(session, batch.id)
+            compatibility_policies = compatibility_declarations(
+                session, batch.id, catalog=operational_catalog
             )
-            catalog = build_package_catalog(plan_rows, master_rows)
-            sales_rows = _package_rows(session, batch.id, "Salidas")
+            input_data["projection_selection_inputs"] = {
+                "catalog": compatibility_catalog,
+                "technical_profiles": technical_profiles_for_projection,
+                "policies": compatibility_policies,
+            }
+            configured_minimums = {
+                operation_subjects[str(row["subject_id"])]: row["default_quantity"]
+                for row in frozen_operations.get("operation_component_minimum_settings", [])
+                if row["default_quantity"] is not None
+                and str(row["subject_id"]) in operation_subjects
+            }
+            change_master_rows = apply_component_minimums(master_rows, configured_minimums)
+            catalog = build_package_catalog(plan_rows, change_master_rows)
             output_quota_policies = [
                 CoreOutputQuotaPolicy(
                     component=row.component,
@@ -825,58 +1016,111 @@ def calculate_preventivos(
                 for p in output_quota_policies
                 if p.policy_type == "liquid"
             }
-            # Imported rows are immutable by contract, but verify actual content too:
-            # diagnostics/tests must detect damaged or unexpectedly changed source rows.
-            import json
-
-            source_digest = hashlib.sha256()
-            for source in sales_rows:
-                source_digest.update(
-                    json.dumps(
-                        (source.row_number, source.values),
-                        sort_keys=True,
-                        ensure_ascii=False,
-                        separators=(",", ":"),
-                    ).encode()
-                )
-            for padron in sorted(readings):
-                source_digest.update(padron.encode())
-                for reading in readings[padron]:
-                    source_digest.update(canonical(reading))
-            source_signature = source_digest.hexdigest()
+            source_signature = hashlib.sha256(
+                canonical((SOURCE_VERSION, sales_signature, km_signatures))
+            ).hexdigest()
             input_data["source_signature"] = source_signature
             snapshot = session.get(CalculationInputSnapshot, run.id)
             snapshot.payload = json_safe(input_data)
             snapshot.signature = hashlib.sha256(canonical(input_data)).hexdigest()
-            component_context = phases.call(
-                "events",
-                (
-                    source_signature,
+            event_source = (
+                operative_sales,
+                km_signatures,
+                plan_rows,
+                fleet_identity,
+                cutoff,
+            )
+
+            def event_inputs(rows):
+                return event_source, rows, recorded_changes, independent_policies, liquid_families
+
+            event_counts = {}
+            event_archive = EventArtifacts(phases)
+            prepared_vehicle_sales = None
+
+            def get_vehicle_sales():
+                nonlocal prepared_vehicle_sales
+                if prepared_vehicle_sales is None:
+                    prepared_vehicle_sales = timed_phase("prepare_vehicle_sales")(
+                        prepare_vehicle_sales
+                    )(get_sales(), fleet_identity, cutoff)
+                return prepared_vehicle_sales
+
+            event_storage = {
+                "artifact_value": event_archive.store,
+                "artifact_restore": event_archive.restore,
+                "artifact_compression": 1,
+            }
+
+            def build_events(rows, *, previous_phase="events"):
+                return build_scoped_context(
+                    phases,
                     plan_rows,
-                    master_rows,
+                    rows,
+                    get_sales(),
                     fleet_identity,
+                    get_readings(),
+                    km_signatures,
                     cutoff,
                     recorded_changes,
                     independent_policies,
                     liquid_families,
-                ),
-                build_component_context,
-                plan_rows,
-                master_rows,
-                sales_rows,
-                fleet_identity,
-                readings,
-                cutoff,
-                recorded_changes,
-                independent_policies,
-                output_interval_families=liquid_families,
+                    reconciliation.reconcile,
+                    event_counts,
+                    sales_index=get_vehicle_sales,
+                    archive=event_archive,
+                    previous_phase=previous_phase,
+                )
+
+            def build_effective_events():
+                if force_full or not configured_minimums:
+                    return build_events(change_master_rows)
+                imported_minimum_rows = apply_component_minimums(master_rows, {})
+                if change_master_rows == imported_minimum_rows:
+                    return build_events(change_master_rows)
+                baseline, _, _ = phases.call(
+                    "events_base",
+                    event_inputs(imported_minimum_rows),
+                    build_events,
+                    imported_minimum_rows,
+                    across_batches=True,
+                    rule_functions=(build_scoped_context, EventArtifacts.store),
+                    previous_phase="events_base",
+                    **event_storage,
+                )
+                phases.metrics["events_base"].update(event_archive.timings)
+                effective = apply_change_minimums_to_context(
+                    baseline,
+                    plan_rows,
+                    imported_minimum_rows,
+                    change_master_rows,
+                    get_sales(),
+                    fleet_identity,
+                    get_readings(),
+                )
+                event_archive.preserve_minimums(
+                    phases.metrics["events_base"]["signature"], baseline, effective
+                )
+                return effective, {}, {}
+
+            component_context, _, _ = phases.call(
+                "events",
+                event_inputs(change_master_rows),
+                build_effective_events,
+                rule_functions=(build_events, build_scoped_context, EventArtifacts.store),
+                across_batches=True,
+                **event_storage,
             )
+            phases.metrics["events"].update(event_counts)
+            phases.metrics["events"].update(event_archive.timings)
+            if event_counts.get("conserved"):
+                phases.metrics["events"].update(status="partial", reason="matching vehicle inputs")
             from allin_persistence.compatibility import profiles as technical_profiles
 
             frequency_profiles = (
                 technical_profiles(session, batch.id)
                 if any(
-                    row.get("frequency_exceptions") or row.get("family_frequencies")
+                    row.get("frequency_exceptions")
                     for row in frozen_operations.get("operation_component_workspace", [])
                 )
                 else {}
@@ -895,68 +1139,185 @@ def calculate_preventivos(
             ]
             snapshot.payload = json_safe(input_data)
             snapshot.signature = hashlib.sha256(canonical(input_data)).hexdigest()
+            interventions = [
+                {**r, "odometer_km": float(r["odometer_km"]), "life_km": float(r["life_km"])}
+                for r in frozen_operations.get("operation_component_interventions", [])
+                if r["is_active"]
+            ]
             component_context = replace(
                 component_context,
                 operational_frequencies=current_frequencies,
-                interventions=[
-                    {**r, "odometer_km": float(r["odometer_km"]), "life_km": float(r["life_km"])}
-                    for r in frozen_operations.get("operation_component_interventions", [])
-                    if r["is_active"]
-                ],
+                interventions=interventions,
             )
 
-            def calculate_analysis():
-                movements = build_analysis_movements(
-                    plan_rows, master_rows, sales_rows, fleet_identity, component_context.km, cutoff
+            analysis_counts = {}
+            analysis_block_keys = {}
+            analysis_archive = AnalysisArtifacts(phases)
+
+            def build_net_movements():
+                return reconcile_analysis(
+                    phases,
+                    plan_rows,
+                    master_rows,
+                    get_sales(),
+                    fleet_identity,
+                    component_context.km,
+                    cutoff,
+                    reconciliation.reconcile,
+                    analysis_counts,
+                    sales_index=get_vehicle_sales,
+                    archive=analysis_archive,
                 )
-                return [
-                    replace(
-                        m,
-                        frequency_km=current_frequencies.get(
-                            (m.padron, m.code), current_frequencies.get(m.code)
-                        )[0],
+
+            def calculate_analysis():
+                movements, keys = phases.call(
+                    "analysis_net",
+                    analysis_net_inputs,
+                    build_net_movements,
+                    artifact_value=analysis_archive.store,
+                    artifact_restore=analysis_archive.restore,
+                    artifact_compression=1,
+                    rule_functions=(cumulative_readings, reconcile_analysis),
+                )
+                analysis_block_keys.update(keys)
+                phases.metrics["analysis_net"].update(analysis_counts)
+                phases.metrics["analysis_net"].update(analysis_archive.timings)
+                if analysis_counts.get("conserved"):
+                    phases.metrics["analysis_net"].update(
+                        status="partial", reason="matching movement and mileage inputs"
                     )
-                    if (m.padron, m.code) in current_frequencies or m.code in current_frequencies
+                return [
+                    replace(m, frequency_km=effective)
+                    if (effective := movement_frequency(m)) != m.frequency_km
                     else m
                     for m in movements
                 ]
 
+            def movement_frequency(movement):
+                override = current_frequencies.get(
+                    (movement.padron, movement.code), current_frequencies.get(movement.code)
+                )
+                return override[0] if override is not None else movement.frequency_km
+
+            from allin_contracts.sites import VERSION as SITE_VERSION
+            from allin_core.liquid_consumption import LITERS_PER_GALLON, gallon_factor
+
+            analysis_net_inputs = source_signature, event_source, master_rows, SITE_VERSION
+            analysis_net_signature = phases.signature(
+                "analysis_net",
+                analysis_net_inputs,
+                build_net_movements,
+                cumulative_readings,
+                reconcile_analysis,
+            )
+            analytical_inputs = hashlib.sha256(
+                canonical(
+                    (
+                        phases.rules(
+                            "analysis_net",
+                            build_net_movements,
+                            cumulative_readings,
+                            reconcile_analysis,
+                        ),
+                        event_source,
+                        master_rows,
+                    )
+                )
+            ).hexdigest()
+            effective_analysis_frequencies = {
+                key: value[0]
+                for key, value in current_frequencies.items()
+                if isinstance(key, str)
+                or key[1] not in current_frequencies
+                or current_frequencies[key[1]][0] != value[0]
+            }
+            analysis_dependencies = analysis_net_signature, effective_analysis_frequencies
             analysis_movements = phases.call(
                 "analysis",
-                (phases.metrics["events"]["signature"], current_frequencies),
+                analysis_dependencies,
                 calculate_analysis,
                 product="analysis",
+                reuse_value=None,
+                artifact_value=lambda _: None,
+                rule_functions=(movement_frequency, _analysis_row),
             )
-            repeated_output_cases = phases.call(
+
+            def get_analysis_movements():
+                nonlocal analysis_movements
+                if analysis_movements is None:
+                    analysis_movements = calculate_analysis()
+                return analysis_movements
+
+            from allin_worker.movement_publication import (
+                movement_block_signatures,
+                publish_movements,
+            )
+            from allin_worker.repeated_publication import (
+                calculate_repeated_blocks,
+                publish_repeated_blocks,
+            )
+
+            movement_signatures = movement_block_signatures(
+                analysis_movements or (),
+                analysis_block_keys,
+                effective_analysis_frequencies,
+                _analysis_row,
+            )
+
+            repeated_policies = [replace(policy, version=None) for policy in output_quota_policies]
+
+            def calculate_repeated():
+                return calculate_repeated_blocks(
+                    phases,
+                    get_analysis_movements(),
+                    movement_signatures,
+                    output_quota_policies,
+                    repeated_policies,
+                    _repeated_case_row,
+                )
+
+            repeated_blocks = phases.call(
                 "repeated",
-                (phases.metrics["analysis"]["signature"], output_quota_policies),
-                build_repeated_output_cases,
-                analysis_movements,
-                output_quota_policies,
-                product="repeated",
-                reuse_value=[],
-            )
-            historical_intervals, historical_snapshots = phases.call(
-                "historical",
                 (
-                    phases.metrics["events"]["signature"],
-                    # Historical v5 consumes policy types, not quota/window/tolerance
-                    # or current workspace frequencies. Legacy references are in events.
-                    sorted((p.component, p.family, p.policy_type) for p in output_quota_policies),
-                    historical_minimum_intervals(parameter_rows),
+                    analytical_inputs,
+                    effective_analysis_frequencies,
+                    repeated_policies,
                 ),
-                build_historical_life,
+                calculate_repeated,
+                product="repeated",
+                reuse_value=None,
+                artifact_value=lambda _: None,
+                rule_functions=(calculate_repeated_blocks, _repeated_case_row),
+                across_batches=True,
+            )
+            if repeated_blocks and repeated_blocks.kept:
+                phases.metrics["repeated"].update(
+                    status="partial",
+                    reason="matching vehicle inputs",
+                    vehicles_reused=len(repeated_blocks.kept),
+                    cases_rebuilt=len(repeated_blocks.cases),
+                )
+            historical_inputs = timed_phase("historical_inputs")(prepare_historical_life_inputs)(
                 component_context,
-                {v.padron: [v.padron, v.plate, v.operational_status, v.family] for v in vehicles},
+                fleet_identity,
                 output_quota_policies,
                 historical_minimum_intervals(parameter_rows),
-                product="historical",
-                reuse_value=([], []),
+            )
+            from allin_worker.historical_publication import calculate_incremental_history
+            from allin_worker.historical_rows import (
+                HistoricalPublicationBlocks,
+                publish_historical_rows,
+            )
+
+            historical_blocks = HistoricalPublicationBlocks()
+            historical_intervals, historical_snapshots = calculate_incremental_history(
+                phases, historical_inputs, publication_blocks=historical_blocks
             )
             for snapshot in historical_snapshots:
                 for summary in snapshot["summaries"]:
                     HistoricalLifeSummaryRead.model_validate(summary)
             if not phases.reused("historical"):
+                historical_write_started = perf_counter()
                 # The empty identity is a publication marker, including runs with no events.
                 session.add(
                     DerivedHistoricalLifeSnapshot(
@@ -984,14 +1345,14 @@ def calculate_preventivos(
                             for snapshot in historical_snapshots[start : start + INSERT_CHUNK_SIZE]
                         ],
                     )
-                for start in range(0, len(historical_intervals), INSERT_CHUNK_SIZE):
-                    session.execute(
-                        insert(DerivedHistoricalLifeInterval),
-                        [
-                            {**asdict(interval), "calculation_run_id": run.id, "batch_id": batch.id}
-                            for interval in historical_intervals[start : start + INSERT_CHUNK_SIZE]
-                        ],
-                    )
+                written = publish_historical_rows(
+                    session, run, historical_intervals, historical_blocks, INSERT_CHUNK_SIZE
+                )
+                phases.metrics["write_historical"] = {
+                    "ms": (perf_counter() - historical_write_started) * 1000,
+                    "summaries": len(historical_snapshots),
+                    **written,
+                }
             fingerprints = dict(
                 session.execute(
                     select(ImportFile.file_name, ImportFile.sha256).where(
@@ -1009,42 +1370,105 @@ def calculate_preventivos(
                 if spec.alias
                 in {"PlanComponentes", "Maestro", "Salidas", "Kilometraje", "Parametros"}
             ]
-            packages = {}
-            vehicle_sheets = {}
             sheet_threshold = component_upcoming_threshold(parameter_rows)
-            for result in results:
-                package = next_maintenance_package(
-                    result.family,
-                    result.next_maintenance_type,
-                    any(family == normalize_family(result.family) for family, _ in plan.sequence),
-                    catalog,
-                )
-                enriched = enrich_package(
-                    {**asdict(package), "sources": package_sources},
-                    result.padron,
-                    component_context,
-                )
-                # Validate the published JSON contract before committing any result.
-                MaintenancePackageRead.model_validate(
-                    {
-                        **enriched,
-                        "batch_key": batch.batch_key,
-                        "calculation_id": run.id,
-                        "calculated_at": operations_cutoff_at,
-                    }
-                )
-                packages[result.padron] = enriched
-                vehicle_sheet = build_vehicle_component_sheet(
+
+            def build_sheet(result, sheet_master, tracking=None):
+                sheet = build_vehicle_component_sheet(
                     padron=result.padron,
                     family=result.family,
                     operational_status=result.operational_status,
                     plan_rows=plan_rows,
-                    master_rows=master_rows,
+                    master_rows=sheet_master,
                     context=component_context,
                     upcoming_threshold=sheet_threshold,
+                    tracking_overrides=tracking,
                 )
-                VehicleComponentSheetRead.model_validate(vehicle_sheet)
-                vehicle_sheets[result.padron] = vehicle_sheet
+                VehicleComponentSheetRead.model_validate(sheet)
+                return sheet
+
+            view_counts = {}
+
+            def build_component_views():
+                previous = phases.previous_payload("component_views")
+                previous_keys = previous[2] if previous and len(previous) == 3 else {}
+                packages, sheets, keys = {}, {}, {}
+                globals_by_code = {
+                    key: value for key, value in current_frequencies.items() if isinstance(key, str)
+                }
+                by_vehicle = defaultdict(dict)
+                for key, value in current_frequencies.items():
+                    if isinstance(key, tuple):
+                        by_vehicle[key[0]][key[1]] = value
+                plan_families = {family for family, _ in plan.sequence}
+                common = hashlib.sha256(
+                    canonical(
+                        (
+                            phases.rules("component_views", build_component_views, build_sheet),
+                            phases.metrics["events"]["signature"],
+                            plan.sequence,
+                            interventions,
+                            sheet_threshold,
+                        )
+                    )
+                ).hexdigest()
+                conserved = 0
+                for result in results:
+                    padron = result.padron
+                    effective = {**globals_by_code, **by_vehicle[padron]}
+                    key = hashlib.sha256(canonical((common, result, effective))).hexdigest()
+                    keys[padron] = key
+                    if previous_keys.get(padron) == key:
+                        packages[padron] = {**previous[0][padron], "sources": package_sources}
+                        sheets[padron] = previous[1][padron]
+                        conserved += 1
+                        continue
+                    package = next_maintenance_package(
+                        result.family,
+                        result.next_maintenance_type,
+                        normalize_family(result.family) in plan_families,
+                        catalog,
+                    )
+                    enriched = enrich_package(
+                        {**asdict(package), "sources": package_sources},
+                        padron,
+                        component_context,
+                    )
+                    MaintenancePackageRead.model_validate(
+                        {
+                            **enriched,
+                            "batch_key": batch.batch_key,
+                            "calculation_id": run.id,
+                            "calculated_at": operations_cutoff_at,
+                        }
+                    )
+                    packages[padron] = enriched
+                    sheets[padron] = build_sheet(result, change_master_rows)
+                view_counts.update(conserved=conserved, rebuilt=len(results) - conserved)
+                return packages, sheets, keys
+
+            packages, vehicle_sheets, _ = phases.call(
+                "component_views",
+                (
+                    phases.metrics["events"]["signature"],
+                    results,
+                    plan.sequence,
+                    current_frequencies,
+                    interventions,
+                    sheet_threshold,
+                    package_sources,
+                ),
+                build_component_views,
+                rule_functions=(build_sheet,),
+            )
+            phases.metrics["component_views"].update(view_counts)
+            if view_counts.get("conserved"):
+                phases.metrics["component_views"].update(
+                    status="partial", reason="matching effective vehicle frequencies"
+                )
+            sheet_scopes = {
+                p: sorted((item["component"], item["system"]) for item in sheet["components"])
+                for p, sheet in vehicle_sheets.items()
+            }
             from allin_core.liquid_consumption import VERSION as LIQUID_VERSION
             from allin_core.liquid_consumption import prepare_facts
             from allin_persistence.liquid_consumption import publish_facts
@@ -1056,7 +1480,7 @@ def calculate_preventivos(
                     fleet_identity,
                     vehicle_sheets,
                     output_quota_policies,
-                    sales_rows,
+                    get_sales(),
                 )
                 return publish_facts(session, run.id, facts)
 
@@ -1080,8 +1504,16 @@ def calculate_preventivos(
                     ),
                     fleet_identity,
                     {
-                        p: [(i["component"], i["system"]) for i in s["components"]]
-                        for p, s in vehicle_sheets.items()
+                        p: [
+                            (c, s)
+                            for c, s in scopes
+                            if (
+                                normalize_identifier(c).upper(),
+                                normalize_family(fleet_identity[p][3]),
+                            )
+                            in liquid_families
+                        ]
+                        for p, scopes in sheet_scopes.items()
                     },
                     cutoff,
                 ),
@@ -1089,18 +1521,111 @@ def calculate_preventivos(
                 product="liquid_consumption",
                 reuse_value={},
             )
+            # Progress is used in Ficha. Projection uses the plan fields and warnings,
+            # including any warning that changed when the recognized change changed.
+            projection_packages = {
+                padron: {
+                    "status": package["status"],
+                    "changes": [
+                        {key: value for key, value in item.items() if key != "progress"}
+                        for item in package["changes"]
+                    ],
+                }
+                for padron, package in packages.items()
+            }
+            selection_policies = [
+                {
+                    key: policy[key]
+                    for key in (
+                        "code",
+                        "component",
+                        "system",
+                        "active",
+                        "alternatives",
+                        "exclusions",
+                    )
+                    if key in policy
+                }
+                for policy in compatibility_policies
+            ]
+            selection_inputs = (
+                results,
+                cutoff,
+                analytical_inputs,
+                compatibility_catalog,
+                technical_profiles_for_projection,
+                selection_policies,
+                master_rows,
+            )
+            selection_signature = hashlib.sha256(canonical(selection_inputs)).hexdigest()
+
+            replacement_choices = ReplacementChoices(phases)
+
+            def calculate_projection():
+                return build_preventive_projection(
+                    results,
+                    projection_packages,
+                    get_readings(),
+                    master_rows,
+                    cutoff,
+                    movements=get_analysis_movements(),
+                    catalog=compatibility_catalog,
+                    technical_profiles=technical_profiles_for_projection,
+                    compatibility_policies=selection_policies,
+                    resolve_candidate=replacement_choices.get,
+                )
+
             projection = phases.call(
                 "projection",
-                (results, packages, cutoff),
-                build_preventive_projection,
-                results,
-                packages,
-                readings,
-                master_rows,
-                cutoff,
+                (selection_signature, projection_packages, LITERS_PER_GALLON),
+                calculate_projection,
                 product="projection",
-                reuse_value={},
+                reuse_value=None,
+                across_batches=True,
+                artifact_value=demand_projection,
+                rule_functions=(gallon_factor, demand_projection, ReplacementChoices.get),
             )
+            demand_plan = (
+                phases.load("projection", rebuild=lambda: demand_projection(calculate_projection()))
+                if projection is None
+                else demand_projection(projection)
+            )
+
+            def calculate_demand():
+                from allin_core.historical_demand import build_historical_demand
+
+                return build_historical_demand(
+                    results,
+                    get_readings(),
+                    cutoff,
+                    demand_plan,
+                    movements=get_analysis_movements(),
+                    catalog=compatibility_catalog,
+                    technical_profiles=technical_profiles_for_projection,
+                    compatibility_policies=selection_policies,
+                    resolve_candidate=replacement_choices.get,
+                    master_rows=master_rows,
+                    component_scopes=sheet_scopes,
+                )
+
+            historical_demand = phases.call(
+                "historical_demand",
+                (
+                    HISTORY_DEMAND_VERSION,
+                    selection_signature,
+                    demand_plan,
+                    sheet_scopes,
+                    LITERS_PER_GALLON,
+                ),
+                calculate_demand,
+                rule_functions=(gallon_factor, ReplacementChoices.get),
+                product="historical_demand",
+                reuse_value=None,
+                across_batches=True,
+                artifact_value=lambda _: None,
+            )
+            reconciliation.save()
+            replacement_choices.save()
             insert_started = perf_counter()
             if not phases.reused("projection"):
                 session.add(
@@ -1111,6 +1636,36 @@ def calculate_preventivos(
                         payload=projection,
                     )
                 )
+            # Tracking changes presentation only. Liquids, demand and code usage
+            # retain their base scopes and immutable analytical products.
+            published_sheets = vehicle_sheets
+            if ficha_tracking:
+                if force_full:
+                    published_sheets = {
+                        r.padron: build_sheet(r, change_master_rows, ficha_tracking)
+                        for r in results
+                    }
+                else:
+                    inherited = tracked_scopes(r.values for r in change_master_rows)
+                    followed = tracked_scopes(
+                        (r.values for r in change_master_rows), ficha_tracking
+                    )
+                    hidden, enabled = inherited - followed, followed - inherited
+                    if hidden or enabled:
+                        add_master = [
+                            r for r in change_master_rows if component_scope(r.values) in enabled
+                        ]
+                        published_sheets = {
+                            r.padron: update_vehicle_sheet_tracking(
+                                vehicle_sheets[r.padron],
+                                hidden,
+                                build_sheet(r, add_master, ficha_tracking)["components"]
+                                if add_master
+                                else [],
+                            )
+                            for r in results
+                        }
+            state_write_started = perf_counter()
             for start in range(0, len(results), INSERT_CHUNK_SIZE):
                 session.execute(
                     insert(DerivedPreventiveStatus),
@@ -1118,47 +1673,124 @@ def calculate_preventivos(
                         {
                             **_status_row(result, run.id, batch.id),
                             "next_maintenance_package": packages[result.padron],
-                            "vehicle_component_sheet": vehicle_sheets[result.padron],
+                            "vehicle_component_sheet": published_sheets[result.padron],
                         }
                         for result in results[start : start + INSERT_CHUNK_SIZE]
                     ],
                 )
+            phases.metrics["write_states_and_sheets"] = {
+                "ms": (perf_counter() - state_write_started) * 1000,
+                "rows": len(results),
+            }
+
+            from allin_persistence.sites import prepare_sites
+
+            index = None
+            site_blocks = {}
             if not phases.reused("analysis"):
-                for start in range(0, len(analysis_movements), INSERT_CHUNK_SIZE):
-                    session.execute(
-                        insert(DerivedAnalysisMovement),
-                        [
-                            _analysis_row(movement, run.id, batch.id)
-                            for movement in analysis_movements[start : start + INSERT_CHUNK_SIZE]
-                        ],
-                    )
-            if not phases.reused("repeated"):
-                for start in range(0, len(repeated_output_cases), INSERT_CHUNK_SIZE):
-                    session.execute(
-                        insert(DerivedRepeatedOutputCase),
-                        [
-                            _repeated_case_row(case, run.id, batch.id)
-                            for case in repeated_output_cases[start : start + INSERT_CHUNK_SIZE]
-                        ],
-                    )
+                index, metrics = timed_phase("write_movements_and_attributions")(publish_movements)(
+                    session,
+                    run,
+                    analysis_movements,
+                    movement_signatures,
+                    _analysis_row,
+                    INSERT_CHUNK_SIZE,
+                    previous=(None, {}) if phases.force else None,
+                    site_blocks=site_blocks,
+                )
+                phases.metrics["write_movements_and_attributions"].update(metrics)
+                phases.metrics["write_movements"] = {
+                    "ms": metrics["insert_movement_ms"],
+                    "rows": metrics["rows"] - metrics["rows_copied"],
+                }
+                phases.metrics["write_attributions"] = {"ms": metrics["insert_attribution_ms"]}
+
+            if repeated_blocks is not None:
+                written = timed_phase("write_repeated")(publish_repeated_blocks)(
+                    session,
+                    run,
+                    repeated_blocks,
+                    _repeated_case_row,
+                    INSERT_CHUNK_SIZE,
+                )
+                phases.metrics["write_repeated"].update(written)
             from allin_persistence.published_queries import (
+                GROUPS,
+                code_usage_identity,
+                identity,
+                mark_prepared,
+                mark_projection_queries,
                 prepare_code_usages,
+                prepare_group,
                 prepare_insufficient_outputs,
-                prepare_publication,
             )
 
-            prepare_publication(session, run)
-            prepare_insufficient_outputs(session, run, component_context.insufficient_outputs)
+            evidence = timed_phase("prepare_sites")(prepare_sites)(
+                session, run, index=index, copied_blocks=site_blocks
+            )
+            phases.metrics["prepare_sites"].update(evidence)
+            for group, dependencies in (
+                ("ficha", (fleet_identity, published_sheets)),
+                ("analysis", analysis_net_signature),
+                ("projection", phases.metrics["projection"]["signature"]),
+            ):
+                product = f"{group}_queries"
+                count = phases.call(
+                    product,
+                    dependencies,
+                    prepare_group,
+                    session,
+                    run,
+                    group,
+                    product=product,
+                    reuse_value=0,
+                    rule_functions=(GROUPS[group], identity),
+                    across_batches=group == "projection",
+                )
+                phases.metrics[product]["rows_written"] = count
+            if not phases.reused("projection_queries"):
+                mark_projection_queries(
+                    session, run.id, phases.metrics["projection_queries"]["signature"]
+                )
+            mark_prepared(session, run)
+            if not phases.reused("historical_demand"):
+                from allin_persistence.historical_demand import prepare_historical_demand
+
+                prepare_historical_demand(session, run.id, historical_demand)
             from allin_core.component_code_usage import build_component_code_usages
 
-            prepare_code_usages(
-                session,
-                run,
-                build_component_code_usages(component_context, recorded_changes),
-                vehicle_sheets,
-            )
-            phases.metrics["insert_and_read_models"] = {
+            for product, dependencies, prepare, rules in (
+                (
+                    "insufficient_outputs",
+                    phases.metrics["events"]["signature"],
+                    lambda: prepare_insufficient_outputs(
+                        session, run, component_context.insufficient_outputs
+                    ),
+                    (prepare_insufficient_outputs, identity),
+                ),
+                (
+                    "code_usage",
+                    phases.metrics["component_views"]["signature"],
+                    lambda: prepare_code_usages(
+                        session,
+                        run,
+                        build_component_code_usages(component_context, recorded_changes),
+                        vehicle_sheets,
+                    ),
+                    (prepare_code_usages, code_usage_identity, identity),
+                ),
+            ):
+                phases.call(
+                    product,
+                    dependencies,
+                    prepare,
+                    product=product,
+                    reuse_value=None,
+                    rule_functions=rules,
+                )
+            phases.metrics["write_and_prepare_inclusive"] = {
                 "ms": (perf_counter() - insert_started) * 1000
+                + phases.metrics.get("write_historical", {}).get("ms", 0)
             }
             publish_started = perf_counter()
             alert_count = _publish_alerts(session, run.id, results)
@@ -1170,8 +1802,21 @@ def calculate_preventivos(
                 batch.status = "published"
                 batch.published_at = run.published_at
             from allin_persistence.operational_alerts import enqueue_alerts
+            from allin_persistence.stock import enqueue_stock
 
+            from allin_worker.stock import publish_coverage_inputs
+
+            timed_phase("stock_inputs")(publish_coverage_inputs)(
+                session,
+                run,
+                cutoff,
+                json_safe(input_data["projection_selection_inputs"]),
+                movements=analysis_movements,
+                projection=projection,
+                historical=historical_demand,
+            )
             enqueue_alerts(session, batch.id, None, "publication", run.id, pinned=True)
+            enqueue_stock(session, preventive=run)
             session.commit()
             phases.metrics["publication"] = {"ms": (perf_counter() - publish_started) * 1000}
             phases.report()
@@ -1266,7 +1911,17 @@ def _run_next_job(database_url: str) -> PreventiveCalculationResult | Compatibil
             _latest_published_batch(session).id if job.target_mode == "live" else job.batch_id
         )
         job.started_at = datetime.now(UTC)
+        requested_at = job.requested_at
+        if requested_at.tzinfo is None:
+            requested_at = requested_at.replace(tzinfo=UTC)
+        queue_ms = (job.started_at - requested_at).total_seconds() * 1000
         session.commit()
+        logging.getLogger("allin.worker.performance").info(
+            "job=%s type=%s queue_ms=%.2f",
+            job.id,
+            job.job_type,
+            queue_ms,
+        )
         job_id = job.id
         batch_id = job.effective_batch_id
         job_type = job.job_type
@@ -1280,6 +1935,10 @@ def _run_next_job(database_url: str) -> PreventiveCalculationResult | Compatibil
             from allin_worker.operational_alerts import calculate_alerts
 
             result = calculate_alerts(database_url, batch_id)
+        elif job_type == "stock_coverage":
+            from allin_worker.stock import calculate_stock
+
+            result = calculate_stock(database_url, job_id)
         elif job_type.startswith("alert_sim:"):
             from allin_worker.operational_alerts import calculate_simulation
 

@@ -1,9 +1,13 @@
 """Current catalog review, independent of immutable imported plan evidence."""
 
 from collections import Counter, defaultdict
+from dataclasses import asdict
 
 from allin_core.compatibility import ATTRIBUTES, evaluate
-from allin_core.component_management import resolve_independent_component_frequency
+from allin_core.component_management import (
+    ComponentCatalogObservation,
+    resolve_independent_component_frequency,
+)
 from allin_core.component_workspace import (
     resolve_frequency,
     resolve_vehicle_frequency,
@@ -21,7 +25,6 @@ ORIGINS = {
     "code": "Código",
     "existing": "Plan vigente",
     "exception": "Excepción técnica",
-    "family_exception": "Excepción por familia y código",
     "independent": "Control independiente",
     "undefined": "Sin frecuencia definida",
 }
@@ -38,7 +41,7 @@ def frequency_summary(values, default=None):
         "frequency_max_km": max(positive) if positive else None,
         "frequency_state": (
             "missing"
-            if len(positive) < len(values)
+            if positive and len(positive) < len(values)
             else "uniform"
             if positive and min(positive) == max(positive)
             else "variable"
@@ -62,20 +65,28 @@ def current_component_configuration(item, settings, policy, fleet, labels, indep
         != (item.effective_component, item.effective_system)
     )
     variant = policy.get("variant_id") if policy and not stale else None
+    frequency_rules = settings.get("frequency_exceptions", {}).get(str(variant), [])
     changes = defaultdict(list)
     for usage in item.plan_usages:
         if "CAMBIO" in usage.activity_types:
             changes[normalize_family(usage.family)].append(usage.frequency_km)
-    # A classified inventory code is not automatically a maintenance control.
-    # Workspace settings can exist solely from adapting the imported catalog.
-    required = bool(changes or independent)
+    # MP membership and imported gaps never require a catalog frequency.
+    # Only a current frequency choice for this code can require completing its rule.
+    required = bool(
+        independent or resolve_frequency(settings, code, variant)[0] is not None or frequency_rules
+    )
     base, origin = resolve_frequency(settings, code, variant, item.frequency_km)
     if origin in {"existing", "undefined"} and independent and not changes:
         base, origin = resolve_independent_component_frequency(independent, code=code, family="")
         origin = "independent"
     issues = [v for v in item.issues if v not in LEGACY_FREQUENCY_ISSUES]
+    observations = [
+        v for v in getattr(item, "observations", ()) if v.message not in LEGACY_FREQUENCY_ISSUES
+    ]
     if stale:
-        issues.append("La asociación de compatibilidad pertenece a otro componente o sistema.")
+        message = "La asociación de compatibilidad pertenece a otro componente o sistema."
+        issues.append(message)
+        observations.append(ComponentCatalogObservation("association_conflict", message))
     active_rule = bool(policy and policy.get("active") and policy.get("alternatives"))
     exclusions = policy.get("exclusions", []) if policy and not stale else []
     groups = defaultdict(lambda: {"states": Counter(), "frequencies": [], "origins": set()})
@@ -85,19 +96,34 @@ def current_component_configuration(item, settings, policy, fleet, labels, indep
     conflict = stale
     missing_frequency = False
     missing_technical = False
+    compatibility_padrons = set()
+    frequency_padrons = set()
+    frequency_conflict = False
     evaluated = {}
     used = {"family"}
     for branch in (*(policy.get("alternatives", []) if policy else []), *exclusions):
         used.update(c["attribute"] for c in branch)
-    for rule in settings.get("frequency_exceptions", {}).get(str(variant), []):
+    for rule in frequency_rules:
         used.update(c["attribute"] for c in rule["conditions"])
-    for vehicle in fleet.values():
+    for padron, vehicle in fleet.items():
         fields = vehicle["fields"]
         family = normalize_family(fields.get("family", {}).get("value") or "Sin familia")
-        if not active_rule and not stale and family not in changes and not independent:
+        if (
+            not active_rule
+            and not stale
+            and not frequency_rules
+            and family not in changes
+            and not independent
+        ):
             continue
         # Family scope is a fallback only; a declared technical rule has its own scope.
-        if not active_rule and not stale and changes and family not in changes:
+        if (
+            not active_rule
+            and not stale
+            and not frequency_rules
+            and changes
+            and family not in changes
+        ):
             continue
         key = tuple(
             (
@@ -113,7 +139,7 @@ def current_component_configuration(item, settings, policy, fleet, labels, indep
                 fields, policy, exclusions, "Revisar asociación del código." if stale else ""
             )["state"]
             resolved = None
-            if (required or settings) and compatibility in {"compatible", "undefined"}:
+            if (changes or required or settings) and compatibility in {"compatible", "undefined"}:
                 fallback = uniform_frequency(changes.get(family, []))
                 fallback = fallback if family in changes else item.frequency_km
                 if independent and not changes:
@@ -126,15 +152,13 @@ def current_component_configuration(item, settings, policy, fleet, labels, indep
                     resolved = resolve_vehicle_frequency(settings, code, variant, fields, fallback)
                     if independent and not changes and resolved["origin"] == "existing":
                         resolved["origin"] = "independent"
-                    legacy_values = {v for v in changes.get(family, []) if v is not None}
-                    if resolved["origin"] == "undefined" and len(legacy_values) > 1:
-                        resolved["origin"] = "conflict"
-                        resolved["reason"] = "Frecuencias de respaldo contradictorias."
             evaluated[key] = compatibility, resolved
         compatibility, resolved = evaluated[key]
         group = groups[family]
         group["states"][compatibility] += 1
         missing_compatibility |= compatibility == "missing_data"
+        if compatibility == "missing_data":
+            compatibility_padrons.add(str(padron))
         conflict |= compatibility == "conflict"
         if resolved is not None:
             km = resolved["km"]
@@ -144,10 +168,13 @@ def current_component_configuration(item, settings, policy, fleet, labels, indep
             frequency_origins.add(ORIGINS.get(resolved["origin"], resolved["reason"]))
             missing_frequency |= required and km is None
             missing_technical |= resolved["origin"] == "missing_data"
+            if resolved["origin"] == "missing_data":
+                frequency_padrons.add(str(padron))
+            frequency_conflict |= resolved["origin"] == "conflict"
             conflict |= resolved["origin"] == "conflict"
     # Synthetic/older batches may not yet contain a fleet. Preserve unresolved
     # plan fallback values, without inventing vehicles or compatibility results.
-    if not fleet and required:
+    if not fleet and changes:
         for family, values in changes.items():
             resolved = resolve_vehicle_frequency(
                 settings,
@@ -159,19 +186,41 @@ def current_component_configuration(item, settings, policy, fleet, labels, indep
                 uniform_frequency(values),
             )
             all_frequencies.append(resolved["km"])
-            missing_frequency |= resolved["km"] is None
+            missing_frequency |= required and resolved["km"] is None
             missing_technical |= resolved["origin"] == "missing_data"
             conflict |= resolved["origin"] == "conflict"
+            frequency_conflict |= resolved["origin"] == "conflict"
     if missing_compatibility:
-        issues.append("Faltan datos técnicos para evaluar la compatibilidad de algunos padrones.")
+        message = "Faltan datos técnicos para evaluar la compatibilidad de algunos padrones."
+        issues.append(message)
+        observations.append(
+            ComponentCatalogObservation(
+                "compatibility_missing_data", message, padrons=tuple(sorted(compatibility_padrons))
+            )
+        )
     if missing_frequency:
-        issues.append(
+        message = (
             "Faltan datos técnicos para evaluar una excepción de frecuencia."
             if missing_technical
             else "Hay configuraciones actuales sin una frecuencia válida."
         )
+        issues.append(message)
+        observations.append(
+            ComponentCatalogObservation(
+                "frequency_technical_missing" if missing_technical else "frequency_current_missing",
+                message,
+                padrons=tuple(sorted(frequency_padrons)),
+            )
+        )
     if conflict and not stale:
-        issues.append("Hay un conflicto en la configuración técnica actual.")
+        message = "Hay un conflicto en la configuración técnica actual."
+        issues.append(message)
+        observations.append(
+            ComponentCatalogObservation(
+                "frequency_current_conflict" if frequency_conflict else "configuration_conflict",
+                message,
+            )
+        )
     if not item.effective_component:
         status = "unclassified"
     elif conflict or any("diferentes" in v for v in issues):
@@ -218,4 +267,10 @@ def current_component_configuration(item, settings, policy, fleet, labels, indep
             for family, g in sorted(groups.items())
         ],
     }
-    return {**summary, "status": status, "issues": issues, "configuration": configuration}
+    return {
+        **summary,
+        "status": status,
+        "issues": issues,
+        "observations": [asdict(value) for value in observations],
+        "configuration": configuration,
+    }

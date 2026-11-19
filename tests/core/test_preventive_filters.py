@@ -64,5 +64,6 @@ def test_sort_options_and_attention_priority_are_stable():
         "Prioridad de atención",
         "Km restantes: menor a mayor",
         "Km restantes: mayor a menor",
+        "Fecha estimada: más próxima",
     ]
     assert [SORT_PRIORITY[state] for state in PreventiveFilterState] == [1, 2, 6, 5, 3, 4]

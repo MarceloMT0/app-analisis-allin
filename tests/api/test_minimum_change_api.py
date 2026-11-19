@@ -8,7 +8,7 @@ from allin_persistence import (
     ImportedSourceRow,
     RecalculationJob,
 )
-from allin_persistence.minimum_change import minimum_change_overrides
+from allin_persistence.minimum_change import ComponentMinimumSettings
 from sqlalchemy import func, select
 from test_compatibility_api import db as db
 from test_compatibility_api import request
@@ -31,26 +31,31 @@ def test_minimum_change_audit_restore_import_precedence_and_concurrency(db):
         session.commit()
     response = request("GET", BASE, params=SCOPE)
     assert response.status_code == 200, response.text
-    item = next(row for row in response.json()["items"] if row["code"] == "OIL15")
+    item = response.json()["general"]
     assert item["quantity"] == 2
-    assert item["version"] is None
+    assert response.json()["settings_version"] is None
     with factory() as session:
         assert session.scalar(select(func.count()).select_from(ComponentMinimumQuantity)) == 0
         assert session.scalar(select(func.count()).select_from(AuditEvent)) == 0
     payload = {
         **SCOPE,
-        "code": "OIL15",
+        "scope": "component",
         "quantity": 1,
         "expected_version": None,
         "expected_batch_key": "QA",
     }
     response = request("PUT", BASE, json=payload)
     assert response.status_code == 200, response.text
-    saved = next(row for row in response.json()["items"] if row["code"] == "OIL15")
-    assert (saved["quantity"], saved["source"], saved["version"]) == (1, "override", 1)
+    saved = response.json()["general"]
+    assert (saved["quantity"], saved["source"], response.json()["settings_version"]) == (
+        1,
+        "component",
+        1,
+    )
     assert request("PUT", BASE, json=payload).status_code == 409
     with factory() as session:
-        assert minimum_change_overrides(session)[0].quantity == 1
+        assert session.scalar(select(ComponentMinimumSettings.default_quantity)) == 1
+        assert session.scalar(select(func.count()).select_from(ComponentMinimumQuantity)) == 0
         assert session.scalar(select(func.count()).select_from(RecalculationJob)) == 1
         assert session.scalar(select(RecalculationJob.job_type)) == "preventive_status"
         assert (
@@ -83,8 +88,8 @@ def test_minimum_change_audit_restore_import_precedence_and_concurrency(db):
             )
         )
         session.commit()
-    later = request("GET", BASE, params=SCOPE).json()["items"][0]
-    assert (later["quantity"], later["imported_quantities"]) == (1, [3])
+    later = request("GET", BASE, params=SCOPE).json()
+    assert (later["general"]["quantity"], later["imported_quantities"]) == (1, [3])
     assert request("PUT", BASE, json={**payload, "expected_version": 1}).status_code == 409
     response = request(
         "PUT",
@@ -92,10 +97,14 @@ def test_minimum_change_audit_restore_import_precedence_and_concurrency(db):
         json={**payload, "quantity": None, "expected_version": 1, "expected_batch_key": "NEXT"},
     )
     assert response.status_code == 200, response.text
-    restored = response.json()["items"][0]
-    assert (restored["quantity"], restored["source"], restored["version"]) == (3, "excel", 2)
+    restored = response.json()["general"]
+    assert (restored["quantity"], restored["source"], response.json()["settings_version"]) == (
+        3,
+        "excel",
+        2,
+    )
     with factory() as session:
-        assert minimum_change_overrides(session) == []
+        assert session.scalar(select(ComponentMinimumSettings.default_quantity)) is None
         assert (
             session.scalar(
                 select(func.count())
@@ -109,245 +118,49 @@ def test_minimum_change_audit_restore_import_precedence_and_concurrency(db):
     assert history.json()[0]["entity_kind"] == "minimum_quantity"
 
 
-def test_minimum_change_rejects_invalid_quantity_and_wrong_code(db):
-    payload = {**SCOPE, "code": "OIL15", "quantity": 0, "expected_batch_key": "QA"}
+def test_endpoint_rejects_code_variant_and_invalid_quantity(db):
+    payload = {**SCOPE, "quantity": 1, "expected_batch_key": "QA"}
     for value in [0, -1, "NaN", "Infinity", "0.0000001"]:
         assert request("PUT", BASE, json={**payload, "quantity": value}).status_code == 422
-    assert (
-        request("PUT", BASE, json={**payload, "quantity": 1, "code": "MISSING"}).status_code == 409
-    )
-    assert (
-        request("PUT", BASE, json={**payload, "quantity": 1, "system": "OTHER"}).status_code == 409
-    )
+    for scope in ["code", "variant"]:
+        assert request("PUT", BASE, json={**payload, "scope": scope}).status_code == 422
+    assert request("PUT", BASE, json={**payload, "code": "OIL15"}).status_code == 422
+    assert request("PUT", BASE, json={**payload, "system": "OTHER"}).status_code == 409
 
 
-def test_general_variant_code_precedence_restore_delete_and_worker_inputs(db):
-    from allin_persistence.minimum_change import ComponentMinimumSettings
-    from test_component_workspace import create_variant
-
+def test_get_shares_highest_imported_minimum_and_supports_exact_system(db):
     factory, _, batch = db
-    variant = create_variant()
-    move = request(
-        "POST",
-        "/preventivos/componentes/mesa/mover",
-        json={
-            **SCOPE,
-            "code": "OIL15",
-            "variant_id": variant["id"],
-            "variant_expected_version": variant["version"],
-        },
-    )
-    assert move.status_code == 200, move.text
-
-    def read():
-        response = request("GET", BASE, params=SCOPE)
-        assert response.status_code == 200, response.text
-        return response.json()
-
-    def save(scope, quantity, **kwargs):
-        data = read()
-        response = request(
-            "PUT",
-            BASE,
-            json={
-                **SCOPE,
-                "scope": scope,
-                "quantity": quantity,
-                "expected_batch_key": "QA",
-                "expected_version": data["settings_version"],
-                **kwargs,
-            },
-        )
-        assert response.status_code == 200, response.text
-        return response.json()
-
-    assert read()["general"]["quantity"] == 1
-    assert not read()["general"]["own"]
-    general = save("component", 2)
-    assert all(i["quantity"] == 2 and i["source"] == "component" for i in general["items"])
-    stale = request(
-        "PUT",
-        BASE,
-        json={
-            **SCOPE,
-            "scope": "component",
-            "quantity": 9,
-            "expected_version": None,
-            "expected_batch_key": "QA",
-        },
-    )
-    assert stale.status_code == 409
-    own_variant = save(
-        "variant", 3, variant_id=variant["id"], variant_expected_version=variant["version"]
-    )
-    code = next(i for i in own_variant["items"] if i["code"] == "OIL15")
-    assert (code["quantity"], code["source"], code["variant_id"]) == (3, "variant", variant["id"])
-    own = request(
-        "PUT",
-        BASE,
-        json={
-            **SCOPE,
-            "code": "OIL15",
-            "quantity": 0.5,
-            "expected_version": None,
-            "expected_batch_key": "QA",
-        },
-    )
-    assert own.status_code == 200, own.text
-    save("component", 4)
     with factory() as session:
-        values = {i.code: i.quantity for i in minimum_change_overrides(session, batch)}
-        assert values == {"OIL15": 0.5, "OIL10": 4, "OTHER": 4}
-    restored = request(
-        "PUT",
-        BASE,
-        json={
-            **SCOPE,
-            "code": "OIL15",
-            "quantity": None,
-            "expected_version": 1,
-            "expected_batch_key": "QA",
-        },
-    )
-    assert restored.status_code == 200
-    row = next(i for i in restored.json()["items"] if i["code"] == "OIL15")
-    assert (row["quantity"], row["source"]) == (3, "variant")
-    removed = request(
-        "POST",
-        "/preventivos/componentes/mesa/variantes/" + variant["id"] + "/eliminar",
-        json={
-            "expected_version": variant["version"],
-            "policy_versions": {"OIL15": move.json()["version"]},
-        },
-    )
-    assert removed.status_code == 200, removed.text
-    assert read()["variants"] == []
-    assert all(i["quantity"] == 4 for i in read()["items"])
-    with factory() as session:
-        assert not session.scalar(select(ComponentMinimumSettings)).variant_quantities
-    save("component", None)
-    assert all(i["quantity"] == 1 for i in read()["items"])
-    assert (
-        request(
-            "PUT",
-            BASE,
-            json={
-                **SCOPE,
-                "scope": "variant",
-                "variant_id": variant["id"],
-                "variant_expected_version": variant["version"],
-                "quantity": 2,
-                "expected_version": read()["settings_version"],
-                "expected_batch_key": "QA",
-            },
-        ).status_code
-        == 409
-    )
-
-
-def test_moving_code_recalculates_only_when_inherited_minimum_changes(db):
-    from allin_persistence.performance_models import RecalculationTrigger
-    from test_component_workspace import create_variant
-
-    factory, _, _ = db
-    variant = create_variant()
-    response = request(
-        "PUT", BASE, json={**SCOPE, "scope": "component", "quantity": 2, "expected_batch_key": "QA"}
-    )
-    assert response.status_code == 200
-    response = request(
-        "PUT",
-        BASE,
-        json={
-            **SCOPE,
-            "scope": "variant",
-            "quantity": 3,
-            "variant_id": variant["id"],
-            "variant_expected_version": variant["version"],
-            "expected_version": response.json()["settings_version"],
-            "expected_batch_key": "QA",
-        },
-    )
-    assert response.status_code == 200, response.text
-
-    def triggers():
-        with factory() as session:
-            return session.scalar(
-                select(func.count())
-                .select_from(RecalculationTrigger)
-                .where(RecalculationTrigger.entity_type == "component_minimum_quantity")
-            )
-
-    count = triggers()
-    moved = request(
-        "POST",
-        "/preventivos/componentes/mesa/mover",
-        json={
-            **SCOPE,
-            "code": "OIL15",
-            "variant_id": variant["id"],
-            "variant_expected_version": variant["version"],
-        },
-    )
-    assert moved.status_code == 200, moved.text
-    assert triggers() == count + 1
-    response = request(
-        "PUT", BASE, json={**SCOPE, "code": "OIL15", "quantity": 0.5, "expected_batch_key": "QA"}
-    )
-    assert response.status_code == 200
-    count = triggers()
-    moved = request(
-        "POST",
-        "/preventivos/componentes/mesa/mover",
-        json={**SCOPE, "code": "OIL15", "expected_version": moved.json()["version"]},
-    )
-    assert moved.status_code == 200, moved.text
-    assert triggers() == count
-
-
-def test_general_minimum_survives_import_and_covers_new_codes(db):
-    factory, _, batch = db
-    response = request(
-        "PUT", BASE, json={**SCOPE, "scope": "component", "quantity": 2, "expected_batch_key": "QA"}
-    )
-    assert response.status_code == 200, response.text
-    with factory() as session:
-        raw = [
-            dict(row.payload)
-            for row in session.scalars(
+        rows = list(
+            session.scalars(
                 select(ImportedSourceRow).where(
-                    ImportedSourceRow.batch_id == batch, ImportedSourceRow.source_alias == "Maestro"
+                    ImportedSourceRow.batch_id == batch,
+                    ImportedSourceRow.source_alias == "Maestro",
                 )
             )
-        ]
-        new_batch = ImportBatch(
-            id=uuid4(),
-            batch_key="NEXT",
-            source_path="private",
-            status="published",
-            source_created_at=datetime.now(UTC),
-            manifest={},
-            published_at=datetime.now(UTC) + timedelta(seconds=1),
         )
-        session.add(new_batch)
-        session.flush()
-        raw.append({**raw[0], "Codigo Producto": "FUTURE", "Cantidad Minima Cambio": 7})
-        for i, row in enumerate(raw):
-            session.add(
-                ImportedSourceRow(
-                    batch_id=new_batch.id,
-                    source_alias="Maestro",
-                    source_row_number=i + 2,
-                    payload={**row, "Cantidad Minima Cambio": 7},
-                )
+        for index, row in enumerate(rows, 1):
+            row.payload = {**row.payload, "Cantidad Minima Cambio": index}
+        session.add(
+            ImportedSourceRow(
+                batch_id=batch,
+                source_alias="Maestro",
+                source_row_number=99,
+                payload={
+                    "Codigo Producto": "EMPTY.N",
+                    "Componente Controlado": SCOPE["component"],
+                    "Sistema": "",
+                    "Cantidad Minima Cambio": 10,
+                },
             )
+        )
         session.commit()
     data = request("GET", BASE, params=SCOPE).json()
-    assert data["batch_key"] == "NEXT"
-    assert data["general"]["own"] and data["general"]["quantity"] == 2
-    assert all(i["quantity"] == 2 and i["imported_quantities"] == [7] for i in data["items"])
-    assert "FUTURE" in {i["code"] for i in data["items"]}
-    with factory() as session:
-        assert {i.code: i.quantity for i in minimum_change_overrides(session, new_batch.id)}[
-            "FUTURE"
-        ] == 2
+    assert data["general"]["quantity"] == max(data["imported_quantities"])
+    assert 10 not in data["imported_quantities"]
+    empty = {**SCOPE, "system": ""}
+    assert request("GET", BASE, params=empty).json()["general"]["quantity"] == 10
+    saved = request("PUT", BASE, json={**empty, "quantity": "0.5", "expected_batch_key": "QA"})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["general"]["quantity"] == 0.5
+    assert request("GET", BASE, params=SCOPE).json() == data

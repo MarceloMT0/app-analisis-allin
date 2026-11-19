@@ -56,10 +56,22 @@ def _sources(folder):
             sheet = workbook.create_sheet(f"source{index}")
             sheet.append(list(spec.required_columns))
             sheet.append([values.get(column, "X") for column in spec.required_columns])
+            # Match the real cutoff contract without changing production thresholds.
+            # Keep the original row for padrón 500 and add 20 other buses on that day.
+            if name in (KM, "BD_SalidasERP.xlsx", "BD_Flota_Allin.xlsx"):
+                for padron in range(501, 521):
+                    sheet.append(
+                        [
+                            str(padron)
+                            if column in ("PADRON", "Padron")
+                            else values.get(column, "X")
+                            for column in spec.required_columns
+                        ]
+                    )
             sheet.add_table(
                 Table(
                     displayName=spec.table_name,
-                    ref=f"A1:{get_column_letter(len(spec.required_columns))}2",
+                    ref=f"A1:{get_column_letter(len(spec.required_columns))}{sheet.max_row}",
                 )
             )
         workbook.save(folder / name)
@@ -72,7 +84,11 @@ def _km(path, rows):
     sheet.append(["FECHA", "PADRON", "RECORRIDO"])
     for row in rows:
         sheet.append(row)
-    sheet.add_table(Table(displayName="tblBDKilometrajeAllin", ref=f"A1:C{len(rows) + 1}"))
+    # Preserve enough valid readings at the unchanged common cutoff in partial uploads.
+    coverage_day = min([date(2026, 9, 1), *(row[0] for row in rows)])
+    for padron in range(501, 521):
+        sheet.append([coverage_day, str(padron), 1000])
+    sheet.add_table(Table(displayName="tblBDKilometrajeAllin", ref=f"A1:C{sheet.max_row}"))
     workbook.save(path)
     workbook.close()
 
@@ -192,7 +208,8 @@ def test_office_pair_reuses_review_and_publication_after_restart(env, warning):
         from openpyxl import load_workbook
 
         book = load_workbook(salidas)
-        book.active["A2"] = date(2026, 8, 1)
+        for row in book.active.iter_rows(min_row=2):
+            row[0].value = date(2026, 8, 1)
         salidas = temporary / "BD_SalidasERP.xlsx"
         book.save(salidas)
         book.close()
@@ -234,6 +251,273 @@ def test_office_pair_reuses_review_and_publication_after_restart(env, warning):
         assert set(session.scalars(select(SourceCapture.status))) == {"published"}
         assert session.scalar(select(func.count()).select_from(MaintenanceRecord)) == 1
     assert not process_office_ingestion(url, shared, root)
+
+
+def test_daily_pair_reads_workbooks_once_and_reconciles_late_correction(env, monkeypatch, caplog):
+    from collections import Counter
+    from concurrent.futures import ThreadPoolExecutor
+
+    from allin_imports import excel_tables, upload
+    from allin_persistence import DerivedAnalysisMovement, ImportedSourceRow
+    from openpyxl import load_workbook
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    caplog.set_level("INFO", logger="allin.worker.performance")
+    root, url, factory, _, temporary = env
+    sales = "BD_SalidasERP.xlsx"
+    original_load = excel_tables.load_workbook
+    opened = Counter()
+
+    def load(path, *args, **kwargs):
+        opened[path.name] += 1
+        return original_load(path, *args, **kwargs)
+
+    monkeypatch.setattr(excel_tables, "load_workbook", load)
+
+    class ReviewThreads(ThreadPoolExecutor):
+        def __init__(self, max_workers, *, mp_context):
+            super().__init__(max_workers=max_workers)
+
+    # Keep the workbook counter local. The subprocess path is covered separately.
+    monkeypatch.setattr(upload, "ProcessPoolExecutor", ReviewThreads)
+    queries = []
+
+    def record(connection, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().startswith("SELECT") and "FROM import_odometer_readings" in statement:
+            queries.append(statement)
+
+    def publish():
+        event.listen(Engine, "before_cursor_execute", record)
+        try:
+            return excel_imports.process_next_excel_import(url, root)
+        finally:
+            event.remove(Engine, "before_cursor_execute", record)
+
+    first_day, later = date(2026, 9, 1), date(2026, 9, 2)
+    spec = next(spec for spec in PREVENTIVOS_SOURCE_SPECS if spec.alias == "Salidas")
+
+    for late in (False, True):
+        book = Workbook()
+        sheet = book.active
+        sheet.append([*spec.required_columns, "Descripcion Formulario", "Sede"])
+        for padron in range(500, 521):
+            row = [first_day, "OT", "QA.N", "Repuesto", 2, str(padron), "Salida", "BERLIN"]
+            sheet.append(row)
+            if padron == 500:
+                sheet.append(row)
+        if late:
+            sheet.append([later, "OT", "QA.N", "Repuesto", 2, "500", "Anulacion", "BERLIN"])
+            for padron in range(501, 520):
+                sheet.append(
+                    [later, "OT-2", "QA.N", "Repuesto", 1, str(padron), "Salida", "BERLIN"]
+                )
+        sheet.add_table(Table(displayName=spec.table_name, ref=f"A1:H{sheet.max_row}"))
+        book.save(temporary / sales)
+        book.close()
+        _km(temporary / KM, [(first_day, "500", 1700 if late else 1000)])
+        if late:
+            km_book = load_workbook(temporary / KM)
+            km_sheet = km_book.active
+            for padron in range(500, 521):
+                km_sheet.append([later, str(padron), 100])
+            km_sheet.tables["tblBDKilometrajeAllin"].ref = f"A1:C{km_sheet.max_row}"
+            km_book.save(temporary / KM)
+            km_book.close()
+
+        created = request("POST", json={"selected_files": [sales, KM]})
+        assert created.status_code == 201
+        job = created.json()["id"]
+        for name in (sales, KM):
+            assert (
+                request(
+                    "PUT", f"/{job}/archivos/{name}", content=(temporary / name).read_bytes()
+                ).status_code
+                == 200
+            )
+        assert request("POST", f"/{job}/validar").json()["status"] == "queued"
+        opened.clear()
+        queries.clear()
+        assert excel_imports.process_next_excel_import(url, root)
+        _approve(job)
+        reviewed = opened.copy()
+        assert reviewed[sales] == reviewed[KM] == 1
+        if late:
+            assert set(reviewed) == {sales, KM}
+        assert publish()
+        assert request("GET", f"/{job}").json()["status"] == "completed"
+        assert opened == reviewed
+        assert len(queries) == 1
+        if late:
+            assert any("'km_series_only': 1" in record.getMessage() for record in caplog.records)
+
+        batch = _latest(factory)
+        with factory() as session:
+            source_rows = session.scalars(
+                select(ImportedSourceRow).where(
+                    ImportedSourceRow.batch_id == batch,
+                    ImportedSourceRow.source_alias == "Salidas",
+                )
+            ).all()
+            originals = [
+                row
+                for row in source_rows
+                if row.payload["Padron"] == "500"
+                and row.payload["Descripcion Formulario"] == "Salida"
+            ]
+            assert len(originals) == 2
+            assert originals[0].payload == originals[1].payload
+            result = session.scalar(
+                select(DerivedAnalysisMovement).where(
+                    DerivedAnalysisMovement.batch_id == batch,
+                    DerivedAnalysisMovement.padron == "500",
+                )
+            )
+            assert result.quantity == (2 if late else 4)
+            assert result.movement_count == (1 if late else 2)
+            assert result.odometer_km == (1700 if late else 1000)
+
+    from allin_persistence.models import DerivedAnalysisSite
+    from allin_persistence.products import product_run_id
+
+    def latest_run(session, batch_id):
+        return session.scalar(
+            select(CalculationRun.id)
+            .where(
+                CalculationRun.batch_id == batch_id,
+                CalculationRun.calculation_type == "preventive_status",
+                CalculationRun.status == "published",
+            )
+            .order_by(CalculationRun.published_at.desc())
+            .limit(1)
+        )
+
+    previous_batch = _latest(factory)
+    book = load_workbook(temporary / sales)
+    sheet = book.active
+    for row in sheet.iter_rows(min_row=2):
+        if row[5].value == "500":
+            row[7].value = "COGORNO"
+    book.save(temporary / sales)
+    book.close()
+    job = request("POST", json={"selected_files": [sales]}).json()["id"]
+    assert (
+        request(
+            "PUT", f"/{job}/archivos/{sales}", content=(temporary / sales).read_bytes()
+        ).status_code
+        == 200
+    )
+    assert request("POST", f"/{job}/validar").json()["status"] == "queued"
+    opened.clear()
+    queries.clear()
+    assert excel_imports.process_next_excel_import(url, root)
+    _approve(job)
+    assert publish()
+    assert request("GET", f"/{job}").json()["status"] == "completed"
+    assert opened == {sales: 1}
+    assert not queries
+    new_batch = _latest(factory)
+    with factory() as session:
+        previous = latest_run(session, previous_batch)
+        current = latest_run(session, new_batch)
+        for product in ("historical", "repeated", "projection", "historical_demand"):
+            assert product_run_id(session, current, product) == product_run_id(
+                session, previous, product
+            )
+        attribution = session.scalar(
+            select(DerivedAnalysisSite.site)
+            .join(
+                DerivedAnalysisMovement,
+                DerivedAnalysisMovement.id == DerivedAnalysisSite.movement_id,
+            )
+            .where(
+                DerivedAnalysisMovement.calculation_run_id == current,
+                DerivedAnalysisMovement.padron == "500",
+            )
+        )
+        assert attribution == "COGORNO"
+
+
+def test_parallel_review_matches_sequential_and_recovers_after_failure(tmp_path, monkeypatch):
+    import gzip
+    import shutil
+    from concurrent.futures import Future
+    from concurrent.futures.process import BrokenProcessPool
+
+    from allin_imports import prepared_rows, upload
+
+    sequential, parallel = (tmp_path / name for name in ("sequential", "parallel"))
+    sequential.mkdir()
+    parallel.mkdir()
+    _sources(sequential)
+    specs = [spec for spec in PREVENTIVOS_SOURCE_SPECS if spec.alias in upload.DAILY_REVIEW_SOURCES]
+    for spec in specs:
+        shutil.copyfile(sequential / spec.file_name, parallel / spec.file_name)
+    original = upload.inspect_sources(sequential, {})
+    counts = {table["source"]: table["row_count"] + 1 for table in original["tables"]}
+    reused = {
+        table["source"]: table
+        for table in original["tables"]
+        if table["source"] not in upload.DAILY_REVIEW_SOURCES
+    }
+    fingerprints = {
+        spec.file_name: prepared_rows.digest(sequential / spec.file_name) for spec in specs
+    }
+
+    def inspect(folder, parallel_daily):
+        hashes = {}
+        report = upload.inspect_sources(
+            folder,
+            counts,
+            fingerprints=fingerprints,
+            prepared_hashes=hashes,
+            reused_tables=reused,
+            parallel_daily=parallel_daily,
+        )
+        return report, hashes
+
+    expected, expected_hashes = inspect(sequential, False)
+    (parallel / KM).write_bytes(b"invalid workbook")
+    with pytest.raises(ValueError, match="no es un XLSX valido"):
+        inspect(parallel, True)
+    assert not list(parallel.glob(".review-*"))
+    assert not list(parallel.glob(".prepared-*"))
+
+    shutil.copyfile(sequential / KM, parallel / KM)
+    actual, actual_hashes = inspect(parallel, True)
+    assert actual == expected
+    for spec in specs:
+        files = [prepared_rows.prepared_path(folder, spec) for folder in (sequential, parallel)]
+        assert gzip.decompress(files[0].read_bytes()) == gzip.decompress(files[1].read_bytes())
+        assert prepared_rows.digest(files[1]) == actual_hashes[spec.alias]["rows"]
+        index_args = (spec, fingerprints[spec.file_name])
+        assert prepared_rows.read_source_index(
+            parallel, *index_args, actual_hashes[spec.alias]["index"]
+        ) == prepared_rows.read_source_index(
+            sequential, *index_args, expected_hashes[spec.alias]["index"]
+        )
+
+    class CrashedReviewPool:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exception):
+            pass
+
+        def submit(self, function, batch_dir, prepared_dir, *args):
+            (prepared_dir / "unfinished").touch()
+            future = Future()
+            future.set_exception(BrokenProcessPool("review process ended"))
+            return future
+
+    monkeypatch.setattr(upload, "ProcessPoolExecutor", CrashedReviewPool)
+    fallback, fallback_hashes = inspect(parallel, True)
+    assert fallback == expected
+    assert fallback_hashes.keys() == expected_hashes.keys()
+    assert not list(parallel.glob(".review-*"))
 
 
 def test_partial_upload_preview_atomic_publication_and_operations_preserved(env, monkeypatch):
@@ -371,6 +655,30 @@ def test_old_date_requires_acknowledgement_and_changed_base_blocks(env):
         ).status_code
         == 409
     )
+
+
+def test_damaged_prepared_file_falls_back_to_verified_workbook(env, monkeypatch):
+    from uuid import UUID
+
+    from allin_imports import excel_tables
+
+    root, url, factory, old_id, _ = env
+    job = _upload(env, [(date(2026, 9, 1), "500", 1500)])
+    assert excel_imports.process_next_excel_import(url, root)
+    (job_directory(root, UUID(job)) / ".prepared-Kilometraje.jsonl.gz").write_bytes(b"broken")
+    original = excel_tables.load_workbook
+    opened = []
+
+    def load(path, *args, **kwargs):
+        opened.append(path.name)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(excel_tables, "load_workbook", load)
+    _approve(job)
+    assert excel_imports.process_next_excel_import(url, root)
+    assert request("GET", f"/{job}").json()["status"] == "completed"
+    assert opened == [KM]
+    assert _latest(factory) != old_id
 
 
 def test_filename_limits_cancel_and_tampering(env, monkeypatch):

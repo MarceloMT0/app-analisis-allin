@@ -14,6 +14,7 @@ class LiquidReference(BaseModel):
 
 
 class LiquidRankingRow(BaseModel):
+    sites: list[str] = Field(default_factory=list)
     window_start: date | None = None
     window_end: date | None = None
     padron: str
@@ -88,12 +89,15 @@ class LiquidHistoryRead(BaseModel):
 
 
 class LiquidEvidence(BaseModel):
+    site: str | None = None
+    site_raw: str | None = None
     day: date
     source_row: int
     unit: str
     quantity: float | None
     original_quantity: float
     original_unit: str
+    assumed_unit: str | None = None
     work_order: str
     code: str
     description: str

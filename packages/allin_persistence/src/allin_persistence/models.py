@@ -782,3 +782,42 @@ class AuditEvent(Base):
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+class DerivedAnalysisSite(Base):
+    """Net contributions by historical site; parent operational identity is unchanged."""
+
+    __tablename__ = "derived_analysis_sites"
+    __table_args__ = (
+        UniqueConstraint("movement_id", "site"),
+        Index("ix_analysis_sites_run_site", "calculation_run_id", "site", "movement_id"),
+    )
+    id: Mapped[int] = mapped_column(BIGINT_ID, primary_key=True, autoincrement=True)
+    calculation_run_id: Mapped[UUID] = mapped_column(
+        ForeignKey("calculation_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    movement_id: Mapped[int] = mapped_column(
+        ForeignKey("derived_analysis_movements.id", ondelete="CASCADE"), nullable=False
+    )
+    site: Mapped[str] = mapped_column(Text, nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    movement_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    estimated_cost: Mapped[Decimal | None] = mapped_column(Numeric(20, 6))
+    source_rows: Mapped[list[dict[str, Any]]] = mapped_column(JSON_DOCUMENT, nullable=False)
+
+
+class DerivedSiteMembership(Base):
+    """Participation of sites in an immutable composite observation."""
+
+    __tablename__ = "derived_site_memberships"
+    __table_args__ = (
+        UniqueConstraint("calculation_run_id", "domain", "identity", "site"),
+        Index("ix_site_memberships_lookup", "calculation_run_id", "domain", "site", "identity"),
+    )
+    id: Mapped[int] = mapped_column(BIGINT_ID, primary_key=True, autoincrement=True)
+    calculation_run_id: Mapped[UUID] = mapped_column(
+        ForeignKey("calculation_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    domain: Mapped[str] = mapped_column(String(30), nullable=False)
+    identity: Mapped[str] = mapped_column(String(100), nullable=False)
+    site: Mapped[str] = mapped_column(Text, nullable=False)

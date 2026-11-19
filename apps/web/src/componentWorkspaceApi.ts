@@ -2,10 +2,12 @@ import { api } from './api';
 import type { TechnicalCondition, Publication } from './technicalApi';
 
 export interface WorkspaceSettings {
+  ficha_tracking?: boolean | null;
   version: number | null;
   keywords: string[];
   dismissed_codes: string[];
   default_alternatives: TechnicalCondition[][];
+  /** @deprecated Retired legacy field; never used for current frequencies. */
   family_frequencies?: Record<string, Record<string, number | null>>;
   default_frequency_km: number | null;
   variant_frequencies: Record<string, number>;
@@ -28,6 +30,7 @@ export interface WorkspaceCode {
   dismissed: boolean;
 }
 export interface WorkspaceData {
+  tracking?: { enabled: boolean; imported_enabled: boolean; source: 'imported' | 'configuration' };
   publication?: Publication;
   settings: WorkspaceSettings;
   frequency_results: Record<
@@ -48,12 +51,8 @@ export interface WorkspaceData {
 }
 export type WorkspacePatch = {
   action:
-    | 'keywords'
-    | 'dismiss'
-    | 'frequency'
-    | 'compatibility'
-    | 'frequency_exceptions'
-    | 'family_frequency';
+    'keywords' | 'dismiss' | 'frequency' | 'compatibility' | 'frequency_exceptions' | 'tracking';
+  ficha_tracking?: boolean | null;
   family?: string;
   codes?: string[];
   inherit?: boolean;

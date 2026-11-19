@@ -7,7 +7,8 @@ from pathlib import Path
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from allin_imports.captures import STOCK_HEADERS, sha256, stock_rows, verify_packet
+from allin_imports.capture_policy import automatic_sources
+from allin_imports.captures import STOCK_HEADERS, CaptureManifest, sha256, stock_rows, verify_packet
 from allin_imports.upload import job_directory
 from allin_persistence import Actor, AuditEvent, ExcelImportJob, ImportBatch
 from allin_persistence.office_models import SourceCapture, StockRow, StockSnapshot
@@ -110,6 +111,7 @@ def _synchronize(db):
 def process_office_ingestion(database_url: str, shared: Path, source_root: Path) -> bool:
     if (shared / "maintenance.json").exists():
         return False
+    enabled = automatic_sources(shared)
     engine, factory = worker_resources(database_url)
     with engine.connect() as guard:
         postgres = guard.dialect.name == "postgresql"
@@ -129,6 +131,11 @@ def process_office_ingestion(database_url: str, shared: Path, source_root: Path)
                     if not check_capacity(db, shared):
                         return False
                     try:
+                        policy_manifest = CaptureManifest.model_validate_json(
+                            (folder / "capture.json").read_text("utf-8")
+                        )
+                        if policy_manifest.source not in enabled:
+                            continue
                         ingest_packet(db, folder)
                         db.commit()
                     except (ValueError, OSError) as error:
@@ -150,6 +157,8 @@ def process_office_ingestion(database_url: str, shared: Path, source_root: Path)
                         folder.rename(destination)
                         (destination / "rejection.json").write_text(json.dumps(report), "utf-8")
                 status_file = shared / "bridge/bridge-status.json"
+                if not {"kilometraje", "salidas"}.issubset(enabled):
+                    return False
                 if not status_file.exists():
                     return False
                 statuses = json.loads(status_file.read_text("utf-8"))

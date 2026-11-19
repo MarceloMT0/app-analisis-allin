@@ -188,6 +188,7 @@ def export_data(url, bin_dir, destination: Path, shared: Path | None = None):
                     for name in tables
                 }
                 schema = db.scalar(text("SELECT version_num FROM alembic_version"))
+                database_bytes = db.scalar(text("SELECT pg_database_size(current_database())"))
                 sources = []
                 for row in db.execute(
                     select(ImportBatch.id, ImportBatch.batch_key, ImportBatch.source_path)
@@ -260,6 +261,7 @@ def export_data(url, bin_dir, destination: Path, shared: Path | None = None):
                 "format": 1,
                 "created_at": datetime.now(UTC).isoformat(),
                 "schema": schema,
+                "database_bytes": database_bytes,
                 "counts": counts,
                 "sources": sources,
                 "pending_sources": pending_sources,

@@ -52,6 +52,14 @@ def policy(kind: str, *, family: str = "FAMILIA A") -> OutputQuotaPolicy:
     )
 
 
+def test_unclassified_outputs_remain_history_without_becoming_a_shared_component():
+    rows = [
+        movement(0, component="", code="UNKNOWN-A.N"),
+        movement(1, component="", code="UNKNOWN-B.N"),
+    ]
+    assert build_repeated_output_cases(rows) == []
+
+
 def test_ordinary_uses_previous_code_frequency_or_twenty_days() -> None:
     cases = build_repeated_output_cases(
         [
@@ -207,3 +215,25 @@ def test_liquid_requires_distinct_other_buses_and_strict_km_window() -> None:
     assert {case.reason_code for case in cases if case.padron == "564"} == {
         "LIQUID_HISTORY_INSUFFICIENT"
     }
+
+
+def test_liquid_window_handles_kilometre_rollback_in_work_order_sequence() -> None:
+    rows = [
+        movement(day, component="ACEITE MOTOR", unit="GL", odometer=km, work_order=order)
+        for day, km, order in (
+            (0, 85_000, "LIMITE"),
+            (1, 99_000, "PRIMERA"),
+            (2, 104_000, "FUERA"),
+            (3, 92_000, "RETROCESO"),
+            (4, 100_000, "A"),
+            (4, 100_000, "B"),
+        )
+    ]
+    cases = build_repeated_output_cases(rows, [policy("liquid")])
+    at_a = next(
+        case
+        for case in cases
+        if case.reason_code == "LIQUID_HISTORY_INSUFFICIENT" and case.events[-1].work_order == "A"
+    )
+    assert [event.work_order for event in at_a.events] == ["PRIMERA", "RETROCESO", "A"]
+    assert at_a.quantity_total == 3

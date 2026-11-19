@@ -24,7 +24,12 @@ promedios, evidencia ERP, OT, código, descripción y fila original.
 
 La vista usa GLN: litros y abreviaturas explícitas se dividen entre 3,785411784
 (galón US). Conserva cantidad/unidad original; no infiere volumen de UN ni de
-descripciones de envases. Incluye cambios, rellenos y la última salida abierta;
+descripciones de envases. Para una salida con la unidad vacía se usa la unidad
+más frecuente del componente y sistema en el lote publicado, agrupando las
+abreviaturas de galones y litros. El detalle muestra «Unidad asumida» y conserva
+la unidad ERP vacía. Si hay empate, faltan observaciones válidas o la cantidad
+neta quedó incierta por una anulación, la salida queda por revisar.
+Incluye cambios, rellenos y la última salida abierta;
 las confirmaciones MP no son consumo. No modifica alertas, frecuencias ni las
 medianas o tasas de Vida histórica/Salidas repetidas.
 
@@ -47,6 +52,19 @@ el alcance completo. Ver la [auditoría de carga](../reviews/loading-performance
 Las consultas fijan `calculation_id` y siguen el origen explícito del producto.
 La interfaz conserva su publicación hasta actualizar y usa el estado pequeño
 existente para detectar otra. Una publicación sin hechos muestra Pendiente de cálculo.
+
+La consulta reorganizada vive en `/app/flota/consumo-liquidos`, con tarjetas por
+bus, búsqueda de padrón/familia con `*`, filtros exactos y vistas Ranking/Por revisar.
+Conserva el cálculo y el detalle compartido con la distribución anterior de Ficha.
+`liquidCalculation` fija la publicación también tras recargar. El histórico mensual
+y las salidas solo se consultan al abrirlos; cada mes abre su propia ventana, con
+descripción ERP principal y código secundario. Página, bus, meses y evidencia
+abierta se conservan en URL; el cierre devuelve el foco a la tarjeta incluso tras
+recargar. Ver [entrega de líquidos](../reviews/fleet-liquids-2026-11-05.md).
+
+El gráfico compartido permite consultar los valores de cada mes con cursor, toque
+o flechas, incluyendo referencias, corte parcial y ventana del bus. La interacción
+usa los datos ya recibidos y no realiza nuevas lecturas ni cambia las estadísticas.
 
 La ficha separa Estado de componentes y Datos tecnicos en pestanas.
 Datos tecnicos agrupa atributos relacionados y permite corregir cada uno, con
@@ -119,6 +137,25 @@ La pantalla permite:
 - cambiar a **Componentes en flota**, buscar un Componente Controlado y consultar en que padrones
   aparece, sus estados, familias, frecuencias y ultimos registros.
 - seleccionar varios componentes criticos y comparar los padrones con mayor desfase.
+
+### Comparar críticos en Flota
+
+`/app/flota/estado-piezas/criticos` reorganiza la comparación existente, sin cambiar
+el ranking ni las relaciones publicadas. Selección manual de hasta 20 pares de
+componente/sistema, catálogo paginado con `*`, opción secundaria de todos los
+componentes de planes, familias/estados operativos múltiples, situaciones Vencido,
+Próximo y Revisar y los cuatro órdenes actuales. Un bus entra si al menos uno de
+los componentes elegidos coincide con las situaciones; el desglose conserva todos
+sus componentes seleccionados relacionados, también los vigentes. No se inventan
+relaciones faltantes. «Mayor desfase» es el exceso porcentual sobre la referencia;
+«Vida consumida» del componente conserva el porcentaje publicado completo.
+
+La publicación se fija en `criticalCalculation` y cambia mediante una acción
+explícita. Selector, selección, filtros, orden, páginas, buses expandidos y evidencia
+se reconstruyen desde la URL. Los enlaces a la ficha canónica y a Catálogo conservan
+`partsReturn`. La evidencia reutiliza el detalle de Estado de piezas, incluidas las
+descripciones del lote y últimas cinco salidas. La ruta anterior de Ficha permanece
+disponible. Vida histórica y líquidos siguen pendientes de reorganización.
 
 ## Ficha por componente
 
@@ -240,8 +277,18 @@ filtros del estado preventivo del vehiculo.
 
 ## Calculo y publicacion
 
-El worker construye `vehicle-sheet-v3` con la misma evidencia conservadora y la misma frecuencia
-familiar de `component-progress-v3` para piezas del plan. La condicion ERP compartida sigue
+El worker construye `vehicle-sheet-v5-explicit-tracking` con la evidencia conservadora de
+`component-progress-v7-tracking`. `Activo en Ficha` se evalúa por componente y sistema
+exactos: una declaración afirmativa incluye las referencias clasificadas del mismo
+componente, aunque una fila particular diga No o el código esté fuera de uso.
+Todas las declaraciones negativas excluyen ese componente de Ficha. La selección
+del último cambio conserva conciliación, mínimos y tratamiento de ambigüedades;
+ver [DEC-089](../decisions/089-component-tracking-and-output-history.md).
+Desde `vehicle-sheet-v5-explicit-tracking`, la elección de «Controlar en Ficha» en
+Catálogo → Componentes → Configuración tiene prioridad sobre esa herencia.
+Su valor se congela en la misma ejecución y afecta solo la hoja de seguimiento,
+conservando los ámbitos base de los productos históricos y de demanda.
+La condicion ERP compartida sigue
 DEC-058: `.R/.U` Reparado, otros codigos presentes Nuevo y prevalencia de Reparado en
 eventos multicodigo. La condicion no elimina la advertencia de codigo instalado ambiguo.
 Para controles independientes aplica
@@ -298,6 +345,39 @@ de registros y se agrupan en memoria, evitando una consulta adicional por regist
 
 ## Intervenciones y campañas (DEC-073)
 
+La navegación nueva organiza los trabajos actuales en `/app/mantenimiento/trabajos`:
+filtros en servidor, páginas de 25, detalle bajo demanda y formulario compartido.
+Desde el historial del bus se abre ese mismo trabajo. `vehicleReturn` conserva el
+regreso al bus y `workReturn` conserva la consulta de Trabajos al abrir Flota.
+Campañas usa lista paginada y detalle propio bajo `/app/mantenimiento/campanas`.
+Definición muestra la plantilla actual; Buses consulta solo padrones con registros
+de esa campaña; Historial conserva registros vigentes/anulados y el nombre guardado.
+La cobertura compara componente/sistema/condición exactos y toma el último registro
+activo por fecha, actualización e identidad. No afirma cumplimiento de cantidades,
+instalación ni asigna automáticamente participantes. Si cambia la plantilla, la
+comparación usa su definición actual y no reescribe la historia. Lista, buses e
+historial paginan 25 en servidor; las secciones y desgloses se cargan bajo demanda.
+`campaignReturn` conserva regreso desde Trabajos/Flota. El editor y la ejecución
+siguen siendo los compartidos. El acceso clásico conjunto se adapta a Trabajos;
+no monta otra interfaz (DEC-083). Ver
+[Trabajos](../reviews/maintenance-work-2026-11-10.md) y
+[Campañas](../reviews/maintenance-campaigns-2026-11-10.md).
+
+El formulario compartido usa la distribución bus/campaña a la izquierda y trabajos
+a la derecha, apilada en móvil. Padrón, componente y producto tienen búsqueda con `*`,
+selección exacta, flechas/Enter y Escape local. El producto se elige por descripción,
+con el código debajo; solo se ofrecen productos activos del componente/sistema.
+El servidor vuelve a comprobar la actividad al guardar o ejecutar una campaña.
+Una plantilla con producto retirado conserva su identidad y pide corregirla o dejarla
+sin identificar. Producto/observación y observación general están plegados inicialmente.
+Los km automáticos se editan mediante «Editar» y permiten «Usar km importados».
+
+El detalle de un componente en la ficha canónica de Vehículos ofrece «Registrar
+trabajo». Abre ese mismo formulario sobre la evidencia, con padrón y el par exacto
+componente/sistema seleccionados, incluido sistema vacío. El producto instalado queda
+sin elegir; se consulta la frecuencia vigente y los km por fecha con los lectores
+actuales. Cerrar/cancelar devuelve al detalle y conserva publicación y filtros.
+
 `/app/ficha/intervenciones` permite crear/editar campañas y registrar intervenciones
 externas por padrón, fecha y km. El detalle de cualquier componente de Ficha ofrece
 «Registrar reparación o reemplazo» con su padrón y componente seleccionados.
@@ -336,3 +416,129 @@ datos ni se usa una lectura posterior. Si no hay lectura válida queda vacío.
 El campo permite editarlo y «Usar km importados» restaura el valor automático.
 Cambiar padrón o fecha consulta de nuevo; una respuesta tardía no sustituye un
 valor que el usuario ya haya escrito.
+
+
+## Flota → Ficha del bus (DEC-080)
+
+`/app/flota/vehiculos/{padron}` tiene Resumen, Historial y Datos técnicos. El selector
+abre un padrón exacto y la lista conserva su lector y sus filtros. Resumen muestra
+una franja con imagen del bus, padrón/placa/familia, marca/año/combustible y estados
+operativo y preventivo. Sus cinco indicadores son kilometraje/lectura, próximo
+mantenimiento/km restantes, componentes relacionados, por atender y fecha de corte
+publicada («Datos al»), sin inferir fecha o kilometraje cuando faltan. Recupera las tarjetas
+de sistemas de la vista anterior, reutilizadas como presentación compartida. Cada
+tarjeta muestra cantidades y estados publicados; abrirla muestra todos los
+componentes de ese sistema y «Todos los sistemas» vuelve al resumen. Debajo de las
+tarjetas, «Por atender en toda la ficha» reúne vencidos, próximos y por revisar;
+búsqueda/filtros activos o Mostrar todos incluyen todos los resultados coincidentes.
+Permite buscar por
+componente, descripción o código con DEC-075, filtrar sistema/estado y paginar 25
+componentes de la ficha ya publicada. La fila se identifica por el componente
+controlado, sin placa, código ni descripción de producto. Cualquier columna abre la
+evidencia compartida, donde se conserva la descripción completa del código. La
+búsqueda por descripción sigue disponible aunque el texto no se repita en la lista.
+
+`vehicleCalculation` fija el origen de Resumen y Salidas ERP. Otra publicación ofrece
+una actualización explícita. `vehicleSection=summary|history|technical` conserva la
+sección; el valor anterior `components` equivale a Resumen en esta distribución.
+`busQuery`, `busSystem`, `busState`, `busAll`, `busFocusedSystem` y `busOffset` conservan la consulta del
+resumen; `busPiece`/`busPieceSystem` identifican su evidencia, incluido sistema vacío.
+El mapa de descripciones se obtiene en una lectura conjunta, sin consultas por código.
+
+Historial separa Salidas ERP publicadas (`busHistory=outputs`) de Reparaciones y
+cambios actuales (`busHistory=interventions`). Las salidas usan el origen de Análisis
+de la publicación visible, con búsqueda DEC-075 y páginas de 25 antes de descargar.
+Los trabajos reutilizan `/ficha/intervenciones` filtrado por padrón e incluyen anulados,
+cantidad, vida, campaña y observación. `busHistoryQuery`, `busHistoryOffset` y
+`busWorkOffset` conservan búsquedas y páginas independientes. `busOutput` o `busWork`
+conservan la evidencia abierta tras recargar. El mantenimiento se consulta en su
+lector existente y los trabajos se gestionan en su espacio canónico, sin formularios
+alternativos ni asignar un MP al centro de la ficha.
+
+Datos técnicos reutiliza el editor actual: motivo, versión, restauración y conflictos
+se conservan. Un panel visitado permanece montado entre secciones y ante un error de
+actualización; salir del bus protege una corrección en curso. El selector de padrón
+no cuenta como borrador. La nueva ficha no incluye la administración global de los
+catálogos técnicos. Sus datos y las intervenciones son actuales, con procedencia
+propia, y no se confunden con la publicación congelada de componentes.
+
+`vehicleReturn` conserva el contexto completo al abrir Catálogo, trabajos o
+mantenimiento. Solo se acepta una ruta interna de ficha canónica y no se guarda
+como filtro del menú. El retorno de Estado de piezas usa su `partsReturn` vigente.
+La ficha anterior conserva su distribución y operaciones; no cambia el cálculo ni
+el esquema. Ver [entrega y límites](../reviews/fleet-vehicle-2026-11-05.md).
+
+## Flota → Estado de piezas (DEC-079)
+
+Debajo del último registro se consultan, bajo demanda al abrir el detalle, las cinco
+salidas ERP netas más recientes del componente/sistema para ese bus. Incluye otros
+códigos y salidas que no necesariamente califican como cambio; conserva la
+clasificación del producto `analysis` asociado a la misma publicación preventiva.
+No se restringe por el código consultado ni se usa la última publicación global.
+Cada entrada muestra descripción, fecha, OT y cantidad/unidad, ordenada de más
+reciente a más antigua. También aparece en el detalle de uso exacto de un código.
+Una lista vacía se omite; carga y error/reintento tienen estados propios. Los
+movimientos son de consulta y no alteran el último cambio, su evidencia o el recorrido.
+
+Las filas de buses abren su detalle al pulsar cualquiera de sus columnas, sin
+una acción aparte «Ver evidencia». El padrón es también el control de teclado:
+Enter/Espacio abren, Escape cierra y devuelve el foco al mismo padrón. La tabla
+conserva su semántica y paginación. Las cinco columnas agrupan bus/familia/estado,
+producto/último cambio, recorrido/frecuencia, porcentaje y restante/exceso. La placa
+y los códigos ERP se omiten en las filas; siguen disponibles en sus detalles y
+buscadores. Cada producto del evento se identifica por su descripción, con fecha/OT
+secundarias; si el producto consultado es otro, su descripción se muestra junto al
+uso histórico. El exceso se presenta como magnitud positiva en rojo, etiquetada
+«de exceso», y el saldo no negativo como «restantes», sin cambiar el valor publicado.
+La vida conserva su porcentaje sin barra saturada. La ficha canónica del
+bus se abre desde el detalle y conserva el regreso a esa fila y sus filtros.
+
+Desde el 2026-11-05 la evidencia del componente sigue el mockup aprobado: exceso o
+km restantes destacados, recorrido/frecuencia secundarios y último registro con
+descripción del producto antes del código. Usa `code_descriptions` de la respuesta
+existente; muestra todos los códigos del evento y explicita descripciones ausentes,
+sin inferirlas del nombre del componente. El detalle de uso exacto también identifica
+por descripción al código consultado y al producto de reemplazo. La ausencia de
+frecuencia/recorrido/evidencia no se transforma en cero. El apartado vacío de salidas
+bajo mínimo se omite; con contenido se conserva plegable, incluyendo su paginación
+y errores. Las intervenciones manuales mantienen su nombre y los avisos/observaciones
+publicados se conservan. Este cambio de presentación no modifica la consulta anterior,
+sus operaciones ni los contratos de cálculo o persistencia.
+
+La distribución nueva usa `/app/flota/estado-piezas` y
+`/app/flota/estado-piezas/detalle?entity_component=...&entity_system=...`.
+Reúne búsqueda de componente o código, lista de buses, estado, último registro/OT,
+recorrido, referencia, porcentaje publicado y kilómetros restantes. El sistema vacío
+es una identidad válida. Las ausencias se muestran explícitamente y no se calculan
+porcentajes en React. El uso/reemplazo exacto de un código aparece separado del
+estado del componente. Sus estados y el criterio de por atender proceden del lector.
+
+La lista de componentes usa tarjetas horizontales: icono, nombre/sistema,
+padrones, por atender, frecuencia publicada (o rango/ausencia) y estados coloreados.
+Toda la tarjeta abre su detalle; las identidades y los códigos coincidentes de
+la búsqueda se conservan. En móvil se redistribuyen los campos, manteniendo los
+conteos y estados visibles. La lista es semánticamente una lista, y el detalle de
+buses conserva su tabla y evidencia existentes.
+
+La lista y los buses paginan 25 registros. Filtros exactos, búsqueda con `*`, selección,
+publicación y páginas se conservan en URL. El lector sirve solo la página solicitada;
+no se simula búsqueda filtrando una descarga completa en el cliente. Si una URL pide
+una página fuera del rango, permite volver directamente a la primera.
+
+La publicación inicial se fija en `partsCalculation`; filtros y evidencia siguen
+ese origen hasta Actualizar datos. La cabecera omite la franja de fecha publicada
+y la nota genérica de solo lectura, por preferencia del usuario. Otro
+resultado ofrece Actualizar resultados sin mezclarlo con los datos visibles.
+
+La evidencia reutiliza `ComponentEvidence.tsx`, compartido con Ficha, en modo de
+consulta. Desde ella se abre el bus, sus Salidas o la frecuencia del componente.
+`partsReturn` conserva el recorrido completo tras recargar y solo admite rutas
+internas de Estado de piezas. La ficha del bus y el editor del componente son los
+existentes; su publicación y autoridad propias permanecen visibles. Volver a la lista
+restaura búsqueda, sistema y página; los filtros de buses se mantienen aparte.
+
+El índice publicado contiene los componentes presentes en las fichas publicadas;
+no equivale al catálogo completo de códigos de inventario. La administración del
+catálogo y los lectores de críticos/históricos/líquidos conservan sus recorridos.
+La distribución anterior permanece disponible. Ver el informe de entrega para límites
+y comprobaciones; no se escriben datos ni se encolan cálculos al consultar esta vista.

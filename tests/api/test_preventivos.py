@@ -38,6 +38,7 @@ from allin_persistence import (
     RecalculationJob,
     build_session_factory,
 )
+from allin_persistence.performance_models import PublishedQueryData
 from allin_worker.calculate_preventivos import _status_row
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session
@@ -509,6 +510,84 @@ def test_rejects_stale_update_version(session_factory) -> None:
     assert response.status_code == 409
 
 
+def test_panel_reads_only_summary_columns_without_per_vehicle_queries(session_factory):
+    """A list must not deserialize the full component sheets and maintenance packages."""
+    with session_factory() as session:
+        batch_id = session.scalar(select(ImportBatch.id))
+        run = CalculationRun(
+            batch_id=batch_id,
+            calculation_type="preventive_status",
+            status="published",
+            rules_version="test",
+            operations_cutoff_at=datetime.now(UTC),
+            published_at=datetime.now(UTC),
+        )
+        session.add(run)
+        session.flush()
+        session.add(
+            PublishedQueryData(
+                calculation_run_id=run.id,
+                kind="projection-summary",
+                identity="",
+                payload={"cutoff_date": "2026-11-11", "unused": "x" * 10000},
+            )
+        )
+        for index in range(30):
+            padron = f"PERF-{index:03d}"
+            session.add(
+                ImportedVehicle(
+                    batch_id=batch_id, source_row_number=100 + index, padron=padron, family="QA"
+                )
+            )
+            status = calculate_preventive_status(
+                padron=padron,
+                family="QA",
+                operational_status="OPERATIVO",
+                readings=[],
+                maintenance_events=[],
+                plan=build_preventive_plan([], []),
+                cutoff_date=date(2026, 11, 11),
+            )
+            values = _status_row(status, run.id, batch_id)
+            values["vehicle_component_sheet"] = {"large": "x" * 10000}
+            values["next_maintenance_package"] = {"large": "x" * 10000}
+            session.add(DerivedPreventiveStatus(**values))
+            session.add(
+                PublishedQueryData(
+                    calculation_run_id=run.id,
+                    kind="projection-vehicle",
+                    identity=padron,
+                    payload={"projected_date": "2026-11-20", "issues": [], "unused": "x" * 10000},
+                )
+            )
+        session.commit()
+        engine = session.bind
+    statements = []
+
+    def observed(connection, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", observed)
+    try:
+        counts = []
+        for limit in (1, 25):
+            statements.clear()
+            response = asyncio.run(_request("GET", "/preventivos/panel", params={"limit": limit}))
+            assert response.status_code == 200, response.text
+            assert len(response.json()["items"]) == limit
+            assert response.json()["total"] == 31
+            assert all(sql.lstrip().upper().startswith("SELECT") for sql in statements)
+            assert not any(
+                "vehicle_component_sheet" in sql or "next_maintenance_package" in sql
+                for sql in statements
+            )
+            assert not any("SELECT published_query_data.payload \n" in sql for sql in statements)
+            counts.append(len(statements))
+        assert counts[0] == counts[1]  # no lazy loads when the page grows
+    finally:
+        event.remove(engine, "before_cursor_execute", observed)
+
+
 def test_panel_paginates_all_vehicles_and_escapes_search(session_factory) -> None:
     with session_factory() as session:
         batch_id = session.scalar(select(ImportBatch.id))
@@ -625,6 +704,7 @@ def test_panel_multi_filters_before_pagination_with_global_options_and_no_writes
         "Prioridad de atención",
         "Km restantes: menor a mayor",
         "Km restantes: mayor a menor",
+        "Fecha estimada: más próxima",
     ]
     assert get([("sort", "padron_desc")])["items"][0]["padron"] == "QA-099"
     priority_rows = get([("sort", "priority")])["items"]
@@ -875,13 +955,16 @@ def test_component_catalog_correction_frequency_history_and_undo(session_factory
         )
         session.commit()
 
-    panel = asyncio.run(_request("GET", "/preventivos/componentes", params={"status": "pending"}))
+    panel = asyncio.run(_request("GET", "/preventivos/componentes", params={"status": "correct"}))
     assert panel.status_code == 200, panel.text
     unfiltered = asyncio.run(_request("GET", "/preventivos/componentes", params={"sort": "status"}))
     assert unfiltered.status_code == 200, unfiltered.text
     item = next(row for row in panel.json()["items"] if row["code"] == "2801.0011.N")
     assert item["imported_component"] == "ACEITE MOTOR"
-    assert item["status"] == "pending"
+    assert item["status"] == "correct"
+    assert item["observations"] == []
+    pending = asyncio.run(_request("GET", "/preventivos/componentes", params={"status": "pending"}))
+    assert "2801.0011.N" not in {row["code"] for row in pending.json()["items"]}
     assert item["plan_usages"][0]["maintenance_types"] == ["MP4"]
     assert item["erp_description"] == "ACEITE DE TRANSMISIÓN API GL-4 SAE 80W90"
     assert item["erp_movement_count"] == 1
@@ -1556,7 +1639,7 @@ def test_analysis_general_filters_published_movements_and_builds_ranking(session
     )
     assert response.status_code == 200
     payload = response.json()
-    assert payload["rules_version"] == "analysis-general-v2"
+    assert payload["rules_version"] == "analysis-general-v4-all-net-outputs"
     assert payload["kpis"]["outputs"] == 2
     assert payload["kpis"]["estimated_cost"] == 100
     assert payload["kpis"]["priced_outputs"] == 1
@@ -1847,3 +1930,142 @@ def test_alert_lists_batch_latest_actions_without_per_alert_queries(session_fact
             )
     finally:
         event.remove(engine, "before_cursor_execute", observed)
+
+
+def test_package_descriptions_follow_selected_batch_and_include_other_recorded_codes(
+    session_factory,
+):
+    """The evidence code is not necessarily the planned reference; never borrow latest labels."""
+    now = datetime.now(UTC)
+    run_ids = []
+    with session_factory() as session:
+        first_batch = session.scalar(select(ImportBatch))
+        second_batch = ImportBatch(
+            batch_key="later-labels",
+            source_path="private",
+            status="published",
+            source_created_at=now,
+            manifest={},
+            row_count=2,
+            published_at=now + timedelta(days=1),
+        )
+        session.add(second_batch)
+        session.flush()
+        session.add(
+            ImportedVehicle(
+                batch_id=second_batch.id,
+                source_row_number=2,
+                padron="500",
+                family="FAMILIA A",
+            )
+        )
+        for index, batch in enumerate((first_batch, second_batch)):
+            run = CalculationRun(
+                batch_id=batch.id,
+                calculation_type="preventive_status",
+                status="published",
+                rules_version="qa",
+                operations_cutoff_at=now,
+                published_at=now + timedelta(days=index),
+            )
+            session.add(run)
+            session.flush()
+            run_ids.append(run.id)
+            for row, code in enumerate(("PLAN.N", "RECORDED.N"), 2):
+                session.add(
+                    ImportedSourceRow(
+                        batch_id=batch.id,
+                        source_alias="Maestro",
+                        source_row_number=row,
+                        payload={
+                            "Codigo Producto": code,
+                            "Descripcion ERP": f"{code} batch {index}",
+                        },
+                    )
+                )
+            progress = {
+                "frequency_km": 15000,
+                "frequency_source": "Componente",
+                "frequency_source_rows": [],
+                "distance_km": 6000,
+                "percent": 40,
+                "bar_percent": 40,
+                "remaining_km": 9000,
+                "over_plan": False,
+                "distance_label": "",
+                "reason": "",
+                "evidence": {
+                    "date": "2026-09-01",
+                    "work_order": "QA",
+                    "odometer_km": 100000,
+                    "quantity": 1,
+                    "unit": "UN",
+                    "codes": ["RECORDED.N", "UNKNOWN.N"],
+                    "condition": "Nuevo",
+                    "resolution": "qa",
+                    "source_rows": [],
+                    "cancellation_rows": [],
+                    "kind": "erp_evidence",
+                },
+            }
+            package = {
+                **asdict(next_maintenance_package("FAMILIA A", "Sin registro", False, {})),
+                "sources": [],
+                "changes": [
+                    {
+                        "source_row": 2,
+                        "master_source_rows": [],
+                        "kind": "change",
+                        "code": "PLAN.N",
+                        "description": "PLANNED PRODUCT",
+                        "component": "FILTRO",
+                        "system": "MOTOR",
+                        "activity": "Cambio",
+                        "activity_types": ["CAMBIO"],
+                        "quantity": 1,
+                        "unit": "UN",
+                        "warnings": [],
+                        "progress": progress,
+                    }
+                ],
+            }
+            calculated = calculate_preventive_status(
+                padron="500",
+                family="FAMILIA A",
+                operational_status="OPERATIVO",
+                readings=[],
+                maintenance_events=[],
+                plan=build_preventive_plan([], []),
+                cutoff_date=date(2026, 9, 3),
+            )
+            session.add(
+                DerivedPreventiveStatus(
+                    **_status_row(calculated, run.id, batch.id),
+                    next_maintenance_package=package,
+                )
+            )
+        session.commit()
+
+    for index, run_id in enumerate(run_ids):
+        response = asyncio.run(
+            _request(
+                "GET",
+                "/preventivos/padrones/500",
+                params={"calculation_id": str(run_id)},
+            )
+        )
+        assert response.status_code == 200, response.text
+        package = response.json()["next_maintenance_package"]
+        assert package["calculation_id"] == str(run_id)
+        assert package["code_descriptions"] == {
+            "PLAN.N": f"PLAN.N batch {index}",
+            "RECORDED.N": f"RECORDED.N batch {index}",
+        }
+        assert package["changes"][0]["progress"]["evidence"]["codes"] == [
+            "RECORDED.N",
+            "UNKNOWN.N",
+        ]
+    latest = asyncio.run(_request("GET", "/preventivos/padrones/500"))
+    assert latest.json()["next_maintenance_package"]["code_descriptions"]["RECORDED.N"] == (
+        "RECORDED.N batch 1"
+    )

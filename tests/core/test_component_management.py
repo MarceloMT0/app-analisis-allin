@@ -174,11 +174,26 @@ def sources():
     return plan, master
 
 
-def test_catalog_flags_plan_activity_mismatch_and_accepts_correction():
+@pytest.mark.parametrize(
+    "activity",
+    [
+        "CAMBIAR ACEITE DE CAJA",
+        "CAMBIAR FILTRO DE ACEITE",
+        "REPARACION COMPLETA DEL MOTOR",
+    ],
+)
+def test_catalog_classification_is_independent_of_mp_activity_and_accepts_correction(activity):
     plan, master = sources()
+    plan[1] = PlanSourceRow(
+        plan[1].row_number, {**plan[1].values, "ACTIVIDADES": activity, "MP_APLICA": "MP5"}
+    )
     before = {item.code: item for item in build_component_catalog(plan, master)}
-    assert before["2801.0011.N"].status == "pending"
-    assert "no coincide" in before["2801.0011.N"].issues[0]
+    assert before["2801.0011.N"].status == "correct"
+    assert before["2801.0011.N"].issues == ()
+    assert before["2801.0011.N"].observations == ()
+    assert before["2801.0011.N"].effective_component == "ACEITE MOTOR"
+    assert before["2801.0011.N"].plan_usages[0].activity == activity
+    assert before["2801.0011.N"].plan_usages[0].maintenance_types == ("MP5",)
 
     correction = ComponentClassificationOverride(
         code="2801.0011.n",
@@ -610,3 +625,124 @@ def test_explicit_empty_override_leaves_imported_code_unclassified():
     assert item.effective_component == ""
     assert item.status == "unclassified"
     assert item.classification_version == 3
+
+
+def test_classification_without_system_preserves_imports_and_equivalences():
+    plan, master = sources()
+    correction = ComponentClassificationOverride(
+        code="2801.0011.N", component="GRASA", system="", equivalent_codes=("NEW.N",), version=4
+    )
+    before = [dict(row.values) for row in master]
+    result = {
+        item.code: item
+        for item in build_component_catalog(plan, master, [correction], observed_codes=["NEW.N"])
+    }
+    for code in ("2801.0011.N", "NEW.N"):
+        assert result[code].effective_component == "GRASA"
+        assert result[code].effective_system == ""
+        assert result[code].status == "corrected"
+        assert result[code].classification_version == 4
+    assert [row.values for row in master] == before
+
+
+@pytest.mark.parametrize(
+    "systems, supplied, expected",
+    [
+        ([], "", ""),
+        (["MOTOR"], "", "MOTOR"),
+        (["MOTOR", "CAJA"], "CAJA", "CAJA"),
+        ([], "NUEVO SISTEMA", "NUEVO SISTEMA"),
+    ],
+)
+def test_classification_resolves_system_only_from_explicit_associations(
+    systems, supplied, expected
+):
+    from allin_core.component_management import resolve_classification_system
+
+    master = [
+        PlanSourceRow(
+            index + 1,
+            {
+                "Codigo Producto": f"QA-{index}",
+                "Componente Controlado": "GRASA",
+                "Sistema": system,
+                "Activo en Ficha": "SI",
+            },
+        )
+        for index, system in enumerate(systems)
+    ]
+    items = build_component_catalog([], master)
+    assert resolve_classification_system(" grasa ", supplied, items) == expected
+
+
+def test_classification_requires_a_choice_when_multiple_systems_exist():
+    from allin_core.component_management import resolve_classification_system
+
+    master = [
+        PlanSourceRow(
+            index + 1,
+            {
+                "Codigo Producto": f"QA-{index}",
+                "Componente Controlado": "GRASA",
+                "Sistema": system,
+                "Activo en Ficha": "SI",
+            },
+        )
+        for index, system in enumerate(["MOTOR", "CAJA"])
+    ]
+    with pytest.raises(ComponentOverrideConflict, match="varios sistemas"):
+        resolve_classification_system("GRASA", "", build_component_catalog([], master))
+    with pytest.raises(ComponentOverrideConflict, match="componente controlado"):
+        resolve_classification_system("", "MOTOR", [])
+
+
+def test_catalog_observations_keep_typed_plan_context_after_a_classification_correction():
+    from allin_core.component_management import has_catalog_observations
+
+    plan, master = sources()
+    plan = [
+        PlanSourceRow(
+            index,
+            {
+                **plan[1].values,
+                "FAMILIA": family,
+                "ACTIVIDADES": activity,
+                "FRECUENCIA_KM": frequency,
+            },
+        )
+        for index, family, activity, frequency in [
+            (101, "FAMILIA A", "CAMBIAR ACEITE DE MOTOR", 10000),
+            (102, "FAMILIA A", "CAMBIAR ACEITE DE MOTOR", 20000),
+            (103, "FAMILIA B", "CAMBIAR ACEITE DE MOTOR", None),
+        ]
+    ]
+    correction = ComponentClassificationOverride(
+        code="2801.0011.N", component="ACEITE MOTOR", system="MOTOR", version=3
+    )
+    items = {
+        item.code: item
+        for item in build_component_catalog(
+            plan, master, [correction], observed_codes=["UNKNOWN.N"]
+        )
+    }
+    item = items["2801.0011.N"]
+    assert item.status == "corrected" and has_catalog_observations(item)
+    assert [
+        (value.kind, value.family, value.activity, value.source_row) for value in item.observations
+    ] == [
+        ("frequency_conflict", "FAMILIA A", "", None),
+        ("frequency_missing", "FAMILIA B", "CAMBIAR ACEITE DE MOTOR", 103),
+    ]
+    assert len(item.issues) == 2
+    assert not has_catalog_observations(items["UNKNOWN.N"])
+    assert items["UNKNOWN.N"].observations[0].kind == "unclassified"
+    assert not has_catalog_observations(items["0109.0012.N"])
+
+
+def test_catalog_preserves_real_master_conflicts_independently_of_mp_activities():
+    plan, master = sources()
+    initial = {item.code: item for item in build_component_catalog(plan, master)}
+    assert initial["2801.0011.N"].observations == ()
+    master.append(PlanSourceRow(99, {**master[1].values, "Componente Controlado": "ACEITE CAJA"}))
+    conflicted = {item.code: item for item in build_component_catalog(plan, master)}
+    assert conflicted["2801.0011.N"].observations[0].kind == "classification_conflict"

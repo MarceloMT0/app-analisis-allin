@@ -116,6 +116,26 @@ class FamilyPlanPanelRead(BaseModel):
     batch_key: str
 
 
+class ComponentCatalogObservationRead(BaseModel):
+    kind: Literal[
+        "unclassified",
+        "classification_conflict",
+        "frequency_conflict",
+        "frequency_missing",
+        "association_conflict",
+        "compatibility_missing_data",
+        "frequency_technical_missing",
+        "frequency_current_missing",
+        "frequency_current_conflict",
+        "configuration_conflict",
+    ]
+    message: str
+    family: str = ""
+    activity: str = ""
+    source_row: int | None = None
+    padrons: list[str] = Field(default_factory=list)
+
+
 class ComponentCatalogItemRead(BaseModel):
     code: str
     erp_name: str
@@ -137,6 +157,7 @@ class ComponentCatalogItemRead(BaseModel):
     frequency_min_km: float | None = None
     frequency_max_km: float | None = None
     issues: list[str]
+    observations: list[ComponentCatalogObservationRead] = Field(default_factory=list)
     classification_version: int | None
     is_active: bool = True
     activity_version: int | None = None
@@ -149,10 +170,12 @@ class ComponentPanelRead(BaseModel):
     offset: int
     limit: int
     review_total: int
+    observation_total: int = 0
     unclassified_total: int
     conflict_total: int
     corrected_total: int
     components: list[str]
+    component_systems: dict[str, list[str]] = Field(default_factory=dict)
     systems: list[str]
     families: list[str]
     statuses: list[dict[str, str]]
@@ -400,13 +423,32 @@ class ComponentCodeStateWrite(BaseModel):
     reason: str = Field(default="", max_length=2000)
 
 
+class CodeVariantSelection(BaseModel):
+    variant_id: UUID | None = None
+    variant_expected_version: int | None = Field(default=None, ge=1)
+    expected_version: int | None = Field(default=None, ge=1)
+
+
+class CodeVariantOptionRead(BaseModel):
+    id: UUID
+    name: str
+    version: int
+
+
+class CodeVariantOptionsRead(BaseModel):
+    variants: list[CodeVariantOptionRead]
+    current_variant_id: UUID | None
+    policy_version: int | None
+
+
 class ComponentCorrectionWrite(BaseModel):
     component: str = Field(min_length=1, max_length=300)
-    system: str = Field(min_length=1, max_length=300)
+    system: str = Field(default="", max_length=300)
     equivalent_codes: list[str] = Field(default_factory=list, max_length=100)
     reason: str = Field(default="", max_length=2_000)
     expected_version: int | None = Field(default=None, ge=1)
     frequency: FrequencyCorrectionWrite | None = None
+    variant_assignment: CodeVariantSelection | None = None
     recalculate: bool = True
 
     @field_validator("component", "system", "reason")

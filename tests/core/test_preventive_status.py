@@ -1,13 +1,41 @@
 from datetime import date
 
+import pytest
 from allin_core import (
     MaintenanceEvent,
     OdometerReading,
     build_preventive_plan,
     calculate_preventive_status,
     due_special_maintenance,
+    latest_reliable_source_date,
     resolve_special_maintenance,
 )
+
+
+@pytest.mark.parametrize(
+    ("outputs", "odometers", "expected"),
+    [
+        (
+            {date(2026, 10, 27): 20, date(2026, 10, 28): 50},
+            {date(2026, 10, 27): 20, date(2026, 10, 28): 19},
+            date(2026, 10, 27),
+        ),
+        (
+            {date(2026, 10, 28): 19},
+            {date(2026, 10, 28): 100},
+            None,
+        ),
+        (
+            {date(2026, 10, 28): 100},
+            {date(2026, 10, 27): 100},
+            None,
+        ),
+    ],
+)
+def test_latest_reliable_source_date_requires_twenty_records_in_both_sources(
+    outputs, odometers, expected
+):
+    assert latest_reliable_source_date(outputs, odometers) == expected
 
 
 def _plan():

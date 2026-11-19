@@ -152,3 +152,31 @@ def test_exception_validation_and_missing_technical_data(db):
             select(RecalculationJob).where(RecalculationJob.job_type == "preventive_status")
         )
         assert session.scalar(select(ComponentWorkspaceSettings)).frequency_exceptions
+
+
+def test_family_condition_is_rejected_without_changing_current_rules(db):
+    factory, _, _ = db
+    variant, rule, payload = setup_rules(factory)
+    before = read()["settings"]
+    with factory() as session:
+        family = str(
+            session.scalar(select(TechnicalValue.id).where(TechnicalValue.attribute == "family"))
+        )
+        audit_count = len(list(session.scalars(select(AuditEvent))))
+    response = request(
+        "PATCH",
+        BASE + "/configuracion",
+        json={
+            **SCOPE,
+            **payload,
+            "expected_version": before["version"],
+            "frequency_exceptions": [
+                {**rule, "conditions": [{"attribute": "family", "values": [family]}]}
+            ],
+        },
+    )
+    assert response.status_code == 422, response.text
+    assert "familia" in response.json()["detail"]
+    assert read()["settings"] == before
+    with factory() as session:
+        assert len(list(session.scalars(select(AuditEvent)))) == audit_count

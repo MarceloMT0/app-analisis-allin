@@ -1,5 +1,6 @@
 """Independent configuration, inbox and publication-state read contracts."""
 
+from datetime import date
 from typing import Literal
 from uuid import UUID
 
@@ -32,6 +33,7 @@ class WorkspaceInboxRead(BaseModel):
 
 
 class WorkspaceSettingsRead(BaseModel):
+    ficha_tracking: bool | None = None
     version: int | None
     keywords: list[str]
     dismissed_codes: list[str]
@@ -51,12 +53,29 @@ class WorkspaceFrequencyRead(BaseModel):
     inherited_origin: str
 
 
+class WorkspaceTrackingRead(BaseModel):
+    enabled: bool
+    imported_enabled: bool
+    source: Literal["imported", "configuration"]
+
+
 class WorkspaceConfigurationRead(WorkspaceInboxRead):
+    tracking: WorkspaceTrackingRead
     settings: WorkspaceSettingsRead
     frequency_results: dict[str, WorkspaceFrequencyRead]
     legacy_frequency_km: float | None
     legacy_code_frequencies: dict[str, float | None]
     publication: PublicationRead
+
+
+class PublicationCoverageRead(BaseModel):
+    stock_captured_at: str | None = None
+    demand_cutoff: str | None = None
+    stock_scope: dict | None = None
+    calculation_id: UUID | None
+    batch_key: str
+    salidas_through: date | None
+    kilometraje_through: date | None
 
 
 class PublicationStateRead(BaseModel):

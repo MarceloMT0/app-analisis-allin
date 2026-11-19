@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -15,6 +16,7 @@ from allin_core.identifiers import (
 STATUS_OPERATIVE = "OPERATIVO"
 TEXT_NO_PLAN = "Sin plan de mantenimiento"
 TEXT_NO_RECORD = "Sin registro"
+MIN_CUTOFF_SOURCE_RECORDS_PER_DAY = 20
 
 
 def normalize_family(value: Any) -> str:
@@ -39,6 +41,20 @@ def preventive_cutoff_date(parameter_rows: list[dict[str, Any]], today: date) ->
     if normalize_identifier(raw_cutoff).upper() == "HOY":
         return today
     return parse_excel_date(raw_cutoff) or today
+
+
+def latest_reliable_source_date(
+    output_counts: Mapping[date, int],
+    odometer_counts: Mapping[date, int],
+    minimum_records: int = MIN_CUTOFF_SOURCE_RECORDS_PER_DAY,
+) -> date | None:
+    """Latest shared day with enough output and odometer source rows."""
+    dates = (
+        day
+        for day, count in output_counts.items()
+        if count >= minimum_records and odometer_counts.get(day, 0) >= minimum_records
+    )
+    return max(dates, default=None)
 
 
 @dataclass(frozen=True, slots=True)

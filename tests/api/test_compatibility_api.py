@@ -1,6 +1,6 @@
 import asyncio
 from datetime import UTC, datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -427,7 +427,7 @@ def test_failed_publication_keeps_last_valid_run(db, monkeypatch):
 
     monkeypatch.setattr("allin_worker.compatibility.evaluate", fail)
     with pytest.raises(RuntimeError):
-        calculate_compatibility(url, batch)
+        calculate_compatibility(url, batch, force_full=True)
     with factory() as session:
         assert session.scalar(select(func.count()).select_from(DerivedCompatibility)) == 14
         runs = list(session.scalars(select(CalculationRun)))
@@ -616,7 +616,7 @@ def test_component_rename_preserves_subject_and_enqueues_compatibility(db):
                 .select_from(RecalculationJob)
                 .where(RecalculationJob.job_type == "preventive_status")
             )
-            == 0
+            == 1
         )
         assert (
             session.scalar(
@@ -633,7 +633,7 @@ def test_component_rename_preserves_subject_and_enqueues_compatibility(db):
     with factory() as session:
         from allin_persistence.performance_models import RecalculationTrigger
 
-        assert session.scalar(select(func.count()).select_from(RecalculationTrigger)) == 2
+        assert session.scalar(select(func.count()).select_from(RecalculationTrigger)) == 3
 
 
 def test_consumption_removal_checks_the_whole_seen_version_set(db):
@@ -994,7 +994,7 @@ def test_code_inactivation_preserves_classification_rules_history_and_versions(d
     entry = next(e for e in history if e["entity_kind"] == "code_state")
     assert entry["action"] == "code_deactivated" and entry["new_values"]["code"] == "OIL15"
     with factory() as session:
-        assert session.scalar(select(func.count()).select_from(RecalculationJob)) == jobs
+        assert session.scalar(select(func.count()).select_from(RecalculationJob)) == jobs + 1
         assert session.scalar(select(func.count()).select_from(CalculationRun)) == runs
         assert session.scalar(select(func.count()).select_from(ImportedSourceRow)) == source_count
         audits = session.scalar(select(func.count()).select_from(AuditEvent))
@@ -1006,6 +1006,9 @@ def test_code_inactivation_preserves_classification_rules_history_and_versions(d
     response = request("PATCH", path, json={"active": True, "expected_version": 1})
     assert response.status_code == 200
     assert response.json()["item"]["is_active"] and response.json()["item"]["activity_version"] == 2
+    with factory() as session:
+        # The pending job is coalesced, while its recalculation trigger records both edits.
+        assert session.scalar(select(func.count()).select_from(RecalculationJob)) == jobs + 1
 
 
 def test_inactive_codes_survive_imports_and_cannot_be_new_variant_members(db):
@@ -1312,4 +1315,362 @@ def test_associating_suggestion_is_explicit_atomic_and_preserves_other_classific
     assert (
         request("POST", "/preventivos/componentes/agrupados/correccion", json=body).status_code
         == 409
+    )
+
+
+@pytest.mark.parametrize("systems", [[], ["CAJA"], ["CAJA", "MOTOR"]])
+def test_code_classification_system_options_and_optional_system_persist(db, systems):
+    factory, _, batch = db
+    with factory() as session:
+        session.add(
+            ImportedSourceRow(
+                batch_id=batch,
+                source_alias="Salidas",
+                source_row_number=9910,
+                payload={"Codigo Producto": "QA-CLASSIFY.N", "Descripcion": "QA CLASIFICACION"},
+            )
+        )
+        for index, system in enumerate(systems or [""]):
+            session.add(
+                ImportedSourceRow(
+                    batch_id=batch,
+                    source_alias="Maestro",
+                    source_row_number=9900 + index,
+                    payload={
+                        "Codigo Producto": f"QA-SYSTEM-{index}",
+                        "Componente Controlado": "QA GRASA",
+                        "Sistema": system,
+                        "Activo en Ficha": "SI",
+                    },
+                )
+            )
+        session.commit()
+    # Metadata must be complete even when the page/query contains no matching rows.
+    panel = request(
+        "GET",
+        "/preventivos/componentes",
+        params={"activity": "all", "limit": 1, "query": "NOT-FOUND"},
+    )
+    assert panel.status_code == 200
+    assert panel.json()["items"] == []
+    assert panel.json()["component_systems"]["QA GRASA"] == sorted(systems)
+    payload = {"component": "QA GRASA", "system": "", "recalculate": False}
+    response = request("POST", "/preventivos/componentes/QA-CLASSIFY.N/correccion", json=payload)
+    if len(systems) > 1:
+        assert response.status_code == 422
+        assert "varios sistemas" in response.json()["detail"]
+        detail = request("GET", "/preventivos/componentes/QA-CLASSIFY.N").json()
+        assert detail["item"]["classification_version"] is None
+        payload["system"] = "MOTOR"
+        response = request(
+            "POST", "/preventivos/componentes/QA-CLASSIFY.N/correccion", json=payload
+        )
+    assert response.status_code == 200, response.text
+    item = request("GET", "/preventivos/componentes/QA-CLASSIFY.N").json()["item"]
+    assert item["effective_component"] == "QA GRASA"
+    assert item["effective_system"] == (payload["system"] or (systems[0] if systems else ""))
+    assert item["status"] == "corrected"
+    assert item["classification_version"] == 1
+
+
+@pytest.mark.parametrize("code", ["OTHER", "OIL10"])
+def test_individual_classification_assigns_existing_variant_atomically_and_preserves_own_rule(
+    db, code
+):
+    _, url, _ = db
+    seed_oils(url, apply=True)
+    policies = request("GET", PREFIX).json()["policies"]
+    oil = next(p for p in policies if p["code"] == "OIL15")
+    before = next((p for p in policies if p["code"] == code), None)
+    variant = request(
+        "POST",
+        PREFIX + "/variantes",
+        json={
+            **oil,
+            "name": "Variante existente",
+            "expected_version": None,
+        },
+    ).json()
+    path = f"/preventivos/componentes/{code}"
+    options = request(
+        "GET",
+        path + "/clasificacion-variantes",
+        params={
+            "component": "ACEITE MOTOR",
+            "system": "MOTOR",
+        },
+    )
+    assert options.status_code == 200, options.text
+    assert options.json()["variants"] == [
+        {
+            "id": variant["id"],
+            "name": variant["name"],
+            "version": variant["version"],
+        }
+    ]
+    assert options.json()["policy_version"] == (before["version"] if before else None)
+    assert (
+        request(
+            "GET",
+            path + "/clasificacion-variantes",
+            params={
+                "component": "ACEITE MOTOR",
+                "system": "CAJA",
+            },
+        ).json()["variants"]
+        == []
+    )
+    initial = request("GET", path).json()["item"]
+    body = {
+        "component": "ACEITE MOTOR",
+        "system": "MOTOR",
+        "recalculate": False,
+        "equivalent_codes": initial["equivalent_codes"],
+        "expected_version": initial["classification_version"],
+        "variant_assignment": {
+            "variant_id": variant["id"],
+            "variant_expected_version": 99,
+            "expected_version": before["version"] if before else None,
+        },
+    }
+    failed = request("POST", path + "/correccion", json=body)
+    assert failed.status_code == 409, failed.text
+    assert (
+        request("GET", path).json()["item"]["classification_version"]
+        == initial["classification_version"]
+    )
+    body["variant_assignment"]["variant_expected_version"] = variant["version"]
+    body["variant_assignment"]["expected_version"] = 99
+    failed = request("POST", path + "/correccion", json=body)
+    assert failed.status_code == 409, failed.text
+    assert (
+        request("GET", path).json()["item"]["classification_version"]
+        == initial["classification_version"]
+    )
+    body["variant_assignment"]["expected_version"] = before["version"] if before else None
+    saved = request("POST", path + "/correccion", json=body)
+    assert saved.status_code == 200, saved.text
+    after = next(p for p in request("GET", PREFIX).json()["policies"] if p["code"] == code)
+    assert after["variant_id"] == variant["id"]
+    if before:
+        assert after["alternatives"] == before["alternatives"]
+        assert after["active"] == before["active"]
+        assert not after["inherit_variant"]
+    else:
+        assert after["inherit_variant"]
+    options = request(
+        "GET",
+        path + "/clasificacion-variantes",
+        params={
+            "component": "ACEITE MOTOR",
+            "system": "MOTOR",
+        },
+    ).json()
+    assert options["current_variant_id"] == variant["id"]
+    assert options["policy_version"] == after["version"]
+    # Explicitly selecting Sin variante detaches the code, without changing the variant.
+    body["expected_version"] = saved.json()["item"]["classification_version"]
+    body["variant_assignment"] = {"variant_id": None, "expected_version": after["version"]}
+    detached = request("POST", path + "/correccion", json=body)
+    assert detached.status_code == 200, detached.text
+    options = request(
+        "GET",
+        path + "/clasificacion-variantes",
+        params={
+            "component": "ACEITE MOTOR",
+            "system": "MOTOR",
+        },
+    ).json()
+    assert options["current_variant_id"] is None
+
+
+def test_individual_classification_rejects_inactive_variant_without_changing_classification(db):
+    factory, url, _ = db
+    from allin_persistence import ComponentVariant
+
+    seed_oils(url, apply=True)
+    oil = next(p for p in request("GET", PREFIX).json()["policies"] if p["code"] == "OIL15")
+    variant = request(
+        "POST",
+        PREFIX + "/variantes",
+        json={
+            **oil,
+            "name": "Inactiva",
+            "expected_version": None,
+        },
+    ).json()
+    with factory() as session:
+        session.get(ComponentVariant, UUID(variant["id"])).is_active = False
+        session.commit()
+    path = "/preventivos/componentes/OTHER"
+    assert (
+        request(
+            "GET",
+            path + "/clasificacion-variantes",
+            params={
+                "component": "ACEITE MOTOR",
+                "system": "MOTOR",
+            },
+        ).json()["variants"]
+        == []
+    )
+    initial = request("GET", path).json()["item"]
+    response = request(
+        "POST",
+        path + "/correccion",
+        json={
+            "component": "ACEITE MOTOR",
+            "system": "MOTOR",
+            "recalculate": False,
+            "variant_assignment": {"variant_id": variant["id"], "variant_expected_version": 1},
+        },
+    )
+    assert response.status_code == 422
+    assert request("GET", path).json()["item"] == initial
+
+
+def test_component_history_pagination_keeps_default_contract_and_stable_ties(db):
+    from allin_persistence import Actor, AuditEvent
+
+    factory, _, _ = db
+    occurred = datetime(2026, 11, 4, 12, 0, tzinfo=UTC)
+    ids = []
+    with factory() as session:
+        actor = Actor(id=uuid4(), display_name="QA historial")
+        session.add(actor)
+        session.flush()
+        for index in range(123):
+            identity = uuid4()
+            ids.append(str(identity))
+            session.add(
+                AuditEvent(
+                    id=identity,
+                    actor_id=actor.id,
+                    entity_type="component_frequency",
+                    entity_id=str(index),
+                    action="frequency_updated",
+                    occurred_at=occurred,
+                    previous_values=None,
+                    new_values={"component": "QA", "version": 1},
+                )
+            )
+        session.commit()
+    expected = sorted(ids, reverse=True)
+    first = request("GET", "/preventivos/componentes/historial")
+    assert first.status_code == 200
+    assert isinstance(first.json(), list) and len(first.json()) == 100
+    assert [entry["id"] for entry in first.json()] == expected[:100]
+    seen = []
+    for offset in (0, 50, 100):
+        response = request(
+            "GET", "/preventivos/componentes/historial", params={"offset": offset, "limit": 51}
+        )
+        assert response.status_code == 200
+        seen.extend(entry["id"] for entry in response.json()[:50])
+    assert seen == expected
+    assert (
+        request(
+            "GET", "/preventivos/componentes/historial", params={"offset": 150, "limit": 51}
+        ).json()
+        == []
+    )
+    assert (
+        request("GET", "/preventivos/componentes/historial", params={"offset": -1}).status_code
+        == 422
+    )
+
+
+def test_observations_are_disjoint_from_unclassified_and_filter_before_pagination(db):
+    factory, _, batch = db
+    with factory() as session:
+        for index, frequency in enumerate([10000, 20000, None], start=8500):
+            session.add(
+                ImportedSourceRow(
+                    batch_id=batch,
+                    source_alias="PlanComponentes",
+                    source_row_number=index,
+                    payload={
+                        "FAMILIA": "MISMA FAMILIA",
+                        "ACTIVO_PLAN": "SI",
+                        "CODIGO_PRODUCTO": "OIL15",
+                        "ACTIVIDADES": "CAMBIAR ACEITE DE MOTOR",
+                        "TIPOS_ACTIVIDAD": "CAMBIO",
+                        "MP_APLICA": "MP1",
+                        "FRECUENCIA_KM": frequency,
+                    },
+                )
+            )
+        session.add(
+            ImportedSourceRow(
+                batch_id=batch,
+                source_alias="Salidas",
+                source_row_number=8500,
+                payload={"Codigo Producto": "QA-UNCLASSIFIED", "Descripcion": "SIN COMPONENTE"},
+            )
+        )
+        session.commit()
+    # MP gaps are neutral; actual missing technical data still needs review.
+    with factory() as session:
+        profiles(session, batch, initialize=True)
+        fpt = str(
+            session.scalar(
+                select(TechnicalValue.id).where(
+                    TechnicalValue.attribute == "engine_make", TechnicalValue.label == "FPT"
+                )
+            )
+        )
+        session.commit()
+    declaration = request(
+        "POST",
+        PREFIX,
+        json={
+            "component": "ACEITE MOTOR",
+            "system": "MOTOR",
+            "code": "OIL15",
+            "alternatives": [[{"attribute": "engine_make", "values": [fpt]}]],
+        },
+    )
+    assert declaration.status_code == 201, declaration.text
+    saved = request(
+        "POST",
+        "/preventivos/componentes/OIL15/correccion",
+        json={
+            "component": "ACEITE MOTOR",
+            "system": "MOTOR",
+            "recalculate": False,
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["item"]["observations"], saved.json()["item"]
+    response = request(
+        "GET", "/preventivos/componentes", params={"observations_only": True, "limit": 1}
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["total"] == 1 and data["observation_total"] == 1
+    assert data["items"][0]["code"] == "OIL15" and data["items"][0]["classification_version"] == 1
+    observations = data["items"][0]["observations"]
+    assert {value["kind"] for value in observations} == {"compatibility_missing_data"}
+    assert (
+        request(
+            "GET",
+            "/preventivos/componentes",
+            params={"observations_only": True, "offset": 1, "limit": 1},
+        ).json()["items"]
+        == []
+    )
+    unclassified = request(
+        "GET", "/preventivos/componentes", params={"status": "unclassified"}
+    ).json()
+    assert "QA-UNCLASSIFIED" in {item["code"] for item in unclassified["items"]}
+    assert not (
+        {item["code"] for item in unclassified["items"]} & {item["code"] for item in data["items"]}
+    )
+    assert (
+        request(
+            "GET",
+            "/preventivos/componentes",
+            params={"observations_only": True, "query": "NOT_FOUND"},
+        ).json()["total"]
+        == 0
     )

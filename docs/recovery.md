@@ -12,9 +12,13 @@ Contiene 296 archivos con interfaz, API, worker, paquetes, pruebas, recursos vis
 documentacion y migraciones hasta `0017_vida_historica`.
 Apartados: **Ficha, Analisis, Preventivos, Componentes y Proyeccion**.
 Incluye la lectura de Salidas ERP existente en ese corte; Taller, la consulta nueva
-por OT y Stock ERP corresponden a la version posterior y no estan en esta copia.
+por OT y Stock ERP no estaban en el corte recuperado. La ampliación posterior de
+esta copia incorpora [Stock y cobertura](modules/stock.md) el 2026-11-12; no supone
+trasladar la instalación de oficina ni cargar capturas automáticamente.
 
-Se creo un repositorio Git propio, sin remoto, con rama `codex/analisis-base`.
+Se creo un repositorio Git propio, inicialmente sin remoto, con rama `codex/analisis-base`.
+El remoto actual es [el repositorio privado de esta copia](https://github.com/MarceloMT0/app-analisis-allin),
+con `main` como rama principal.
 La etiqueta `recuperacion-cinco-modulos-20261005` conserva el codigo recuperado
 antes de adaptar los servicios para uso simultaneo. No usar esa etiqueta para iniciar
 servicios sin configurar sus puertos, pues el corte original usaba 8000.

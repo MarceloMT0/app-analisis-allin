@@ -15,6 +15,7 @@ from allin_persistence import (
     ImportBatch,
     build_session_factory,
 )
+from allin_persistence.performance_models import CalculationProductReference
 from sqlalchemy import create_engine
 from sqlalchemy.pool import StaticPool
 
@@ -249,6 +250,71 @@ def test_evidence_is_paginated_and_pinned_to_published_run(historical_database):
     assert request("/analisis/vida-historica/intervalos", params).status_code == 404
     params["calculation_id"] = str(run_id)
     assert request("/analisis/vida-historica/intervalos", params).status_code == 200
+
+
+def test_history_summary_pins_publication_and_evidence_follows_reused_product(historical_database):
+    factory, original, batch_id = historical_database
+    now = datetime.now(UTC)
+    with factory() as session:
+        reused = CalculationRun(
+            batch_id=batch_id,
+            calculation_type="preventive_status",
+            rules_version="reuse-test",
+            status="published",
+            published_at=now,
+            operations_cutoff_at=now,
+        )
+        session.add(reused)
+        session.flush()
+        reused_id = reused.id
+        session.add(
+            CalculationProductReference(
+                calculation_run_id=reused_id,
+                product="historical",
+                source_run_id=original,
+                signature="historical-test",
+            )
+        )
+        session.commit()
+    params = {"calculation_id": str(reused_id), "component": "ALTERNADOR", "system": "ELECTRICO"}
+    summary = request("/analisis/vida-historica", params)
+    assert summary.status_code == 200
+    assert summary.json()["calculation_id"] == str(reused_id)
+    assert summary.json()["summary"]["median_km"] == 20000
+    evidence = request("/analisis/vida-historica/intervalos", {**params, "valid": "true"})
+    assert evidence.status_code == 200
+    assert evidence.json()["total"] == 1
+    assert evidence.json()["items"][0]["start_work_order"] == "OT-1"
+    assert evidence.json()["calculation_id"] == str(reused_id)
+    params["calculation_id"] = str(original)
+    assert request("/analisis/vida-historica", params).json()["summary"]["median_km"] == 20000
+
+
+def test_pinned_history_rejects_unknown_unpublished_and_wrong_kind(historical_database):
+    factory, _, batch_id = historical_database
+    identities = [uuid4()]
+    with factory() as session:
+        for status, kind in [
+            ("failed", "preventive_status"),
+            ("published", "component_compatibility"),
+        ]:
+            run = CalculationRun(
+                batch_id=batch_id,
+                calculation_type=kind,
+                rules_version="test",
+                status=status,
+                published_at=datetime.now(UTC),
+                operations_cutoff_at=datetime.now(UTC),
+            )
+            session.add(run)
+            session.flush()
+            identities.append(run.id)
+        session.commit()
+    for identity in identities:
+        params = {"calculation_id": str(identity), "component": "ALTERNADOR", "system": "ELECTRICO"}
+        assert request("/analisis/vida-historica", params).status_code == 404
+        assert request("/analisis/vida-historica/intervalos", params).status_code == 404
+    assert request("/analisis/vida-historica", {"calculation_id": "invalid"}).status_code == 422
 
 
 def test_missing_historical_publication_reports_pending(historical_database):

@@ -1,6 +1,6 @@
 """Paginated presentation queries over published results; no preventive rules."""
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Annotated
 from uuid import UUID
 
@@ -15,14 +15,20 @@ from allin_core.preventive_filters import (
     matching_display_states,
 )
 from allin_persistence import (
+    CalculationRun,
     DerivedAlertOccurrence,
     DerivedPreventiveStatus,
+    ImportBatch,
     ImportedVehicle,
     RecalculationJob,
 )
+from allin_persistence.performance_models import PublishedQueryData
+from allin_persistence.published_queries import projection_query_origin
+from allin_persistence.text_search import search_condition
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func, or_, select
+from sqlalchemy.orm import load_only
 
 from allin_api.routes.preventivos import (
     DatabaseSession,
@@ -39,6 +45,7 @@ class PanelRead(BaseModel):
     total: int
     fleet_total: int
     alert_total: int
+    attention_total: int = 0
     offset: int
     limit: int
     families: list[str]
@@ -57,6 +64,7 @@ class PanelRead(BaseModel):
 @router.get("/panel", response_model=PanelRead)
 def panel(
     session: DatabaseSession,
+    calculation_id: UUID | None = None,
     query: Annotated[str, Query(max_length=100)] = "",
     family: Annotated[
         list[Annotated[str, Field(max_length=200)]] | None, Query(max_length=500)
@@ -68,12 +76,21 @@ def panel(
         Query(max_length=100),
     ] = None,
     sort: PreventiveSort = PreventiveSort.PADRON_ASC,
+    period_days: Annotated[int | None, Query()] = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
 ) -> PanelRead:
-    batch = _latest_batch(session)
-    run = _latest_calculation_run(session, batch.id)
+    if calculation_id is not None:
+        run = session.get(CalculationRun, calculation_id)
+        if not run or run.status != "published" or run.calculation_type != "preventive_status":
+            raise HTTPException(404, "La publicación solicitada no está disponible.")
+        batch = session.get(ImportBatch, run.batch_id)
+    else:
+        batch = _latest_batch(session)
+        run = _latest_calculation_run(session, batch.id)
     run_id = run.id if run else UUID(int=0)
+    if period_days not in (None, 30, 60, 90):
+        raise HTTPException(422, "El período debe ser 30, 60 o 90 días.")
     if state and states:
         raise HTTPException(422, "Usa states o el filtro antiguo state, no ambos.")
     published_states = list(
@@ -100,11 +117,36 @@ def panel(
         )
         .where(ImportedVehicle.batch_id == batch.id)
     )
+    projection_run_id = projection_query_origin(session, run_id) if run else run_id
+    projection_summary = session.execute(
+        select(PublishedQueryData.payload["cutoff_date"].as_string()).where(
+            PublishedQueryData.calculation_run_id == projection_run_id,
+            PublishedQueryData.kind == "projection-summary",
+            PublishedQueryData.identity == "",
+        )
+    ).one_or_none()
+    if period_days is not None:
+        if projection_summary is None:
+            raise HTTPException(503, "La previsión de esta publicación está pendiente.")
+        try:
+            cutoff = date.fromisoformat(projection_summary[0])
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(
+                503, "La previsión de esta publicación no tiene fecha de corte."
+            ) from None
+        latest = (cutoff + timedelta(days=period_days)).isoformat()
+        projected_padrones = select(PublishedQueryData.identity).where(
+            PublishedQueryData.calculation_run_id == projection_run_id,
+            PublishedQueryData.kind == "projection-vehicle",
+            PublishedQueryData.payload["projected_date"].as_string().is_not(None),
+            PublishedQueryData.payload["projected_date"].as_string() <= latest,
+        )
+        statement = statement.where(ImportedVehicle.padron.in_(projected_padrones))
     if query.strip():
         statement = statement.where(
             or_(
-                ImportedVehicle.padron.icontains(query.strip(), autoescape=True),
-                ImportedVehicle.plate.icontains(query.strip(), autoescape=True),
+                search_condition(ImportedVehicle.padron, query),
+                search_condition(ImportedVehicle.plate, query),
             )
         )
     if family and any(family):
@@ -119,7 +161,16 @@ def panel(
         )
     if next_mp:
         statement = statement.where(DerivedPreventiveStatus.next_maintenance_type.in_(next_mp))
-    total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
+    total = (
+        session.scalar(
+            select(func.count()).select_from(
+                statement.with_only_columns(
+                    ImportedVehicle.id, maintain_column_froms=True
+                ).subquery()
+            )
+        )
+        or 0
+    )
     if sort == PreventiveSort.PRIORITY:
         priority_cases = []
         for filter_group, priority in SORT_PRIORITY.items():
@@ -146,10 +197,77 @@ def panel(
             DerivedPreventiveStatus.remaining_km.desc().nullslast(),
             ImportedVehicle.padron.asc(),
         )
+    elif sort == PreventiveSort.PROJECTED_DATE_ASC:
+        projected_date = (
+            select(PublishedQueryData.payload["projected_date"].as_string())
+            .where(
+                PublishedQueryData.calculation_run_id == projection_run_id,
+                PublishedQueryData.kind == "projection-vehicle",
+                PublishedQueryData.identity == ImportedVehicle.padron,
+            )
+            .scalar_subquery()
+        )
+        order_by = (projected_date.asc().nullslast(), ImportedVehicle.padron.asc())
     else:
         order_by = (ImportedVehicle.padron.asc(),)
-    rows = session.execute(statement.order_by(*order_by).offset(offset).limit(limit))
+    rows = session.execute(
+        statement.options(
+            load_only(
+                ImportedVehicle.padron,
+                ImportedVehicle.plate,
+                ImportedVehicle.family,
+                ImportedVehicle.operational_status,
+                raiseload=True,
+            ),
+            load_only(
+                DerivedPreventiveStatus.display_state,
+                DerivedPreventiveStatus.next_maintenance_type,
+                DerivedPreventiveStatus.remaining_km,
+                raiseload=True,
+            ),
+        )
+        .order_by(*order_by)
+        .offset(offset)
+        .limit(limit)
+    )
     items = [_vehicle_summary(vehicle, result) for vehicle, result in rows]
+    if projection_summary is not None and items:
+        projected_rows = session.execute(
+            select(
+                PublishedQueryData.identity,
+                PublishedQueryData.payload["projected_date"].as_string(),
+                PublishedQueryData.payload["issues"],
+            ).where(
+                PublishedQueryData.calculation_run_id == projection_run_id,
+                PublishedQueryData.kind == "projection-vehicle",
+                PublishedQueryData.identity.in_([item.padron for item in items]),
+            )
+        )
+        projection_by_padron = {
+            identity: {"projected_date": projected_date, "issues": issues or []}
+            for identity, projected_date, issues in projected_rows
+        }
+
+        def projected_date_for(padron: str) -> date | None:
+            value = projection_by_padron.get(padron, {}).get("projected_date")
+            if value is None:
+                return None
+            try:
+                return date.fromisoformat(value)
+            except (TypeError, ValueError):
+                return None
+
+        items = [
+            item.model_copy(
+                update={
+                    "projected_date": projected_date_for(item.padron),
+                    "projection_issues": projection_by_padron.get(item.padron, {}).get(
+                        "issues", []
+                    ),
+                }
+            )
+            for item in items
+        ]
     job_counts = dict(
         session.execute(
             select(RecalculationJob.status, func.count())
@@ -170,6 +288,24 @@ def panel(
             select(func.count())
             .select_from(DerivedAlertOccurrence)
             .where(DerivedAlertOccurrence.calculation_run_id == run_id)
+        )
+        or 0,
+        attention_total=session.scalar(
+            select(func.count())
+            .select_from(DerivedPreventiveStatus)
+            .where(
+                DerivedPreventiveStatus.calculation_run_id == run_id,
+                DerivedPreventiveStatus.display_state.in_(
+                    matching_display_states(
+                        published_states,
+                        [
+                            PreventiveFilterState.OVERDUE,
+                            PreventiveFilterState.UPCOMING,
+                            PreventiveFilterState.REVIEW,
+                        ],
+                    )
+                ),
+            )
         )
         or 0,
         offset=offset,

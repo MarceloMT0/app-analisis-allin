@@ -83,24 +83,6 @@ summary:focus-visible {
   background: var(--panel);
   padding-top: var(--space-6);
 }
-.module-switch {
-  min-height: 44px;
-  border-radius: var(--radius-control);
-  background: var(--surface-subtle);
-}
-.module-context {
-  font-size: 22px;
-  margin-bottom: var(--space-4);
-}
-.sidebar .local-navigation a {
-  border-radius: var(--radius-control);
-  min-height: 44px;
-  font-size: 14px;
-}
-.sidebar .local-navigation a.active {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
 .topbar {
   background: var(--canvas);
   border-bottom: 0;
@@ -513,49 +495,6 @@ tbody tr:hover {
   background: var(--accent-soft);
   border-color: #ce977f;
 }
-.module-home {
-  max-width: 1000px;
-}
-.module-home h1 {
-  font-size: 32px;
-}
-.module-list {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  border: 0;
-}
-.module-list a {
-  position: relative;
-  padding: 24px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-panel);
-  background: var(--panel);
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 12px;
-}
-.module-list a strong {
-  font-size: 20px;
-  flex: 1;
-  min-width: 0;
-}
-.module-list a span {
-  flex-basis: 100%;
-  color: var(--muted);
-  line-height: 1.6;
-}
-.module-list a:hover {
-  background: var(--surface-subtle);
-  border-color: #ce977f;
-}
-.module-list a > svg {
-  position: absolute;
-  top: 24px;
-  right: 24px;
-  order: 0;
-  color: var(--accent);
-}
 
 @media (max-width: 1100px) {
   .filter-controls {
@@ -608,24 +547,10 @@ tbody tr:hover {
     padding: 0;
     font-size: 24px;
   }
-  .sidebar .module-switch {
-    margin: 0;
-    font-size: 12px;
-    padding: 8px;
-  }
-  .sidebar .module-context {
-    font-size: 16px;
-    margin: 0;
-    padding: 0;
-  }
   .sidebar .local-nav-toggle {
     margin: 0;
     min-height: 40px;
     font-size: 12px;
-  }
-  .sidebar .local-navigation {
-    grid-column: 1 / -1;
-    margin-top: 4px;
   }
   .topbar {
     min-height: 40px;
@@ -738,20 +663,6 @@ tbody tr:hover {
     bottom: -16px;
     margin: 0 -16px -16px;
     padding: 12px 16px;
-  }
-  .home-shell .sidebar {
-    display: block;
-    padding: 16px;
-  }
-  .module-home h1 {
-    font-size: 28px;
-  }
-  .module-list {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
-  }
-  .module-list a {
-    padding: 20px;
   }
 }
 .ficha-bus-shell .page-heading[hidden] {

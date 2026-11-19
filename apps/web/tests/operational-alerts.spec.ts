@@ -184,6 +184,12 @@ test('settings require a current preview and restore general without creating va
   await expect(page.getByLabel('Motivo del cambio')).toHaveValue('Ajuste de prueba');
   await expect(page.getByRole('button', { name: 'Guardar configuración' })).toBeDisabled();
   await page.getByLabel('Aplicar a').selectOption('radiator');
+  const guard = page.getByRole('dialog', { name: 'Cambios sin guardar' });
+  await expect(guard).toBeVisible();
+  await guard.getByRole('button', { name: 'Seguir editando' }).click();
+  await expect(page.getByLabel('Vencimientos', { exact: true })).toHaveValue('180');
+  await page.getByLabel('Aplicar a').selectOption('radiator');
+  await guard.getByRole('button', { name: 'Descartar y salir' }).click();
   await page.getByRole('button', { name: 'Usar general', exact: true }).click();
   await expect(page.getByText('Se aplicará la configuración general.')).toBeVisible();
 });
@@ -279,4 +285,181 @@ test('attention filters request the selected state without mixing active and att
       ),
     )
     .toBe(true);
+});
+
+test('second page, pinned reload and return links preserve the selected case', async ({ page }) => {
+  const reads: URL[] = [];
+  await page.route('**/alertas**', (route) => {
+    if (route.request().isNavigationRequest()) return route.continue();
+    const url = new URL(route.request().url());
+    reads.push(url);
+    if (route.request().method() !== 'GET') return route.abort();
+    if (url.pathname === '/alertas/resumen')
+      return route.fulfill({
+        json: { ...summary, calculation_id: url.searchParams.get('calculation_id') || 'run-2' },
+      });
+    if (url.pathname === '/alertas') {
+      const offset = Number(url.searchParams.get('offset') || 0);
+      const items = Array.from({ length: 26 }, (_, index) => ({
+        ...item,
+        id: `case-${index + 1}`,
+        padron: String(index + 101),
+      }));
+      return route.fulfill({ json: { items: items.slice(offset, offset + 25), total: 26 } });
+    }
+    return route.fulfill({
+      json: { ...item, id: 'case-26', padron: '126', calculation_id: 'run-1', history: [] },
+    });
+  });
+  await page.goto('/app/alertas/bandeja?alertsCalculation=run-1&offset=25&query=1*');
+  await expect(page.locator('.sa-row')).toHaveCount(1);
+  await page.locator('.sa-row').click();
+  await expect(page).toHaveURL(/offset=25/);
+  const dialog = page.getByRole('dialog', { name: 'RADIADOR', exact: true });
+  await expect(dialog).toBeVisible();
+  const href = await dialog.getByRole('link', { name: 'Abrir ficha del bus' }).getAttribute('href');
+  expect(new URL(href!, 'http://localhost').pathname).toBe('/app/flota/vehiculos/126');
+  expect(new URL(href!, 'http://localhost').searchParams.get('alertsReturn')).toContain(
+    'alert_case=case-26',
+  );
+  await page.reload();
+  await expect(page.getByRole('dialog', { name: 'RADIADOR', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#alert-case-26')).toBeFocused();
+  await expect(page).toHaveURL(/offset=25/);
+  await expect(page).not.toHaveURL(/alert_case=/);
+  expect(
+    reads
+      .filter((u) => u.pathname === '/alertas')
+      .every((u) => u.searchParams.get('calculation_id') === 'run-1'),
+  ).toBe(true);
+  await page.getByRole('button', { name: 'Limpiar', exact: true }).click();
+  await expect(page).not.toHaveURL(/offset=|query=/);
+  await expect(page).toHaveURL(/alertsCalculation=run-1/);
+  await expect(page.locator('.sa-row')).toHaveCount(25);
+});
+
+test('draft attention survives outside close and an uncertain write blocks resubmission', async ({
+  page,
+}) => {
+  let writes = 0;
+  await page.route('**/alertas**', (route) => {
+    if (route.request().isNavigationRequest()) return route.continue();
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/alertas/resumen') return route.fulfill({ json: summary });
+    if (path === '/alertas') return route.fulfill({ json: { items: [item], total: 1 } });
+    if (path.endsWith('/acciones')) {
+      writes++;
+      return route.abort('failed');
+    }
+    return route.fulfill({ json: { ...item, calculation_id: 'run-1', history: [] } });
+  });
+  await page.goto('/app/alertas/bandeja');
+  await page.locator('.sa-row').click();
+  const dialog = page.getByRole('dialog', { name: 'RADIADOR', exact: true });
+  await dialog.getByLabel('Observación', { exact: true }).fill('Comprobar con taller');
+  await page.mouse.click(2, 300);
+  const guard = page.getByRole('dialog', { name: 'Cambios sin guardar' });
+  await expect(guard).toBeVisible();
+  await guard.getByRole('button', { name: 'Seguir editando' }).click();
+  await expect(dialog.getByLabel('Observación', { exact: true })).toHaveValue(
+    'Comprobar con taller',
+  );
+  await dialog.getByRole('button', { name: 'Guardar atención' }).click();
+  await expect(dialog.getByRole('button', { name: 'Guardar atención' })).toBeDisabled();
+  await expect(dialog.getByText('El envío está bloqueado.', { exact: false })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Actualizar caso y conservar comentario' }).click();
+  await expect(dialog.getByRole('button', { name: 'Guardar atención' })).toBeDisabled();
+  expect(writes).toBe(1);
+  await page.keyboard.press('Escape');
+  await guard.getByRole('button', { name: 'Descartar y salir' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('invalid publication has an explicit recovery and missing metrics are not zero', async ({
+  page,
+}) => {
+  await page.route('**/alertas**', (route) => {
+    if (route.request().isNavigationRequest()) return route.continue();
+    const url = new URL(route.request().url());
+    if (url.pathname === '/alertas/resumen')
+      return url.searchParams.get('calculation_id') === 'missing'
+        ? route.fulfill({ status: 404, json: { detail: 'Publicación de Alertas no encontrada.' } })
+        : route.fulfill({ json: summary });
+    if (url.pathname === '/alertas')
+      return route.fulfill({
+        json: {
+          items: [
+            {
+              ...item,
+              metrics: { distance_km: null, frequency_km: 10000, percent: null, excess_km: null },
+            },
+          ],
+          total: 1,
+        },
+      });
+    return route.fulfill({ json: { ...item, calculation_id: 'run-1', history: [] } });
+  });
+  await page.goto('/app/alertas/bandeja?alertsCalculation=missing');
+  await expect(page.getByRole('alert')).toContainText('Publicación de Alertas no encontrada.');
+  await page.getByRole('button', { name: 'Abrir versión actual' }).click();
+  await expect(page.locator('.sa-row')).toContainText('— km de exceso');
+  await page.setViewportSize({ width: 320, height: 900 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
+});
+
+test('refreshing a conflicted case adopts its publication while preserving the comment', async ({
+  page,
+}) => {
+  let current = 'run-1';
+  const bodies: Record<string, unknown>[] = [];
+  await page.route('**/alertas**', (route) => {
+    if (route.request().isNavigationRequest()) return route.continue();
+    const url = new URL(route.request().url());
+    if (url.pathname === '/alertas/resumen')
+      return route.fulfill({
+        json: { ...summary, calculation_id: url.searchParams.get('calculation_id') || current },
+      });
+    if (url.pathname === '/alertas') return route.fulfill({ json: { items: [item], total: 1 } });
+    if (url.pathname.endsWith('/acciones')) {
+      bodies.push(route.request().postDataJSON());
+      if (bodies.length === 1) {
+        current = 'run-2';
+        return route.fulfill({
+          status: 409,
+          json: { detail: 'La publicación cambió. Actualiza el caso.' },
+        });
+      }
+      return route.fulfill({
+        json: { ...item, version: 2, status: 'reviewed', calculation_id: current, history: [] },
+      });
+    }
+    return route.fulfill({
+      json: {
+        ...item,
+        version: current === 'run-2' ? 2 : 1,
+        calculation_id: url.searchParams.get('calculation_id'),
+        history: [],
+      },
+    });
+  });
+  await page.goto('/app/alertas/bandeja?offset=25');
+  await page.locator('.sa-row').click();
+  const dialog = page.getByRole('dialog', { name: 'RADIADOR', exact: true });
+  await dialog.getByLabel('Observación', { exact: true }).fill('Conservar este comentario');
+  await dialog.getByRole('button', { name: 'Guardar atención' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('La publicación cambió');
+  await dialog.getByRole('button', { name: 'Actualizar caso y conservar comentario' }).click();
+  await expect(page).toHaveURL(/alertsCalculation=run-2/);
+  await expect(page).not.toHaveURL(/offset=/);
+  await expect(dialog.getByLabel('Observación', { exact: true })).toHaveValue(
+    'Conservar este comentario',
+  );
+  await dialog.getByRole('button', { name: 'Guardar atención' }).click();
+  await expect.poll(() => bodies.length).toBe(2);
+  expect(bodies[1]).toMatchObject({
+    calculation_id: 'run-2',
+    expected_version: 2,
+    comment: 'Conservar este comentario',
+  });
 });

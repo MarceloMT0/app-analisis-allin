@@ -100,7 +100,7 @@ def test_compatibility_edit_invalidates_catalog_without_waiting_for_worker(db):
     }
 
 
-def test_real_null_exception_stays_pending_and_restoring_general_clears_it(db):
+def test_retired_family_json_is_ignored_in_current_configuration(db):
     factory, _, batch = db
     add_old_plan(factory, batch)
     change(action="frequency", frequency_km=15000)
@@ -113,9 +113,9 @@ def test_real_null_exception_stays_pending_and_restoring_general_clears_it(db):
         settings.version += 1
         session.commit()
     result = detail()
-    assert result["item"]["status"] == "pending"
-    assert result["item"]["frequency_km"] is None
-    assert result["current_configuration"]["frequency_state"] == "missing"
+    assert result["item"]["status"] == "correct"
+    assert result["item"]["frequency_km"] == 15000
+    assert result["current_configuration"]["frequency_state"] == "uniform"
     with factory() as session:
         settings = session.get(ComponentWorkspaceSettings, subject.id)
         settings.family_frequencies = {}
@@ -150,3 +150,114 @@ def test_a_concurrent_edit_cannot_cache_a_review_with_an_old_catalog(db, monkeyp
             components._catalog(session, components._latest_batch(session))
         assert error.value.status_code == 409
     assert set(_cache.values) == previous_keys
+
+
+def test_mp_activity_cannot_create_catalog_observations_or_change_classification(db):
+    from allin_persistence import AuditEvent, RecalculationJob
+    from allin_persistence.models import ComponentClassificationOverride
+
+    factory, _, batch = db
+    payload = {
+        "FAMILIA": "MISMA FAMILIA",
+        "ACTIVO_PLAN": "SI",
+        "CODIGO_PRODUCTO": "OIL15",
+        "DESCRIPCION_ERP": "ACEITE MOTOR 15W40",
+        "TIPOS_ACTIVIDAD": "CAMBIO",
+        "ACTIVIDADES": "CAMBIAR ACEITE DE CAJA",
+        "MP_APLICA": "MP5",
+        "FRECUENCIA_KM": 80000,
+    }
+    with factory() as session:
+        session.add(
+            ImportedSourceRow(
+                batch_id=batch,
+                source_alias="PlanComponentes",
+                source_row_number=200,
+                payload=payload,
+            )
+        )
+        session.add(
+            ImportedSourceRow(
+                batch_id=batch,
+                source_alias="Maestro",
+                source_row_number=200,
+                payload={
+                    "Codigo Producto": "OIL10",
+                    "Componente Controlado": "OTRO COMPONENTE",
+                    "Sistema": "OTRO SISTEMA",
+                    "Activo en Ficha": "SI",
+                },
+            )
+        )
+        session.commit()
+    change(action="frequency", frequency_km=15000)
+    with factory() as session:
+        before = {
+            model: len(list(session.scalars(select(model))))
+            for model in (AuditEvent, RecalculationJob, ComponentClassificationOverride)
+        }
+    result = detail()
+    assert result["item"]["status"] == "correct"
+    assert result["item"]["issues"] == result["item"]["observations"] == []
+    assert result["item"]["effective_component"] == "ACEITE MOTOR"
+    assert result["item"]["effective_system"] == "MOTOR"
+    assert result["item"]["frequency_km"] == 15000
+    assert result["item"]["plan_usages"][0]["activity"] == payload["ACTIVIDADES"]
+    assert result["item"]["plan_usages"][0]["maintenance_types"] == ["MP5"]
+    listing = request("GET", "/preventivos/componentes", params={"query": "OIL15"}).json()
+    assert listing["items"][0]["status"] == "correct"
+    reviewed = request(
+        "GET", "/preventivos/componentes", params={"observations_only": True, "limit": 1}
+    ).json()
+    assert reviewed["total"] == reviewed["observation_total"] == 1
+    assert reviewed["items"][0]["code"] == "OIL10"
+    assert reviewed["items"][0]["observations"][0]["kind"] == "classification_conflict"
+    with factory() as session:
+        after = {model: len(list(session.scalars(select(model)))) for model in before}
+        assert before == after
+        source = session.scalar(
+            select(ImportedSourceRow).where(
+                ImportedSourceRow.batch_id == batch,
+                ImportedSourceRow.source_alias == "PlanComponentes",
+            )
+        )
+        assert source.payload == payload
+
+
+def test_missing_frequency_is_neutral_even_when_the_code_belongs_to_an_mp(db):
+    from allin_persistence import AuditEvent, RecalculationJob
+    from allin_persistence.models import ComponentClassificationOverride
+
+    factory, _, batch = db
+    add_old_plan(factory, batch)
+    with factory() as session:
+        before = {
+            model: len(list(session.scalars(select(model))))
+            for model in (AuditEvent, RecalculationJob, ComponentClassificationOverride)
+        }
+    result = detail()
+    assert result["item"]["status"] == "correct"
+    assert result["item"]["frequency_km"] is None
+    assert result["item"]["frequency_state"] == "undefined"
+    assert result["item"]["issues"] == result["item"]["observations"] == []
+    assert result["item"]["plan_usages"][0]["maintenance_types"] == ["MP2"]
+    assert result["current_configuration"]["frequency_source"] == "Sin frecuencia definida"
+    for params in ({"observations_only": True}, {"status": "pending"}):
+        listing = request(
+            "GET", "/preventivos/componentes", params={**params, "query": "OIL15"}
+        ).json()
+        assert listing["total"] == 0 and listing["items"] == []
+        assert listing["observation_total"] == 0
+    listing = request(
+        "GET", "/preventivos/componentes", params={"query": "OIL*", "limit": 1, "offset": 1}
+    ).json()
+    assert listing["total"] == 2 and listing["items"][0]["code"] == "OIL15"
+    with factory() as session:
+        assert {model: len(list(session.scalars(select(model)))) for model in before} == before
+        source = session.scalar(
+            select(ImportedSourceRow).where(
+                ImportedSourceRow.batch_id == batch,
+                ImportedSourceRow.source_alias == "PlanComponentes",
+            )
+        )
+        assert source.payload["FRECUENCIA_KM"] is None

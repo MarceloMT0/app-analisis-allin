@@ -2,8 +2,10 @@
 
 import hashlib
 from datetime import UTC, datetime
+from typing import Literal
 from uuid import UUID
 
+from allin_contracts.stock import StockUploadMetadata
 from allin_imports.source_specs import PILOT_SOURCE_FILENAMES
 from allin_imports.upload import MAX_FILE_BYTES, job_directory
 from allin_persistence import AuditEvent, ExcelImportJob, ImportBatch
@@ -20,20 +22,23 @@ router = APIRouter(prefix="/preventivos/importaciones/excel", tags=["importacion
 
 class UploadCreate(BaseModel):
     selected_files: list[str] = Field(min_length=1, max_length=7)
+    stock_metadata: StockUploadMetadata | None = None
 
 
 class Approval(BaseModel):
-    complete_sources: bool
+    complete_sources: bool = False
+    capture_confirmed: bool = False
     accept_warnings: bool = False
 
 
 def _read(job: ExcelImportJob) -> dict:
     return {
         "id": job.id,
+        "kind": "stock" if job.selected_files == ["stock.xlsx"] else "sources",
         "status": job.status,
         "selected_files": job.selected_files,
         "uploaded_files": list(job.uploaded_files),
-        "report": job.report,
+        "report": {key: value for key, value in job.report.items() if key != "_prepared_rows"},
         "error_message": job.error_message,
         "created_at": job.created_at,
         "confirmed_at": job.confirmed_at,
@@ -74,21 +79,34 @@ def _audit(session, job, action, values=None) -> None:
 
 
 @router.get("")
-def catalog(session: DatabaseSession) -> dict:
+def catalog(session: DatabaseSession, kind: Literal["sources", "stock"] = "sources") -> dict:
+    stock = ExcelImportJob.selected_files == ["stock.xlsx"]
     jobs = session.scalars(
-        select(ExcelImportJob).order_by(ExcelImportJob.created_at.desc()).limit(20)
+        select(ExcelImportJob)
+        .where(stock if kind == "stock" else ~stock)
+        .order_by(ExcelImportJob.created_at.desc())
+        .limit(20)
     )
     return {
-        "file_names": PILOT_SOURCE_FILENAMES,
+        "file_names": ["stock.xlsx"] if kind == "stock" else PILOT_SOURCE_FILENAMES,
         "max_file_bytes": MAX_FILE_BYTES,
-        "jobs": [_read(job) for job in jobs],
+        "jobs": [
+            _read(job)
+            for job in jobs
+            if (job.selected_files == ["stock.xlsx"]) == (kind == "stock")
+        ],
     }
 
 
 @router.post("", status_code=201)
 def create_upload(payload: UploadCreate, session: DatabaseSession) -> dict:
     selected = payload.selected_files
-    if len(set(selected)) != len(selected) or not set(selected) <= set(PILOT_SOURCE_FILENAMES):
+    stock = selected == ["stock.xlsx"] and payload.stock_metadata is not None
+    if payload.stock_metadata and not stock:
+        raise HTTPException(422, "El stock se carga como una captura independiente.")
+    if not stock and (
+        len(set(selected)) != len(selected) or not set(selected) <= set(PILOT_SOURCE_FILENAMES)
+    ):
         raise HTTPException(422, "Selecciona archivos XLSX con los nombres de las bases Allin.")
     actor = _ensure_actor(session)
     # Serialize creations for the single local actor, including multiple browser tabs.
@@ -105,13 +123,14 @@ def create_upload(payload: UploadCreate, session: DatabaseSession) -> dict:
     if active:
         raise HTTPException(409, "Ya hay una importacion abierta. Revisala o descartala primero.")
     base = _base(session)
-    if base is None and set(selected) != set(PILOT_SOURCE_FILENAMES):
+    if not stock and base is None and set(selected) != set(PILOT_SOURCE_FILENAMES):
         raise HTTPException(422, "La primera importacion necesita las siete bases XLSX.")
     job = ExcelImportJob(
         base_batch_id=base.id if base else None,
         selected_files=selected,
         requested_by=actor.id,
         status="receiving",
+        report={"stock_metadata": payload.stock_metadata.model_dump(mode="json")} if stock else {},
     )
     session.add(job)
     session.flush()
@@ -136,7 +155,10 @@ async def upload_file(
     job = await run_in_threadpool(_job, session, job_id)
     if job.status != "receiving":
         raise HTTPException(409, "Esta importacion ya no admite cambios de archivos.")
-    if file_name not in job.selected_files or file_name not in PILOT_SOURCE_FILENAMES:
+    if file_name not in job.selected_files or file_name not in (
+        *PILOT_SOURCE_FILENAMES,
+        "stock.xlsx",
+    ):
         raise HTTPException(422, "Nombre de archivo no permitido.")
     folder = job_directory(get_settings().allin_source_batch_root, job.id)
     destination = folder / file_name
@@ -186,12 +208,22 @@ def confirm_upload(job_id: UUID, payload: Approval, session: DatabaseSession) ->
     if job.status != "ready":
         raise HTTPException(409, "Primero debe terminar la revision del Excel sin errores.")
     base = _base(session)
-    if (base.id if base else None) != job.base_batch_id:
+    if job.selected_files != ["stock.xlsx"] and (base.id if base else None) != job.base_batch_id:
         raise HTTPException(
             409, "La base de la app cambio. Descarta esta revision y carga de nuevo."
         )
-    if not payload.complete_sources or (job.report.get("warnings") and not payload.accept_warnings):
-        raise HTTPException(422, "Confirma que son bases completas y revisa las advertencias.")
+    confirmed = (
+        payload.capture_confirmed
+        if job.selected_files == ["stock.xlsx"]
+        else payload.complete_sources
+    )
+    if not confirmed or (job.report.get("warnings") and not payload.accept_warnings):
+        raise HTTPException(
+            422,
+            "Confirma la fecha y alcance de la captura y revisa las advertencias."
+            if job.selected_files == ["stock.xlsx"]
+            else "Confirma que son bases completas y revisa las advertencias.",
+        )
     job.status = "approved"
     job.confirmed_at = datetime.now(UTC)
     _audit(session, job, "upload_approved", payload.model_dump())

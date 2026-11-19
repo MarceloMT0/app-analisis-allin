@@ -76,6 +76,9 @@ class HistoricalLifePanelRead(BaseModel):
 
 
 class HistoricalLifeIntervalRead(BaseModel):
+    sites: list[str] = Field(default_factory=list)
+    start_sites: list[str] = Field(default_factory=list)
+    end_sites: list[str] = Field(default_factory=list)
     model_config = ConfigDict(allow_inf_nan=False, from_attributes=True)
 
     id: int

@@ -13,7 +13,7 @@ from allin_core.compatibility import (
 from allin_core.component_management import ComponentClassificationOverride as Classification
 from allin_core.component_management import build_component_catalog
 from allin_core.maintenance_package import PlanSourceRow
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from allin_persistence import (
     AuditEvent,
@@ -245,19 +245,43 @@ def policy_read(policy, subject, variant=None):
     )
 
 
-def declarations(session, batch_id=None, catalog=None):
+def declarations(session, batch_id=None, catalog=None, *, subject_ids=None, codes=None):
+    """Resolve declarations, optionally loading only a reader's relevant subjects/codes.
+
+    Codes are ORed with subjects so a reassigned product retains its old declaration
+    for review. Unscoped worker and operation calls keep the full contract.
+    """
     from allin_persistence import ComponentWorkspaceSettings
 
-    subjects = {row.id: row for row in session.scalars(select(CompatibilitySubject))}
-    variants = {row.id: row for row in session.scalars(select(ComponentVariant))}
+    scoped = subject_ids is not None or codes is not None
+    policy_query = select(CompatibilityPolicy).order_by(CompatibilityPolicy.code)
+    if scoped:
+        policy_query = policy_query.where(
+            or_(
+                CompatibilityPolicy.subject_id.in_(subject_ids or ()),
+                CompatibilityPolicy.code.in_(codes or ()),
+            )
+        )
+    policies = list(session.scalars(policy_query))
+    relevant_subjects = set(subject_ids or ()) | {row.subject_id for row in policies}
+    subject_query = select(CompatibilitySubject)
+    variant_query = select(ComponentVariant)
+    settings_query = select(ComponentWorkspaceSettings)
+    if scoped:
+        subject_query = subject_query.where(CompatibilitySubject.id.in_(relevant_subjects))
+        settings_query = settings_query.where(
+            ComponentWorkspaceSettings.subject_id.in_(relevant_subjects)
+        )
+        variant_query = variant_query.where(
+            ComponentVariant.id.in_({row.variant_id for row in policies if row.variant_id})
+        )
+    subjects = {row.id: row for row in session.scalars(subject_query)}
+    variants = {row.id: row for row in session.scalars(variant_query)}
     result = [
-        policy_read(row, subjects[row.subject_id], variants.get(row.variant_id))
-        for row in session.scalars(select(CompatibilityPolicy).order_by(CompatibilityPolicy.code))
+        policy_read(row, subjects[row.subject_id], variants.get(row.variant_id)) for row in policies
     ]
     settings = {
-        row.subject_id: row
-        for row in session.scalars(select(ComponentWorkspaceSettings))
-        if row.default_alternatives
+        row.subject_id: row for row in session.scalars(settings_query) if row.default_alternatives
     }
     existing = {row["code"] for row in result}
     if settings and batch_id is None:
@@ -395,7 +419,6 @@ def save_policy(session, batch, actor, data, policy_id=None, catalog=None):
     if policy_id and (not policy or policy.id != UUID(str(policy_id))):
         raise ValueError("La política no corresponde al código seleccionado.")
     check_version(policy, data.get("expected_version"))
-    previous_variant_id = policy.variant_id if policy and policy.subject_id == subject.id else None
     variant = (
         session.get(ComponentVariant, UUID(str(data["variant_id"])))
         if data.get("variant_id")
@@ -441,13 +464,49 @@ def save_policy(session, batch, actor, data, policy_id=None, catalog=None):
         policy.evidence = data["evidence"]
     session.flush()
     after = policy_read(policy, subject, variant)
-    from allin_persistence.minimum_change import enqueue_minimum_reassignment
-
-    enqueue_minimum_reassignment(
-        session, batch, actor, code, subject.id, previous_variant_id, policy.variant_id
-    )
     audit(session, actor.id, "compatibility", policy.id, "compatibility_saved", before, after)
     return after
+
+
+def assign_existing_code_variant(session, batch, actor, data):
+    """Move a classified code using the existing policy contract in the caller transaction."""
+    subject = session.scalar(
+        select(CompatibilitySubject)
+        .where(
+            CompatibilitySubject.component == normalized(data["component"]),
+            CompatibilitySubject.system == normalized(data["system"]),
+        )
+        .with_for_update()
+    )
+    if not subject:
+        raise ValueError("El componente o sistema de la variante cambió. Actualiza el formulario.")
+    variant = None
+    if data.get("variant_id"):
+        variant = session.scalar(
+            select(ComponentVariant)
+            .where(ComponentVariant.id == UUID(str(data["variant_id"])))
+            .with_for_update()
+        )
+        if not variant or not variant.is_active or variant.subject_id != subject.id:
+            raise ValueError("La variante ya no está disponible para este componente y sistema.")
+        check_version(variant, data.get("variant_expected_version"))
+    policy = session.scalar(
+        select(CompatibilityPolicy)
+        .where(CompatibilityPolicy.code == normalized(data["code"]))
+        .with_for_update()
+    )
+    own = policy.alternatives if policy and not policy.inherit_variant else []
+    return save_policy(
+        session,
+        batch,
+        actor,
+        {
+            **data,
+            "alternatives": own,
+            "inherit_variant": bool(variant and not own),
+            "active": policy.is_active if policy else True,
+        },
+    )
 
 
 def save_variant(session, batch, actor, data, identity=None):

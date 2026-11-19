@@ -85,8 +85,24 @@ def _create_source_workbooks(batch_dir: Path) -> None:
             headers = list(spec.required_columns)
             worksheet.append(headers)
             worksheet.append([_sample_value(column) for column in headers])
+            # The cutoff counts raw records. Extra zero-distance readings preserve
+            # padrón 500's odometer; unclassified outputs do not alter its evidence.
+            if spec.alias in {"Kilometraje", "Salidas"}:
+                for _ in range(19):
+                    worksheet.append(
+                        [
+                            0
+                            if column == "RECORRIDO"
+                            else "COVERAGE-ONLY.N"
+                            if column == "Codigo Producto"
+                            else _sample_value(column)
+                            for column in headers
+                        ]
+                    )
             last_column = get_column_letter(len(headers))
-            worksheet.add_table(Table(displayName=spec.table_name, ref=f"A1:{last_column}2"))
+            worksheet.add_table(
+                Table(displayName=spec.table_name, ref=f"A1:{last_column}{worksheet.max_row}")
+            )
         workbook.save(batch_dir / file_name)
 
 
@@ -104,13 +120,13 @@ def test_worker_imports_complete_batch_atomically(tmp_path: Path) -> None:
 
     result = import_batch(batch_dir, database_url)
     assert result.status == "published"
-    assert result.total_rows == len(PREVENTIVOS_SOURCE_SPECS)
+    assert result.total_rows == len(PREVENTIVOS_SOURCE_SPECS) + 38
 
     with engine.connect() as connection:
         assert connection.scalar(select(func.count()).select_from(ImportBatch)) == 1
-        assert connection.scalar(select(func.count()).select_from(ImportedSourceRow)) == 10
+        assert connection.scalar(select(func.count()).select_from(ImportedSourceRow)) == 48
         assert connection.scalar(select(func.count()).select_from(ImportedVehicle)) == 1
-        assert connection.scalar(select(func.count()).select_from(ImportedOdometerReading)) == 1
+        assert connection.scalar(select(func.count()).select_from(ImportedOdometerReading)) == 20
         assert connection.scalar(select(func.count()).select_from(ImportedMaintenance)) == 1
 
     repeated = import_batch(batch_dir, database_url)
@@ -124,12 +140,12 @@ def test_worker_imports_complete_batch_atomically(tmp_path: Path) -> None:
         package = connection.scalar(select(DerivedPreventiveStatus.next_maintenance_package))
         assert package["rules_version"] == "maintenance-package-v1"
         assert len(package["sources"]) == 5
-        assert package["progress_version"] == "component-progress-v6"
+        assert package["progress_version"] == "component-progress-v7-tracking"
         assert package["cutoff_date"]
     with engine.connect() as connection:
         assert connection.scalar(select(func.count()).select_from(CalculationRun)) == 1
         assert connection.scalar(select(func.count()).select_from(DerivedPreventiveStatus)) == 1
-        assert connection.scalar(select(func.count()).select_from(DerivedAnalysisMovement)) == 1
+        assert connection.scalar(select(func.count()).select_from(DerivedAnalysisMovement)) == 2
         assert (
             connection.scalar(select(func.count()).select_from(DerivedHistoricalLifeSnapshot)) == 2
         )

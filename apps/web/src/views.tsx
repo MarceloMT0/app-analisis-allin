@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { useViewState } from './navigation';
 import { MultiSelectFilter } from './MultiSelectFilter';
-import { MessageSquare, ArrowUpRight, FileSpreadsheet } from 'lucide-react';
+import { MessageSquare, ArrowUpRight } from 'lucide-react';
 import { AlertActionForm } from './Operations';
-import { type Alert, type Batch, type AlertStatus, alertLabels, date, number } from './api';
+import { type Alert, type AlertStatus, alertLabels, date } from './api';
 import { Badge, Empty } from './ui';
 
 export function AlertList({
@@ -117,54 +117,6 @@ export function AlertList({
       )}
       {selected && (
         <AlertActionForm alert={selected} onClose={() => setSelected(null)} onSaved={onSaved} />
-      )}
-    </>
-  );
-}
-
-export function BatchList({ batches }: { batches: Batch[] }) {
-  return (
-    <>
-      <div className="notice">
-        <FileSpreadsheet size={20} />
-        <div>
-          Allin trabaja con copias importadas. Estos lotes son de solo lectura; registrar un MP no
-          modifica Excel.
-        </div>
-      </div>
-      {batches.length === 0 ? (
-        <Empty title="Sin importaciones" />
-      ) : (
-        <div className="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Lote</th>
-                <th>Estado</th>
-                <th>Filas importadas</th>
-                <th>Fecha de las fuentes</th>
-                <th>Publicación</th>
-              </tr>
-            </thead>
-            <tbody>
-              {batches.map((batch) => (
-                <tr key={batch.id}>
-                  <td className="mono">{batch.batch_key}</td>
-                  <td>
-                    {batch.status === 'published'
-                      ? 'Publicado'
-                      : batch.status === 'failed'
-                        ? 'Fallido'
-                        : batch.status}
-                  </td>
-                  <td className="numeric">{number(batch.row_count)}</td>
-                  <td>{date(batch.source_created_at, true)}</td>
-                  <td>{date(batch.published_at, true)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
       )}
     </>
   );

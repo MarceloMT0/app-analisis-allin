@@ -70,6 +70,8 @@ export function Modal({
   layer = 0,
   className = '',
   transient = false,
+  closeOnOutside = false,
+  returnFocusId,
 }: {
   title: string;
   description: string;
@@ -81,6 +83,8 @@ export function Modal({
   layer?: number;
   className?: string;
   transient?: boolean;
+  closeOnOutside?: boolean;
+  returnFocusId?: string;
 }) {
   const returnFocus = useRef(focusOrigin());
   return (
@@ -102,14 +106,33 @@ export function Modal({
           data-transient-dialog={transient ? '' : undefined}
           className={`dialog ${wide ? 'dialog-wide' : ''} ${className}`}
           style={layer ? { zIndex: 31 + layer * 2 } : undefined}
-          onInteractOutside={(e) => e.preventDefault()}
+          onPointerDownOutside={(event) => {
+            if (!closeOnOutside || busy) event.preventDefault();
+          }}
+          onFocusOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={(event) => {
-            // An open multi-select consumes Escape before its containing dialog.
-            const filter = document.activeElement?.closest('.multi-filter');
-            if (filter?.querySelector('.multi-options')) event.preventDefault();
+            // Open selectors consume Escape before their containing dialog.
+            const filter = document.activeElement?.closest(
+              '.multi-filter, .component-picker, .intervention-picker, .history-picker',
+            );
+            if (
+              filter?.querySelector(
+                '.multi-options, .component-picker-popover, .intervention-picker-popover, .history-picker-popover',
+              )
+            )
+              event.preventDefault();
+            const chartTip = document.activeElement
+              ?.closest('[role="dialog"]')
+              ?.querySelector('.interactive-liquid-chart [role="tooltip"]');
+            if (chartTip) event.preventDefault();
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
+            const target = returnFocusId ? document.getElementById(returnFocusId) : null;
+            if (target) {
+              target.focus();
+              return;
+            }
             if (returnFocus.current?.isConnected) returnFocus.current.focus();
           }}
         >

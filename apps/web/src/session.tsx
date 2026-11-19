@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 export type Session = {
@@ -132,6 +132,23 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
     refetchInterval: 60_000,
   });
   currentSession = query.data;
+  const sessionBar = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const bar = sessionBar.current;
+    if (!bar) return;
+    const update = () =>
+      document.documentElement.style.setProperty(
+        '--office-session-height',
+        `${bar.getBoundingClientRect().height}px`,
+      );
+    const observer = new ResizeObserver(update);
+    observer.observe(bar);
+    update();
+    return () => {
+      observer.disconnect();
+      document.documentElement.style.removeProperty('--office-session-height');
+    };
+  }, [query.data?.enabled]);
   async function login(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -196,7 +213,7 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
   if (!query.data.enabled) return children;
   return (
     <>
-      <aside className="office-session" aria-label="Sesión de oficina">
+      <aside ref={sessionBar} className="office-session" aria-label="Sesión de oficina">
         <span>
           {query.data.username} · {query.data.role === 'admin' ? 'Administrador' : 'Solo consulta'}
         </span>

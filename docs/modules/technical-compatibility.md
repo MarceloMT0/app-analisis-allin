@@ -16,6 +16,15 @@ normalizan espacios y mayusculas automaticamente; otras equivalencias son alias
 explicitos. Los alias deben permanecer dentro de un atributo y no pueden formar ciclos.
 Las declaraciones y correcciones conservan su significado al resolver un alias.
 
+La administración compartida de valores y alias está en
+`/app/catalogo/tecnicos`: búsqueda con `*`, filtro de atributo y páginas de 50
+valores. Reutiliza el editor y las operaciones existentes; el perfil de consulta
+solo ve el listado. Datos técnicos del bus conserva sus correcciones y ofrece
+un enlace contextual al catálogo con regreso seguro mediante `technicalReturn`.
+La creación puntual de un valor faltante dentro de la corrección sigue compartiendo
+la misma operación; no es otro editor de equivalencias. Los borradores no salen
+de memoria y la navegación requiere descarte explícito.
+
 `operation_vehicle_technical_corrections` superpone un atributo de un padron, nunca
 una fila importada. Conserva valor, estado (informado, desconocido o no aplica), motivo,
 version, actor, fecha y comienzo de conocimiento. La correccion activa prevalece sobre
@@ -191,3 +200,13 @@ El electrico se ofrece junto a los motores mediante una alternativa explicita de
 combustible ELECTRICO; no hay exclusion automatica de aceite por electrico. El proceso
 `scripts/normalize_electric_oil_usage.py` revisa/aplica solo la exclusion inicial exacta
 ACEITE MOTOR/MOTOR, preserva las demas exclusiones y registra auditoria.
+
+
+### Alternativas de repuesto en Programación
+
+Por solicitud del usuario, el detalle de repuesto de Programación consulta una lista
+compacta de alternativas vigentes para un único bus/componente/sistema. No monta el
+editor ni la matriz de compatibilidad. Usa resultados publicados del mismo lote de la
+consulta preventiva y comprueba revisiones técnicas, reglas y clasificación; omite códigos
+retirados. Ver `preventivos/next-maintenance.md` y el lector `repuestos-compatibles` en
+`../reference/api.md`. La evidencia histórica de instalación permanece separada.

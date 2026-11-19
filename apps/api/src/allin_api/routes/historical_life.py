@@ -16,8 +16,10 @@ from allin_persistence import (
     CalculationRun,
     DerivedHistoricalLifeInterval,
     DerivedHistoricalLifeSnapshot,
+    ImportBatch,
 )
 from allin_persistence.products import product_run_id
+from allin_persistence.sites import evidence_map, participation
 from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import func, select
 
@@ -37,9 +39,22 @@ def historical_life(
     group_by: HistoricalGrouping = "family",
     offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 30,
+    calculation_id: UUID | None = None,
+    site: Annotated[list[str] | None, Query()] = None,
 ) -> HistoricalLifePanelRead:
-    batch = _latest_batch(session)
-    run = _latest_calculation_run(session, batch.id)
+    if calculation_id is not None:
+        run = session.get(CalculationRun, calculation_id)
+        if (
+            run is None
+            or run.status != "published"
+            or run.published_at is None
+            or run.calculation_type != "preventive_status"
+        ):
+            raise HTTPException(404, "La publicación solicitada no está disponible.")
+        batch = session.get(ImportBatch, run.batch_id)
+    else:
+        batch = _latest_batch(session)
+        run = _latest_calculation_run(session, batch.id)
     if run is None or run.published_at is None:
         raise HTTPException(503, "No hay cálculo publicado.")
     marker = session.scalar(
@@ -85,6 +100,41 @@ def historical_life(
         raise HTTPException(422, "Selecciona componente y sistema juntos.")
     payload = snapshot.payload if snapshot else {}
     summaries = payload.get("summaries", [])
+    if site:
+        from allin_core.historical_life import observation_metrics
+
+        observations = list(
+            session.scalars(
+                select(DerivedHistoricalLifeInterval).where(
+                    DerivedHistoricalLifeInterval.calculation_run_id
+                    == product_run_id(session, run.id, "historical"),
+                    DerivedHistoricalLifeInterval.component == component,
+                    DerivedHistoricalLifeInterval.system == system,
+                    participation(
+                        session, run.id, "historical", DerivedHistoricalLifeInterval.id, site
+                    ),
+                )
+            )
+        )
+        summaries = [
+            {
+                **reference,
+                **observation_metrics(
+                    [
+                        row
+                        for row in observations
+                        if (not reference["family"] or reference["family"] == row.family)
+                        and (not reference["code"] or reference["code"] == row.code)
+                        and (
+                            reference["condition"] == "GLOBAL"
+                            or reference["condition"] == row.condition
+                        )
+                    ],
+                    payload.get("minimum_intervals", 4),
+                ),
+            }
+            for reference in summaries
+        ]
     summary = next(
         (
             s
@@ -166,6 +216,7 @@ def historical_intervals(
     calculation_id: UUID,
     component: Annotated[str, Query(min_length=1, max_length=300)],
     system: Annotated[str, Query(min_length=1, max_length=300)],
+    site: Annotated[list[str] | None, Query()] = None,
     family: Annotated[str, Query(max_length=200)] = "",
     code: Annotated[str, Query(max_length=200)] = "",
     condition: HistoricalCondition = "GLOBAL",
@@ -174,11 +225,16 @@ def historical_intervals(
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> HistoricalLifeIntervalsRead:
     run = session.get(CalculationRun, calculation_id)
-    if run is None or run.status != "published" or run.published_at is None:
+    if (
+        run is None
+        or run.status != "published"
+        or run.published_at is None
+        or run.calculation_type != "preventive_status"
+    ):
         raise HTTPException(404, "El cálculo consultado no está publicado.")
     model = DerivedHistoricalLifeInterval
     filters = [
-        model.calculation_run_id == calculation_id,
+        model.calculation_run_id == product_run_id(session, run.id, "historical"),
         model.component == normalize_identifier(component).upper(),
         model.system == normalize_identifier(system).upper(),
     ]
@@ -190,6 +246,8 @@ def historical_intervals(
         filters.append(model.condition == condition)
     if valid is not None:
         filters.append(model.valid.is_(valid))
+    if site:
+        filters.append(participation(session, run.id, "historical", model.id, site))
     total = session.scalar(select(func.count()).select_from(model).where(*filters)) or 0
     rows = session.scalars(
         select(model)
@@ -201,6 +259,8 @@ def historical_intervals(
         .offset(offset)
         .limit(limit)
     )
+    rows = list(rows)
+    sites = evidence_map(session, run.id, "historical", [r.id for r in rows])
     return HistoricalLifeIntervalsRead.model_validate(
         {
             "items": [
@@ -223,6 +283,7 @@ def historical_intervals(
                         )
                     },
                     **row.evidence,
+                    **sites.get(str(row.id), {}),
                 }
                 for row in rows
             ],

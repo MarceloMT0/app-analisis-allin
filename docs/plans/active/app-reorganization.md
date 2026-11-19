@@ -1,6 +1,13 @@
 # Plan de reorganización gradual de Allin
 
-Fecha: 2026-11-04. Estado: etapa 0 completada; etapas 1–8 pendientes.
+Fecha inicial: 2026-11-04. Seguimiento actualizado: 2026-11-11. Etapas 0–3
+completadas técnicamente. Mantenimiento, Flota, Datos y Alertas tienen sus vistas
+canónicas implementadas; las comprobaciones transversales y sus límites se registran
+en [el cierre técnico](../../reviews/reorganization-closure-2026-11-11.md).
+Inicio conserva el selector visual aprobado (resumen con indicadores opcional).
+La navegación nueva es predeterminada y se retira el selector temporal. La retirada
+definitiva de interfaces clásicas, una entrega versionada y la validación con usuarios
+nuevos no se dan por completadas.
 
 Reorganizar la aplicación existente en Inicio, Alertas, Flota, Mantenimiento,
 Catálogo y Datos. Cada tema tendrá una ubicación principal, con sus consultas,
@@ -39,7 +46,7 @@ terminadas. Las etapas siguientes son futuras; crear este plan no las ejecuta.
 
 | Área principal | Contenido principal | Límite y accesos relacionados |
 | --- | --- | --- |
-| Inicio | Indicadores de flota, mantenimiento, consumo y alertas | Resume y enlaza; no mantiene tablas ni editores propios. |
+| Inicio | Accesos ilustrados a las áreas, según el mockup aprobado del 2026-11-11 | Enlaza a consultas canónicas; añadir indicadores es opcional. |
 | Alertas | Bandeja severa, evidencia, atención, historial y criterios de severidad | Un caso y sus acciones tienen una sola identidad; los indicadores de Inicio abren esta bandeja filtrada. |
 | Flota | Vehículos, datos técnicos efectivos, estado de piezas, críticos, vida útil histórica y consumo de líquidos | Una ficha por padrón; una consulta del estado de piezas. La configuración del producto se abre en Catálogo. |
 | Mantenimiento | Programación, proyección, demanda, MP ejecutados, intervenciones, campañas y planes preventivos | Un formulario por operación. El historial del bus enlaza al mismo trabajo o ejecución de campaña. |
@@ -67,7 +74,7 @@ Distinciones que deben mantenerse visibles:
 
 | Vista actual | Destino y tratamiento |
 | --- | --- |
-| Inicio como selector de módulos | Sustituir por resumen operativo; menú global siempre accesible. |
+| Inicio como selector de módulos | Selector ilustrado de áreas aprobado; menú global siempre accesible. Resumen operativo opcional. |
 | Alertas, configuración y atajo desde Preventivos | Conservar una bandeja en Alertas; mantener el filtro de MP del acceso antiguo. |
 | Ficha → Vehículos y datos técnicos | Flota → Vehículos, conservando la ficha y la edición por atributo. |
 | Ficha → Componentes y filtro Código | Flota → Estado de piezas, conservando código, descripción ERP y último uso por bus. |
@@ -85,9 +92,11 @@ Distinciones que deben mantenerse visibles:
 | Análisis → Salidas repetidas | Datos → Salidas ERP → Repeticiones. |
 | Preventivos → Importaciones | Datos → Importaciones, con el mismo proceso de revisión y confirmación. |
 
-Las nuevas URL pueden usar `/app/flota`, `/app/mantenimiento`, `/app/catalogo`
-y `/app/datos`, conservando `/app/alertas` e Inicio. La matriz exacta se cerrará en
-la etapa 1. Cambiar rutas de interfaz no exige renombrar los endpoints de negocio.
+Las nuevas URL usan como especificación `/app/flota`, `/app/mantenimiento`,
+`/app/catalogo` y `/app/datos`, conservando `/app/alertas` e Inicio. La matriz exacta
+está en el [inventario de etapa 1](app-reorganization-stage1.md), con parámetros,
+regreso y continuidad de las consultas anteriores. Estas URL aún no están activadas.
+Cambiar rutas de interfaz no exige renombrar los endpoints de negocio.
 
 Cada adaptador preservará padrón, componente/sistema, código, periodo, publicación,
 filtros, orden, página y detalle abierto cuando sean aplicables. Un enlace anterior
@@ -215,13 +224,14 @@ las pruebas de consulta no importan archivos ni inventan movimientos.
    de vigilancia. No inicializar de nuevo reglas o activación durante la mudanza.
 2. Conectar cada aviso a la ficha, producto, trabajo o investigación canónicos,
    conservando filtro y regreso. El acceso antiguo de MP conserva su alcance.
-3. Sustituir Inicio como selector por un resumen compacto. Cada indicador conduce
-   al detalle filtrado; no replica tablas, formularios ni bandejas completas.
+3. Conservar el Inicio ilustrado aprobado por el usuario. Cada tarjeta abre su
+   área canónica; no replica tablas, formularios ni bandejas. El resumen con
+   indicadores del plan inicial queda como mejora opcional.
 4. Reutilizar resúmenes publicados. Mostrar corte y actualización de cada origen;
    no inventar una publicación común para módulos con publicaciones diferentes.
 5. Mantener problemas de datos/frecuencia fuera de los casos severos.
 
-**Recorrido de aceptación:** abrir un indicador, consultar una alerta, ir al origen,
+**Recorrido de aceptación:** abrir Alertas desde Inicio, consultar un caso, ir al origen,
 volver y registrar atención en datos aislados; un recálculo conserva caso y estado.
 
 ### Etapa 8. Retirar la interfaz anterior y consolidar
@@ -249,6 +259,8 @@ la unidad de avance es un recorrido completo que funciona y puede revisarse.
 
 Comprobaciones compartidas:
 
+- Buscadores de texto con `*` según [DEC-075](../../decisions/075-text-search-wildcards.md),
+  también en vistas nuevas; conservar búsqueda habitual, selecciones y paginación.
 - Mismo lote, cálculo y filtros para comparar valores, totales, orden y unidades.
 - Datos ausentes no se transforman en cero; código sin regla no se presenta compatible.
 - URL directa, recarga, Atrás/Adelante, filtros, página y detalle abierto conservados.
@@ -279,14 +291,58 @@ estables en ADR y conservar las reglas vigentes en los contratos del núcleo.
 ## 6. Seguimiento
 
 - [x] 0. Línea base, respaldo verificado y rama.
-- [ ] 1. Inventario, destinos y recorridos validados.
-- [ ] 2. Navegación, adaptadores y patrones comunes.
-- [ ] 3. Catálogo y clasificación.
+- [x] 1. Inventario, destinos y recorridos: revisión técnica y autorización del usuario para implementar.
+- [x] 2. Navegación, adaptadores y patrones comunes.
+- [x] 3. Catálogo y clasificación, incluidos catálogos técnicos (cierre técnico 2026-11-11).
 - [ ] 4. Mantenimiento, trabajos, campañas y planes.
 - [ ] 5. Flota, piezas, históricos y líquidos.
 - [ ] 6. Datos e importaciones.
 - [ ] 7. Alertas e Inicio.
 - [ ] 8. Retirada de pantallas anteriores y cierre.
+
+### Entrega de navegación y primer recorrido de Catálogo: 2026-11-04
+
+El usuario autorizó implementar la navegación y completar primero Componentes,
+manteniendo el estilo de los diseños previos. No se atribuye validación con usuarios
+nuevos. Informe y comprobaciones: [entrega](../../reviews/reorganization-stage2-2026-11-04.md).
+
+- Seis áreas con adaptadores a las consultas existentes, carga por sección y retorno
+  a la navegación anterior. No se activan destinos cuyo lector aún falta.
+- Componentes y Código ERP como páginas; mismos editores, formularios puntuales y
+  contratos de escritura. Secciones Productos y uso, Frecuencias y Control de salidas.
+- Consulta, selección, filtros múltiples, orden, página, recarga, historial y regreso;
+  protección de borradores en memoria, incluidos errores 409 y descarte explícito.
+- Por clasificar separado de la revisión amplia. Grupos ambiguos o sistema discordante
+  conservan revisión por código, sin habilitar edición compartida.
+- Etapa 3 queda abierta: este es el primer corte; falta trasladar la administración
+  del catálogo técnico y cerrar todos los recorridos del área. Etapas 4–8 pendientes.
+- No cambia esquema, reglas ni contratos HTTP. Sin importaciones, recálculos o
+  escrituras de prueba en la base operativa; sin intervención en oficina ni remotos.
+
+### Entrega documental de la etapa 1: 2026-11-04
+
+- [Inventario y matriz](app-reorganization-stage1.md),
+  [datos estructurados](app-reorganization-stage1.json) y
+  [prototipo conectado](app-reorganization-stage1.html).
+- 76 superficies, con acciones, formularios, fuentes, permisos, editor responsable
+  y decisión de conservar/trasladar/unificar/sustituir; 31 destinos, incluida cuenta
+  como utilidad sin URL propia. Ninguna función actual inventariada queda sin destino.
+- 26 casos de adaptación cubren Inicio, las 20 vistas actuales, los detalles de Ficha
+  y las selecciones `edit_code`, `edit_component`, `frequencyCode` y `compatibilityCode`.
+- 48 claves de `useViewState` inventariadas, más identidades y parámetros leídos
+  explícitamente, separados de estado local; 31 formularios
+  con contrato de apertura/cierre en 21 casos, además del regreso entre áreas.
+- Siete recorridos: encontrar bus, clasificar código, frecuencia, reparación,
+  campaña, alerta e importación de Salidas. Prototipo verificado con Playwright:
+  siete recorridos, 30 destinos con URL, regreso, historial, recarga, teclado y móvil.
+- Dependencias de lectores, identidad, publicación y parámetros explícitas por etapa;
+  no se activan destinos vacíos ni se sustituyen consultas por aproximaciones.
+- Inventario, asignación y matriz completados. Mapa y etiquetas revisados técnicamente;
+  **pendiente** contraste de uso con el usuario sobre el prototipo, con dudas de
+  etiquetas identificadas. El checkbox global de etapa 1 permanece abierto por ese
+  contraste, sin atribuir pruebas con usuarios que no se realizaron.
+- Cambios exclusivamente documentales. No se alteraron app, reglas, datos, esquema,
+  servicios de oficina ni referencias de recuperación. No se inició la etapa 2.
 
 ### Cierre de la etapa 0: 2026-11-04
 
@@ -309,3 +365,354 @@ estables en ADR y conservar las reglas vigentes en los contratos del núcleo.
   [informe de etapa 0](../../reviews/reorganization-stage0-2026-11-04.md).
 - Datos operativos, fuentes originales y legacy conservados. API/worker permanecieron
   detenidos; PostgreSQL se devolvió al estado detenido inicial. No se inició la etapa 1.
+
+
+### Ajuste de Catálogo: retiro de excepciones por familia, 2026-11-04
+
+Por solicitud del usuario, [DEC-076](../../decisions/076-retire-family-frequency-exceptions.md)
+retira las excepciones antiguas de frecuencia por familia/código, su editor y la
+acción de escritura. Se conservan general, variantes, códigos, compatibilidad y
+planes. El retiro local tiene respaldo privado, auditoría y recálculo por worker;
+[alcance y comprobaciones](../../reviews/retire-family-frequencies-2026-11-04.md).
+Las etapas restantes conservan su estado; este ajuste no inicia otra etapa.
+
+
+### Ajuste de Catálogo: clasificación independiente de MP, 2026-11-04
+
+Por solicitud del usuario, [DEC-077](../../decisions/077-catalog-classification-independent-of-mp.md)
+retira la comparación de clasificación con actividades de MP y su aviso en todo el
+catálogo. Se conservan los conflictos reales del maestro y las asignaciones
+operativas; los MP dejan de condicionar esta revisión. [Comprobaciones](../../reviews/catalog-ignore-mp-2026-11-04.md).
+No cambia el estado de las etapas restantes del plan.
+
+
+### Ajuste de Catálogo: frecuencia opcional sin exigencia por MP, 2026-11-04
+
+[DEC-078](../../decisions/078-catalog-frequency-optional.md) retira el pendiente de
+frecuencia causado únicamente por pertenecer a un MP. La ausencia se presenta como
+«Sin frecuencia definida» y las reglas operativas explícitas conservan su revisión.
+[Comprobaciones](../../reviews/catalog-optional-frequency-2026-11-04.md).
+No cambia el estado de las etapas restantes del plan ni el cálculo de MP.
+
+
+### Primer recorrido de Estado de piezas, 2026-11-04
+
+El usuario autorizó adelantar esta vista de la etapa 5 tras los ajustes de Catálogo.
+`/app/flota/estado-piezas` y su detalle reúnen componentes y códigos, estados por bus,
+último registro, km y recorrido porcentual publicados, evidencia y regreso desde la
+ficha y Catálogo. Se fija publicación, consulta y página; los lectores nuevos son
+ampliaciones de los existentes. [DEC-079](../../decisions/079-fleet-parts-published-view.md)
+y [comprobaciones](../../reviews/fleet-parts-2026-11-04.md).
+
+La etapa 5 sigue abierta: no se atribuye la reorganización completa de Flota,
+comparación, históricos ni líquidos a este corte. Catálogos técnicos y las etapas
+restantes conservan sus pendientes. No cambia el plan de migración XLSM.
+
+### Ficha canónica del bus, 2026-11-05
+
+El usuario autorizó Resumen, Historial y Datos técnicos. Se reutilizan las fichas
+publicadas, la evidencia de componentes, el historial actual de intervenciones y
+el editor técnico. La ficha ofrece publicación fija, descripciones, filtros, páginas,
+historial paginado de salidas y retorno desde Catálogo/Mantenimiento, sin duplicar
+formularios ni editar datos durante la comprobación real. Ver
+[DEC-080](../../decisions/080-canonical-fleet-vehicle.md) y
+[entrega de la ficha](../../reviews/fleet-vehicle-2026-11-05.md).
+En ese corte, comparación de críticos, vida histórica y líquidos conservaban su
+distribución anterior. La comparación se entrega a continuación; no se marca la
+etapa 5 como completada.
+
+### Comparar críticos, 2026-11-05
+
+El usuario autorizó continuar con la comparación de Flota. Se reorganiza el ranking
+existente en `/app/flota/estado-piezas/criticos`: selector de identidades paginado y
+plegable, tabla de buses y desglose por componentes con descripción, publicación
+fija, evidencia compartida, recarga y retorno desde ficha/Catálogo. La API amplía
+su lector con publicación opcional y descripciones de la página; no cambia núcleo,
+esquema ni datos operativos. [Comprobaciones y límites](../../reviews/fleet-critical-2026-11-05.md).
+Vida histórica, líquidos y los demás recorridos abiertos siguen pendientes. Este
+corte no completa toda Flota ni inicia las etapas posteriores.
+
+### Histórico por intervalos, 2026-11-05
+
+El usuario autorizó implementar esta vista siguiendo el estilo de Flota. En
+`/app/flota/estado-piezas/historico` se reorganiza el lector histórico: selección
+desplegable con búsqueda `*`, filtros exactos, comparación por condición y grupos
+paginados. Las filas abren intervalos y luego las dos salidas con sus descripciones,
+fechas, OT y km. Publicación, páginas y detalle persisten en URL; se ofrece acceso
+desde Estado de piezas con regreso a la consulta original.
+
+La API admite fijar publicación y sigue el origen del producto histórico reutilizado
+en los intervalos, igual que en sus resúmenes. No cambia reglas, esquema, frecuencias
+ni datos operativos. El acceso anterior conserva su distribución. Ver
+[comprobaciones](../../reviews/fleet-historical-2026-11-05.md).
+Consumo de líquidos, cierre de Flota y demás etapas abiertas siguen pendientes.
+
+### Consumo de líquidos, 2026-11-05
+
+Por autorización del usuario se reorganiza `/app/flota/consumo-liquidos` con el
+estilo de Flota: filtros compactos, búsqueda por bus/familia con `*`, tarjetas por
+padrón, Ranking/Por revisar e indicadores. Histórico mensual y evidencia ERP se
+reutilizan, cargados bajo demanda y conservando su ventana por mes. Publicación,
+página y detalle persisten al recargar; Actualizar datos adopta la publicación nueva.
+
+La API amplía opciones con publicación opcional y ranking con búsqueda antes de
+conteo/página. Los promedios y posiciones globales se conservan. No cambian cálculo,
+galones US, ventana de 15.000 km, reglas, fuentes ni esquema. El acceso clásico sigue
+disponible. Ver [comprobaciones](../../reviews/fleet-liquids-2026-11-05.md).
+El cierre transversal de Flota y las demás etapas abiertas siguen pendientes.
+
+### Programación y previsión de Mantenimiento, primer corte
+
+Se añade `/app/mantenimiento/programacion` con la cola inicial **Por atender**,
+filtros de Preventivos, orden de prioridad, paginación y apertura de la ficha
+operativa existente. La consulta permite fijar una publicación con
+`scheduleCalculation`; el panel, el paquete preventivo y el resumen de Proyección
+aceptan ese cálculo. El formulario conserva el plan operativo vigente y las
+transiciones existentes. Se agregan el contador global de buses por atender y el
+acceso del icono de cobertura a la publicación fijada.
+
+`/app/mantenimiento/programacion/prevision` conserva los lectores existentes de
+Proyección y añade pestañas visuales para Próximos MP y Demanda. Este corte todavía
+reutiliza la composición clásica de Proyección para sus tarjetas, filas y demanda;
+no se declaran terminados el rediseño completo del detalle/historial ni la carga
+bajo demanda de todas sus secciones. Trabajos, campañas, Planes preventivos y el
+cierre integral de la etapa 4 siguen pendientes. Sin cambios de esquema ni reglas.
+Ver [comprobaciones](../../reviews/maintenance-schedule-2026-11-09.md).
+
+### Programación unificada y selección histórica compatible, 2026-11-09
+
+Se implementa un corte adicional autorizado dentro de la reorganización de
+Mantenimiento. `/app/mantenimiento/programacion` ahora contiene Buses y Demanda de
+repuestos; el antiguo acceso de Previsión redirige a la pestaña equivalente y
+conserva publicación y páginas. Buses agrega filtros de horizonte 30/60/90 y fecha
+estimada. Demanda agrega productos, desglose con evidencia de origen y necesidades
+por resolver. La selección de código queda en `preventive-projection-v2` y sigue
+DEC-081; el detalle del bus la expone sin sustituir el paquete de trabajo operativo.
+
+Comprobaciones de este corte: 128 pruebas API/core del conjunto pertinente; otras
+5 pruebas de worker/invalidation; el conjunto backend ampliado quedó en 131 pruebas
+aprobadas. La suite de navegador quedó en 94 aprobadas con 4 workers tras actualizar
+expectativas afectadas. Ruff, build, formato y `alembic check` correctos. El recálculo
+`723b06b7-0f68-49f7-82ae-d204d7b898ac` se publicó y sus lectores devolvieron una
+publicación coherente en comprobaciones GET-only. Tras el cierre de ese corte, la copia
+se reinició al solicitarlo el usuario, con API saludable y Programación en HTTP 200.
+El ajuste posterior del corte de fuentes se documenta en el informe. No se declara
+terminada la etapa 4 completa. No hubo migración, commit, rama o remoto. Ver
+[informe de este corte](../../reviews/maintenance-schedule-2026-11-09.md)
+y [DEC-081](../../decisions/081-projection-compatible-history.md).
+
+### Trabajos de Mantenimiento, 2026-11-10
+
+Se implementa `/app/mantenimiento/trabajos` con filtros, páginas de 25 y detalle
+abrible en toda la fila. Reutiliza registro y anulación existentes, cantidad,
+kilometraje, vida, observaciones, versión y auditoría. Consulta y detalle persisten
+al recargar y regresar desde Flota; se protegen borradores y respuestas inciertas.
+Campañas conserva su presentación actual con acceso separado y no se declara
+completada su reorganización. La etapa 4 permanece abierta.
+
+API/core 12 aprobadas, navegador 6 aprobadas, Ruff, build, formato y esquema correctos.
+La prueba ampliada del worker falla porque su fixture no alcanza la cobertura mínima
+del corte vigente; queda documentada sin cambiar reglas en este corte. Comprobación
+real GET-only con lista vacía; ejemplos exclusivamente interceptados.
+Ver [entrega y límites](../../reviews/maintenance-work-2026-11-10.md).
+
+### Corte preventivo según cobertura de fuentes, 2026-11-10
+
+La fecha del nuevo cálculo queda limitada a la última fecha común con al menos 20
+registros diarios en Salidas y Kilometraje; `FECHA_CORTE` manual anterior prevalece.
+El lote actual fijó 2026-10-28 (263 salidas y 309 lecturas asociadas a la flota).
+`preventive-status-v3`, cálculo `d77374bc-683d-46cd-b6f9-b58a929b4cd5`, publicado;
+12 pruebas de estado preventivo y Ruff aprobados. Sin cambios DDL ni operativos.
+Ver [informe](../../reviews/maintenance-schedule-2026-11-09.md).
+
+### Campañas de Mantenimiento, 2026-11-10
+
+Se reorganiza `/app/mantenimiento/campanas` con lista de 25, detalle de Definición,
+Buses e Historial, búsqueda `*`, páginas independientes, filas completas y retorno
+desde Trabajos/Flota. Reutiliza crear/editar y ejecutar campañas, versión, idempotencia,
+auditoría y protección de borrador existentes. Los nuevos lectores son aditivos.
+
+La consulta de buses usa solo padrones con registros de esa campaña. Compara la
+definición actual con presencia de registros vigentes por componente/sistema/condición;
+no inventa asignaciones previas ni acredita cantidades completadas. Los anulados
+permanecen accesibles en el historial. Sin cambios de esquema ni reglas de frecuencia.
+
+API/core: 17 aprobadas; navegador: 12 recorridos aprobados; Ruff, build, formato y
+`alembic check` correctos. Consulta real GET-only: no hay campañas guardadas en esta
+copia; ejemplos y escrituras únicamente interceptados o en bases de prueba aisladas.
+La etapa 4 continúa abierta: quedan Planes preventivos y el cierre transversal.
+Ver [entrega y límites](../../reviews/maintenance-campaigns-2026-11-10.md).
+
+### Planes preventivos de Mantenimiento, 2026-11-10
+
+Se implementa la combinación aprobada de opción 1 y ciclo actual en
+`/app/mantenimiento/planes`: familia con buscador, secuencia con intervalos editables,
+retorno y extraordinarios, contenido por MP o Todos. Repuestos e inspecciones/otros
+trabajos se separan y paginan de forma independiente. La fila completa abre
+actividad, referencias por descripción/código secundario, cantidades y sustitutos
+del plan. Conserva URL, enlaces de revisión y regreso desde Catálogo.
+
+El ciclo y los editores se comparten con la interfaz clásica; sin cambios de reglas,
+API, esquema, importaciones ni datos operativos. Borradores protegidos y respuesta
+incierta bloqueada. La etapa 4 sigue abierta para su validación transversal.
+Ver [entrega y comprobaciones](../../reviews/maintenance-plans-2026-11-10.md).
+
+### Salidas ERP en Datos, primer corte de etapa 6, 2026-11-10
+
+Se implementa la opción 1 elegida en `/app/datos/salidas?view=movimientos`: tabla
+paginada de 25 salidas netas clasificadas, filtros DEC-075, período inclusivo y detalle
+abrible en toda la fila. La publicación queda fijada con `outputsCalculation`; lista,
+detalle y cobertura siguen el producto publicado de Análisis, también si se reutiliza.
+Flota y Catálogo ofrecen regreso seguro a la consulta. El menú reúne Movimientos,
+Resumen y Por componente sin eliminar lectores o rutas clásicas.
+
+No cambia conciliación, clasificación, fuentes, operaciones ni esquema. Importaciones,
+Kilometraje y la reorganización completa de Repeticiones no se declaran terminados.
+La etapa 6 y los cierres transversales continúan abiertos. Ver
+[entrega y comprobaciones](../../reviews/data-outputs-2026-11-10.md).
+
+### Repeticiones en Datos, 2026-11-10
+
+Se reorganiza `/app/datos/salidas/repeticiones` como investigación paginada por
+severidad publicada, con búsqueda DEC-075, fechas y filtros múltiples. Detalle
+cargado al abrir, evidencia cronológica con descripción, cantidades/km y referencias,
+páginas internas y regreso a la consulta desde Flota/Catálogo. Publicación fijada
+mediante `repeatedCalculation`, cambio explícito y cobertura de fuentes coherente.
+
+Los lectores se amplían de forma aditiva; el clásico conserva orden, páginas y
+evidencia. No cambia la detección, los umbrales, las identidades/acciones de Alertas,
+las fuentes ni el esquema. Ver [entrega](../../reviews/repeated-outputs-2026-11-10.md).
+
+### Kilometraje en Datos, 2026-11-10
+
+Se incorpora la tabla y ventana de historial de la opción 1. Consulta paginada
+por padrón con filtros de familia, fecha y observación. El historial mantiene
+el acumulado, el recorrido diario y las filas importadas que explican cada día.
+Se fija el lote de la publicación y se conserva el contexto al regresar desde
+la ficha del bus. Los lectores aprovechan el índice de lote, padrón y fecha.
+La etapa 6 continúa con Importaciones y su cierre transversal.
+
+### Importaciones en Datos, 2026-11-11
+
+Se incorpora una presentación propia de Actualizar desde Excel e Historial,
+reutilizando carga, revisión, confirmación y recuperación. Los informes distinguen
+fuentes reemplazadas/conservadas y mantienen contexto al abrir/cerrar sus ventanas.
+Se conserva el alcance existente de 20 cargas y 50 lotes recientes, indicado en
+pantalla. Se suprime la carga del panel preventivo en esta ruta y se mantiene el
+acceso clásico. Sin cambios de API, esquema ni reglas. La etapa 6 requiere aún su
+cierre transversal; ver [comprobaciones y pendiente de pruebas del worker](../../reviews/data-imports-2026-11-11.md).
+
+### Bandeja y criterios de Alertas, 2026-11-11
+
+La presentación propia incorpora lista compacta, detalle con evidencia y atención,
+regreso contextual y criterios ordenados por ámbito/tipos/umbrales/previsualización.
+Se conserva la detección, los episodios, la activación y los umbrales; no se ejecuta
+una activación ni se registran atenciones reales. `alertsCalculation` fija la
+publicación al recargar, con resumen opcional por cálculo y error explícito si no
+existe. Abrir/cerrar conserva página; los borradores se protegen y los envíos
+inciertos se bloquean. La etapa 7 sigue abierta: este corte no incorpora el resumen
+operativo de Inicio ni cierra toda la reorganización. Ver
+[comprobaciones](../../reviews/alerts-workspace-2026-11-11.md).
+
+
+### Cierre de pendientes revisados: 2026-11-11
+
+- Registro y transiciones de MP protegen cambios ante Cancelar, X, Escape, clic
+  fuera y navegación, reutilizando el guard compartido; no persisten borradores.
+- Programación recupera `scheduleDetailTab`, `schedulePackageTab` y `schedulePart`
+  sin borrar la página. El detalle enlaza a la ficha canónica y vuelve con
+  `scheduleReturn`; Actualizar datos limpia detalles/páginas de la versión anterior.
+- C24 trasladado a `/app/catalogo/tecnicos`, con valores, alias, búsqueda `*`, filtro
+  por atributo, páginas y editor compartido. Datos técnicos mantiene su corrección.
+- El icono de cobertura en Alertas sigue el origen preventivo capturado, no la
+  última publicación. Una referencia ausente o inválida no se sustituye.
+- Inicio abre la distribución nueva por defecto; botones temporales y CSS retirados.
+  La interfaz clásica requerida por compatibilidad permanece por acceso explícito;
+  su Inicio se carga de forma diferida, fuera del paquete inicial habitual.
+- Se actualizan los datos sintéticos de importaciones para cumplir el umbral real
+  de veinte registros, manteniendo los casos de retroceso, fallo y recuperación.
+- Informe de pruebas, límites y evidencias: [cierre técnico](../../reviews/reorganization-closure-2026-11-11.md).
+  No se modifica el plan de migración XLSM ni se autoriza una actualización de oficina.
+
+### Panel de análisis personalizable, 2026-11-11
+
+- [x] Entrada principal de Datos y de Inicio en `/app/datos/panel`; Resumen clásico compatible.
+- [x] Seis tarjetas sobre resultados publicados, filtros comunes e identidades exactas.
+- [x] Rejilla con edición protegida, arrastre, tamaño, teclado y preferencias locales.
+- [x] Publicación fija, lectores independientes, profundización y regreso contextual.
+- [x] Pruebas aisladas, comparación real de lectura y revisión de cuatro anchos.
+
+Ver [DEC-082](../../decisions/082-local-analysis-dashboard.md) e
+[informe de entrega](../../reviews/analysis-dashboard-2026-11-11.md).
+Esta entrega sustituye el resumen de Análisis en la navegación habitual; no cierra
+por sí sola toda la reorganización ni las pruebas de uso con personas nuevas.
+
+### Interfaz definitiva y optimización, 2026-11-11
+
+El usuario confirma retirar toda la presentación anterior, conservando la nueva
+en la aplicación completa. Esta decisión sustituye los requisitos de interfaz
+clásica de las entregas anteriores; sus lectores y contratos se conservan.
+
+- [x] Una sola navegación y presentaciones canónicas, sin `layout=classic`.
+- [x] Adaptación de enlaces anteriores con filtros, identidad y páginas equivalentes.
+- [x] Retirada de pantallas reemplazadas; formularios y evidencias compartidos intactos.
+- [x] Lecturas de lista acotadas, pantallas diferidas y sondeo único de publicaciones.
+- [x] Regresiones de navegador migradas a los recorridos nuevos y pruebas SQL sin cargas por fila.
+
+Ver [DEC-083](../../decisions/083-definitive-interface-and-read-efficiency.md) e
+[informe de comprobaciones](../../reviews/definitive-interface-performance-2026-11-11.md).
+La aceptación visual del usuario y las pruebas de uso con personas nuevas siguen
+siendo verificaciones distintas de este cierre técnico.
+
+### Ampliación del catálogo de análisis, 2026-11-11
+
+- [x] Catálogo compartido de 390 opciones, 16 categorías y tipos visuales plegables.
+- [x] 331 opciones con lectores publicados, filtros locales, tablas paginadas y CSV de página.
+- [x] Se conservan IDs, seis tarjetas iniciales, geometría y preferencias locales.
+- [ ] Migrar los hechos que requieren las otras 35 opciones; se muestran identificadas,
+  sin valores sustitutos. No se declara completada su equivalencia XLSM.
+
+Ver [matriz y límites](../../reviews/dashboard-complete-catalog-2026-11-11.md).
+
+### Demanda histórica: criterio confirmado, 2026-11-12
+
+Implementado y documentado en [DEC-085](../../decisions/085-historical-additional-demand.md):
+la estimación de necesidades del
+componente utiliza eventos históricos válidos tanto de nuevos como de reparados.
+Se conserva su condición para trazabilidad. Toda la cantidad prevista se cubre
+con productos nuevos `.N`; no se aplica el porcentaje histórico de nuevos para
+reducirla. Ejemplo ilustrativo: si se estiman diez unidades a partir de un historial
+de 60 nuevos y 40 reparados, se proyectan diez unidades nuevas.
+
+El código `.N` se selecciona mediante el historial nuevo, activo y compatible del
+padrón y, en su defecto, de la flota, conforme al criterio ya acordado. No se deduce
+el código cambiando el sufijo de uno reparado. Sin candidato elegible, la necesidad
+queda por resolver. Se mantienen los cálculos preventivos y datos operativos.
+
+- [x] Producto de demanda histórica, exposición coincidente, ventana 12/24 meses y respaldo.
+- [x] Descuento del MP por bus/componente/sistema/unidad; decimal y redondeo final por producto.
+- [x] 24 lectores y tarjetas con filtros, tipos y clasificación existentes; evidencia paginada.
+- [x] Publicación fija y compatibilidad con versiones anteriores sin reinterpretarlas.
+
+Ver [informe y comprobaciones](../../reviews/historical-demand-2026-11-12.md).
+
+### Contenedores intercambiables, 2026-11-12
+
+- [x] Cuatro tipos: Indicadores, Gráficos, Tablas y matrices, Cronologías y calendarios.
+- [x] Cambio de contenido en cabecera y cambio de tipo explícito con vista previa.
+- [x] Geometría v1, filtros compatibles, borrador protegido y respaldo de sesión.
+- [x] Selector con búsqueda `*`, categorías, teclado y diseño adaptable.
+- [x] Regresión, build, formato, esquema y revisión visual de lectura en cuatro anchos.
+
+Ver [DEC-086](../../decisions/086-analysis-container-types.md) y
+[entrega](../../reviews/analysis-containers-2026-11-12.md). Esta mejora de presentación
+no completa los hechos pendientes del catálogo ni modifica sus reglas de negocio.
+
+### Vistas sectoriales predeterminadas, 2026-11-12
+
+- [x] Flota y componentes, Mantenimiento y Repuestos en un selector común.
+- [x] Mi distribución se conserva; adaptar plantillas requiere guardado explícito.
+- [x] Selección en URL, filtros/publicación conservados y borrador protegido.
+- [x] Lectores existentes, regresiones, build, formato, esquema y revisión real de lectura.
+
+Ver [entrega y tarjetas elegidas](../../reviews/analysis-sector-views-2026-11-12.md).

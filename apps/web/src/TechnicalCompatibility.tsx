@@ -4,6 +4,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { appApi, date } from './api';
 import { DetailTabs, ErrorBox, Modal } from './ui';
 import { MultiSelectFilter } from './MultiSelectFilter';
+import { useDraft } from './NavigationGuard';
+import { PartsLink } from './FleetPartsNavigation';
+import { useLocation } from './navigation';
 import {
   technicalCatalog,
   type CompatibilityItem,
@@ -26,21 +29,24 @@ const publicationLabels = {
   failed: 'No se pudo actualizar; se conserva la publicación anterior',
 };
 
-function PublicationStatus({ value }: { value: Publication }) {
+function PublicationStatus({ value, compact = false }: { value: Publication; compact?: boolean }) {
+  if (compact && value.status === 'updated') return null;
   return (
     <div className={`technical-publication publication-${value.status}`}>
       <span role="status">
         <strong>{publicationLabels[value.status]}</strong>
       </span>
-      <details>
-        <summary>Detalle de actualización</summary>
-        <small>
-          {value.calculated_at
-            ? `Publicado ${date(value.calculated_at, true)}`
-            : 'Pendiente de cálculo'}
-        </small>
-        <small>Lote {value.batch_key}</small>
-      </details>
+      {!compact && (
+        <details>
+          <summary>Detalle de actualización</summary>
+          <small>
+            {value.calculated_at
+              ? `Publicado ${date(value.calculated_at, true)}`
+              : 'Pendiente de cálculo'}
+          </small>
+          <small>Lote {value.batch_key}</small>
+        </details>
+      )}
     </div>
   );
 }
@@ -59,7 +65,14 @@ function useTechnicalInvalidation() {
   };
 }
 
-export function VehicleTechnicalPanel({ padron }: { padron: string }) {
+export function VehicleTechnicalPanel({
+  padron,
+  showAdministration = true,
+}: {
+  padron: string;
+  showAdministration?: boolean;
+}) {
+  const location = useLocation();
   const profile = useQuery({
     queryKey: ['technical-profile', padron],
     queryFn: ({ signal }) =>
@@ -76,7 +89,6 @@ export function VehicleTechnicalPanel({ padron }: { padron: string }) {
       <div className="technical-section-heading">
         <div>
           <h2>Datos técnicos</h2>
-          <p>Revisa motor, caja y chasis de este padrón. Pulsa Editar para corregir un dato.</p>
         </div>
       </div>
       {profile.error && <ErrorBox error={profile.error} />}
@@ -84,11 +96,7 @@ export function VehicleTechnicalPanel({ padron }: { padron: string }) {
       {profile.isFetching && !profile.data && <p>Cargando datos técnicos…</p>}
       {profile.data && catalog.data && (
         <>
-          <PublicationStatus value={profile.data.publication} />
-          <p className="technical-help">
-            Una corrección se conserva aunque se importe otro Excel. Puedes volver al dato de Excel
-            desde la edición.
-          </p>
+          <PublicationStatus value={profile.data.publication} compact />
           <div className="technical-group-grid">
             {[
               { title: 'Motor', keys: ['engine_make', 'engine_model', 'fuel'] },
@@ -116,15 +124,14 @@ export function VehicleTechnicalPanel({ padron }: { padron: string }) {
               </section>
             ))}
           </div>
-          <details className="technical-administration">
-            <summary>Administrar valores y equivalencias de escritura</summary>
-            <p>
-              Los catálogos son compartidos por toda la flota. Para corregir este padrón, usa Editar
-              en el dato correspondiente.
-            </p>
-            <CatalogTools catalog={catalog.data} />
-          </details>
-          <small>Fuente de Flota: {date(profile.data.source_observed_at, true)}.</small>
+          {showAdministration && (
+            <PartsLink
+              className="text-button"
+              href={`/app/catalogo/tecnicos?${new URLSearchParams({ technicalReturn: location })}`}
+            >
+              Administrar valores y equivalencias de escritura ↗
+            </PartsLink>
+          )}
         </>
       )}
     </section>
@@ -147,6 +154,13 @@ function TechnicalFieldEditor({
   const [reason, setReason] = useState('');
   const [adding, setAdding] = useState(false);
   const [newValue, setNewValue] = useState('');
+  useDraft(
+    editing &&
+      (state !== field.state ||
+        value !== (field.value_id ?? '') ||
+        reason.trim() !== '' ||
+        newValue.trim() !== ''),
+  );
   const add = useMutation({
     mutationFn: () =>
       appApi<{ id: string; label: string }>('/ficha/catalogo-tecnico', {
@@ -336,11 +350,12 @@ function TechnicalFieldEditor({
   );
 }
 
-function CatalogTools({ catalog }: { catalog: TechnicalCatalog }) {
+export function CatalogTools({ catalog }: { catalog: TechnicalCatalog }) {
   const invalidate = useTechnicalInvalidation();
   const [attribute, setAttribute] = useState('engine_make');
   const [label, setLabel] = useState('');
   const [target, setTarget] = useState('');
+  const releaseDraft = useDraft(Boolean(label.trim()));
   const save = useMutation({
     mutationFn: () => {
       const existing = catalog.aliases.find(
@@ -356,6 +371,7 @@ function CatalogTools({ catalog }: { catalog: TechnicalCatalog }) {
       });
     },
     onSuccess: () => {
+      releaseDraft();
       invalidate();
       setLabel('');
     },

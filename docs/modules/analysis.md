@@ -1,12 +1,134 @@
 # Analisis
 
-La navegacion local muestra **Resumen de salidas**, **Salidas por componente**,
-**Vida historica** y **Salidas repetidas**. General y Por componente se conservan como nombres de los contratos.
+La única navegación abre Panel de análisis en Datos y conserva Movimientos y Por
+componente dentro de Salidas ERP. Histórico por intervalos pertenece a Flota y
+Repeticiones a Datos. General y Por componente se conservan como contratos HTTP.
+Los enlaces al resumen anterior se adaptan según DEC-083, sin montar la interfaz retirada.
 Ver [rutas y regreso con filtros](../reference/navigation.md).
+
+## Panel de análisis personalizable
+
+El selector **Vista** ofrece tres plantillas: Flota y componentes (vencimientos,
+buses afectados y prioridades), Mantenimiento (por atender, próximos MP y
+programación) y Repuestos (demanda preventiva/histórica, costo conocido y pendientes).
+**Mi distribución** conserva el diseño local existente. Cambiar plantilla no lo
+sobrescribe ni altera publicación o filtros. `dashboardView=fleet|maintenance|supplies`
+conserva la selección en la URL; sin parámetro se abre Mi distribución.
+Personalizar una plantilla, o cambiar su contenido, crea un borrador: Guardar lo
+conserva como Mi distribución y Cancelar vuelve a la plantilla. Cambiar vista con
+un borrador pendiente usa la protección existente. Las plantillas no fijan filtros
+ocultos ni convierten costos conocidos en presupuesto total; cada lector mantiene
+su período, corte u horizonte. Ver [entrega](../reviews/analysis-sector-views-2026-11-12.md).
+
+La cabecera de cada tarjeta permite **Cambiar contenido** dentro de cuatro tipos:
+Indicadores, Gráficos, Tablas y matrices, y Cronologías y calendarios. Cambiar tipo
+es explícito. Personalizar ofrece añadir por tipo, conservando la paleta por
+categoría/visualización y la distribución v1. Los gráficos se pueden buscar por
+Comparación, Evolución, Composición y cobertura, Distribución o Relación.
+El selector organiza categorías en una columna izquierda y contenidos compactos
+a la derecha, con selección y acciones al pie. En móvil usa un desplegable de
+categoría. La búsqueda con `*` cruza categorías y muestra conteos; evita repetir
+el tipo y el período en cada opción cuando son comunes.
+El reemplazo preserva geometría y filtros compatibles; avisa si necesita ampliar
+el espacio o retirar filtros locales. En consulta se guarda localmente al aplicar;
+en edición forma parte del borrador protegido. Ver [DEC-086](../decisions/086-analysis-container-types.md).
+
+`/app/datos/panel` es la entrada de Datos e Inicio. Seis tarjetas comparten período,
+familias múltiples y una identidad exacta de componente/sistema. Los desplegables
+reutilizan DEC-075 y teclado. Doce meses comprende el primer día del mes situado
+once meses antes hasta la última salida publicada; seis meses, todo el histórico
+y fechas personalizadas mantienen ese mismo origen publicado.
+
+| Lector | Contrato |
+| --- | --- |
+| `GET /analisis/panel/opciones` | `calculation_id` opcional; publicación, lote, fechas, familias e identidades exactas |
+| `GET /analisis/panel/resumen` | Publicación obligatoria, fechas inclusivas, `family` repetida, `component_scope`; movimientos, costo/cobertura y meses |
+| `GET /analisis/panel/ranking` | Mismos filtros; dimensión `component` o `padron`, métrica `outputs` o `cost`; diez grupos con identidades estructuradas |
+
+`component_scope` es JSON de dos cadenas, por ejemplo `["ACEITE MOTOR","MOTOR"]`.
+Es aditivo en Movimientos y Salidas repetidas; lo valida `AnalysisComponentScope`.
+Sistema vacío es exacto. UUID mal formado, alcance o fechas inválidas devuelven 422;
+publicación ausente, no publicada o de otro tipo, 404, sin sustituirla por la última.
+
+El resumen comparte consulta entre indicadores y evolución. Distingue costo cero,
+ausencia de precio y cobertura parcial. Completa meses intermedios dentro del rango
+publicado; un mes con movimientos pero ningún precio tiene costo nulo. El ranking
+monetario excluye grupos sin costo conocido e informa su número. Agregaciones y filtros
+se aplican en servidor sobre resultados derivados, con caché acotada por publicación.
+
+Repeticiones reutiliza `/analisis/salidas-repetidas` con el mismo cálculo y alcance,
+`include_events=false`, `sort=priority` y cinco casos; su total procede del servidor.
+El período conserva la semántica de casos que intersectan las fechas seleccionadas.
+
+`analysisCalculation` fija todas las lecturas y el icono de cobertura. Actualizar datos
+adopta explícitamente la última versión, conserva filtros y métricas y recalcula solo
+períodos relativos. Los lectores independientes se activan por tarjetas visibles;
+ocultarlas cancela las solicitudes que dejaron de necesitarse. No cambian publicación
+por foco o invalidación. Cada consulta secundaria tiene reintento independiente.
+
+La rejilla usa doce columnas, filas de 56 px y separación de 16 px. Personalizar
+permite mover, redimensionar, añadir y quitar sin duplicados. Guardar, cancelar y
+restaurar operan sobre borrador protegido. Flechas, Supr y Escape tienen equivalencia
+de teclado y anuncios. En consulta, debajo de 960 px se deriva una representación de
+seis columnas; debajo de 600 px, una columna. El editor mantiene doce columnas desde
+600 px de área disponible, permitiendo tamaño libre también en portátiles. Debajo
+ofrece Subir/bajar y selección de tarjetas. Cambiar de ancho por sí solo no sobrescribe
+la geometría canónica.
+
+El editor dispone de una paleta lateral (superior cuando falta ancho) con casillas
+para elegir tarjetas visibles. Admite arrastrarlas directamente a la parrilla,
+también cuando ya están presentes. Toda la cabecera mueve; el tirador visible de la
+esquina redimensiona. Se muestra el encaje previsto y las vecinas se apartan mediante
+un resorte; al soltar se compactan. Los gestos fuera, Escape, pérdida de captura y
+`pointercancel` cancelan sin alterar el borrador anterior al gesto. React conserva el
+contenido; referencias y `requestAnimationFrame` actualizan la geometría animada,
+con limpieza y respeto por movimiento reducido.
+
+Los controles de las tarjetas se integran en su cabecera: selección directa de
+Movimientos/Costo e iconos Barras/Líneas para Evolución mensual. Se ajustan a una
+segunda línea cuando falta ancho. Son grupos de radio nativos con foco y flechas,
+conservan las mismas claves de URL y no inician el arrastre de la tarjeta. La selección
+de evolución reutiliza el resumen; la métrica de cada ranking recarga solo ese lector.
+
+`allin.analysis.layout.v1` conserva solo geometría validada. Distribución vacía es válida;
+JSON inválido restaura el diseño inicial con aviso. Almacenamiento bloqueado permite
+aplicación temporal durante la sesión. Las tarjetas profundizan a Movimientos o
+Repeticiones con publicación y filtros, incluyendo sistema vacío. `analysisReturn`
+recupera período, métricas y filtros mediante un destino interno al panel.
+Ver [DEC-082](../decisions/082-local-analysis-dashboard.md) y
+[pruebas y evidencia](../reviews/analysis-dashboard-2026-11-11.md).
+
+## Salidas ERP en Datos
+
+`/app/datos/salidas?view=movimientos` abre la tabla de movimientos elegida en la opción 1.
+Consulta el producto `analysis` publicado: desde `analysis-general-v4-all-net-outputs`
+incluye todas las salidas netas del alcance publicado, después de conciliar
+anulaciones, incluso sin clasificación o con códigos fuera de uso. `Activo en Ficha`
+no elimina movimientos. Los códigos sin clasificación inequívoca se muestran como
+«Sin clasificar», sin inventar un componente ni duplicar la salida entre candidatos.
+Conserva el corte, los padrones reconocidos y las reglas de conciliación existentes.
+Las publicaciones anteriores mantienen su resultado; hay que adoptar explícitamente
+una publicación nueva para consultar la corrección. Ver [DEC-089](../decisions/089-component-tracking-and-output-history.md).
+La descripción del producto destaca, con fecha/OT, padrón y cantidad/unidad. Cualquier
+parte de la fila abre su detalle; el código se muestra debajo de la descripción en la
+ventana, junto a componente/sistema, familia y kilometraje disponible.
+
+`GET /analisis/movimientos` filtra y pagina antes de devolver 25 registros. Admite búsqueda
+DEC-075, fechas inclusivas, componente/padrón/familia/sistema múltiples y orden por fecha.
+`GET /analisis/movimientos/{id}` abre una sola salida de la misma publicación. Ambos siguen
+`product_run_id(..., "analysis")`, incluso si el producto se reutilizó desde otro lote;
+no recorren fuentes ERP ni realizan escrituras.
+
+`outputsCalculation` fija la publicación al entrar y recargar. Actualizar datos adopta
+explícitamente la última y reinicia página/detalle, conservando filtros. El icono `(i)`
+usa ese mismo cálculo. Los enlaces a Flota/Catálogo guardan un regreso interno seguro.
+El lector Resumen y la vista Por componente conservan sus contratos de última publicación y consultas
+independientes; no se presentan como resúmenes históricos del cálculo fijado en Movimientos.
+Ver [entrega y pruebas](../reviews/data-outputs-2026-11-10.md).
 
 ## Primer corte: Analisis General
 
-Objetivo operativo: entender cuantas salidas clasificadas existen, como evolucionan y en que
+Objetivo operativo: entender cuantas salidas netas existen, como evolucionan y en que
 componentes, sistemas, familias o padrones se concentra su impacto.
 
 El worker construye `derived_analysis_movements` junto con el calculo publicado. Cada fila conserva
@@ -27,7 +149,8 @@ codigos.
 
 ## Limites
 
-- Solo entran salidas netas con clasificacion efectiva.
+- Entran salidas netas del corte y flota reconocida, con o sin clasificación efectiva;
+  filtrar un componente excluye las que no se pueden atribuir a él.
 - La suma de cantidad puede mezclar unidades y se rotula como informativa.
 - El costo es `cantidad x precio referencial`, en PEN; no es costo contable. Se informa cuantas
   salidas no tienen precio.
@@ -177,6 +300,22 @@ verifica conteos publicados contra el detalle y captura la pantalla a 1440, 900 
 Es una consulta de solo lectura que necesita datos privados; las capturas quedan en
 `apps/web/test-results/`, excluido de Git.
 
+## Histórico por intervalos en Flota
+
+La consulta reorganizada de Vida histórica se encuentra en Flota → Histórico por
+intervalos (`/app/flota/estado-piezas/historico`). Reutiliza estos mismos lectores
+y el cálculo publicado. El acceso anterior de Análisis se adapta a la misma vista.
+La publicación se fija mediante `historyCalculation`; solo Actualizar datos adopta
+una más reciente. Selector de componente/sistema con búsqueda `*`, filtros exactos,
+grupos de 25 e intervalos de 20 por página; filtros y detalles persisten al recargar.
+
+El resumen muestra mediana, frecuencia publicada y buses con evidencia. La
+comparación Nuevo/Reparado aparece si hay ambas condiciones, sin repetir el global.
+Las filas abren intervalos válidos o excluidos y luego la evidencia de las dos
+salidas, con descripción, código, OT, fecha y kilometraje. Las explicaciones y
+tasas históricas de líquidos se despliegan bajo demanda; no se confunden con la
+ventana actual de Consumo de líquidos. Ver [entrega](../reviews/fleet-historical-2026-11-05.md).
+
 ## Salidas Repetidas
 
 `repeated-outputs-v4` conserva la deteccion de v3 y aplica la condicion de DEC-058.
@@ -209,10 +348,110 @@ solo filtra y pagina. La pantalla muestra resumen, filtros, episodios y el detal
 con fecha, kilometraje, OT, codigo, descripcion ERP y cantidad. `0012_salidas_repetidas` crea el
 primer esquema y `0014_liquidos_historicos` agrega la configuracion de referencia familiar.
 
+### Repeticiones en Datos
+
+`/app/datos/salidas/repeticiones` usa una lista por severidad, con componente,
+padrón/familia, motivo, prioridad y resultado. Piezas muestran recorrido o tiempo;
+líquidos/cupos muestran cantidad y límite publicado. Cada fila abre un `Modal`
+compartido con evidencia de todas las salidas del caso, de diez en diez. Descripciones
+destacan sobre códigos. Referencia, tolerancia, cupo, mediana/muestra y ventana se
+conservan bajo un despliegue; los problemas de datos se muestran explícitamente.
+
+El panel admite publicación preventiva opcional, búsqueda DEC-075, orden por
+prioridad o fecha e `include_events=false`. La presentación nueva pide páginas de
+25 sin evidencias, y GET `/analisis/salidas-repetidas/{id}` carga el caso al abrirlo.
+`repeatedCalculation` fija panel, detalle y cobertura. Sigue la referencia al producto
+`repeated`, incluso si procede de otra ejecución/lote. La caché respeta el UUID
+solicitado, sin consultar primero la última publicación para reemplazarlo.
+
+Fechas filtran casos cuyo intervalo intersecta el período. En líquidos/cupos, las
+salidas de evidencia pertenecen a la ventana kilométrica publicada: no deben rotularse
+como todas ocurridas el día del caso. Se indica «Al» para ese corte. La severidad
+publicada no se recalcula en React. Orden: crítico, alto, medio, revisar y valores
+desconocidos al final; dentro de cada nivel, fecha e ID descendentes. No se modifican
+umbrales, reglas de condición, eventos ni identidades de Alertas.
+
+El lector anterior mantiene páginas de 30, orden por fecha y evidencias incluidas
+por defecto para clientes existentes; la interfaz usa la vista canónica paginada de 25.
+Ver [entrega](../reviews/repeated-outputs-2026-11-10.md) y DEC-083.
+
 ## Consultas preparadas (DEC-068)
+
+La ampliación de [DEC-084](../decisions/084-dashboard-catalog-and-filter-scopes.md)
+mantiene seis tarjetas iniciales; su primera ampliación habilitó 24 tipos, agrupados y
+buscables. Familia/padrón son globales; período solo afecta historial. Componentes
+y MPs muestran el corte; demanda usa horizonte local 30/60/90. Los locales se
+guardan en `cardFilters` en URL, con validación por capacidades. Limpiar globales
+conserva locales; restablecimiento por tarjeta y eliminación conjunta disponibles.
+
+`/analisis/panel/opciones` añade padrones, sistemas, condiciones, estados de piezas,
+tipos/severidades y unidades de necesidades. Resumen añade `details` con buses,
+códigos, OT, identidades componente/sistema distintas y última fecha. Ranking admite
+también familia/sistema (incluido vacío). Ambos aceptan padrón, sistema y condición.
+
+`GET /analisis/panel/tarjeta` exige cálculo y dominio
+`historical|preventive|composition|parts|projection`. Devuelve agregados pequeños,
+sin evidencias masivas: intervalos terminados en período, estados publicados,
+o necesidades de siguiente MP hasta el horizonte. Demanda usa los pendientes del
+worker y distingue costo desconocido de cero. Falta de preparación/contrato antiguo
+se comunica con 409; no se reconstruye con reglas actuales. Los lectores siguen
+referencias de producto reutilizado. No hay cambios de esquema ni worker.
+
+Profundizar conserva `outputsCondition`/`outputsExactSystem` o `exactSystem` en
+Repeticiones, además de identidad exacta, familias/padrones, fechas y regreso.
+Los adaptadores anteriores conservan sus contratos sin estos parámetros nuevos.
 
 Las dimensiones, opciones y rangos se publican una vez por cálculo. Las agregaciones
 filtradas conservan su alcance y usan una caché acotada por publicación y filtros.
 Si un cálculo reutiliza Análisis, Histórico o Salidas Repetidas, la API sigue la referencia
 explícita al producto original; nunca combina las últimas filas independientes de cada
 tabla. Cambiar publicaciones invalida las consultas afectadas.
+
+### Catálogo ampliado por categoría y visualización
+
+Las tarjetas mantienen un único contenedor desplazable para el contenido. El
+título, el contexto y los controles de paginación quedan fuera de ese contenedor.
+Tablas, matrices, gráficos largos y cronologías comparten el mismo patrón; no
+añaden una segunda barra vertical. «Ver datos» usa también un solo cuerpo
+desplazable, con cabecera y acciones fijas. Se conserva la página completa de
+resultados al reducir una tarjeta; el tamaño no limita las filas consultadas.
+
+Se añaden 366 variantes al catálogo compartido (390 opciones, 16 categorías),
+con tipos de barras agrupadas/apiladas/divergentes, Pareto, matrices, histogramas,
+cajas, dispersión, cascadas, calendarios, cronologías y tablas paginadas. Se mantienen
+los 24 IDs y la distribución existente. El lector `/analisis/panel/elemento` devuelve
+resultados acotados, cobertura y motivos de indisponibilidad; todas las lecturas
+fijan la publicación. Los hechos compartidos tienen caché acotada y las tarjetas
+se consultan al acercarse al área visible. Los selectores de opciones añaden unidades
+y tipos MP de la publicación. Los filtros locales incorporan código/OT con `*`,
+Top N, tipo MP, selección de caso y página independiente.
+
+355 opciones tienen lectores; 35 señalan productos aún no migrados. La demanda
+histórica y sus 24 tarjetas usan el producto del worker de DEC-085: ventana 12/24
+meses y horizonte 30/60/90, descontando el MP por bus. «Ver eventos de respaldo»
+ofrece evidencia paginada de la familia/componente. La distribución y el único
+contenedor desplazable se conservan. No se declara equivalencia de engrase,
+overhaul ni verificaciones físicas. Ver [matriz, fuentes y pruebas](../reviews/dashboard-complete-catalog-2026-11-11.md).
+
+
+## Sede histórica de los movimientos
+
+Ver [DEC-088](../decisions/088-historical-movement-sites.md). `site` es repetible y
+exacto; `__none__` representa una Sede ausente, no la ausencia de filtro. Afecta a
+cantidades y costos atribuibles y a conteos distintos calculados tras filtrar.
+La consulta mantiene una fila por evento, incluso al seleccionar varias sedes.
+El detalle de salida incluye `sites` y `site_attributions` con las filas originales.
+
+Panel, Movimientos, Por componente y los lectores contextuales comparten el alcance.
+Repeticiones e intervalos se seleccionan por participación y conservan toda la
+observación. En Líquidos se seleccionan ventanas que contienen salidas de esas
+sedes; las referencias familiares/de flota y kilómetros no se recalculan por sede.
+Las tarjetas no compatibles conservan su geometría y muestran «Global · Sede no
+aplica». La matriz de capacidades reside en el registro compartido, no en listas
+independientes de React y API.
+
+`GET /analisis/sedes?calculation_id=…` ofrece opciones pequeñas de la publicación;
+Panel y Movimientos reutilizan las que ya obtienen en su lector inicial. Los
+campos `sites_available` y `sites` distinguen publicaciones sin atribución de una
+selección sin coincidencias. La primera situación devuelve 409 al solicitar Sede;
+la segunda devuelve vacío. No se cambia la versión fijada.

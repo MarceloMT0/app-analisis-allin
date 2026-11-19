@@ -1,0 +1,167 @@
+.component-picker {
+  position: relative;
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.code-classification-fields {
+  align-items: start;
+}
+.code-system-field {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.content-panel:has(.component-picker-popover) {
+  overflow: visible;
+}
+.component-picker > span {
+  color: var(--muted);
+  font-size: 13px;
+}
+.component-picker-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 13px;
+  border: 1px solid #b7c7bf;
+  border-radius: var(--radius-control);
+  background: #f2f5f3;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+.component-picker-trigger > span {
+  overflow-wrap: anywhere;
+}
+.component-picker-trigger svg {
+  flex-shrink: 0;
+}
+.component-picker-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.component-picker-popover {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 6px);
+  left: 0;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--panel);
+  box-shadow: var(--shadow-popover);
+  overflow: hidden;
+}
+.component-picker-search {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 12px;
+  border: 1px solid #b7c7bf;
+  border-radius: var(--radius-control);
+  padding: 0 10px;
+  color: var(--muted);
+  background: #f2f5f3;
+}
+.component-picker-search:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.component-picker-search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  padding: 10px 0;
+  background: transparent !important;
+}
+.component-picker-search input:focus {
+  outline: none;
+  box-shadow: none;
+}
+.component-picker-options {
+  max-height: min(300px, 35dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 6px;
+}
+.component-picker-options > button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 42px;
+  padding: 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.component-picker-options > button.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.component-picker-options > button[aria-selected='true'] {
+  font-weight: 650;
+}
+.component-picker-options > button svg {
+  flex-shrink: 0;
+}
+.component-picker-popover footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 12px;
+  border-top: 1px solid var(--border);
+}
+.component-picker-popover footer > span {
+  color: var(--muted);
+  font-size: 12px;
+  margin-right: auto;
+}
+.component-picker-popover .text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.component-picker-message {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 12px 12px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.component-picker-create {
+  padding: 14px;
+}
+.component-picker-create label {
+  display: grid;
+  gap: 7px;
+}
+.component-picker-create p {
+  color: var(--muted);
+  font-size: 12px;
+}
+.component-picker-create > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+@media (max-width: 760px) {
+  .component-picker-options {
+    max-height: 25dvh;
+  }
+}

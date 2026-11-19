@@ -1,12 +1,30 @@
 # API del corte local
 
+## Comodín de búsqueda (DEC-075)
+
+Los parámetros de búsqueda `query` de Catálogo, mesa de componentes, Ficha,
+Preventivos, Proyección y Alertas, y `padron` de la consulta de intervenciones,
+admiten `*` como cero o más caracteres. `0108*` fija el comienzo, `*.N` el final y
+`*aceite*motor*` conserva el orden de los fragmentos. `~*` es literal; `%` y `_`
+no son comodines SQL. Sin `*`, se conserva el modo anterior, incluido padrón exacto
+en Ficha e intervenciones. Los parámetros de selección exacta y las identidades de
+las rutas no se reinterpretan. El filtro se aplica antes de total/offset/limit,
+manteniendo publicación, otros filtros y paginación. Ver
+[DEC-075](../decisions/075-text-search-wildcards.md).
+
 ## Consumo de líquidos en Ficha
 
 - `GET /ficha/consumo-liquidos/opciones`: publicación, disponibilidad, cobertura,
-  líquidos, unidades y familias; no descarga hechos ni padrones.
+  líquidos, unidades y familias; no descarga hechos ni padrones. Admite
+  `calculation_id` UUID opcional para fijar una publicación preventiva válida.
+  Sin él usa la última del lote actual. Publicación desconocida/no publicada/de
+  otro tipo: 404; UUID inválido: 422; sin hechos conserva `available=false`.
 - `GET /ficha/consumo-liquidos/ranking`: `calculation_id`, `liquid_id`, `unit`,
   `date_to` (corte de los últimos 15.000 km); `family` repetible,
-  `view=comparable|review`, `offset`, `limit` (25 inicial; máximo 100).
+  `view=comparable|review`, `offset`, `limit` (25 inicial; máximo 100). `query`
+  opcional (máximo 100 caracteres) busca padrón/familia con DEC-075 antes de los
+  conteos y la página. Conserva posición y referencias calculadas sobre todos
+  los pares; no recalcula promedios sobre la selección visual.
 - `GET /ficha/consumo-liquidos/padrones/{padron}`: misma publicación/identidad/unidad,
   `date_to` y `months=3|6|12` (6 inicial).
 - `GET /ficha/consumo-liquidos/padrones/{padron}/salidas`: misma publicación/identidad/
@@ -198,6 +216,13 @@ El prefijo `/preventivos/importaciones/excel` implementa creacion de cargas, env
 ## Detalle del proximo MP
 
 `GET /preventivos/padrones/{padron}` incluye `next_maintenance_package`: grupos `changes`, `tasks` y `pending`, mensajes, cantidades tipadas y procedencia. Pertenece al mismo calculo publicado del estado preventivo. En ejecuciones antiguas es `null` hasta recalcular. Ver `../modules/preventivos/next-maintenance.md`.
+El paquete añade `code_descriptions`, un mapa de códigos previstos y registrados a
+sus descripciones, resuelto desde el lote de la publicación solicitada mediante la
+misma preferencia ERP/Maestro de Ficha. Un código desconocido se omite del mapa.
+Programación consulta las cinco salidas del bus/componente/sistema bajo demanda con
+`GET /ficha/padrones/{padron}/ultimas-salidas`, usando el `calculation_id` del paquete,
+sin restringir al código previsto del plan.
+
 
 La ampliacion `component-progress-v2` agrega corte, ultima lectura, grupos de inspecciones y `progress` nullable por repuesto (frecuencia, recorrido, porcentaje, motivo y ultimo registro). La API devuelve el snapshot del worker; no calcula esas reglas en HTTP. Admite snapshots anteriores y evidencia ERP o confirmada en la app. La procedencia permanece interna aunque este bloque visual no la muestre.
 
@@ -247,8 +272,14 @@ crean un `recalculation_job`; ninguna modifica `import_source_rows` ni los Excel
 
 ## Vida historica de componentes
 
-- `GET /analisis/vida-historica`: selector de componente + sistema y estadisticas publicadas
-  por familia/codigo/condicion. Parametros opcionales: `family`, `code`, `condition`
+- `GET /analisis/vida-historica`: selector de componente + sistema y estadísticas
+  publicadas por familia/código/condición.
+  Admite `calculation_id` UUID opcional para fijar la publicación preventiva: debe
+  estar publicada y ser de tipo `preventive_status` (404 en otro caso; UUID inválido,
+  422). Sin el parámetro conserva la última publicación del lote actual. Tanto el
+  resumen como los intervalos siguen el origen inmutable del producto `historical`
+  si fue reutilizado; la respuesta conserva el UUID de la publicación solicitada.
+  Parámetros opcionales: `family`, `code`, `condition`
   (`GLOBAL`, `NUEVO`, `REPARADO`, `GENERAL`, `NO RESUELTA`), `group_by`
   (`family`, `code`, `family_code`; por defecto `family`), `offset` y `limit` (1–100, inicialmente 30).
   Los grupos se ordenan por mayor numero de intervalos validos y solo se listan si tienen
@@ -282,9 +313,9 @@ Vida historica en el ultimo calculo devuelve 503. Al desplegar esta version se d
 
 ## Proyeccion
 
-- `GET /proyeccion/preventiva`: devuelve el snapshot publicado `preventive-projection-v1` del ultimo lote y calculo, con corte, horizonte de 90 dias, proximo MP por padron, lineas del paquete y demanda agregada por codigo y unidad.
+- `GET /proyeccion/preventiva`: devuelve la proyección publicada `preventive-projection-v2` del cálculo preventivo solicitado o vigente: siguiente MP, fecha estimada y necesidades con producto seleccionado por historial compatible, evidencia y demanda agregada por código/unidad. El horizonte se conserva en 90 días.
 
-La ruta es de solo lectura. Si todavia no existe un snapshot publicado responde 503. Los codigos nuevos sin resolver conservan su cantidad bajo el codigo original y se identifican para revision; el costo conocido es parcial cuando falta precio.
+La ruta es de solo lectura. Si todavia no existe un snapshot publicado responde 503. La selección exige código `.N` activo, clasificación inequívoca y compatibilidad confirmada con el padrón destinatario. Si no hay candidato, la necesidad no recupera automáticamente el código del plan. Las cantidades con unidad no verificable permanecen por resolver; los costos conocidos pueden ser parciales.
 
 ## Ficha
 
@@ -306,8 +337,15 @@ La ruta es de solo lectura. Si todavia no existe un snapshot publicado responde 
   situaciones `states`, familia, estado operativo, orden y paginacion; devuelve el ranking
   combinado de padrones y el desglose de los componentes relacionados.
 
+La comparación acepta además `calculation_id` opcional: fija una publicación
+preventiva válida o responde 404, conservando el último cálculo como valor
+predeterminado al omitirlo. `code_descriptions` añade las descripciones de los
+códigos de evidencia de la página, consultadas conjuntamente en el lote fijado.
+No se descargan movimientos ERP por bus ni se alteran los criterios del ranking.
+
 Los endpoints son de solo lectura. Salidas bajo mínimo fija la publicación explícita;
-las demás consultas usan el último lote y cálculo publicados. No leen
+las consultas que admiten `calculation_id` conservan su último lote/cálculo como
+valor predeterminado cuando se omite. No leen
 Excel, no crean auditoria y no reconstruyen estados o recorridos dentro de HTTP. El worker
 publica la Ficha mediante `0008_ficha_vehiculo`. Contrato y limites en `../modules/ficha.md`.
 
@@ -437,14 +475,16 @@ Lecturas aditivas; los endpoints anteriores conservan su contrato:
 - `GET /preventivos/componentes/compatibilidades/propuestas`: revisión de aceites bajo demanda.
 - `GET /preventivos/publicaciones/estado`: publicaciones, revisiones, importación y actividad.
 - `GET /preventivos/publicaciones/{calculation_id}/productos`: firma de entradas y orígenes.
-- `GET /proyeccion/preventiva/resumen`: totales globales, familias y cálculo vigente.
+- `GET /proyeccion/preventiva/resumen`: totales globales, familias y cálculo vigente; admite `calculation_id` para fijar la publicación.
 - `GET /proyeccion/preventiva/vehiculos?calculation_id=...`: páginas sin líneas, `view`
   upcoming/review, `family` repetible, `query`, offset/limit (25, máximo 100).
 - `GET /proyeccion/preventiva/vehiculos/{padron}?calculation_id=...`: vehículo y página de
   repuestos (50, máximo 100), conservando orden original.
-- `GET /proyeccion/preventiva/demanda?calculation_id=...`: demanda global paginada (50/100).
+- `GET /proyeccion/preventiva/demanda?calculation_id=...&period_days=30|60|90`: demanda global paginada (50/100), agrupada después de filtrar necesidades por período.
+- `GET /proyeccion/preventiva/demanda/necesidades?calculation_id=...&period_days=...&code=...&unit=...`: desglose paginado de necesidades y evidencia de selección.
+- `GET /proyeccion/preventiva/demanda/por-resolver?calculation_id=...&period_days=...`: necesidades sin candidato o con cantidad/unidad sin resolver.
 
-Las páginas de Proyección requieren el cálculo explícito. Otro cálculo publicado
+Los endpoints de demanda aceptan períodos 30/60/90 dentro del horizonte publicado de 90 días. Las páginas de Proyección requieren el cálculo explícito. Otro cálculo publicado
 permanece consultable; uno inexistente/no publicado devuelve 404. Los filtros de
 vehículos no alteran indicadores ni demanda global. La configuración guardada mantiene
 su versión optimista independiente de las páginas y del cálculo publicado.
@@ -508,6 +548,14 @@ revisa en el flujo existente de importaciones. Los contratos de negocio se conse
 
 ### Intervenciones y campañas (DEC-073)
 
+`GET /ficha/intervenciones/opciones` conserva `vehicles` y `components` con el par
+exacto componente/sistema. `codes` contiene solo códigos activos y el campo aditivo
+`products` aporta `{code, description}` de esos mismos códigos. Las descripciones
+proceden de la evidencia ERP preparada o Maestro del mismo lote, en lectura agrupada.
+No se elimina un componente por no tener productos activos: el código instalado es
+opcional. El guardado de trabajo/campaña y su ejecución rechazan un código retirado
+con 422; el historial y los reintentos idempotentes guardados conservan su contenido.
+
 Base `/ficha/intervenciones`: GET opciones, GET referencias/{padron}, GET/POST campanas,
 PUT campanas/{id}, GET historial (padron/offset/limit), POST ejecución y
 POST {id}/anular. Contratos: `allin_contracts.interventions`. Ejecución atómica con
@@ -517,10 +565,41 @@ request_id UUID idempotente, campaign_version, vehicles (padrón/fecha/km), item
 Anular exige expected_version y motivo. Escribe auditoría y encola preventive_status;
 no crea salidas ERP ni materializa cálculos dentro de HTTP.
 
-WorkspaceChange agrega family_frequency, family, codes, inherit para mantener los
-grupos de excepciones heredadas. Sin inherit se guarda frequency_km (null mantiene
-Por revisar); con inherit se quita el ajuste para usar la general. Conserva la versión
-optimista del workspace y publicación por worker.
+El historial admite también `query` (búsqueda DEC-075 sobre padrón, componente,
+sistema, código, observaciones y campaña), `component`/`system` exactos,
+`condition=new|repair`, `status=all|active|voided` y `date_from`/`date_to` inclusivas.
+Sin filtros nuevos conserva el alcance anterior. Devuelve además `total`, `offset`,
+`limit` y opciones globales `components` por par componente/sistema. Todos los filtros
+se aplican antes del conteo/página. Fechas invertidas o enums inválidos devuelven 422.
+`GET /ficha/intervenciones/registros/{uuid}` lee un trabajo actual con su versión,
+incluidos anulados: UUID inválido 422 y registro inexistente 404. Ambos lectores son
+de solo lectura y no dependen de la publicación preventiva visible.
+
+Lectores aditivos de Campañas, bajo `/ficha/intervenciones`:
+
+- `GET /campanas/lista?query=&offset=0&limit=25`: nombre/observaciones con DEC-075,
+  conteo antes de paginar, componentes de la plantilla, buses distintos con historia,
+  cantidad de registros activos y fecha del último registro (incluye anulados).
+- `GET /campanas/{uuid}`: plantilla actual, conteos y descripciones agrupadas de
+  códigos de la definición. No modifica las descripciones de trabajos históricos.
+- `GET /campanas/{uuid}/buses?query=&offset=0&limit=25`: solo buses con registros,
+  busca padrón con `*`; compara presencia de componentes/sistema/condición de la
+  definición actual frente a registros activos mediante `allin_core.campaigns`.
+- `GET /campanas/{uuid}/buses/{padron}`: mismo resumen y cobertura con último
+  registro vigente de cada trabajo. Sin historia en esa campaña: 404.
+- El GET del historial admite `campaign_id` UUID exacto, antes de filtrar/paginar.
+  UUID inválido: 422; campaña inexistente: 404. Sin parámetro conserva su alcance.
+
+Los límites de página son 1–100; desplazamientos negativos devuelven 422. El lector
+clásico `GET /campanas` conserva su array. No se escribe, audita ni encola al consultar.
+La cobertura indica presencia, no cumplimiento de cantidades ni asignación de buses.
+
+DEC-076 retira `WorkspaceChange.action=family_frequency`: se rechaza con 422 sin
+escrituras. Los lectores conservan `settings.family_frequencies={}` por compatibilidad
+y el núcleo ignora contenidos antiguos de esa capa. Las excepciones técnicas nuevas
+rechazan condiciones con `attribute=family`; no cambia la compatibilidad. Los ajustes
+actuales usan `frequency` para componente, variante o código, y `frequency_exceptions`
+para características técnicas distintas de familia.
 
 
 `GET /ficha/intervenciones/frecuencias` recibe component y system, code opcional y hasta
@@ -574,7 +653,13 @@ durante la preparación devuelve 409. No se modifican contratos históricos de F
 
 ## Alertas severas
 
-GET `/alertas/resumen` devuelve publicación, contadores, cobertura y opciones; GET
+GET `/alertas/resumen` devuelve publicación, contadores, cobertura y opciones.
+Admite `calculation_id` opcional para una publicación fija de tipo
+`operational_alerts`: UUID mal formado devuelve 422 y publicación inexistente,
+no publicada o de otro tipo devuelve 404, sin sustituirla por la última.
+Sin parámetro conserva la resolución vigente por último lote publicado. Los
+contadores siguen correspondiendo a los casos por atender de toda esa publicación,
+incluyendo el estado operativo actual de atención. GET
 `/alertas` exige calculation_id y admite view=active|attended|history, kind, subject_id,
 query, target=mp|component, offset y limit (25 inicial, máximo 100). GET `/alertas/{id}`
 y `/alertas/{id}/evidencia` fijan la misma publicación. La evidencia pagina 50 elementos.
@@ -587,3 +672,284 @@ POST `/alertas/configuracion/simular` devuelve 202 e id; GET
 `/alertas/configuracion/simular/{id}` devuelve pending/completed/failed y conteos,
 altas y bajas previstas. La simulación debe corresponder al mismo actor, borrador,
 publicación y revisiones al guardar. Reglas y activación: `modules/alerts.md`.
+
+
+### Sistema en la clasificación individual de Código ERP (2026-11-04)
+
+`GET /preventivos/componentes` añade `component_systems`, un mapa de nombre de
+componente a sus sistemas efectivos no vacíos. Se calcula antes de búsqueda,
+filtros y paginación; `activity=all&limit=1` incluye también asociaciones de códigos
+inactivos. Los componentes sin sistema tienen una lista vacía.
+`POST /preventivos/componentes/{codigo}/correccion` acepta `system` vacío u omitido:
+si el componente tiene un sistema se completa; si no tiene sistemas se conserva
+vacío; si tiene varios, devuelve 422 hasta recibir una elección. Los sistemas
+explícitos, equivalencias, concurrencia, auditoría y recálculo conservan su contrato.
+
+
+### Variante opcional al clasificar un código (2026-11-04)
+
+`GET /preventivos/componentes/{codigo}/clasificacion-variantes` recibe `component`
+y `system` exactos, y devuelve `variants: [{id, name, version}]` activos del destino,
+`current_variant_id` y `policy_version` del código. No carga resultados ni crea datos.
+`POST /preventivos/componentes/{codigo}/correccion` acepta opcionalmente
+`variant_assignment: {variant_id, variant_expected_version, expected_version}`.
+Omitirlo conserva asociaciones; `variant_id: null` retira explícitamente una
+asociación existente. Valida destino y estado activo, versiones de variante y política,
+y usa la misma transacción que la clasificación: 409 ante versión cambiada, 422 ante
+variante inactiva/inexistente o ajena al destino. Conserva declaraciones propias,
+actividad, auditoría y el recálculo existentes. Sin migración de esquema.
+
+
+### Paginación del historial de Catálogo (2026-11-04)
+
+`GET /preventivos/componentes/historial` mantiene la respuesta `ComponentHistoryRead[]`
+y `limit` predeterminado 100 (máximo 200). Añade `offset >= 0`, predeterminado 0,
+y orden estable `occurred_at DESC, id DESC`, también para marcas de tiempo iguales.
+La web general y contextual consulta bloques de 51 desde offsets 0, 50, 100, etc.;
+muestra 50 y usa la fila adicional para habilitar Mostrar más cambios. No modifica
+operaciones, auditorías ni acciones de deshacer.
+
+
+### Observaciones del catálogo y destinos de revisión (2026-11-04)
+
+`GET /preventivos/componentes` añade `observations_only` (false por defecto), que selecciona
+códigos con componente y advertencias actuales antes de filtros/paginación; no incluye
+sin clasificar. `observation_total` cuenta esos códigos bajo el alcance de actividad.
+Cada item y detalle conserva `issues` y añade `observations`, con `kind`, `message`, `family`,
+`activity`, `source_row` y `padrons`. Los tipos identifican clasificación, advertencia del
+plan, frecuencia vigente, asociación/regla técnica o datos de vehículos. La configuración
+actual superpone su propia lista tipada y mantiene excluidas las advertencias de respaldo
+obsoletas, igual que `issues`. No se derivan destinos mediante coincidencias de texto en UI.
+El núcleo conserva estados y precedencia existentes; únicamente añade metadatos de revisión.
+
+
+DEC-077 retira el tipo `activity_mismatch` de `ComponentCatalogObservationRead`.
+Los lectores de códigos, grupos, pendientes y detalles dejan de generar esa
+observación o el estado Pendiente por diferencias de texto con las actividades
+MP. Búsqueda, paginación y contadores se aplican al catálogo actualizado. No se
+modifican endpoints de escritura ni las asignaciones de componente/sistema.
+
+
+DEC-078: en Catálogo, la pertenencia a MP no produce `frequency_current_missing`
+por sí sola. Sin valores positivos conocidos, `frequency_km=null` y
+`frequency_state=undefined`; la UI muestra «Sin frecuencia definida». Los avisos de
+reglas técnicas de frecuencia vigentes conservan su alcance. Frecuencias conocidas,
+contratos de escritura, parámetros, contadores y paginación se conservan.
+
+
+## Estado de piezas: índice por código y publicación fija (DEC-079)
+
+`GET /ficha/componentes` admite `search_codes=true` y `calculation_id` UUID opcionales.
+Con búsqueda de códigos activa, los campos consultables son componente, sistema y
+cada código publicado. Admite DEC-075, filtros exactos `system` repetidos, `offset`
+y `limit` (25 predeterminado, máximo 100); el filtro precede al conteo y paginación.
+Agrega `matched_codes` a cada resumen y `code_search_available` al panel. Sin la opción
+se mantiene el lector anterior. La caché acotada solo prepara metadatos inmutables;
+una representación que termina de prepararse renueva su clave de disponibilidad.
+
+`GET /ficha/componentes/detalle` admite el mismo `calculation_id` opcional. Conserva
+componente/sistema exactos, código, familia/estado repetidos y paginación; sistema vacío
+válido. Fijar un UUID exige resultado `published` de tipo `preventive_status` (404 si
+no está disponible); la omisión conserva el último cálculo del lote vigente. No se
+recalculan vidas, no se infieren intervalos ni se escriben operaciones en HTTP.
+
+`GET /ficha/padrones/{padron}/ultimas-salidas` exige `calculation_id` (publicación
+preventiva), `component` exacto y `system` exacto opcional/vacío. Valida el padrón en
+ese lote. Devuelve como máximo cinco movimientos netos publicados de ese
+componente/sistema y bus, sin filtro por código, ordenados por fecha descendente e
+ID descendente para desempatar. El límite es fijo; no calcula totales ni recorre
+fuentes importadas. Usa el origen inmutable del producto `analysis` de la publicación
+solicitada, incluido su adaptador anterior sin referencias explícitas.
+`items` incluye `id`, `date`, `work_order`, `code`, `description`, `quantity` y `unit`;
+los metadatos incluyen `batch_key`, `calculation_id`, `source_calculation_id` y
+`calculated_at`. Sin movimientos devuelve `items=[]`. Publicación inexistente,
+no publicada/de otro tipo o padrón ajeno devuelven 404; UUID requerido/entrada inválida,
+422. Es una consulta de evidencia, no confirma cambios ni reinicia recorridos.
+
+## Fechas de los registros publicados
+
+`GET /preventivos/publicaciones/cobertura` devuelve `calculation_id`, `batch_key`,
+`salidas_through` y `kilometraje_through` (fechas o null). Admite `calculation_id`
+UUID opcional: debe identificar una publicación preventiva o de Alertas válida
+(404 en otro caso; UUID inválido, 422). Por defecto usa la última publicación
+preventiva del lote actual. Para Alertas sigue `preventive_run_id` de la instantánea
+capturada, exige origen preventivo publicado del mismo lote y conserva en la
+respuesta el identificador solicitado. Si falta el origen, responde 404; nunca
+sustituye una versión antigua por la última. El icono ⓘ admite `alertsCalculation`.
+
+Salidas usa `analysis-options.max_date`, siguiendo el origen del producto si fue
+reutilizado. Kilometraje usa la mayor `sheet.last_reading_date` de las fichas
+preparadas de esa publicación. Solo consulta resultados publicados, sin recorrer
+fuentes ERP ni escribir operaciones. Si faltan metadatos, devuelve null: no
+sustituye la fecha de los registros por la fecha de cálculo o publicación.
+Estas fechas identifican los últimos registros disponibles; no certifican que
+todos los vehículos tengan registros hasta ese día.
+
+## Ficha canónica del bus (DEC-080)
+
+`GET /ficha/padrones/{padron}` admite `calculation_id` UUID opcional. Si se fija,
+exige publicación preventiva válida y busca el vehículo en su lote; si se omite,
+conserva el lector de la última publicación del lote actual. Agrega `code_descriptions`
+para los códigos relacionados y del último registro, obtenidas conjuntamente del
+resumen ERP. Conserva `vehicle`, `component_sheet`, `preventive_status` y metadatos.
+
+`GET /ficha/padrones/{padron}/salidas` exige `calculation_id`. Devuelve movimientos
+netos del producto `analysis` de esa publicación, solo de ese padrón y lote.
+Admite `query` (hasta 100 caracteres, DEC-075 sobre descripción/código/OT/componente/
+sistema), `offset` no negativo y `limit` de 1 a 100 (25 por defecto). Filtra antes
+de contar y paginar; orden descendente por fecha e ID. Reutiliza el formato de
+`ultimas-salidas`, agregando `component`, `system` y `odometer_km` a cada elemento,
+y `total`, `offset`, `limit` al panel. Los metadatos conservan el origen publicado.
+Padrón ajeno o publicación inválida devuelve 404; parámetros inválidos, 422. No
+descarga fuentes ERP, no interpreta salidas como cambios y no escribe operaciones.
+
+
+## Alternativas compatibles en Programación
+
+`GET /preventivos/padrones/{padron}/repuestos-compatibles` requiere `calculation_id`
+(publicación preventiva), `component` y `system` (opcional, vacío es identidad exacta).
+Valida el padrón dentro del lote seleccionado. Devuelve todos los códigos activos del
+Catálogo con resultado publicado `compatible` para ese bus y componente/sistema, sin
+limitarse al código previsto del MP ni a una primera página. No infiere compatibilidad
+por pertenecer al plan, por familia o por movimientos anteriores.
+
+`items` contiene `code` y `description`. `calculation_id` fija el contexto preventivo;
+`compatibility_calculation_id` identifica la última publicación de compatibilidad del
+mismo lote. Las descripciones proceden de ERP/Maestro de ese lote. La disponibilidad
+actual del código y su clasificación se verifican de nuevo antes de devolverlo.
+Si falta el cálculo o cambiaron clasificación, compatibilidad o datos técnicos desde
+su captura, devuelve `status=pending`, mensaje e `items=[]`. `status=ready` con lista
+vacía significa que no hay alternativas confirmadas. No escribe ni calcula compatibilidad
+en HTTP. Publicación inválida o padrón ajeno: 404; parámetros inválidos: 422; cambios
+concurrentes durante la lectura: 409.
+
+## Movimientos de Salidas ERP
+
+Lectores aditivos de solo lectura sobre `derived_analysis_movements`:
+
+- `GET /analisis/movimientos`: `calculation_id` UUID opcional; `query` hasta 200
+  caracteres con DEC-075 sobre descripción/código/componente/sistema/padrón/OT;
+  `date_from`/`date_to` inclusivas; `component`, `padron`, `family`, `system`
+  múltiples exactos; `sort=date_desc|date_asc`; `offset>=0`; `limit=1..100`, 25 inicial.
+- `GET /analisis/movimientos/{identity}`: ID entero positivo y `calculation_id`
+  obligatorio; devuelve solo el registro perteneciente al producto de esa publicación.
+
+La lista devuelve `items`, `total`, `offset`, `limit` y opciones globales de filtro.
+Cada registro contiene ID, fecha, OT, padrón, familia, código, descripción, cantidad,
+unidad, componente, sistema, condición y kilometraje disponible. Cero y nulo se
+conservan. El detalle devuelve `item`. Ambos incluyen `batch_key`, `calculation_id`,
+`source_calculation_id` y `calculated_at`.
+
+El cálculo solicitado debe estar publicado, ser `preventive_status` y tener fecha de
+publicación. UUID/parámetros inválidos: 422; publicación inexistente, no publicada o de
+otro tipo: 404; registro ajeno al producto: 404. Sin UUID se resuelve la última publicación
+preventiva del lote publicado actual; ausencia de lote/cálculo: 503. No se sustituye un
+UUID solicitado inválido por el último. La resolución está en `published_context.py`.
+
+Se sigue la referencia explícita al producto `analysis`, también cuando se reutilizó
+desde otro lote. Conteo, opciones, filtros, orden estable fecha/ID y página comparten ese
+origen. Las opciones usan la consulta preparada existente, con respaldo sobre resultados
+derivados. No hay consulta por fila, descarga de fuentes ERP ni escrituras. El alcance
+es salidas netas clasificadas; no representa todas las líneas del archivo ERP.
+
+## Investigación de Repeticiones en Datos
+
+`GET /analisis/salidas-repetidas` conserva filtros y contrato previos y añade:
+
+- `calculation_id` UUID opcional: publicación preventiva publicada y válida.
+- `query`, máximo 200 caracteres, DEC-075 sobre componente/sistema/padrón/familia,
+  códigos y evidencia JSON publicada (descripciones y OT incluidas).
+- `sort=priority|date_desc`, por defecto `date_desc` para conservar el acceso clásico.
+- `include_events`, por defecto `true`. En `false`, cada caso devuelve `events=[]`
+  sin cargar esa columna en cada fila. No hace consultas adicionales por caso.
+- `source_calculation_id` en la respuesta identifica el origen del producto `repeated`.
+
+Prioridad ordena severidades publicadas usando la secuencia compartida del núcleo,
+sin determinar de nuevo la severidad: critical, high, medium, review, desconocidas;
+desempate por fin de caso e ID descendentes. Filtros, conteos y orden se aplican antes
+de paginar. `date_from`/`date_to` conservan la intersección del intervalo del caso.
+Opciones siguen siendo globales de esa publicación. La vista nueva pide 25 filas;
+el valor por defecto de 30 y el máximo de 100 se conservan.
+
+`GET /analisis/salidas-repetidas/{identity}` requiere ID positivo y `calculation_id`.
+Devuelve `item` completo con todas sus evidencias, cálculo solicitado, cálculo origen,
+lote y fecha de publicación. No confirma instalación ni crea/atiende alertas.
+
+Ambos lectores siguen `product_run_id(..., "repeated")`, incluyendo productos
+reutilizados desde otro lote. UUID/parámetros inválidos: 422; publicación inexistente,
+no publicada/de otro tipo o caso ajeno al producto: 404. Una publicación explícita
+inválida no cae en la última. Sin UUID conserva la resolución anterior. Sin cálculo:
+503. Solo resultados derivados, sin leer archivos ERP ni escribir operaciones.
+
+## Kilometraje
+
+`GET /analisis/kilometraje` devuelve los padrones del lote de la publicación
+preventiva indicada por `calculation_id`, o de la vigente si se omite. Incluye
+`latest_reading_date` para el conjunto de la flota, familias y total filtrado.
+Acepta `query` con DEC-075, `family` repetible, `date_from` y `date_to` inclusivas
+sobre la fecha de última lectura, `offset` y `limit` de 1 a 100 con 25 por defecto.
+Los filtros se aplican antes de paginar. El índice existente de lote, padrón y
+fecha permite ubicar el último día. El acumulado se agrega para los buses de la página.
+
+`observation` admite `missing`, `negative`, `behind` y `current` en ese orden de
+precedencia. `missing` indica ausencia de lecturas. `negative` indica suma negativa
+del recorrido en el último día del bus. `behind` indica que esa fecha es anterior
+a la última fecha importada entre los buses del lote. `current` cubre el resto.
+Una lectura de cero conserva su valor y el recorrido del día suma las filas importadas
+de esa fecha con su signo. Estas observaciones describen la consulta de Kilometraje.
+
+`GET /analisis/kilometraje/{padron}` requiere el mismo `calculation_id`. Devuelve
+el acumulado y la fecha más reciente, y pagina el historial diario de más reciente
+a más antiguo con `offset` y `limit` de 1 a 50, con 10 por defecto. El acumulado
+de cada fecha incluye las anteriores al inicio de la página. La procedencia incluye
+archivo, tabla, lote, número de fila y recorrido de cada fila importada de los días
+de la página. Los lectores consultan las filas normalizadas de un solo lote y son
+de solo lectura. Un padrón sin lecturas devuelve historial vacío y acumulado nulo.
+Una publicación inválida o un padrón ajeno al lote devuelve 404 y los parámetros
+mal formados devuelven 422.
+
+## Panel de análisis personalizable
+
+`GET /analisis/panel/opciones` resuelve la publicación preventiva y devuelve lote,
+fechas, familias y parejas exactas de componente/sistema. Admite `calculation_id`
+opcional; los lectores `/analisis/panel/resumen` y `/analisis/panel/ranking` lo exigen.
+Aceptan fechas inclusivas, familias repetidas y `component_scope` JSON de dos cadenas.
+El resumen devuelve movimientos, costo conocido y cobertura por período y mes;
+el ranking admite dimensiones `component`/`padron`, métricas `outputs`/`cost` y diez
+grupos. Los filtros preceden a agrupación y límite; no descargan fuentes ERP.
+
+`component_scope` se añade también a Movimientos y Salidas repetidas sin cambiar
+su comportamiento al omitirlo. Sistema vacío es exacto, nunca todos los sistemas.
+Publicación inválida no se sustituye por la última: UUID mal formado, fechas
+invertidas y alcance inválido producen 422; publicación no disponible, 404.
+Los lectores siguen `product_run_id`, incluidos productos reutilizados, y no escriben.
+Ver el contrato de Análisis y DEC-082.
+
+## Stock y cobertura
+
+Lectores preparados bajo `/stock`: `opciones`, `resumen`, `productos`, `por-revisar`,
+`detalle` y `detalle/{necesidades,posiciones,alternativas}`. Salvo opciones requieren
+`calculation_id` de tipo `stock_coverage`; horizonte 30/60/90 y alcance exacto.
+Importación independiente mediante los pasos Excel existentes con
+`selected_files=["stock.xlsx"]` y `stock_metadata`. `GET .../excel?kind=stock`
+lista solo sus capturas. `POST /stock/reintentar?job_id=...` reintenta un trabajo
+fallido de stock, con auditoría y permisos existentes.
+Ver [contrato completo](../modules/stock.md).
+
+
+## Sede histórica (DEC-088)
+
+- `GET /analisis/sedes`: exige `calculation_id`; devuelve las opciones `sites`,
+  `sites_available` y la versión del producto de atribución disponible.
+- Panel (`resumen`, `ranking`, `tarjeta`, `elemento`), Movimientos, Por componente,
+  Repeticiones, Vida histórica e Intervalos admiten `site` repetida según capacidad.
+- Ranking e histórico de Líquidos seleccionan ventanas completas por participación.
+  La evidencia devuelve `site`/`site_raw` cuando estaban en la fuente preparada.
+- Historial y últimas salidas del bus, e historial contextual de Catálogo, admiten
+  `site`; sus lectores permanecen de solo lectura.
+- `/stock` admite Sede única y mantiene demanda global; las correspondencias
+  proceden del manifiesto fijado, con validación de Depósito/Sector.
+
+Sin parámetros nuevos se conserva el contrato anterior. Filtrar una publicación
+sin atribución devuelve 409; un identificador inválido/inexistente mantiene 422/404.
+No se consulta ERP original ni se enriquece una publicación durante una lectura.

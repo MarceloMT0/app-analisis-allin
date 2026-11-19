@@ -345,6 +345,16 @@ class ErpDescriptionEvidence:
 
 
 @dataclass(frozen=True, slots=True)
+class ComponentCatalogObservation:
+    kind: str
+    message: str
+    family: str = ""
+    activity: str = ""
+    source_row: int | None = None
+    padrons: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class ComponentCatalogItem:
     code: str
     erp_name: str
@@ -362,6 +372,7 @@ class ComponentCatalogItem:
     classification_version: int | None
     is_active: bool = True
     activity_version: int | None = None
+    observations: tuple[ComponentCatalogObservation, ...] = ()
 
 
 def apply_code_activity(items, states: Mapping[str, tuple[bool, int]]):
@@ -513,9 +524,9 @@ def _classification_targets(
         code = normalized_code(override.code)
         component = normalized_component(override.component)
         system = normalized_component(override.system)
-        if not code or bool(component) != bool(system):
+        if not code or (system and not component):
             raise ComponentOverrideConflict(
-                "La corrección necesita componente y sistema, o ambos vacíos "
+                "La corrección necesita un componente cuando hay sistema, o ambos vacíos "
                 "para dejar el código sin clasificar."
             )
         normalized = replace(
@@ -584,6 +595,40 @@ def build_controlled_component_groups(
             )
         )
     return sorted(result, key=lambda item: item.component)
+
+
+def _observe(observations, kind, message, *, family="", activity="", source_row=None):
+    observations.append(ComponentCatalogObservation(kind, message, family, activity, source_row))
+
+
+def has_catalog_observations(item: ComponentCatalogItem) -> bool:
+    return bool(classified_component(item.effective_component) and item.issues)
+
+
+def resolve_classification_system(
+    component: str, system: str, items: Iterable[ComponentCatalogItem]
+) -> str:
+    """Resolve a missing system from explicit catalog associations, never from text."""
+    component = normalized_component(component)
+    system = normalized_component(system)
+    if not component:
+        raise ComponentOverrideConflict("Selecciona un componente controlado.")
+    if system:
+        return system
+    group = next(
+        (
+            group
+            for group in build_controlled_component_groups(items)
+            if group.component == component
+        ),
+        None,
+    )
+    systems = group.systems if group else ()
+    if len(systems) > 1:
+        raise ComponentOverrideConflict(
+            "El componente tiene varios sistemas. Selecciona uno antes de guardar."
+        )
+    return systems[0] if systems else ""
 
 
 def build_family_plan_component_activities(
@@ -904,48 +949,6 @@ def _activity_types(value: Any) -> tuple[str, ...]:
     )
 
 
-_IGNORED_WORDS = {
-    "CAMBIAR",
-    "CAMBIO",
-    "REVISAR",
-    "INSPECCION",
-    "INSPECCIONAR",
-    "DE",
-    "DEL",
-    "LA",
-    "EL",
-    "LOS",
-    "LAS",
-    "Y",
-    "PARA",
-    "SISTEMA",
-    "SISTEMAS",
-}
-
-
-def _words(value: str) -> set[str]:
-    words = set()
-    for raw in normalized_component(value).replace("/", " ").replace("-", " ").split():
-        word = "".join(character for character in raw if character.isalnum())
-        if len(word) > 2 and word not in _IGNORED_WORDS:
-            words.add(word[:-1] if word.endswith("S") and len(word) > 4 else word)
-    return words
-
-
-def _possible_activity_mismatch(component: str, usages: list[ComponentPlanUsage]) -> bool:
-    component_words = _words(component)
-    if len(component_words) < 2:
-        return False
-    for usage in usages:
-        if "CAMBIO" not in usage.activity_types:
-            continue
-        activity_words = _words(usage.activity)
-        overlap = component_words & activity_words
-        if overlap and not component_words.issubset(activity_words):
-            return True
-    return False
-
-
 def build_component_catalog(
     plan_rows: list[PlanSourceRow],
     master_rows: list[PlanSourceRow],
@@ -1032,28 +1035,41 @@ def build_component_catalog(
             normalized_component(preferred_effective.get("Sistema")) if effective_component else ""
         )
         rule = targets.get(code)
-        issues = []
+        observations = []
+
         if not effective_component:
-            issues.append("Código sin componente controlado.")
+            _observe(observations, "unclassified", "Código sin componente controlado.")
         if len(imported_pairs) > 1 and rule is None:
-            issues.append("El maestro contiene clasificaciones diferentes para el mismo código.")
+            _observe(
+                observations,
+                "classification_conflict",
+                "El maestro contiene clasificaciones diferentes para el mismo código.",
+            )
         frequency_sets: dict[str, set[float]] = defaultdict(set)
         for usage in code_usages:
             if usage.frequency_km is not None:
                 frequency_sets[normalize_family(usage.family)].add(usage.frequency_km)
-        if any(len(values) > 1 for values in frequency_sets.values()):
-            issues.append("El plan contiene frecuencias diferentes para la misma familia.")
-        if (
-            rule is None
-            and effective_component
-            and _possible_activity_mismatch(effective_component, code_usages)
-        ):
-            issues.append(
-                "La actividad del plan no coincide claramente con la clasificación del maestro."
-            )
+        for family, values in sorted(frequency_sets.items()):
+            if len(values) > 1:
+                _observe(
+                    observations,
+                    "frequency_conflict",
+                    "El plan contiene frecuencias diferentes para la misma familia.",
+                    family=family,
+                )
         change_usages = [usage for usage in code_usages if "CAMBIO" in usage.activity_types]
-        if change_usages and any(usage.frequency_km is None for usage in change_usages):
-            issues.append("Hay cambios del plan sin una frecuencia válida.")
+        for usage in change_usages:
+            if usage.frequency_km is None:
+                _observe(
+                    observations,
+                    "frequency_missing",
+                    "Hay cambios del plan sin una frecuencia válida.",
+                    family=usage.family,
+                    activity=usage.activity,
+                    source_row=usage.source_row,
+                )
+
+        issues = list(dict.fromkeys(observation.message for observation in observations))
 
         unique_frequencies = {
             usage.frequency_km for usage in change_usages if usage.frequency_km is not None
@@ -1089,6 +1105,7 @@ def build_component_catalog(
                 frequency_km=frequency_km,
                 status=status,
                 issues=tuple(dict.fromkeys(issues)),
+                observations=tuple(dict.fromkeys(observations)),
                 classification_version=rule.version if rule else None,
             )
         )

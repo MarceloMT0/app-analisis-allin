@@ -152,11 +152,16 @@ def adapt(session, report):
                 base = base_frequency(family, code, target[0])
                 values[family][code] = base
         # Explicit operational choices already supersede legacy plans: preserve them.
-        if row.default_frequency_km is None and not row.family_frequencies:
+        if row.default_frequency_km is None:
             general, exceptions = adapt_frequencies(values)
+            if exceptions:
+                raise ValueError(
+                    "La adaptación histórica requeriría excepciones por familia retiradas. "
+                    "Define una frecuencia general, por variante o por código."
+                )
             if general is None and target[0] in independent:
                 general = independent[target[0]].default_frequency_km
-            row.default_frequency_km, row.family_frequencies = general, exceptions
+            row.default_frequency_km = general
         row.version += 1
         row.updated_by = actor.id
         session.flush()

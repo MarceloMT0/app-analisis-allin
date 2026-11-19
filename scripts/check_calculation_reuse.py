@@ -211,7 +211,17 @@ def main():
                     not report["equivalent"]
                     or not report["same_inputs"]
                     or not report["compatibility_equivalent"]
-                    or len(refs) != 4
+                    or {r.product for r in refs}
+                    != {
+                        "analysis",
+                        "code_usage",
+                        "historical",
+                        "historical_demand",
+                        "insufficient_outputs",
+                        "liquid_consumption",
+                        "projection",
+                        "repeated",
+                    }
                 ):
                     raise RuntimeError("Verification mismatch; inspect private worker report")
                 print("Full/reused outputs and compact compatibility match.", flush=True)

@@ -1,0 +1,36 @@
+.technical-catalog-page {
+  display: grid;
+  gap: 24px;
+  padding: 24px;
+  min-width: 0;
+}
+.technical-catalog-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 24px;
+  min-width: 0;
+}
+.technical-catalog-card h2 {
+  font-size: 1.15rem;
+  margin: 0 0 16px;
+}
+.technical-catalog-card table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.technical-catalog-card th,
+.technical-catalog-card td {
+  padding: 14px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+}
+@media (max-width: 600px) {
+  .technical-catalog-page {
+    padding: 12px;
+    gap: 16px;
+  }
+  .technical-catalog-card {
+    padding: 16px;
+  }
+}

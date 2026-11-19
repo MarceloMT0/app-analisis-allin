@@ -3,7 +3,7 @@
 from datetime import date, datetime
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class ProjectionLineRead(BaseModel):
@@ -22,6 +22,14 @@ class ProjectionLineRead(BaseModel):
     currency: str
     estimated_cost: float | None
     issues: list[str]
+    need_id: str = ""
+    source_row: int | None = None
+    planned_quantity: float | None = None
+    planned_unit: str = ""
+    selection_origin: str = "unresolved"
+    selection_evidence: dict = Field(default_factory=dict)
+    conversion: str | None = None
+    price_unit: str = ""
 
 
 class ProjectionVehicleSummaryRead(BaseModel):
@@ -35,6 +43,7 @@ class ProjectionVehicleSummaryRead(BaseModel):
     projected_date: date | None
     within_horizon: bool
     issues: list[str]
+    preventive_state: str | None = None
 
 
 class ProjectionVehicleRead(ProjectionVehicleSummaryRead):
@@ -49,7 +58,14 @@ class ProjectionDemandRead(BaseModel):
     events: int
     known_cost: float
     missing_price_events: int
-    unresolved_code_events: int
+    unresolved_code_events: int = 0
+    description: str = ""
+    buses: int = 0
+    needs: list[str] = Field(default_factory=list)
+
+
+class ProjectionNeedRead(ProjectionLineRead):
+    pass
 
 
 class ProjectionPanelRead(BaseModel):
@@ -74,6 +90,7 @@ class ProjectionSummaryRead(BaseModel):
     known_cost: float
     missing_price_events: int
     unresolved_code_events: int
+    unresolved_count: int = 0
     batch_key: str
     calculation_id: UUID
     calculated_at: datetime

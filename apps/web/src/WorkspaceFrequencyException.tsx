@@ -1,7 +1,7 @@
+import { kilometers } from './distanceFormat';
 import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { Plus, X } from 'lucide-react';
-import { number } from './api';
 import { ErrorBox, Modal } from './ui';
 import type { ComponentVariant, TechnicalCatalog, TechnicalCondition } from './technicalApi';
 import { workspaceApi, type FrequencyException, type WorkspaceData } from './componentWorkspaceApi';
@@ -130,17 +130,20 @@ export function WorkspaceFrequencyException({
                   changed();
                 }}
               >
-                {catalog.attributes.map((a) => (
-                  <option
-                    key={a.key}
-                    value={a.key}
-                    disabled={
-                      a.key !== condition.attribute && conditions.some((c) => c.attribute === a.key)
-                    }
-                  >
-                    {a.label}
-                  </option>
-                ))}
+                {catalog.attributes
+                  .filter((a) => a.key !== 'family')
+                  .map((a) => (
+                    <option
+                      key={a.key}
+                      value={a.key}
+                      disabled={
+                        a.key !== condition.attribute &&
+                        conditions.some((c) => c.attribute === a.key)
+                      }
+                    >
+                      {a.label}
+                    </option>
+                  ))}
                 <option
                   value="padron"
                   disabled={
@@ -259,7 +262,7 @@ export function WorkspaceFrequencyException({
                     <div key={row.padron}>
                       <strong>{row.padron}</strong>
                       <span>
-                        {row.km != null ? number(row.km) + ' km' : row.reason || 'Sin definir'}
+                        {row.km != null ? kilometers(row.km) + ' km' : row.reason || 'Sin definir'}
                       </span>
                       <small>
                         {row.origin === 'exception'

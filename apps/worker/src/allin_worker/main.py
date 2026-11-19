@@ -18,6 +18,7 @@ def work(database_url: str, interval: float = 3.0, source_root: Path | None = No
     stop = Event()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.info("Worker Allin iniciado. Esperando importaciones y recalculos.")
+    reconciled_stock = False
     try:
         while not stop.is_set():
             try:
@@ -42,6 +43,15 @@ def work(database_url: str, interval: float = 3.0, source_root: Path | None = No
                         settings.allin_shared_root,
                         source_root or settings.allin_source_batch_root,
                     )
+                if not reconciled_stock:
+                    from allin_persistence.stock import enqueue_stock
+
+                    from allin_worker.calculate_preventivos import worker_resources
+
+                    with worker_resources(database_url)[1]() as stock_session:
+                        enqueue_stock(stock_session)
+                        stock_session.commit()
+                    reconciled_stock = True
                 result = run_next_job(database_url)
                 if result:
                     logging.info("Recalculo publicado: %s", result.calculation_run_id)

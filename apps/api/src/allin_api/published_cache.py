@@ -22,8 +22,13 @@ def cached_publication_read(function):
         bound = signature.bind(*args, **kwargs)
         bound.apply_defaults()
         session = bound.arguments["session"]
-        batch = _latest_batch(session)
-        run = _latest_calculation_run(session, batch.id)
+        if bound.arguments.get("calculation_id") is not None:
+            from allin_api.published_context import preventive_publication
+
+            batch, run = preventive_publication(session, bound.arguments["calculation_id"])
+        else:
+            batch = _latest_batch(session)
+            run = _latest_calculation_run(session, batch.id)
         # Only immutable publications are cached; an empty/missing run keeps original handling.
         if run is None:
             return function(*args, **kwargs)

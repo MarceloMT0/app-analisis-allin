@@ -1,0 +1,327 @@
+.stock-workspace {
+  display: grid;
+  gap: 22px;
+  padding: 24px 28px 32px;
+  min-width: 0;
+}
+.content-panel:has(> .stock-workspace) {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+.stock-workspace h1 {
+  font-size: 26px;
+  margin: 0;
+}
+.stock-workspace h2 {
+  font-size: 19px;
+  margin: 0 0 18px;
+}
+.stock-workspace .page-heading p {
+  color: var(--muted);
+  margin: 5px 0 0;
+}
+.stock-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.stock-section {
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 22px 24px;
+  min-width: 0;
+}
+.stock-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 18px;
+}
+.stock-filters > label,
+.stock-filters > .intervention-picker,
+.stock-filters > .multi-filter {
+  flex: 1 1 170px;
+  min-width: 0;
+}
+.stock-filters .stock-search {
+  flex-basis: 290px;
+}
+.stock-workspace label,
+.stock-detail label {
+  display: grid;
+  gap: 9px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.stock-workspace input:not([type='checkbox']),
+.stock-workspace select,
+.stock-detail-filters input {
+  width: 100%;
+  min-width: 0;
+}
+.stock-check {
+  display: flex !important;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0;
+}
+.stock-check input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  flex: none;
+}
+.stock-tabs {
+  display: flex;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+}
+.stock-tabs button,
+.stock-tabs a {
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  padding: 14px 18px;
+  border-bottom: 3px solid transparent;
+  white-space: nowrap;
+  text-decoration: none;
+  font-weight: 600;
+}
+.stock-tabs .active {
+  color: var(--accent, #b84723);
+  border-bottom-color: var(--accent, #b84723);
+}
+.stock-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.stock-kpis > div {
+  padding: 22px 24px;
+  display: grid;
+  gap: 12px;
+  border-right: 1px solid var(--border);
+}
+.stock-kpis > div:last-child {
+  border-right: 0;
+}
+.stock-kpis span,
+.stock-muted,
+.stock-detail small {
+  color: var(--muted);
+  font-size: 13px;
+}
+.stock-kpis strong {
+  font-size: 30px;
+}
+.stock-table {
+  overflow-x: auto;
+  overflow-y: visible;
+  max-height: none;
+}
+.stock-table table {
+  min-width: 780px;
+  width: 100%;
+}
+.stock-table td {
+  padding: 18px 14px;
+  vertical-align: middle;
+}
+.stock-table small,
+.stock-product-button small {
+  display: block;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.stock-clickable {
+  cursor: pointer;
+}
+.stock-clickable:hover {
+  background: #fff5ee;
+}
+.stock-product-button {
+  text-align: left;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  max-width: 420px;
+}
+.stock-product-button strong {
+  font-size: 15px;
+}
+.stock-shortage {
+  color: #b42b27;
+  font-weight: 700;
+}
+.stock-state {
+  display: inline-block;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: #f0f3ef;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.stock-state.shortage {
+  color: #b42b27;
+  background: #fdecea;
+}
+.stock-state.covered {
+  color: #326045;
+  background: #edf4eb;
+}
+.stock-state.review {
+  color: #975510;
+  background: #fff3e3;
+}
+.stock-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding-top: 20px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.stock-pager > div {
+  display: flex;
+  gap: 8px;
+}
+.stock-date-note {
+  background: #fff7ed;
+  border: 1px solid #f0d8bd;
+  padding: 13px 18px;
+  border-radius: 10px;
+  font-size: 14px;
+}
+.stock-date-note p {
+  margin-bottom: 0;
+}
+.stock-detail {
+  display: grid;
+  gap: 24px;
+  min-width: 0;
+}
+.stock-detail-figures {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 22px;
+}
+.stock-detail-figures > div {
+  display: grid;
+  gap: 10px;
+}
+.stock-detail-figures span {
+  color: var(--muted);
+  font-size: 14px;
+}
+.stock-detail-figures strong {
+  font-size: 32px;
+  line-height: 1.2;
+}
+.stock-detail-figures strong small {
+  font-size: 16px;
+  color: inherit;
+}
+.stock-detail-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: end;
+}
+.stock-detail-filters > label,
+.stock-detail-filters > .multi-filter {
+  flex: 1 1 200px;
+}
+.stock-detail-row {
+  padding: 20px 0;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: 20px;
+}
+.stock-detail-row > div {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.stock-detail-row strong {
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.stock-source {
+  border-top: 1px solid var(--border);
+  padding-top: 18px;
+  font-size: 14px;
+}
+.stock-import-form {
+  display: grid;
+  gap: 22px;
+}
+.stock-import-form > .button {
+  justify-self: start;
+}
+.stock-import-warnings {
+  line-height: 1.7;
+  padding-left: 22px;
+}
+.stock-history-row {
+  display: flex;
+  width: 100%;
+  text-align: left;
+  justify-content: space-between;
+  padding: 16px 0;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: none;
+  gap: 18px;
+}
+@media (max-width: 760px) {
+  .stock-workspace {
+    padding: 18px 14px 24px;
+    gap: 18px;
+  }
+  .stock-section {
+    padding: 18px 14px;
+  }
+  .stock-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .stock-kpis > div {
+    padding: 18px;
+  }
+  .stock-kpis strong {
+    font-size: 25px;
+  }
+  .stock-detail-figures {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+  .stock-detail-figures > div {
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 16px;
+  }
+  .stock-pager {
+    flex-wrap: wrap;
+  }
+  .stock-workspace h1 {
+    font-size: 22px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stock-workspace *,
+  .stock-detail * {
+    scroll-behavior: auto;
+    transition: none;
+  }
+}

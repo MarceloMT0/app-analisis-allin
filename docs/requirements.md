@@ -14,6 +14,54 @@ Este documento distingue el contrato aprobado de su cobertura actual. El comport
 
 Los detalles de cada corte estan en [modules/](modules/), los cambios aprobados en [decisions/](decisions/) y los pendientes de migracion en [plans/active/migration.md](plans/active/migration.md).
 
+## Presentación de kilómetros
+
+Las distancias, lecturas, frecuencias, recorridos, ventanas y estimaciones de km
+se muestran redondeadas al entero más cercano, sin decimales, en listas, detalles,
+alertas y tarjetas. Se conserva el separador de miles, el cero y la ausencia de dato.
+Las cantidades, tasas de líquidos y costos mantienen su formato propio. El formato
+no modifica las fuentes, cálculos, comparaciones ni valores enviados al registrar
+una lectura automática.
+
+## Seguimiento del componente y uso del código
+
+Aclaración del usuario del 2026-11-17: son dos conceptos independientes.
+`Activo en Ficha` expresa si un componente controlado (que agrupa varios códigos)
+requiere seguimiento en Ficha, Estado de piezas y Comparar críticos. No expresa
+la disponibilidad actual de cada producto. `En uso / Fuera de uso` identifica
+si se utiliza actualmente un código específico; se conserva esa identificación
+para su uso posterior, sin confundirla con la importancia del componente.
+
+Salidas ERP debe conservar la consulta de todas las salidas netas, después de
+conciliar anulaciones, aunque el código esté fuera de uso, sin clasificar o su
+componente no tenga seguimiento en Ficha. Los cambios históricos válidos de un
+componente seguido no se invalidan por el desuso actual de su código.
+
+Implementado el 2026-11-17 según [DEC-089](decisions/089-component-tracking-and-output-history.md):
+la atribución histórica no filtra por `Activo en Ficha`. El seguimiento se resuelve
+por componente y sistema exactos: una declaración afirmativa habilita el componente
+y sus códigos clasificados; si todas son negativas, permanece fuera de Ficha.
+La proyección conserva sus requisitos de código nuevo, en uso y compatible;
+el flag de seguimiento del Maestro no determina el estado de uso del código.
+
+En Catálogo → Componentes → Configuración, «Controlar en Ficha» permite fijar Sí/No
+por componente y sistema exactos, con prioridad sobre el Maestro. «Usar valor
+importado» restaura la herencia. Se guarda al cambiar, con permisos, versión y
+auditoría, y solicita recálculo. Solo afecta Ficha, Estado de piezas y Comparar
+críticos; no altera planes, demanda, líquidos ni historial. Las consultas fijadas
+adoptan el resultado mediante Actualizar datos después del cálculo.
+
+## Búsqueda transversal de texto
+
+Todos los buscadores actuales y futuros admiten el comodín `*` para ignorar cero
+o más caracteres, respetando el orden de los fragmentos. Ejemplos: `*aceite*motor*`,
+`0108*` y `*.N`. Sin comodines se conserva la búsqueda habitual de la vista, incluido
+el padrón exacto. Los desplegables siguen ignorando mayúsculas/tildes y admitiendo
+palabras en cualquier orden cuando no se escribe `*`. Las selecciones exactas,
+filtros, orden, total y paginación siguen vigentes. Los valores SQL `%` y `_` son
+literales; `~*` permite buscar un asterisco. Contrato y componentes reutilizables:
+[DEC-075](decisions/075-text-search-wildcards.md).
+
 ## Ficha tecnica y compatibilidad actual
 
 DEC-062 incorpora motor, caja, chasis y otros atributos de Flota a la ficha del padron.
@@ -143,7 +191,12 @@ son explicitas y versionadas; no conceden equivalencia, sustitucion ni frecuenci
   como fuera del plan. Los codigos sin variante heredan del componente. Una excepcion puede
   quitarse para restaurar la herencia; cambiar un padre conserva las excepciones explicitas.
   La app conserva la autoridad y una importacion no sustituye estas correcciones.
-- Las frecuencias anteriores por familia y politicas independientes se conservan como respaldo
+- Las excepciones heredadas de frecuencia por familia/código del workspace están
+  retiradas (DEC-076): no se editan ni intervienen en el cálculo, tampoco mediante
+  condiciones técnicas de familia nuevas. Las frecuencias generales, de variante y
+  de código, y las demás excepciones técnicas mantienen su autoridad. No se infieren
+  valores generales a partir de las excepciones retiradas.
+- Las frecuencias del plan por familia y politicas independientes se conservan como respaldo
   para configuraciones sin una frecuencia nueva. Solo se muestra una frecuencia general inicial
   si los valores conocidos coinciden; diferencias o ausencias no se resuelven inventando un valor.
   No se pide editar la frecuencia nuevamente por cada familia. El worker aplica la nueva
@@ -159,8 +212,15 @@ son explicitas y versionadas; no conceden equivalencia, sustitucion ni frecuenci
 - El recorrido editable de la secuencia se identifica por familia, MP actual y MP siguiente.
   Superpone solamente `INTERVALO_KM`: el valor importado permanece disponible para consulta
   y restauracion. Una correccion no se reutiliza silenciosamente si cambia la transicion.
-- Las coincidencias de texto entre actividad y componente solo generan un pendiente para
-  revision; nunca deciden automaticamente la clasificacion.
+- La pertenencia a un MP no exige frecuencia en Catálogo (DEC-078). Si no hay
+  frecuencia conocida, conserva null y muestra «Sin frecuencia definida», sin
+  marcar Pendiente por esa ausencia. Los datos técnicos faltantes y conflictos
+  de reglas operativas de frecuencia explícitas conservan su revisión; las
+  frecuencias conocidas y sus respaldos siguen bajo el contrato vigente.
+- La clasificación del catálogo no se compara con actividades ni tipos de MP
+  (DEC-077). Las diferencias de texto no generan Pendiente ni observaciones. Se
+  conservan los conflictos reales del maestro y las comprobaciones de configuración;
+  las asignaciones de componente y sistema son explícitas.
 - Las descripciones distintas observadas para el codigo en Salidas ERP se agrupan como
   evidencia de consulta, con cantidad de movimientos y ultima fecha. Se mantienen
   separadas de la referencia del Maestro/Plan y tampoco clasifican automaticamente. En listas
@@ -175,6 +235,17 @@ son explicitas y versionadas; no conceden equivalencia, sustitucion ni frecuenci
 - El modo agrupado permite cambiar nombre y sistema del componente y administrar codigos.
   Desasociar el ultimo codigo conserva el contenedor y su configuracion; no permite agregar
   codigos ausentes del catalogo publicado. Las frecuencias se editan en la mesa del componente.
+- En el detalle individual del código, elegir componente completa su sistema si es
+  único; si tiene varios se exige una elección. Si no tiene sistema, puede guardarse
+  sin él. Cambiar componente descarta el sistema de la selección anterior. Las
+  asociaciones proceden del catálogo efectivo completo, incluidos códigos inactivos;
+  un campo vacío no debe impedir clasificar un componente que carece de sistema.
+
+- Si el componente/sistema elegido tiene variantes activas, el detalle del código
+  permite escoger una existente, de forma opcional. Clasificación y asociación se
+  guardan juntas, con versiones, auditoría y conservación de declaraciones propias.
+  Cambiar componente o sistema limpia la elección anterior; un conflicto cancela
+  toda la operación. Sin cambios en el selector se conserva la asociación existente.
 
 ## Analisis: salidas repetidas
 
@@ -275,7 +346,7 @@ No modifica frecuencias, registros de MP, importaciones ni publicaciones histori
 ### Incorporacion automatica desde Salidas
 
 Todo codigo no vacio de Salidas del lote publicado aparece en Componentes > Codigos
-ERP y, cuando corresponde, Pendientes de clasificacion, aunque falte en Maestro/Plan.
+ERP y, cuando corresponde, Con observaciones, aunque falte en Maestro/Plan.
 Se incluye lo ya cargado y las siguientes importaciones. Se deduplica por codigo
 normalizado completo y se conserva toda clasificacion o estado Activo/Inactivo existente.
 Un codigo nuevo queda Sin clasificar; no se deduce componente, equivalencia, plan,
@@ -316,16 +387,14 @@ con sus estados y excepciones propias.
   y evidencias reales quedan excluidas de Git. Los objetivos temporales son locales y se
   contrastan con el informe de optimización, no se presentan como garantías de producción.
 
-### Mínimo de cambio por componente, variante y código
+### Mínimo de cambio por componente
 
-El mínimo de Maestro es editable desde Componentes → Consumo, con
-corrección operativa persistente sobre Excel y restauración auditada. Cantidad positiva
-y finita, máximo 1.000.000 y seis decimales; unidad visible sin conversión automática.
-Hereda código exacto > variante actual > componente/sistema > Excel, sin familias.
-Las excepciones propias se conservan al modificar o restaurar sus padres. La unidad es
-la de cada salida ERP; un valor uniforme se muestra como general sin crear ajustes.
-No configura alertas de consumo. Guardar requiere lote y versión actuales, encola cálculo
-preventivo y conserva históricos publicados. DEC-069 y DEC-070.
+Control de salidas en Catálogo → Componentes permite editar una cantidad por
+componente y sistema. Cantidad positiva y finita, máximo 1.000.000 y seis decimales.
+La edición prevalece sobre el mayor valor positivo del Maestro efectivo. Si el
+Maestro carece de valor, se usa 1. Se compara en la unidad de cada salida ERP.
+Guardar requiere lote y versión actuales, queda auditado y encola el recálculo.
+Ver [DEC-090](decisions/090-component-change-minimum.md).
 
 Ficha denomina «Sin cambio registrado» al estado que no tiene evidencia válida de cambio.
 El detalle muestra también las salidas netas inferiores al mínimo aplicado en su publicación,
@@ -355,9 +424,17 @@ instalaciones mantienen HTTPS. Ver DEC-072 y ACTUALIZAR-1.1.1.md.
 
 Las capturas completas de kilometraje y salidas deben acreditar el mismo dia antes
 de publicar automaticamente. Stock conserva original, filas repetidas, signo y
-hora acreditada, sin pantalla ni uso en calculos. Las advertencias requieren revision;
+hora acreditada. Stock y cobertura (DEC-087) compara una captura fijada con demanda
+publicada, sin modificar la proyección ni el almacén. Las advertencias requieren revisión;
 una fuente pendiente conserva la ultima publicacion valida. Las extracciones y
 correos corporativos existentes no se repiten desde el puente de appAllin.
+
+Por confirmación del usuario del 2026-11-14, las cargas manuales de Excel de Stock
+se consideran completas para todas las sedes, sin volver a elegir alcance. Se
+conservan fecha, revisión y aceptación de incidencias; el alcance completo no
+convierte posiciones ambiguas o negativas en disponibilidad válida. Las correcciones
+de alcance preservan las declaraciones/publicaciones anteriores y usan la declaración
+más reciente cuando la fecha de captura coincide.
 
 Las versiones se actualizan conservando shared, cuentas, operaciones y certificados.
 Respaldo cifrado diario antes de OneDrive, clave de recuperacion separada y
@@ -404,3 +481,33 @@ Se añade Alertas como sexta entrada principal de la misma app. Reúne únicamen
 incompatibilidades demostrables, consumo elevado, salidas próximas severas y vencimientos
 severos, con los umbrales, vigencias y atención de [su contrato](modules/alerts.md).
 Los casos legacy y sus auditorías permanecen intactos; no implica actualizar oficina.
+
+
+## Consulta transversal del estado de piezas
+
+Flota consulta los resultados publicados por componente/sistema y código, con estados,
+último registro, recorrido y evidencia. Conserva la fuente al filtrar/paginar y ofrece
+actualización explícita al publicarse otro resultado (DEC-079). El porcentaje representa
+recorrido frente a una frecuencia, sin acreditar desgaste ni instalación física.
+El último uso de un código reemplazado y la vida actual del componente se presentan
+como datos distintos. Las ausencias no se convierten en cero ni en una referencia
+ficticia. Configurar el componente y consultar el bus abren sus superficies canónicas,
+con retorno a los mismos filtros y página.
+La ficha canónica de Flota organiza Resumen, Historial y Datos técnicos. El estado
+de piezas y sus salidas conservan una publicación explícita; las intervenciones
+y correcciones técnicas mantienen su vigencia operativa actual. Los historiales
+son paginados y sus evidencias/retornos se conservan. Reutiliza el editor técnico
+y los lectores de operaciones, sin duplicar formularios ni modificar reglas.
+El detalle ofrece hasta cinco salidas ERP netas recientes del componente y bus,
+incluidos otros códigos, con descripción, fecha, OT y cantidad/unidad. Conserva
+el origen publicado, no confunde una salida con un cambio y omite el bloque vacío.
+
+
+## Sede histórica de Salidas
+
+La columna opcional Sede pertenece al movimiento del bus. Los análisis deben
+conservarla después de conciliar anulaciones, admitir búsqueda de opciones con
+`*` y mantener publicaciones, filtros y regresos. No determina la sede actual del
+bus ni el destino de MP o demanda. Las observaciones compartidas se consultan
+completas y sin duplicarlas. Stock puede limitar existencias por sede declarada,
+comparándolas explícitamente con demanda global. Ver DEC-088.

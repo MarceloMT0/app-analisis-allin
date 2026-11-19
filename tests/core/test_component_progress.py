@@ -8,6 +8,7 @@ import pytest
 from allin_core import erp_events as erp
 from allin_core.component_progress import (
     RecordedComponentChange,
+    apply_change_minimums_to_context,
     build_component_context,
     enrich_package,
     item_progress,
@@ -145,6 +146,42 @@ def test_zero_distance_is_valid_and_distinct_from_missing():
     missing = progress(context(sales=[]))
     assert missing["distance_label"] == "Sin registro"
     assert missing["percent"] is missing["distance_km"] is missing["evidence"] is None
+
+
+def test_partial_minimum_preserves_cross_day_cancellation_and_kit_group():
+    parent = master(2, GrupoComponente="KIT", EXPANDE_GRUPO="SI")
+    child = master(
+        3,
+        **{
+            "Codigo Producto": "MEMBER.N",
+            "Componente Controlado": "Miembro",
+            "GrupoComponente": "KIT",
+        },
+    )
+    original = [parent, child]
+    effective = [
+        PlanSourceRow(2, {**parent.values, "Cantidad Minima Cambio": 2}),
+        child,
+    ]
+    plans = [plan()]
+    sales = [
+        sale(4, Cantidad=2),
+        sale(5, **{"Fecha Movimiento": "2026-09-02", "Descripcion Formulario": "ANULACION"}),
+        sale(6, **{"Codigo Producto": "MEMBER.N", "Descripcion": "Miembro", "Cantidad": 3}),
+        sale(7, **{"Orden Mantenimiento": "OT-2", "Cantidad": 3}),
+    ]
+    fleet = {"QA-1": ["QA-1", "", "OPERATIVO", "QA"]}
+    cutoff = date(2026, 9, 2)
+    readings = {"QA-1": [OdometerReading(cutoff, 1000, 1)]}
+    baseline = build_component_context(plans, original, sales, fleet, readings, cutoff)
+    partial = apply_change_minimums_to_context(
+        baseline, plans, original, effective, sales, fleet, readings
+    )
+    full = build_component_context(plans, effective, sales, fleet, readings, cutoff)
+    assert partial == full
+    assert full.insufficient_outputs[0]["source_rows"] == [4]
+    assert full.insufficient_outputs[0]["quantity"] == 1
+    assert any(event[3] == "MEMBER.N" for event in full.historical_events)
 
 
 def test_small_outputs_keep_all_net_groups_without_changing_last_change():
@@ -326,11 +363,72 @@ def test_uniform_component_fallback_and_conflicting_plan_frequencies():
     assert progress(context(plans=[plan(), plan(3, FRECUENCIA_KM=200)]))["percent"] is None
 
 
-def test_ambiguous_master_and_inactive_code_do_not_confirm_change():
+def test_ambiguity_stays_unresolved_but_tracking_does_not_discard_history():
     ctx = context(masters=[master(), master(3, **{"Componente Controlado": "Otro"})])
     assert progress(ctx)["percent"] is None
-    inactive = context(masters=[master(**{"Activo en Ficha": "NO"})])
-    assert progress(inactive)["evidence"] is None
+    untracked = context(masters=[master(**{"Activo en Ficha": "NO"})])
+    assert progress(untracked)["evidence"]["codes"] == ["FILTER.N"]
+
+
+def test_all_codes_of_a_tracked_component_recognize_changes_after_cancellation_and_minimum():
+    ctx = context(
+        masters=[
+            master(),
+            master(
+                3,
+                **{
+                    "Codigo Producto": "OTHER.N",
+                    "Activo en Ficha": "NO",
+                    "Cantidad Minima Cambio": 2,
+                },
+            ),
+        ],
+        sales=[
+            sale(),
+            sale(
+                3,
+                **{
+                    "Codigo Producto": "OTHER.N",
+                    "Cantidad": 2,
+                    "Orden Mantenimiento": "NEW",
+                    "Fecha Movimiento": "2026-09-02",
+                },
+            ),
+            sale(
+                4,
+                **{
+                    "Codigo Producto": "OTHER.N",
+                    "Cantidad": 1,
+                    "Orden Mantenimiento": "SMALL",
+                    "Fecha Movimiento": "2026-09-02",
+                },
+            ),
+            sale(
+                5,
+                **{
+                    "Codigo Producto": "OTHER.N",
+                    "Cantidad": 2,
+                    "Orden Mantenimiento": "VOID",
+                    "Fecha Movimiento": "2026-09-02",
+                },
+            ),
+            sale(
+                6,
+                **{
+                    "Codigo Producto": "OTHER.N",
+                    "Cantidad": -2,
+                    "Orden Mantenimiento": "VOID",
+                    "Fecha Movimiento": "2026-09-02",
+                    "Descripcion Formulario": "ANULACION",
+                },
+            ),
+        ],
+    )
+    p = progress(ctx)
+    assert p["evidence"]["codes"] == ["OTHER.N"]
+    assert p["evidence"]["work_order"] == "NEW"
+    assert p["distance_km"] == 0
+    assert {r["work_order"] for r in ctx.insufficient_outputs} == {"SMALL"}
 
 
 def test_group_parent_expansion_and_direct_precedence():

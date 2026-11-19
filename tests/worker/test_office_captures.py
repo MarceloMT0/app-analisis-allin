@@ -165,3 +165,45 @@ def test_office_worker_pauses_all_background_jobs_at_capacity_limit(tmp_path, mo
     monkeypatch.setattr(main, "process_next_excel_import", forbidden)
     monkeypatch.setattr(main, "close_worker_resources", lambda: None)
     main.work("sqlite://")
+
+
+def test_disabled_stock_keeps_history_and_does_not_consume_pending_packet(tmp_path):
+    import json
+
+    from allin_worker.office_ingestion import process_office_ingestion
+
+    shared = tmp_path / "shared"
+    source = tmp_path / "stock-policy.xlsx"
+    book = Workbook()
+    book.active.append(STOCK_HEADERS)
+    book.active.append(["T", "P", "D", "UN", "D", "S", -1, None, None, None, None])
+    book.save(source)
+    book.close()
+    packets = [
+        stage_capture(
+            shared / "bridge/inbox",
+            "stock",
+            source,
+            date.today(),
+            datetime.now(UTC),
+            receipt,
+            {},
+            stable_seconds=0,
+        )
+        for receipt in ("history", "pending")
+    ]
+    url = f"sqlite:///{(tmp_path / 'policy.db').as_posix()}"
+    engine = create_engine(url)
+    Base.metadata.create_all(engine)
+    with build_session_factory(engine)() as db:
+        ingest_packet(db, packets[0])
+        db.commit()
+    (shared / "automatic-sources.json").write_text(
+        json.dumps({"sources": ["kilometraje", "salidas"]}), "utf-8"
+    )
+    (packets[1] / "stock.xlsx").write_bytes(b"must-not-read-or-quarantine")
+    process_office_ingestion(url, shared, tmp_path / "sources")
+    with build_session_factory(engine)() as db:
+        assert db.scalar(select(func.count()).select_from(StockSnapshot)) == 1
+    assert packets[1].exists()
+    assert not (shared / "bridge/quarantine").exists()

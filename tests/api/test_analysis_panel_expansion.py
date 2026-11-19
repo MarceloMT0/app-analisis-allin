@@ -1,0 +1,224 @@
+from datetime import date
+
+from allin_persistence import (
+    DerivedAnalysisMovement,
+    DerivedHistoricalLifeInterval,
+    DerivedPreventiveStatus,
+    DerivedProjectionSnapshot,
+)
+from allin_persistence.performance_models import PublishedQueryData
+from sqlalchemy import select
+from test_analysis_outputs import seed
+from test_compatibility_api import db as db
+from test_compatibility_api import request
+
+BASE = "/analisis/panel"
+
+
+def test_global_intersection_local_condition_distinct_counts_and_drill(db):
+    factory, _, batch = db
+    run = seed(factory, batch, 6)
+    with factory() as session:
+        rows = list(
+            session.scalars(select(DerivedAnalysisMovement).order_by(DerivedAnalysisMovement.id))
+        )
+        rows[0].condition = "REPARADO"
+        rows[0].estimated_cost = 0
+        rows[2].estimated_cost = 12
+        session.commit()
+    common = {"calculation_id": str(run), "padron": ["814"], "family": ["QA"]}
+    result = request("GET", BASE + "/resumen", params=common).json()
+    assert result["kpis"]["outputs"] == 3
+    assert result["details"] == dict(buses=1, codes=3, orders=3, components=1, latest="2026-10-03")
+    filtered = {**common, "condition": "REPARADO", "system": ""}
+    summary = request("GET", BASE + "/resumen", params=filtered).json()
+    assert summary["kpis"]["outputs"] == 1 and summary["kpis"]["estimated_cost"] == 0
+    assert (
+        request("GET", BASE + "/resumen", params={**common, "family": ["missing"]}).json()["kpis"][
+            "outputs"
+        ]
+        == 0
+    )
+    for dimension in ["family", "system"]:
+        ranking = request(
+            "GET", BASE + "/ranking", params={**common, "dimension": dimension}
+        ).json()
+        # Empty systems are exact identities too; the system ranking includes them.
+        assert ranking["dimension"] == dimension
+    drill = request(
+        "GET",
+        "/analisis/movimientos",
+        params={**common, "condition": "REPARADO", "exact_system": ""},
+    ).json()
+    assert drill["total"] == 1
+    options = request("GET", BASE + "/opciones", params={"calculation_id": str(run)}).json()
+    assert {"padron": "814", "family": "QA"} in options["padrones"]
+
+
+def test_published_current_historical_and_projection_scopes_are_independent(db):
+    factory, _, batch = db
+    run = seed(factory, batch, 2)
+    with factory() as session:
+        for i, (state, family) in enumerate([("Corresponde MP1", "F1"), ("Inoperativo", "F2")]):
+            session.add(
+                DerivedPreventiveStatus(
+                    calculation_run_id=run,
+                    batch_id=batch,
+                    padron=str(i + 1),
+                    family=family,
+                    operational_status="OPERATIVO",
+                    current_odometer_km=0,
+                    last_maintenance_type="MP1",
+                    next_maintenance_type="MP2",
+                    base_state=state,
+                    display_state=state,
+                    issues=[],
+                )
+            )
+        for valid, end, system in [
+            (True, date(2026, 10, 2), ""),
+            (False, date(2026, 10, 2), "MOTOR"),
+            (True, date(2025, 1, 1), ""),
+        ]:
+            session.add(
+                DerivedHistoricalLifeInterval(
+                    calculation_run_id=run,
+                    batch_id=batch,
+                    component="FILTRO",
+                    system=system,
+                    padron="1",
+                    family="F1",
+                    code="A.N",
+                    condition="NUEVO",
+                    start_date=date(2024, 1, 1),
+                    end_date=end,
+                    valid=valid,
+                    issue="",
+                    evidence={},
+                )
+            )
+        session.add(
+            DerivedProjectionSnapshot(
+                calculation_run_id=run,
+                batch_id=batch,
+                horizon_days=90,
+                payload={"cutoff_date": "2026-10-01", "rules_version": "preventive-projection-v2"},
+            )
+        )
+        session.add(
+            PublishedQueryData(
+                calculation_run_id=run, kind="ready", identity="", payload={"version": "qa"}
+            )
+        )
+        session.add(
+            PublishedQueryData(
+                calculation_run_id=run,
+                kind="projection-summary",
+                identity="",
+                payload={"horizon_days": 90},
+            )
+        )
+        session.add(
+            PublishedQueryData(
+                calculation_run_id=run,
+                kind="ficha-source",
+                identity="a",
+                payload={
+                    "padron": "1",
+                    "family": "F1",
+                    "sheet": {
+                        "components": [{"component": "FILTRO", "system": "", "state": "Vencido"}]
+                    },
+                },
+            )
+        )
+        for i, (when, cost) in enumerate([("2026-10-05", 0), ("2026-11-15", None)]):
+            need = dict(
+                need_id=str(i),
+                family="F1",
+                padron="1",
+                component="FILTRO",
+                system="",
+                projected_date=when,
+                estimated_cost=cost,
+            )
+            session.add(
+                PublishedQueryData(
+                    calculation_run_id=run, kind="projection-need", identity=str(i), payload=need
+                )
+            )
+            if i == 1:
+                for days in [60, 90]:
+                    session.add(
+                        PublishedQueryData(
+                            calculation_run_id=run,
+                            kind="projection-unresolved",
+                            identity=f"{days:03}|0",
+                            payload=need,
+                        )
+                    )
+        session.commit()
+    common = {
+        "calculation_id": str(run),
+        "family": ["F1"],
+        "padron": ["1"],
+        "date_from": "2026-10-01",
+        "date_to": "2026-10-31",
+    }
+    current = request("GET", BASE + "/tarjeta", params={**common, "domain": "preventive"}).json()
+    assert current["value"] == 1 and current["attention"] == 1
+    assert (
+        request(
+            "GET",
+            BASE + "/tarjeta",
+            params={**common, "domain": "preventive", "states": ["vencido"]},
+        ).json()["value"]
+        == 1
+    )
+    assert (
+        request(
+            "GET",
+            BASE + "/tarjeta",
+            params={**common, "domain": "preventive", "states": ["al_dia"]},
+        ).json()["value"]
+        == 0
+    )
+    historical = request("GET", BASE + "/tarjeta", params={**common, "domain": "historical"}).json()
+    assert historical["value"] == 1 and historical["excluded"] == 1
+    assert (
+        request(
+            "GET",
+            BASE + "/tarjeta",
+            params={**common, "domain": "historical", "component_scope": '["FILTRO",""]'},
+        ).json()["excluded"]
+        == 0
+    )
+    parts = request(
+        "GET",
+        BASE + "/tarjeta",
+        params={**common, "domain": "parts", "component_scope": '["FILTRO",""]'},
+    )
+    assert parts.status_code == 200, parts.text
+    assert parts.json()["rows"] == [{"label": "Vencido", "value": 1}]
+    thirty = request(
+        "GET", BASE + "/tarjeta", params={**common, "domain": "projection", "horizon": 30}
+    )
+    assert thirty.status_code == 200, thirty.text
+    assert thirty.json()["value"] == 1 and thirty.json()["cost"] == 0
+    sixty = request(
+        "GET", BASE + "/tarjeta", params={**common, "domain": "projection", "horizon": 60}
+    ).json()
+    assert sixty["value"] == 2 and sixty["unresolved"] == 1 and sixty["cost"] == 0
+    assert (
+        request(
+            "GET", BASE + "/tarjeta", params={**common, "domain": "projection", "padron": ["2"]}
+        ).json()["value"]
+        == 0
+    )
+    for extra in [{"horizon": 31}, {"component_scope": "{}"}, {"states": ["unknown"]}]:
+        assert (
+            request(
+                "GET", BASE + "/tarjeta", params={**common, "domain": "preventive", **extra}
+            ).status_code
+            == 422
+        )

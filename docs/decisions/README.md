@@ -214,6 +214,8 @@ La cantidad mínima adopta la estructura de Frecuencias: general, variantes y ex
 por código. 0029 agrega ajustes por sujeto estable sin transformar valores existentes.
 Amplía DEC-069. Ver [decisión completa](070-minimum-change-hierarchy.md).
 
+El alcance vigente es el [mínimo por componente de DEC-090](090-component-change-minimum.md).
+
 ## DEC-071: excepciones técnicas de frecuencia por variante
 
 Productos y uso administra la estructura; Frecuencias presenta general, variantes y
@@ -238,3 +240,40 @@ actualizaciones por versiones. Ver [decision completa](072-oficina-windows.md).
 
 DEC-074 añade [Alertas severas transversales](074-severe-alerts.md) con cuatro tipos,
 umbrales versionados, referencias prospectivas y atención independiente del cálculo.
+
+DEC-075 fija [comodines de texto en todos los buscadores](075-text-search-wildcards.md),
+incluidas las vistas futuras; conserva búsquedas sin comodines, filtros exactos y paginación.
+
+DEC-076 retira [excepciones de frecuencia por familia](076-retire-family-frequency-exceptions.md),
+con respaldo privado y auditoría; sustituye esa capa de DEC-073, conservando los demás niveles.
+
+DEC-077 hace la [clasificación del catálogo independiente de las actividades MP](077-catalog-classification-independent-of-mp.md),
+eliminando el aviso por diferencias de texto y conservando los conflictos reales.
+
+DEC-078 hace la [frecuencia opcional en Catálogo sin exigencia por MP](078-catalog-frequency-optional.md),
+con ausencia explícita y revisión de reglas de frecuencia realmente configuradas.
+
+DEC-079 fija [Estado de piezas sobre una publicación elegida](079-fleet-parts-published-view.md),
+con búsqueda por código, evidencia compartida y retorno a la consulta original.
+
+DEC-080 organiza la [ficha canónica del bus en Flota](080-canonical-fleet-vehicle.md),
+con resumen, historial paginado, fuentes diferenciadas y el editor técnico existente.
+
+DEC-081 unifica [Programación y Demanda de repuestos](081-projection-compatible-history.md)
+y selecciona el producto proyectado por la última salida `.N` activa y compatible con
+el padrón destinatario, primero en su historial y luego en el de la flota.
+
+DEC-082 incorpora el [Panel de análisis con distribución local](082-local-analysis-dashboard.md),
+publicación fija, componente/sistema exactos y compatibilidad de consultas anteriores.
+
+DEC-083 establece la [interfaz reorganizada definitiva y lecturas acotadas](083-definitive-interface-and-read-efficiency.md):
+retirada de la presentación clásica, adaptación de enlaces y un único sondeo de publicaciones.
+
+DEC-084 amplía el [catálogo y los alcances de filtros del panel](084-dashboard-catalog-and-filter-scopes.md):
+24 tarjetas, contexto global de flota y filtros locales explícitos; período, corte y horizonte separados.
+
+DEC-087 incorpora [Stock y cobertura](087-stock-coverage.md): captura y demanda
+fijadas, consolidación conservadora y alternativas compatibles sin asignación.
+
+DEC-089 separa [seguimiento del componente y uso del código](089-component-tracking-and-output-history.md):
+todas las salidas netas consultables y cambios históricos sin el filtro heredado por fila.

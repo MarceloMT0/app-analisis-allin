@@ -415,3 +415,30 @@ def test_new_component_gets_stable_identity_and_waits_for_fresh_compatibility(al
                 CompatibilitySubject.component == "NUEVO COMPONENTE"
             )
         ).all() == [identity]
+
+
+def test_summary_can_pin_an_earlier_publication_and_rejects_invalid_ids(alert_db):
+    factory, url, batch, _ = alert_db
+    first = request("GET", "/alertas/resumen").json()
+    calculate_alerts(url, batch)
+    latest = request("GET", "/alertas/resumen").json()
+    assert latest["calculation_id"] != first["calculation_id"]
+    pinned = request("GET", "/alertas/resumen", params={"calculation_id": first["calculation_id"]})
+    assert pinned.status_code == 200
+    assert pinned.json()["calculation_id"] == first["calculation_id"]
+    assert pinned.json()["counts"] == first["counts"]
+    assert request("GET", "/alertas/resumen").json()["calculation_id"] == latest["calculation_id"]
+    assert (
+        request("GET", "/alertas/resumen", params={"calculation_id": str(uuid4())}).status_code
+        == 404
+    )
+    assert (
+        request("GET", "/alertas/resumen", params={"calculation_id": "bad-uuid"}).status_code == 422
+    )
+    with factory() as session:
+        other = session.scalar(
+            select(CalculationRun.id).where(CalculationRun.calculation_type == "preventive_status")
+        )
+    assert (
+        request("GET", "/alertas/resumen", params={"calculation_id": str(other)}).status_code == 404
+    )

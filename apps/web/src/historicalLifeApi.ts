@@ -55,6 +55,9 @@ export interface HistoricalLifePanel {
 }
 
 export interface HistoricalInterval {
+  sites?: string[];
+  start_sites?: string[];
+  end_sites?: string[];
   id: number;
   padron: string;
   family: string;

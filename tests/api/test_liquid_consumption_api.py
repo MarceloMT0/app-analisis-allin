@@ -154,6 +154,61 @@ def test_period_queries_references_pagination_and_provenance(db):
         event.remove(engine, "before_cursor_execute", record)
 
 
+def test_search_filters_before_counts_and_pages_without_changing_peer_values(db):
+    factory, _, batch = db
+    run = setup(factory, batch)
+    params = {"calculation_id": str(run), "liquid_id": liquid_id(KEY), "date_to": "2026-10-28"}
+    original = request("GET", PREFIX + "/ranking", params=params).json()
+    row = next(item for item in original["items"] if item["padron"] == "1")
+    found = request(
+        "GET", PREFIX + "/ranking", params={**params, "query": "*1*", "limit": 1}
+    ).json()
+    assert found["total"] == found["comparable_count"] == 1
+    assert found["items"] == [row]
+    assert (
+        request("GET", PREFIX + "/ranking", params={**params, "query": "*1*", "offset": 1}).json()[
+            "items"
+        ]
+        == []
+    )
+    family = request("GET", PREFIX + "/ranking", params={**params, "query": "b", "limit": 1}).json()
+    assert family["total"] == 2 and len(family["items"]) == 1
+    assert family["items"][0] in original["items"]
+    assert (
+        request(
+            "GET", PREFIX + "/ranking", params={**params, "query": "*1*", "family": "B"}
+        ).json()["total"]
+        == 0
+    )
+    assert (
+        request("GET", PREFIX + "/ranking", params={**params, "query": "x" * 101}).status_code
+        == 422
+    )
+
+
+def test_options_support_fixed_publication_and_reject_invalid_pins(db):
+    factory, _, batch = db
+    original = setup(factory, batch)
+    newer = setup(factory, batch)
+    response = request("GET", PREFIX + "/opciones", params={"calculation_id": str(original)})
+    assert response.status_code == 200 and response.json()["available"]
+    assert response.json()["calculation_id"] == str(original)
+    assert request("GET", PREFIX + "/opciones").json()["calculation_id"] == str(newer)
+    assert (
+        request("GET", PREFIX + "/opciones", params={"calculation_id": str(uuid4())}).status_code
+        == 404
+    )
+    assert request("GET", PREFIX + "/opciones", params={"calculation_id": "bad"}).status_code == 422
+    with factory() as session:
+        run = session.get(CalculationRun, newer)
+        run.calculation_type = "component_compatibility"
+        session.commit()
+    assert (
+        request("GET", PREFIX + "/opciones", params={"calculation_id": str(newer)}).status_code
+        == 404
+    )
+
+
 def test_reused_product_old_publication_and_rollback(db):
     factory, _, batch = db
     source = setup(factory, batch)

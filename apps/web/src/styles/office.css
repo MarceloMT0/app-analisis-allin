@@ -20,6 +20,9 @@
   border-radius: 6px;
 }
 .office-session {
+  position: sticky;
+  top: 0;
+  z-index: 21;
   display: flex;
   gap: 1rem;
   align-items: center;
@@ -28,6 +31,15 @@
   background: #edf6f2;
   color: #173e31;
   border-bottom: 1px solid #c8d9d1;
+}
+.office-session + .app-shell .sidebar-reveal {
+  top: calc(var(--office-session-height, 0px) + 10px);
+}
+@media (min-width: 761px) {
+  .office-session + .app-shell .sidebar.desktop-sidebar {
+    top: var(--office-session-height, 0px);
+    height: calc(100dvh - var(--office-session-height, 0px));
+  }
 }
 .office-session details p {
   margin: 0.25rem;

@@ -1,6 +1,7 @@
+import { kilometers } from './distanceFormat';
 import { useState } from 'react';
 import { Pencil, Plus } from 'lucide-react';
-import { number, type ControlledComponentDetail } from './api';
+import type { ControlledComponentDetail } from './api';
 import { ErrorBox, Modal } from './ui';
 import type { CompatibilityPolicy, ComponentVariant, TechnicalCatalog } from './technicalApi';
 import type { FrequencyException, WorkspaceData, WorkspacePatch } from './componentWorkspaceApi';
@@ -56,11 +57,7 @@ export function WorkspaceFrequencies({
     variant: ComponentVariant;
     item: FrequencyException;
   } | null>(null);
-  const [familyEdit, setFamilyEdit] = useState<{
-    family: string;
-    codes: string[];
-    value: string;
-  } | null>(null);
+  const [codeEdit, setCodeEdit] = useState<{ codes: string[]; value: string } | null>(null);
   if (!active) return null;
   const rules = (id: string) => workspace.settings.frequency_exceptions?.[id] ?? [];
   const patch = (scope: 'component' | 'variant', id: string, km: number | null) =>
@@ -130,7 +127,7 @@ export function WorkspaceFrequencies({
     const km = workspace.frequency_results[id]?.km;
     return (
       <div className="cw-frequency-value">
-        <strong>{km != null ? number(km) + ' km' : 'Sin definir'}</strong>
+        <strong>{km != null ? kilometers(km) + ' km' : 'Sin frecuencia definida'}</strong>
         <button
           className="text-button"
           disabled={busy}
@@ -157,51 +154,6 @@ export function WorkspaceFrequencies({
           <h3>Frecuencia general</h3>
           {value('component', 'component', 'Frecuencia general')}
         </header>
-        {Object.keys(workspace.settings.family_frequencies ?? {}).length > 0 && (
-          <section className="cw-frequency-variant" aria-label="Excepciones por familia y código">
-            <h3>Excepciones por familia y código</h3>
-            {Object.entries(workspace.settings.family_frequencies ?? {}).map(([family, rules]) => {
-              const groups = new Map<number | null, string[]>();
-              Object.entries(rules).forEach(([code, km]) =>
-                groups.set(km, [...(groups.get(km) ?? []), code]),
-              );
-              return (
-                <div key={family} className="cw-frequency-variant">
-                  <h4>{family}</h4>
-                  {[...groups].map(([km, codes]) => (
-                    <div className="cw-frequency-exception" key={String(km)}>
-                      <div>
-                        <strong>{km == null ? 'Por revisar' : number(km) + ' km'}</strong>
-                        <small>{codes.join(', ')}</small>
-                      </div>
-                      <button
-                        className="text-button"
-                        disabled={busy}
-                        onClick={() => setFamilyEdit({ family, codes, value: String(km ?? '') })}
-                      >
-                        Editar
-                      </button>
-                      <button
-                        className="text-button"
-                        disabled={busy}
-                        onClick={() =>
-                          void onPatch({
-                            action: 'family_frequency',
-                            family,
-                            codes,
-                            inherit: true,
-                          }).catch(() => {})
-                        }
-                      >
-                        Usar general
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              );
-            })}
-          </section>
-        )}
         <div className="cw-frequency-variants">
           {variants.map((variant) => {
             const own = Object.hasOwn(workspace.settings.variant_frequencies, variant.id),
@@ -241,7 +193,7 @@ export function WorkspaceFrequencies({
                           <small>Si</small>
                           <strong>{frequencyConditions(item.conditions, catalog)}</strong>
                         </div>
-                        <strong>{number(item.frequency_km)} km</strong>
+                        <strong>{kilometers(item.frequency_km)} km</strong>
                         <button
                           className="text-button"
                           disabled={busy || !catalog}
@@ -287,11 +239,11 @@ export function WorkspaceFrequencies({
           {Object.entries(workspace.settings.code_frequencies).map(([code, km]) => (
             <div key={code}>
               <strong>{code}</strong>
-              <span>{number(km)} km</span>
+              <span>{kilometers(km)} km</span>
               <button
                 className="text-button"
                 disabled={busy}
-                onClick={() => setFamilyEdit({ family: '', codes: [code], value: String(km) })}
+                onClick={() => setCodeEdit({ codes: [code], value: String(km) })}
               >
                 Editar
               </button>
@@ -313,12 +265,12 @@ export function WorkspaceFrequencies({
           ))}
         </details>
       )}
-      {familyEdit && (
+      {codeEdit && (
         <Modal
           open
-          title="Editar excepción"
-          description={[familyEdit.family, ...familyEdit.codes].filter(Boolean).join(' · ')}
-          onClose={() => setFamilyEdit(null)}
+          title="Editar frecuencia del código"
+          description={codeEdit.codes.join(' · ')}
+          onClose={() => setCodeEdit(null)}
           busy={busy}
         >
           <form
@@ -327,14 +279,13 @@ export function WorkspaceFrequencies({
               e.preventDefault();
               try {
                 await onPatch({
-                  action: familyEdit.family ? 'family_frequency' : 'frequency',
+                  action: 'frequency',
                   scope: 'code',
-                  family: familyEdit.family,
-                  codes: familyEdit.codes,
-                  code: familyEdit.codes[0],
-                  frequency_km: Number(familyEdit.value),
+                  codes: codeEdit.codes,
+                  code: codeEdit.codes[0],
+                  frequency_km: Number(codeEdit.value),
                 });
-                setFamilyEdit(null);
+                setCodeEdit(null);
               } catch {
                 /* retain draft */
               }
@@ -349,8 +300,8 @@ export function WorkspaceFrequencies({
                 min="1"
                 max="10000000"
                 step="any"
-                value={familyEdit.value}
-                onChange={(e) => setFamilyEdit({ ...familyEdit, value: e.target.value })}
+                value={codeEdit.value}
+                onChange={(e) => setCodeEdit({ ...codeEdit, value: e.target.value })}
               />
             </label>
             <button className="button primary" disabled={busy}>

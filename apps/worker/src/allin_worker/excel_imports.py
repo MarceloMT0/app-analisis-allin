@@ -1,10 +1,14 @@
 """Durable, restart-safe review and publication of user-uploaded source snapshots."""
 
+import logging
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
+from time import perf_counter
 
 from allin_imports import build_batch_manifest, load_and_verify_batch_manifest
+from allin_imports.prepared_rows import VERSION as READER_VERSION
+from allin_imports.source_specs import PREVENTIVOS_SOURCE_SPECS
 from allin_imports.upload import inspect_sources, job_directory
 from allin_persistence import (
     AuditEvent,
@@ -18,6 +22,8 @@ from sqlalchemy import func, select, text, update
 from allin_worker.calculate_preventivos import calculate_preventivos, worker_resources
 from allin_worker.import_batch import import_batch
 
+logger = logging.getLogger("allin.worker.performance")
+
 
 def _latest_id(session):
     return session.scalar(
@@ -29,6 +35,11 @@ def _latest_id(session):
 
 
 def _review(session, job: ExcelImportJob, folder: Path) -> None:
+    if job.selected_files == ["stock.xlsx"]:
+        from allin_worker.stock_import import review_stock
+
+        review_stock(session, job, folder)
+        return
     if _latest_id(session) != job.base_batch_id:
         raise ValueError("La base de la app cambio. Carga los archivos de nuevo.")
     base = session.get(ImportBatch, job.base_batch_id) if job.base_batch_id else None
@@ -79,7 +90,50 @@ def _review(session, job: ExcelImportJob, folder: Path) -> None:
         job.status = "unchanged"
         job.completed_at = datetime.now(UTC)
         return
-    report.update(inspect_sources(folder, previous_counts))
+    previous_report = None
+    if base and base.manifest.get("reader_version") == READER_VERSION:
+        previous_report = session.scalar(
+            select(ExcelImportJob.report)
+            .where(
+                ExcelImportJob.result_batch_id == base.id,
+                ExcelImportJob.status == "completed",
+            )
+            .order_by(ExcelImportJob.completed_at.desc())
+            .limit(1)
+        )
+    current_files = {item.file_name: item.sha256 for item in manifest.files}
+    previous_files = (
+        {item.file_name: item.sha256 for item in previous_manifest.files}
+        if previous_manifest
+        else {}
+    )
+    unchanged_aliases = {
+        spec.alias
+        for spec in PREVENTIVOS_SOURCE_SPECS
+        if current_files[spec.file_name] == previous_files.get(spec.file_name)
+    }
+    reused_tables = {
+        table["source"]: table
+        for table in (previous_report or {}).get("tables", [])
+        if table["source"] in unchanged_aliases and not table["invalid_rows"]
+    }
+    prepared_hashes = {}
+    daily_pair_changed = set(job.selected_files) == {
+        "BD_SalidasERP.xlsx",
+        "BD_Kilometraje_Allin.xlsx",
+    } and all(current_files[name] != previous_files.get(name) for name in job.selected_files)
+    report.update(
+        inspect_sources(
+            folder,
+            previous_counts,
+            fingerprints=current_files,
+            prepared_hashes=prepared_hashes,
+            reused_tables=reused_tables,
+            reused_sites=(previous_report or {}).get("sites"),
+            parallel_daily=daily_pair_changed,
+        )
+    )
+    report["_prepared_rows"] = prepared_hashes
     if base:
         old_km = session.scalar(
             select(func.max(ImportedOdometerReading.reading_date)).where(
@@ -112,6 +166,11 @@ def _review(session, job: ExcelImportJob, folder: Path) -> None:
 
 
 def _publish(database_url: str, session, job: ExcelImportJob, folder: Path) -> None:
+    if job.selected_files == ["stock.xlsx"]:
+        from allin_worker.stock_import import publish_stock
+
+        publish_stock(session, job, folder)
+        return
     existing = session.scalar(select(ImportBatch).where(ImportBatch.batch_key == folder.name))
     if existing and existing.status == "published":
         # The process can exit after atomic publication and before updating the job.
@@ -127,7 +186,20 @@ def _publish(database_url: str, session, job: ExcelImportJob, folder: Path) -> N
             # Exclusive worker lock guarantees its previous transaction no longer runs.
             existing.status = "failed"
             session.commit()
-        result = import_batch(folder, database_url, publish=False)
+        import_started = perf_counter()
+        result = import_batch(
+            folder,
+            database_url,
+            publish=False,
+            prepared_hashes=job.report.get("_prepared_rows"),
+            base_batch_id=job.base_batch_id,
+        )
+        logger.info(
+            "excel_job=%s stage=import ms=%.2f rows=%s",
+            job.id,
+            (perf_counter() - import_started) * 1000,
+            result.total_rows,
+        )
         job.result_batch_id = result.batch_id
         from allin_worker.office_ingestion import SYSTEM_ACTOR
 
@@ -193,7 +265,15 @@ def _process_locked(database_url, root, engine) -> bool:
         try:
             folder = job_directory(root, job.id)
             if reviewing:
+                started = perf_counter()
                 _review(session, job, folder)
+                logger.info(
+                    "excel_job=%s stage=review ms=%.2f status=%s tables=%s",
+                    job.id,
+                    (perf_counter() - started) * 1000,
+                    job.status,
+                    len(job.report.get("tables", [])),
+                )
             else:
                 _publish(database_url, session, job, folder)
             session.add(

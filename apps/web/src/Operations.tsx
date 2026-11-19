@@ -20,6 +20,8 @@ import {
   type MPStatus,
 } from './api';
 import { ErrorBox, Modal } from './ui';
+import { useDraft } from './NavigationGuard';
+import { requestNavigation } from './navigationBlocker';
 
 export function MaintenanceForm({
   padron = '',
@@ -31,6 +33,15 @@ export function MaintenanceForm({
   onSaved: (message: string) => void;
 }) {
   const client = useQueryClient();
+  const [dirty, setDirty] = useState(false);
+  const releaseDraft = useDraft(dirty);
+  const close = () => {
+    if (mutation.isPending) return;
+    requestNavigation(() => {
+      releaseDraft();
+      onClose();
+    });
+  };
   const [padronValue, setPadronValue] = useState(padron);
   const [maintenanceType, setMaintenanceType] = useState('');
   const [execution, setExecution] = useState<
@@ -82,6 +93,7 @@ export function MaintenanceForm({
     mutationFn: (body: Record<string, unknown>) =>
       api('/mantenimientos', { method: 'POST', body: JSON.stringify(body) }),
     onSuccess: async () => {
+      releaseDraft();
       await client.invalidateQueries();
       onSaved(status === 'confirmed' ? 'MP confirmado.' : 'MP guardado como borrador.');
       onClose();
@@ -115,11 +127,12 @@ export function MaintenanceForm({
       open
       title="Registrar mantenimiento"
       description="Guarda un MP en Allin. Los archivos Excel no se modifican."
-      onClose={onClose}
+      onClose={close}
       busy={mutation.isPending}
+      closeOnOutside
       wide
     >
-      <form onSubmit={submit} className="form">
+      <form onSubmit={submit} onChangeCapture={() => setDirty(true)} className="form">
         <fieldset disabled={mutation.isPending || uncertain} className="form-grid">
           <label>
             Padrón
@@ -297,7 +310,7 @@ export function MaintenanceForm({
           <button
             type="button"
             className="button secondary"
-            onClick={onClose}
+            onClick={close}
             disabled={mutation.isPending}
           >
             Cancelar
@@ -419,6 +432,15 @@ export function MaintenanceTransition({
   onSaved: (message: string) => void;
 }) {
   const client = useQueryClient();
+  const [dirty, setDirty] = useState(false);
+  const releaseDraft = useDraft(dirty);
+  const close = () => {
+    if (mutation.isPending) return;
+    requestNavigation(() => {
+      releaseDraft();
+      onClose();
+    });
+  };
   const mutation = useMutation({
     mutationFn: (reason: string) =>
       api(`/mantenimientos/${item.id}/estado`, {
@@ -430,6 +452,7 @@ export function MaintenanceTransition({
         }),
       }),
     onSuccess: async () => {
+      releaseDraft();
       await client.invalidateQueries();
       onSaved(`MP ${mpLabels[target].toLowerCase()}. El cambio quedó registrado.`);
       onClose();
@@ -443,11 +466,13 @@ export function MaintenanceTransition({
       open
       title={`${target === 'confirmed' ? 'Confirmar' : 'Anular'} ${item.maintenance_type}`}
       description={`OT ${item.work_order || 'sin número'}. El historial y la auditoría se conservarán.`}
-      onClose={onClose}
+      onClose={close}
       busy={mutation.isPending}
+      closeOnOutside
     >
       <form
         className="form"
+        onChangeCapture={() => setDirty(true)}
         onSubmit={(e) => {
           e.preventDefault();
           mutation.mutate(String(new FormData(e.currentTarget).get('reason') || ''));
@@ -467,7 +492,7 @@ export function MaintenanceTransition({
           <button
             type="button"
             className="button secondary"
-            onClick={onClose}
+            onClick={close}
             disabled={mutation.isPending}
           >
             Cancelar

@@ -1,0 +1,429 @@
+.content-panel:has(.fleet-liquids) {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+.fleet-liquids {
+  min-width: 0;
+}
+.fleet-liquid-heading,
+.fleet-liquid-result-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+}
+.fleet-liquid-heading {
+  margin-bottom: 20px;
+}
+.fleet-liquid-heading h1 {
+  margin: 0;
+  font-size: 28px;
+  letter-spacing: -0.6px;
+}
+.fleet-liquid-heading p {
+  margin: 5px 0 0;
+  color: var(--muted);
+}
+.fleet-liquid-controls,
+.fleet-liquid-summary,
+.fleet-liquid-results {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--panel);
+  margin-bottom: 20px;
+}
+.fleet-liquid-controls {
+  padding: 20px 24px;
+}
+.fleet-liquid-filters {
+  display: grid;
+  grid-template-columns: minmax(200px, 1.2fr) 155px minmax(170px, 1fr) minmax(190px, 1fr) auto;
+  align-items: end;
+  gap: 16px;
+}
+.fleet-liquid-filters label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.fleet-liquid-filters input,
+.fleet-liquid-filters select {
+  width: 100%;
+  min-width: 0;
+}
+.fleet-liquid-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.fleet-liquid-filters .search-input {
+  position: relative;
+}
+.fleet-liquid-filters .search-input > svg {
+  position: absolute;
+  top: 50%;
+  left: 12px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.fleet-liquid-filters .search-input input {
+  padding-left: 38px;
+}
+.fleet-liquid-controls .active-filter-chips {
+  margin-top: 16px;
+  border-top: 1px solid var(--border);
+  padding: 14px 0 0;
+}
+.fleet-liquid-summary {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr 1fr;
+}
+.fleet-liquid-summary > div {
+  min-width: 0;
+  padding: 22px 24px;
+}
+.fleet-liquid-summary > div + div {
+  border-left: 1px solid var(--border);
+}
+.fleet-liquid-summary span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.fleet-liquid-summary strong {
+  display: block;
+  margin: 10px 0 5px;
+  font-size: 30px;
+  font-variant-numeric: tabular-nums;
+}
+.fleet-liquid-summary small,
+.fleet-liquid-result-bar small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.fleet-liquid-results {
+  overflow: hidden;
+  scroll-margin-top: 20px;
+}
+.fleet-liquid-result-bar {
+  padding: 18px 24px;
+}
+.fleet-liquid-result-bar .liquid-tabs {
+  display: flex;
+  gap: 8px;
+}
+.fleet-liquid-result-bar .liquid-tabs button {
+  padding: 10px 14px;
+  background: var(--panel);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  font: inherit;
+  cursor: pointer;
+}
+.fleet-liquid-result-bar .liquid-tabs button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.fleet-liquid-result-bar .liquid-tabs button span {
+  margin-left: 7px;
+  font-weight: 700;
+}
+.fleet-liquid-list {
+  list-style: none;
+  padding: 0 22px 20px;
+  margin: 0;
+  display: grid;
+  gap: 10px;
+}
+.fleet-liquid-card {
+  width: 100%;
+  display: grid;
+  grid-template-columns:
+    44px minmax(140px, 1.1fr) minmax(160px, 1fr) minmax(150px, 1fr) minmax(150px, 1fr)
+    18px;
+  gap: 20px;
+  align-items: center;
+  padding: 24px 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--panel);
+  color: var(--ink);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.fleet-liquid-card:hover,
+.fleet-liquid-card:focus-visible {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.fleet-liquid-card > span {
+  min-width: 0;
+}
+.fleet-liquid-card small {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  margin-top: 7px;
+}
+.fleet-liquid-card strong {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.fleet-liquid-bus-icon {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.fleet-liquid-bus > strong {
+  font-size: 16px;
+}
+.fleet-liquid-bus .badge {
+  display: inline-flex;
+  margin-top: 10px;
+  font-size: 10px;
+}
+.fleet-liquid-quantity > strong {
+  font-size: 27px;
+  font-variant-numeric: tabular-nums;
+}
+.fleet-liquid-quantity > strong small {
+  display: inline;
+  font-size: 14px;
+  font-weight: 500;
+}
+.fleet-liquid-reference > strong {
+  font-size: 15px;
+  margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.fleet-liquid-reference > small:first-child {
+  margin-top: 0;
+}
+.fleet-liquid-issues {
+  grid-column: 2 / 6;
+  font-size: 12px;
+  color: var(--accent);
+  line-height: 1.5;
+}
+.fleet-liquid-card > svg {
+  grid-column: 6;
+  grid-row: 1;
+  color: var(--muted);
+}
+.fleet-liquid-results .pagination {
+  border-top: 1px solid var(--border);
+  padding: 16px 22px;
+}
+.fleet-liquid-method {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--panel);
+  padding: 16px 20px;
+}
+.fleet-liquid-method summary {
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.fleet-liquid-method p {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.fleet-liquid-detail-dialog {
+  width: min(1050px, calc(100vw - 32px));
+}
+.fleet-liquid-detail .liquid-table {
+  min-width: 740px;
+}
+.fleet-liquid-detail .liquid-table th {
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 12px;
+}
+.fleet-liquid-detail-overview {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+  padding-bottom: 22px;
+  border-bottom: 1px solid var(--border);
+}
+.fleet-liquid-detail-overview h3 {
+  font-size: 42px;
+  letter-spacing: -1px;
+  margin: 14px 0 8px;
+}
+.fleet-liquid-detail-overview h3 small {
+  font-size: 18px;
+  font-weight: 500;
+}
+.fleet-liquid-detail-overview p {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.fleet-liquid-detail-peers {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-content: center;
+  gap: 20px;
+}
+.fleet-liquid-detail-peers > span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.fleet-liquid-detail-peers strong {
+  display: block;
+  margin-top: 10px;
+  color: var(--ink);
+  font-size: 21px;
+  font-variant-numeric: tabular-nums;
+}
+.fleet-liquid-detail-peers strong small {
+  font-size: 12px;
+}
+.fleet-liquid-detail .liquid-toolbar {
+  margin: 0;
+}
+.fleet-liquid-detail .liquid-toolbar select {
+  min-width: 150px;
+}
+.fleet-liquid-month-row {
+  cursor: pointer;
+}
+.fleet-liquid-month-row:hover,
+.fleet-liquid-month-row:focus-within {
+  background: var(--accent-soft);
+}
+.fleet-liquid-detail > button {
+  justify-self: start;
+}
+.fleet-liquid-detail section[aria-label='Salidas del líquido'] h3 {
+  font-size: 16px;
+}
+.fleet-liquid-detail .liquid-pager button {
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: 40px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--panel);
+  color: var(--ink);
+  cursor: pointer;
+}
+@media (max-width: 1200px) {
+  .fleet-liquid-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .fleet-liquid-card {
+    grid-template-columns: 40px minmax(120px, 1fr) minmax(140px, 1fr) 18px;
+    gap: 16px;
+  }
+  .fleet-liquid-reference {
+    grid-column: 2;
+  }
+  .fleet-liquid-reference + .fleet-liquid-reference {
+    grid-column: 3;
+  }
+  .fleet-liquid-card > svg {
+    grid-column: 4;
+  }
+  .fleet-liquid-issues {
+    grid-column: 2 / 4;
+  }
+}
+@media (max-width: 640px) {
+  .fleet-liquid-heading {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .fleet-liquid-heading h1 {
+    font-size: 24px;
+  }
+  .fleet-liquid-heading p {
+    font-size: 12px;
+  }
+  .fleet-liquid-controls {
+    padding: 16px;
+  }
+  .fleet-liquid-filters {
+    grid-template-columns: 1fr;
+  }
+  .fleet-liquid-summary {
+    grid-template-columns: 1fr 1fr;
+  }
+  .fleet-liquid-summary > div {
+    padding: 16px;
+  }
+  .fleet-liquid-summary > div:first-child {
+    grid-column: 1 / -1;
+    border-bottom: 1px solid var(--border);
+  }
+  .fleet-liquid-summary > div:nth-child(2) {
+    border-left: 0;
+  }
+  .fleet-liquid-list {
+    padding: 0 14px 16px;
+  }
+  .fleet-liquid-card {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 18px;
+    gap: 16px;
+    padding: 18px 14px;
+  }
+  .fleet-liquid-bus-icon {
+    position: absolute;
+    top: 18px;
+    left: 14px;
+    width: 38px;
+    height: 38px;
+  }
+  .fleet-liquid-bus {
+    grid-column: 1 / 3;
+    padding-left: 50px;
+  }
+  .fleet-liquid-quantity {
+    grid-column: 1 / 3;
+  }
+  .fleet-liquid-card .fleet-liquid-reference {
+    grid-column: 1;
+  }
+  .fleet-liquid-card .fleet-liquid-reference + .fleet-liquid-reference {
+    grid-column: 2;
+  }
+  .fleet-liquid-card > svg {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .fleet-liquid-issues {
+    grid-column: 1 / 3;
+  }
+  .fleet-liquid-result-bar {
+    padding: 16px;
+    flex-wrap: wrap;
+  }
+  .fleet-liquid-result-bar .liquid-tabs button {
+    padding: 10px;
+  }
+  .fleet-liquid-detail-overview {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+  .fleet-liquid-detail-dialog {
+    width: calc(100vw - 20px);
+  }
+}

@@ -46,7 +46,6 @@ def current_configurations(session, batch, catalog, expected_revision=None):
                 or row.variant_frequencies
                 or row.code_frequencies
                 or row.frequency_exceptions
-                or row.family_frequencies
             ):
                 continue
             config = {
@@ -56,7 +55,6 @@ def current_configurations(session, batch, catalog, expected_revision=None):
                     "variant_frequencies",
                     "code_frequencies",
                     "frequency_exceptions",
-                    "family_frequencies",
                 )
             }
             for rules in config["frequency_exceptions"].values():

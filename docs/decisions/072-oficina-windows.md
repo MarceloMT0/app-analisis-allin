@@ -1,5 +1,18 @@
 # DEC-072: servidor Windows de oficina y candidatos de instalacion
 
+Aclaración del 2026-11-12: la sustitución 1.2.0 debe terminar con una sola instalación
+y BD de negocio activas. Después de comprobar la nueva se retiran BD/código/datos
+exclusivos de la anterior y los archivos temporales de entrega. La retención local
+de versiones anteriores no se aplica al cierre de esta sustitución. Los componentes
+compartidos usados por la nueva permanecen. Ver SUSTITUCION-COMPLETA-1.2.0.md.
+
+Actualización 2026-11-11: el usuario solicita transportar la BD actual de desarrollo
+como nueva base de oficina. La restauración se prepara al lado de la BD anterior,
+con reubicación de fuentes y conservación de cuentas y configuración de oficina.
+Las actualizaciones automáticas se limitan a KM/salidas mediante una política común
+de puente/worker; stock se pausa. Ver ACTUALIZAR-1.2.0.md. Esta opción explícita es
+distinta de las actualizaciones ordinarias de solo código.
+
 Fecha: 2026-10-28. Decision aprobada por el usuario; implementacion en validacion.
 
 Desarrollo conserva su BD y Docker. Oficina aloja la unica app modular en Windows

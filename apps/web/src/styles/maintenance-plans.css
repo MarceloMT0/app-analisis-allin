@@ -1,0 +1,455 @@
+.content-panel:has(.maintenance-plans) {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+.maintenance-plans {
+  display: grid;
+  gap: 22px;
+  min-width: 0;
+  padding: 24px 28px 32px;
+}
+.maintenance-plans > .page-heading {
+  margin: 0;
+  gap: 20px;
+}
+.maintenance-plans .page-heading h1 {
+  font-size: 26px;
+}
+.plan-family-bar {
+  display: flex;
+  align-items: end;
+  gap: 22px;
+  min-width: 0;
+}
+.plan-family-bar > .intervention-picker {
+  width: min(100%, 410px);
+  min-width: 0;
+}
+.plan-family-bar > span {
+  padding-bottom: 14px;
+  color: var(--muted);
+  font-size: 14px;
+  white-space: nowrap;
+}
+.plan-structure,
+.plan-content-panel {
+  min-width: 0;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  padding: 24px;
+}
+.maintenance-plans .family-plan-flow {
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.maintenance-plans .family-plan-block-heading h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.maintenance-plans .family-plan-sequence {
+  padding: 20px 0 12px;
+  overflow-x: auto;
+  max-width: 100%;
+}
+.maintenance-plans .family-plan-node {
+  width: 54px;
+  height: 54px;
+  min-width: 54px;
+  min-height: 54px;
+}
+.maintenance-plans .family-plan-cycle-help {
+  font-size: 12px;
+  margin: 0;
+  color: var(--muted);
+}
+.plan-specials {
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
+  padding-top: 20px;
+  margin-top: 20px;
+  border-top: 1px solid var(--border);
+}
+.plan-specials h2,
+.plan-section-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.plan-specials h2 {
+  font-size: 14px;
+  margin: 10px 0 0;
+  flex-shrink: 0;
+}
+.plan-specials h2 svg,
+.plan-section-title > svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.plan-special-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.plan-special-options > div {
+  min-width: 155px;
+}
+.plan-special-button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--canvas);
+  color: var(--ink);
+  font-size: 14px;
+  cursor: pointer;
+}
+.plan-special-button small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.plan-special-button.selected {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.plan-special-options details {
+  margin: 7px 2px 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.plan-special-options summary {
+  cursor: pointer;
+}
+.plan-special-options dl {
+  margin: 12px 0 0;
+}
+.plan-special-options dl > div {
+  display: flex;
+  gap: 14px;
+  justify-content: space-between;
+  margin-top: 8px;
+}
+.plan-special-options dd {
+  margin: 0;
+  color: var(--ink);
+}
+.plan-content-filters {
+  display: grid;
+  grid-template-columns: 160px minmax(200px, 1fr) 200px auto;
+  align-items: end;
+  gap: 18px;
+  margin-bottom: 26px;
+}
+.plan-content-filters > label {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.plan-content-filters select,
+.plan-content-filters input {
+  width: 100%;
+  min-width: 0;
+}
+.plan-content-filters > .text-button {
+  min-height: 44px;
+}
+.plan-text-search > span {
+  position: relative;
+}
+.plan-text-search svg {
+  position: absolute;
+  top: 50%;
+  left: 13px;
+  transform: translateY(-50%);
+}
+.plan-text-search input {
+  padding-left: 40px;
+}
+.plan-section-title {
+  margin-bottom: 16px;
+}
+.plan-section-title h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.plan-section-title > span {
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--canvas);
+  border-radius: 6px;
+  padding: 4px 7px;
+}
+.plan-content-section + .plan-content-section {
+  border-top: 1px solid var(--border);
+  margin-top: 26px;
+  padding-top: 26px;
+}
+.plan-content-table {
+  width: 100%;
+  min-width: 610px;
+  border-collapse: collapse;
+}
+.plan-content-table th {
+  padding: 14px 16px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--canvas);
+  text-align: left;
+}
+.plan-content-table td {
+  padding: 18px 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 14px;
+}
+.plan-content-table td:first-child {
+  width: 52%;
+}
+.plan-content-table td:last-child {
+  width: 30px;
+}
+.plan-content-table td small {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.plan-content-table tr:has(.plan-row-trigger):hover,
+.plan-content-table tr:has(.plan-row-trigger):focus-within,
+.plan-content-table tr.is-open {
+  background: var(--accent-soft);
+  cursor: pointer;
+}
+.plan-row-trigger {
+  border: 0;
+  background: transparent;
+  text-align: left;
+  color: inherit;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
+.plan-row-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 3px;
+}
+.plan-content-table .plan-expanded-row > td {
+  padding: 0;
+  background: #fcfdfb;
+  border-left: 2px solid #d97955;
+}
+.plan-entry-detail {
+  padding: 22px 26px;
+  font-size: 14px;
+}
+.plan-entry-context {
+  display: grid;
+  grid-template-columns: minmax(200px, 1.7fr) 1fr 1fr;
+  gap: 18px;
+  padding-bottom: 20px;
+}
+.plan-entry-context > div {
+  display: grid;
+  align-content: start;
+  gap: 7px;
+}
+.plan-entry-context small,
+.plan-entry-detail .plan-reference > small {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 0;
+}
+.plan-reference {
+  padding: 20px 0;
+  border-top: 1px solid var(--border);
+  display: grid;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.plan-reference > strong {
+  font-size: 15px;
+}
+.plan-reference-code {
+  font-size: 12px;
+  color: var(--muted);
+}
+.plan-reference-quantity {
+  margin: 0;
+  font-size: 13px;
+}
+.plan-substitutes summary {
+  color: var(--accent);
+  font-size: 13px;
+  cursor: pointer;
+  padding-top: 8px;
+}
+.plan-substitutes .family-plan-substitute-editor {
+  margin-top: 14px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: white;
+}
+.plan-inactive {
+  display: block;
+  margin-top: 6px;
+  color: #ae561d;
+  font-size: 12px;
+}
+.plan-catalog-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.plan-pages,
+.plan-pages > div,
+.plan-legacy-filters {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.plan-pages {
+  justify-content: space-between;
+  padding-top: 20px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.plan-legacy-filters,
+.plan-review-filter {
+  margin-bottom: 20px;
+  font-size: 13px;
+}
+@media (max-width: 1100px) {
+  .plan-content-filters {
+    grid-template-columns: 160px minmax(0, 1fr);
+  }
+  .plan-specials {
+    flex-direction: column;
+    gap: 14px;
+  }
+  .plan-entry-context {
+    grid-template-columns: 1fr 1fr;
+  }
+  .plan-entry-context > div:first-child {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 640px) {
+  .maintenance-plans {
+    padding: 16px 6px 24px;
+    gap: 18px;
+  }
+  .maintenance-plans > .page-heading {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .plan-family-bar {
+    align-items: start;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .plan-family-bar > span {
+    padding: 0;
+  }
+  .plan-structure,
+  .plan-content-panel {
+    padding: 18px 12px;
+  }
+  .plan-content-filters {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  .plan-content-filters > .text-button {
+    justify-self: start;
+  }
+  .plan-special-options {
+    gap: 12px;
+  }
+  .plan-entry-detail {
+    padding: 18px;
+  }
+  .plan-entry-context {
+    grid-template-columns: 1fr;
+  }
+  .plan-reference > strong {
+    font-size: 14px;
+  }
+  .plan-pages {
+    gap: 14px;
+  }
+  .plan-content-table {
+    min-width: 0;
+  }
+  .plan-content-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .plan-content-table tbody,
+  .plan-content-table tr,
+  .plan-content-table td {
+    display: block;
+  }
+  .plan-content-table tr:has(.plan-row-trigger) {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    border-bottom: 1px solid var(--border);
+    padding: 16px 10px;
+    gap: 16px 12px;
+  }
+  .plan-content-table tr > td {
+    width: auto;
+    padding: 0;
+    border: 0;
+    overflow-wrap: anywhere;
+  }
+  .plan-content-table td:first-child {
+    width: auto;
+    grid-column: 1 / -1;
+    padding-right: 20px;
+  }
+  .plan-content-table td:last-child:not(:first-child) {
+    width: auto;
+    position: absolute;
+    right: 10px;
+    top: 16px;
+  }
+  .plan-content-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--muted);
+    font-size: 12px;
+    margin-bottom: 5px;
+  }
+  .plan-content-table .plan-expanded-row > td {
+    padding: 0;
+    border-left: 2px solid #d97955;
+  }
+  .plan-entry-detail {
+    padding: 18px 12px;
+    overflow-wrap: anywhere;
+  }
+  .plan-entry-detail .family-plan-substitute-add {
+    flex-wrap: wrap;
+  }
+  .plan-entry-detail .family-plan-substitute-add input {
+    min-width: 0;
+    max-width: 100%;
+  }
+}

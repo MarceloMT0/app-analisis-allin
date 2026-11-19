@@ -67,35 +67,49 @@ def find_table_location(path: Path, table_name: str) -> tuple[str, str]:
 
 
 @contextmanager
+def open_workbook(path):
+    workbook = load_workbook(path, data_only=True, read_only=True)
+    try:
+        yield workbook
+    finally:
+        workbook.close()
+
+
+@contextmanager
 def open_excel_table(
     path: Path,
     table_name: str,
+    *,
+    workbook=None,
 ) -> Iterator[tuple[tuple[str, ...], Iterator[ExcelTableRow]]]:
+    if workbook is None:
+        with (
+            open_workbook(path) as opened,
+            open_excel_table(path, table_name, workbook=opened) as table,
+        ):
+            yield table
+        return
     sheet_name, table_reference = find_table_location(path, table_name)
-    workbook = load_workbook(path, data_only=True, read_only=True)
-    try:
-        worksheet = workbook[sheet_name]
-        min_column, min_row, max_column, max_row = range_boundaries(table_reference)
-        values = worksheet.iter_rows(
-            min_row=min_row,
-            max_row=max_row,
-            min_col=min_column,
-            max_col=max_column,
-            values_only=True,
-        )
-        headers = tuple(str(value).strip() if value is not None else "" for value in next(values))
-        if not all(headers) or len(headers) != len(set(headers)):
-            raise ValueError(f"La tabla {table_name} tiene encabezados vacios o duplicados.")
+    worksheet = workbook[sheet_name]
+    min_column, min_row, max_column, max_row = range_boundaries(table_reference)
+    values = worksheet.iter_rows(
+        min_row=min_row,
+        max_row=max_row,
+        min_col=min_column,
+        max_col=max_column,
+        values_only=True,
+    )
+    headers = tuple(str(value).strip() if value is not None else "" for value in next(values))
+    if not all(headers) or len(headers) != len(set(headers)):
+        raise ValueError(f"La tabla {table_name} tiene encabezados vacios o duplicados.")
 
-        def rows() -> Iterator[ExcelTableRow]:
-            for source_row_number, row in enumerate(values, start=min_row + 1):
-                if all(value is None for value in row):
-                    continue
-                yield ExcelTableRow(
-                    source_row_number=source_row_number,
-                    values=dict(zip(headers, row, strict=True)),
-                )
+    def rows() -> Iterator[ExcelTableRow]:
+        for source_row_number, row in enumerate(values, start=min_row + 1):
+            if all(value is None for value in row):
+                continue
+            yield ExcelTableRow(
+                source_row_number=source_row_number,
+                values=dict(zip(headers, row, strict=True)),
+            )
 
-        yield headers, rows()
-    finally:
-        workbook.close()
+    yield headers, rows()

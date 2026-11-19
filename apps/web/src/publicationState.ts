@@ -11,27 +11,33 @@ export interface PublicationState {
   active: boolean;
 }
 
-export function usePublicationState() {
+/** Only the application observer polls; consumers share its cached result. */
+export function usePublicationState(poll = false) {
   const [visible, setVisible] = useState(!document.hidden);
   useEffect(() => {
+    if (!poll) return;
     const changed = () => setVisible(!document.hidden);
     document.addEventListener('visibilitychange', changed);
     return () => document.removeEventListener('visibilitychange', changed);
-  }, []);
+  }, [poll]);
   return useQuery({
     queryKey: ['publication-state'],
     queryFn: ({ signal }) =>
       appApi<PublicationState>('/preventivos/publicaciones/estado', { signal }),
-    enabled: visible,
+    enabled: !poll || visible,
     retry: false,
-    refetchInterval: (query) =>
-      query.state.error ? false : query.state.data?.active ? 3000 : 30000,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchInterval:
+      poll && visible
+        ? (query) => (query.state.error ? false : query.state.data?.active ? 3000 : 30000)
+        : false,
   });
 }
 
 export function usePublicationObserver() {
   const client = useQueryClient();
-  const status = usePublicationState();
+  const status = usePublicationState(true);
   const previous = useRef<PublicationState | undefined>(undefined);
   useEffect(() => {
     const operation = () => void client.invalidateQueries({ queryKey: ['publication-state'] });
@@ -69,6 +75,10 @@ export function usePublicationObserver() {
       affected.add('operational-alert-summary');
     if (changed('consumption')) affected.add('controlled-component-detail');
     if (changed('minimum_quantity')) affected.add('component-minimum-quantities');
+    if (changed('tracking')) {
+      affected.add('component-workspace-configuration');
+      affected.add('components-history');
+    }
     if (changed('catalog') || changed('frequency')) {
       [
         'controlled-components',
@@ -95,8 +105,8 @@ export function usePublicationObserver() {
         current = next.publications[type];
       if (
         batchChanged ||
-        old.calculation_id !== current.calculation_id ||
-        old.status !== current.status
+        old?.calculation_id !== current?.calculation_id ||
+        old?.status !== current?.status
       ) {
         (type === 'preventive_status'
           ? [

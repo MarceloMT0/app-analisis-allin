@@ -2,6 +2,12 @@
 
 appAllin es una aplicacion web local con una interfaz React, una API FastAPI, un worker Python y PostgreSQL. Ficha, Analisis, Preventivos, Proyeccion y la seccion transversal Componentes comparten el mismo despliegue y los mismos datos. Alertas agrega una bandeja transversal de casos severos con publicación propia.
 
+La única presentación es la navegación por áreas (DEC-083). Los nombres anteriores
+se mantienen como contratos internos y adaptadores de URL, sin otra interfaz montable.
+React carga las pantallas por demanda y comparte un único observador de publicación.
+Las listas HTTP extraen solo sus columnas/campos JSON necesarios; fichas y paquetes
+se consultan por separado al abrir su detalle.
+
 ## Flujo de datos
 
 ```text
@@ -185,10 +191,21 @@ normalizar importaciones ni reevaluar operaciones actuales para un histórico.
 
 # Despliegue de oficina (DEC-072)
 
+Desde 1.2.0 existe una transferencia explícita de datos elegida por el usuario:
+restaurar la BD de desarrollo en otra BD local de oficina, reubicar fuentes y
+conservar las cuentas de oficina. El cambio de conexión se hace con servicios en
+mantenimiento y mantiene la BD anterior. Una política común de puente/worker limita
+la automatización a kilometraje/salidas sin modificar las otras cinco fuentes.
+Ver docs/deployment/ACTUALIZAR-1.2.0.md. Las actualizaciones ordinarias de código
+siguen conservando su BD existente.
+
 El candidato Windows usa PostgreSQL 17, API y worker Python 3.12 con WinSW,
 y Caddy HTTPS en LAN. Versiones y entornos se separan de shared; active.json
 selecciona el codigo. Las cuentas y sesiones locales se agregan en 0031,
 el seguimiento de capturas en 0032 y el stock historico independiente en 0033.
+Stock y cobertura añade un producto de cálculo independiente y lectores preparados
+sobre esas tablas, sin migración. Fija captura y publicación preventiva y conserva
+las reglas en el núcleo; ver [DEC-087](docs/decisions/087-stock-coverage.md).
 El puente interactivo consume recibos sin reejecutar extracciones. La publicacion
 automatica reutiliza la revision, validaciones y bloqueo actuales del worker.
 Ver [DEC-072](docs/decisions/072-oficina-windows.md) y
@@ -220,3 +237,13 @@ El trabajo operational_alerts consume productos publicados con revisiones consis
 los umbrales y atención no recalculan vida histórica. Las simulaciones son asíncronas.
 El lector compartido de ventanas líquidas vive en persistencia y usa el núcleo de Ficha.
 Ver [contrato de Alertas](docs/modules/alerts.md).
+
+
+## Atribución histórica por sede
+
+DEC-088 añade `derived_analysis_sites` y `derived_site_memberships` (migración 0040).
+El worker conserva contribuciones netas y pertenencia a observaciones, separadas
+de las identidades operativas. El registro compartido de contratos versiona nombres,
+alias, depósitos y capacidades; las publicaciones congelan su correspondencia.
+HTTP consulta resultados preparados y resuelve `product_run_id`. No existe una
+asignación de sede vigente por vehículo ni una nueva regla de mantenimiento.

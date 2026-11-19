@@ -2,7 +2,7 @@ from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ComponentEvidenceRead(BaseModel):
@@ -68,6 +68,7 @@ class InspectionGroupRead(BaseModel):
 
 
 class MaintenancePackageRead(BaseModel):
+    code_descriptions: dict[str, str] = Field(default_factory=dict)
     rules_version: str
     family: str
     maintenance_type: str
@@ -85,3 +86,16 @@ class MaintenancePackageRead(BaseModel):
     cutoff_odometer_km: float | None = None
     last_reading_date: date | None = None
     inspection_groups: list[InspectionGroupRead] | None = None
+
+
+class CompatiblePartRead(BaseModel):
+    code: str
+    description: str
+
+
+class CompatiblePartsRead(BaseModel):
+    items: list[CompatiblePartRead] = Field(default_factory=list)
+    calculation_id: UUID
+    compatibility_calculation_id: UUID | None = None
+    status: Literal["ready", "pending"]
+    message: str = ""

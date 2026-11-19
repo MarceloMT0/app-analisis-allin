@@ -76,7 +76,7 @@ def test_future_or_invalid_reading_does_not_publish_fabricated_distance():
     assert item_progress(item(), "QA", "QA-1", invalid)["progress"]["distance_km"] is None
 
 
-def test_defaults_and_lossless_frequency_adaptation():
+def test_historical_adaptation_does_not_reactivate_retired_family_overrides():
     assert renewal_life(15000, "repair") == 7500
     assert renewal_life(15000, "new") == 15000
     assert renewal_life(15000, "repair", 9000) == 9000
@@ -87,8 +87,8 @@ def test_defaults_and_lossless_frequency_adaptation():
     settings = {"default_frequency_km": general, "family_frequencies": exceptions}
     assert general == 100
     for family, codes in families.items():
-        for code, km in codes.items():
+        for code, _km in codes.items():
             assert (
                 resolve_vehicle_frequency(settings, code, None, {"family": {"value": family}})["km"]
-                == km
+                == general
             )

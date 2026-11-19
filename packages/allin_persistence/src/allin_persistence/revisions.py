@@ -45,8 +45,9 @@ def changed_domains(row, is_new):
         if any(state.attrs[key].history.has_changes() for key in ("component", "system")):
             domains.append("classification")
         return domains
-    if name == "operation_component_workspace" and not is_new:
+    if name == "operation_component_workspace":
         groups = {
+            "tracking": ("ficha_tracking",),
             "frequency": (
                 "default_frequency_km",
                 "variant_frequencies",
@@ -59,6 +60,14 @@ def changed_domains(row, is_new):
             "consumption": ("consumption_policy",),
         }
         state = inspect(row)
+        if is_new:
+            if row.ficha_tracking is None:
+                return DOMAINS[name]
+            return [
+                domain
+                for domain, columns in groups.items()
+                if any(getattr(row, column) not in (None, [], {}) for column in columns)
+            ]
         return [
             domain
             for domain, columns in groups.items()
@@ -69,12 +78,16 @@ def changed_domains(row, is_new):
 
 @event.listens_for(Session, "before_flush")
 def revise_operations(session, flush_context, instances):
+    # Session.new/dirty/deleted each materialize an IdentitySet. Snapshot once:
+    # checking session.new for every derived row made large publications quadratic.
+    new, dirty, deleted = session.new, session.dirty, session.deleted
     domains = sorted(
         {
             domain
-            for row in session.new.union(session.dirty).union(session.deleted)
-            if row in session.new or row in session.deleted or session.is_modified(row)
-            for domain in changed_domains(row, row in session.new or row in session.deleted)
+            for row in new.union(dirty).union(deleted)
+            if row.__table__.name in DOMAINS
+            if row in new or row in deleted or session.is_modified(row)
+            for domain in changed_domains(row, row in new or row in deleted)
         }
     )
     if not domains:

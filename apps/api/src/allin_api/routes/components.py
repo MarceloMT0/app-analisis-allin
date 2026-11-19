@@ -31,7 +31,11 @@ from allin_contracts import (
     PlanSequenceIntervalWrite,
     RepeatedOutputQuotaPolicyRead,
 )
-from allin_contracts.components import ComponentCodeStateWrite
+from allin_contracts.components import (
+    CodeVariantOptionRead,
+    CodeVariantOptionsRead,
+    ComponentCodeStateWrite,
+)
 from allin_core import (
     ComponentCatalogItem,
     ComponentCodeFamilies,
@@ -56,19 +60,24 @@ from allin_core import (
 )
 from allin_core.component_management import (
     apply_code_activity,
+    has_catalog_observations,
     normalized_code,
     normalized_component,
+    resolve_classification_system,
 )
 from allin_core.identifiers import normalize_maintenance_type
 from allin_core.maintenance_package import PlanSourceRow
 from allin_core.preventive_status import normalize_family
+from allin_core.text_search import text_search
 from allin_persistence import (
     Actor,
     AuditEvent,
+    CompatibilityPolicy,
     CompatibilitySubject,
     ComponentClassificationOverride,
     ComponentCodeState,
     ComponentFrequencyOverride,
+    ComponentVariant,
     ImportBatch,
     ImportedSourceRow,
     ImportedVehicle,
@@ -79,6 +88,7 @@ from allin_persistence import (
 )
 from allin_persistence.code_activity import activity_states, inactive_codes
 from allin_persistence.component_catalog import observed_erp_codes
+from allin_persistence.text_search import search_condition
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from pydantic import Field
 from sqlalchemy import func, select
@@ -569,6 +579,7 @@ def _controlled_detail(
 def list_components(
     session: DatabaseSession,
     activity: Literal["active", "inactive", "all"] = "active",
+    observations_only: bool = False,
     query: Annotated[str | None, Query(max_length=120)] = None,
     component: Annotated[
         list[Annotated[str, Field(max_length=300)]] | None, Query(max_length=500)
@@ -595,7 +606,8 @@ def list_components(
     # A text search only needs matching ERP codes. Reading complete ERP evidence
     # for every catalog code would load hundreds of thousands of movement rows.
     matching_description_codes: set[str] = set()
-    if query and query.strip():
+    matcher = text_search(query or "")
+    if not matcher.unrestricted:
         from allin_persistence.erp_summary import ready
         from allin_persistence.performance_models import ErpDescriptionSummary
 
@@ -605,9 +617,7 @@ def list_components(
                     select(ErpDescriptionSummary.code)
                     .where(
                         ErpDescriptionSummary.batch_id == batch.id,
-                        func.upper(ErpDescriptionSummary.description).contains(
-                            query.strip().upper(), autoescape=True
-                        ),
+                        search_condition(ErpDescriptionSummary.description, query),
                     )
                     .distinct()
                 )
@@ -621,7 +631,7 @@ def list_components(
                     .where(
                         ImportedSourceRow.batch_id == batch.id,
                         ImportedSourceRow.source_alias == "Salidas",
-                        func.upper(description).contains(query.strip().upper(), autoescape=True),
+                        search_condition(description, query),
                     )
                     .distinct()
                 )
@@ -636,14 +646,17 @@ def list_components(
     systems = sorted({item.effective_system for item in all_items if item.effective_system})
     families = sorted({value for item in all_items for value in item.families})
 
-    filtered = list(all_items)
-    if query and query.strip():
-        needle = query.strip().upper()
+    observation_total = sum(has_catalog_observations(item) for item in all_items)
+    filtered = [
+        item for item in all_items if not observations_only or has_catalog_observations(item)
+    ]
+    if not matcher.unrestricted:
+        matches = matcher.matches
         filtered = [
             item
             for item in filtered
-            if needle in item.code.upper()
-            or needle in item.erp_name.upper()
+            if matches(item.code)
+            or matches(item.erp_name)
             or item.code in matching_description_codes
         ]
     if component and any(component):
@@ -677,10 +690,15 @@ def list_components(
         offset=offset,
         limit=limit,
         review_total=review_total,
+        observation_total=observation_total,
         unclassified_total=unclassified_total,
         conflict_total=conflict_total,
         corrected_total=corrected_total,
         components=components,
+        component_systems={
+            group.component: list(group.systems)
+            for group in build_controlled_component_groups(all_items)
+        },
         systems=systems,
         families=families,
         statuses=STATUS_OPTIONS,
@@ -692,6 +710,7 @@ def list_components(
 def component_history(
     session: DatabaseSession,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[ComponentHistoryRead]:
     rows = session.execute(
         select(AuditEvent, Actor.display_name)
@@ -713,7 +732,8 @@ def component_history(
                 }
             )
         )
-        .order_by(AuditEvent.occurred_at.desc())
+        .order_by(AuditEvent.occurred_at.desc(), AuditEvent.id.desc())
+        .offset(offset)
         .limit(limit)
     )
     return [
@@ -1106,12 +1126,11 @@ def list_controlled_components(
     families = sorted({value for group in groups for value in group.families})
     filtered = list(groups)
     if query and query.strip():
-        needle = query.strip().upper()
+        matches = text_search(query).matches
         filtered = [
             group
             for group in filtered
-            if needle in group.component.upper()
-            or any(needle in code.upper() for code in group.codes)
+            if matches(group.component) or any(matches(code) for code in group.codes)
         ]
     if system and any(system):
         selected_system = {normalized_component(value) for value in system}
@@ -1500,8 +1519,17 @@ def _enqueue(
         "component_consumption",
         "component_minimum_quantity",
         "plan_sequence_interval",
+        "component_tracking",
     }:
         _enqueue_compatibility(session, batch, actor, entity_type, entity_id)
+    from allin_persistence.job_queue import enqueue_job
+
+    enqueue_job(session, batch.id, actor.id, "preventive_status", entity_type, entity_id)
+
+
+def _enqueue_projection(
+    session, batch: ImportBatch, actor: Actor, entity_type: str, entity_id: str
+):
     from allin_persistence.job_queue import enqueue_job
 
     enqueue_job(session, batch.id, actor.id, "preventive_status", entity_type, entity_id)
@@ -1920,6 +1948,9 @@ def save_controlled_component(
         _enqueue_compatibility(
             session, batch, actor, "component_correction", f"controlled:{new_component}"
         )
+        _enqueue_projection(
+            session, batch, actor, "component_correction", f"controlled:{new_component}"
+        )
     session.commit()
     return _controlled_detail(session, batch, new_component)
 
@@ -1968,8 +1999,39 @@ def set_code_state(code: str, request: ComponentCodeStateWrite, session: Databas
         previous,
         {"code": normalized, "active": row.is_active, "version": row.version, "reason": row.reason},
     )
+    _enqueue_projection(session, batch, actor, "component_code_state", normalized)
     session.commit()
     return _detail(session, batch, normalized)
+
+
+@router.get("/{code}/clasificacion-variantes", response_model=CodeVariantOptionsRead)
+def code_classification_variants(
+    code: str, component: str, session: DatabaseSession, system: str = ""
+) -> CodeVariantOptionsRead:
+    variants = list(
+        session.scalars(
+            select(ComponentVariant)
+            .join(CompatibilitySubject)
+            .where(
+                CompatibilitySubject.component == normalized_component(component),
+                CompatibilitySubject.system == normalized_component(system),
+                ComponentVariant.is_active.is_(True),
+            )
+            .order_by(ComponentVariant.name, ComponentVariant.id)
+        )
+    )
+    policy = session.scalar(
+        select(CompatibilityPolicy).where(CompatibilityPolicy.code == normalized_code(code))
+    )
+    return CodeVariantOptionsRead(
+        variants=[CodeVariantOptionRead(id=v.id, name=v.name, version=v.version) for v in variants],
+        current_variant_id=(
+            policy.variant_id
+            if policy and any(v.id == policy.variant_id for v in variants)
+            else None
+        ),
+        policy_version=policy.version if policy else None,
+    )
 
 
 @router.post("/{code}/correccion", response_model=ComponentDetailRead)
@@ -1982,9 +2044,13 @@ def save_component_correction(
     normalized = normalized_code(code)
     # Refuse accidental creation for a mistyped URL; equivalent codes may still be new.
     _detail(session, batch, normalized)
-    actor = _ensure_actor(session)
     component = normalized_component(request.component)
-    system = normalized_component(request.system)
+    _, catalog_items = _cached_component_snapshot(session, batch)
+    try:
+        system = resolve_classification_system(component, request.system, catalog_items)
+    except ComponentOverrideConflict as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    actor = _ensure_actor(session)
     equivalents = {
         normalized_code(value)
         for value in request.equivalent_codes
@@ -2102,10 +2168,29 @@ def save_component_correction(
     # Validate the complete effective rules before committing the operational layer.
     session.flush()
     _catalog(session, batch)
+    if request.variant_assignment is not None:
+        from allin_persistence.compatibility import assign_existing_code_variant
+
+        try:
+            assign_existing_code_variant(
+                session,
+                batch,
+                actor,
+                {
+                    **request.variant_assignment.model_dump(mode="json"),
+                    "component": component,
+                    "system": system,
+                    "code": normalized,
+                    "reason": request.reason or "Asignar variante desde Código ERP",
+                },
+            )
+        except ValueError as exc:
+            raise HTTPException(409 if "versión" in str(exc).lower() else 422, str(exc)) from exc
     if request.recalculate:
         _enqueue(session, batch, actor, str(record.id))
     else:
         _enqueue_compatibility(session, batch, actor, "component_correction", str(record.id))
+        _enqueue_projection(session, batch, actor, "component_correction", str(record.id))
     session.commit()
     return _detail(session, batch, normalized)
 
@@ -2182,5 +2267,7 @@ def undo_component_correction(
         _enqueue(session, batch, actor, str(record.id))
     else:
         _enqueue_compatibility(session, batch, actor, "component_correction", str(record.id))
+        if kind == "classification":
+            _enqueue_projection(session, batch, actor, "component_correction", str(record.id))
     session.commit()
     return {"ok": True}

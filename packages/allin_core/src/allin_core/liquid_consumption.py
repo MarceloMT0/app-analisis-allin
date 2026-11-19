@@ -12,15 +12,17 @@ import math
 import unicodedata
 from array import array
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 from statistics import fmean, median
 
 from allin_core import erp_events as erp
+from allin_core.component_tracking import historical_master_rows
+from allin_core.sites import site_key
 
-VERSION = "liquid-consumption-v1"
+VERSION = "liquid-consumption-v3-modal-unit"
 RATE_DISTANCE_KM = 15000
 VOLUME_VERSION = "liquid-volume-us-gallon-v1"
 WINDOW_VERSION = "liquid-last-15000-km-mean-v1"
@@ -114,6 +116,13 @@ class DailyQuantity:
 
 def normalized_unit(value: str) -> str:
     return " ".join(value.upper().split())
+
+
+def _unique_mode(counts: Counter[str]) -> str:
+    leading = counts.most_common(2)
+    if not leading or (len(leading) == 2 and leading[0][1] == leading[1][1]):
+        return ""
+    return leading[0][0]
 
 
 def period_start(end: date, days: int) -> date:
@@ -427,12 +436,10 @@ def prepare_facts(context, master_rows, fleet, sheets, policies, sales_rows):
         if p.policy_type == "liquid"
     }
     targets = defaultdict(set)
-    for source in master_rows:
-        row = source.values
-        if erp.is_active(row.get("Activo en Ficha")):
-            targets[erp.upper_key(row.get("Codigo Producto"))].add(
-                (erp.upper_key(row.get("Componente Controlado")), erp.upper_key(row.get("Sistema")))
-            )
+    for row in historical_master_rows(source.values for source in master_rows):
+        targets[erp.upper_key(row.get("Codigo Producto"))].add(
+            (erp.upper_key(row.get("Componente Controlado")), erp.upper_key(row.get("Sistema")))
+        )
     liquids = {}
     for padron, sheet in sheets.items():
         family = erp.normalized_family_key(fleet[padron][3])
@@ -451,12 +458,16 @@ def prepare_facts(context, master_rows, fleet, sheets, policies, sales_rows):
                 "minimum_peers": policy.minimum_samples,
                 "units": [normalized_unit(policy.unit)] if policy.unit else [],
             }
-    evidence = []
-    amounts = defaultdict(float)
-    issues = defaultdict(set)
+    # Historical intervals can share an unchanged context across site-only revisions.
+    site_by_row = {source.row_number: source.values.get("Sede", "") for source in sales_rows}
+    output_rows = []
+    unit_counts = defaultdict(Counter)
+    volume_units = {}
     for row in context.liquid_net_rows:
         padron = row["_padron"]
-        unit = normalized_unit(row.get("Unidad") or row.get("Unidad Medida") or "")
+        unit = normalized_unit(row.get("Unidad") or "") or normalized_unit(
+            row.get("Unidad Medida") or ""
+        )
         for component, system in targets[row["_code"]]:
             liquid_key = component + "\0" + system
             liquid = liquids.get(liquid_key)
@@ -465,29 +476,51 @@ def prepare_facts(context, master_rows, fleet, sheets, policies, sales_rows):
             issue = row.get("_quantity_issue", "")
             if len(targets[row["_code"]]) > 1:
                 issue = "Código con clasificación ambigua"
-            quantity = float(row["Cantidad"])
-            key = liquid_key, padron, row["_fecha"], unit
-            amounts[key] += quantity
-            if issue:
-                issues[key].add(issue)
-            if unit and unit not in liquid["vehicles"][padron]["units"]:
-                liquid["vehicles"][padron]["units"].append(unit)
-            evidence.append(
-                {
-                    "liquid_key": liquid_key,
-                    "padron": padron,
-                    "day": row["_fecha"],
-                    "unit": unit,
-                    "quantity": quantity,
-                    "source_row": row["_source_row"],
-                    "payload": {
-                        "work_order": row["_ot"],
-                        "code": row["_code"],
-                        "description": erp.key(row.get("Descripcion")),
-                        "issue": issue,
-                    },
-                }
-            )
+            output_rows.append((liquid_key, row, unit, issue))
+            if unit and not issue:
+                if unit not in volume_units:
+                    factor = gallon_factor(unit)
+                    volume_units[unit] = "" if factor is None else "GLN" if factor == 1 else "LTR"
+                if volume_units[unit]:
+                    unit_counts[liquid_key][volume_units[unit]] += 1
+
+    default_units = {key: _unique_mode(counts) for key, counts in unit_counts.items()}
+    evidence = []
+    amounts = defaultdict(float)
+    issues = defaultdict(set)
+    for liquid_key, row, original_unit, issue in output_rows:
+        padron = row["_padron"]
+        assumed_unit = default_units.get(liquid_key, "") if not original_unit and not issue else ""
+        unit = original_unit or assumed_unit
+        quantity = float(row["Cantidad"])
+        key = liquid_key, padron, row["_fecha"], unit
+        amounts[key] += quantity
+        if issue:
+            issues[key].add(issue)
+        units = liquids[liquid_key]["vehicles"][padron]["units"]
+        if unit and unit not in units:
+            units.append(unit)
+        payload = {
+            "site": site_key(site_by_row.get(row["_source_row"])),
+            "site_raw": site_by_row.get(row["_source_row"], ""),
+            "work_order": row["_ot"],
+            "code": row["_code"],
+            "description": erp.key(row.get("Descripcion")),
+            "issue": issue,
+        }
+        if assumed_unit:
+            payload.update(original_unit=original_unit, assumed_unit=assumed_unit)
+        evidence.append(
+            {
+                "liquid_key": liquid_key,
+                "padron": padron,
+                "day": row["_fecha"],
+                "unit": unit,
+                "quantity": quantity,
+                "source_row": row["_source_row"],
+                "payload": payload,
+            }
+        )
     quantities = [
         {
             "liquid_key": k[0],

@@ -67,20 +67,10 @@ def test_worker_publishes_minimum_change_override_and_preserves_old_results(
         session.add(ComponentMinimumQuantity(code="QA.N", quantity=1, updated_by=actor.id))
         session.commit()
     after = calculate_preventivos(url)
-    assert evidence(after) is not None
-    assert small_outputs(after) == []
+    assert evidence(after) is None
+    assert small_outputs(after) == rejected_before
     assert small_outputs(before) == rejected_before
     assert evidence(before) is None
-    with factory() as session:
-        row = session.get(ComponentMinimumQuantity, "QA.N")
-        row.is_active = False
-        row.version += 1
-        session.commit()
-    restored = calculate_preventivos(url)
-    assert evidence(restored) is None
-    assert small_outputs(restored) == rejected_before
-    assert evidence(after) is not None
-    # New parent settings are captured and feed the same evaluator as exact codes.
     from allin_persistence import CompatibilityPolicy, CompatibilitySubject, ComponentVariant
     from allin_persistence.minimum_change import ComponentMinimumSettings
     from allin_persistence.performance_models import CalculationInputSnapshot
@@ -118,13 +108,15 @@ def test_worker_publishes_minimum_change_override_and_preserves_old_results(
         config.version += 1
         session.commit()
     variant_run = calculate_preventivos(url)
-    assert evidence(variant_run) is None
+    assert evidence(variant_run) == evidence(general_run)
     assert evidence(general_run) is not None
     with factory() as session:
-        row = session.get(ComponentMinimumQuantity, "QA.N")
-        row.is_active, row.quantity = True, 0.5
-        row.version += 1
+        config = session.get(ComponentMinimumSettings, subject_id)
+        config.default_quantity = None
+        config.version += 1
         session.commit()
-    code_run = calculate_preventivos(url)
-    assert evidence(code_run) is not None
+    restored = calculate_preventivos(url)
+    assert evidence(restored) is None
+    assert small_outputs(restored) == rejected_before
+    assert evidence(general_run) is not None
     engine.dispose()

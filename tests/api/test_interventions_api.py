@@ -19,6 +19,128 @@ BASE = "/ficha/intervenciones"
 ITEM = {"component": "ACEITE MOTOR", "system": "MOTOR", "condition": "repair"}
 
 
+def test_options_label_active_products_and_revalidate_retired_selection(db):
+    from allin_persistence import AuditEvent, RecalculationJob
+
+    factory, _, batch = db
+    setup(factory, batch)
+    retired = request(
+        "PATCH",
+        "/preventivos/componentes/OIL15/estado",
+        json={"active": False, "reason": "Producto retirado de prueba"},
+    )
+    assert retired.status_code == 200, retired.text
+    with factory() as session:
+        before = tuple(
+            session.scalar(select(func.count()).select_from(model))
+            for model in (ComponentIntervention, AuditEvent, RecalculationJob)
+        )
+    response = request("GET", BASE + "/opciones")
+    assert response.status_code == 200, response.text
+    scope = next(
+        row
+        for row in response.json()["components"]
+        if (row["component"], row["system"]) == ("ACEITE MOTOR", "MOTOR")
+    )
+    assert "OIL15" not in scope["codes"]
+    assert {p["code"] for p in scope["products"]} == set(scope["codes"])
+    assert (
+        next(p for p in scope["products"] if p["code"] == "OIL10")["description"]
+        == "ACEITE MOTOR 10W-40"
+    )
+    work = {**ITEM, "code": "OIL15", "life_km": 5000}
+    for path, body in [
+        (
+            BASE,
+            {
+                "request_id": str(uuid4()),
+                "items": [work],
+                "vehicles": [{"padron": "1", "performed_on": "2026-10-01", "odometer_km": 10000}],
+            },
+        ),
+        (BASE + "/campanas", {"name": "No guardar", "items": [work]}),
+    ]:
+        rejected = request("POST", path, json=body)
+        assert rejected.status_code == 422, rejected.text
+        assert "retirado" in rejected.json()["detail"]
+    with factory() as session:
+        after = tuple(
+            session.scalar(select(func.count()).select_from(model))
+            for model in (ComponentIntervention, AuditEvent, RecalculationJob)
+        )
+        assert after == before
+
+
+def test_work_history_filters_before_paging_and_reads_detail_without_writes(db):
+    factory, _, batch = db
+    setup(factory, batch)
+    saved = request(
+        "POST",
+        BASE,
+        json={
+            "request_id": str(uuid4()),
+            "items": [ITEM],
+            "vehicles": [{"padron": "1", "performed_on": "2026-10-01", "odometer_km": 10000}],
+        },
+    )
+    assert saved.status_code == 201, saved.text
+    original = saved.json()["items"][0]
+    with factory() as session:
+        for i in range(34):
+            session.add(
+                ComponentIntervention(
+                    request_id=uuid4(),
+                    request_signature="0" * 64,
+                    padron="1",
+                    component="ACEITE MOTOR",
+                    system="" if i == 31 else "MOTOR",
+                    code="OIL15",
+                    condition="new" if i == 32 else "repair",
+                    quantity=1,
+                    performed_on=date(2026, 10, 1),
+                    odometer_km=10000,
+                    life_km=7500,
+                    notes="REVISION QA",
+                    is_active=i != 33,
+                    updated_by=UUID(original["updated_by"]),
+                )
+            )
+        session.commit()
+        before = session.scalar(select(func.count()).select_from(ComponentIntervention))
+    params = {
+        "query": "*ACEITE*MOTOR*",
+        "condition": "repair",
+        "status": "active",
+        "component": "ACEITE MOTOR",
+        "system": "MOTOR",
+        "padron": "1*",
+        "date_from": "2026-10-01",
+        "date_to": "2026-10-01",
+    }
+    first = request("GET", BASE, params=params)
+    assert first.status_code == 200, first.text
+    assert first.json()["total"] == 32
+    assert len(first.json()["items"]) == 25
+    second = request("GET", BASE, params={**params, "offset": 25}).json()
+    assert len(second["items"]) == 7 and not second["has_more"]
+    assert not ({r["id"] for r in first.json()["items"]} & {r["id"] for r in second["items"]})
+    assert request("GET", BASE, params={**params, "system": ""}).json()["total"] == 1
+    assert request("GET", BASE, params={"query": "*revision*QA*"}).json()["total"] == 34
+    detail = request("GET", BASE + "/registros/" + original["id"])
+    assert detail.status_code == 200 and detail.json()["version"] == 1
+    assert request("GET", BASE + "/registros/" + str(uuid4())).status_code == 404
+    for invalid in [
+        {"status": "unknown"},
+        {"condition": "unknown"},
+        {"offset": -1},
+        {"date_from": "2026-10-03", "date_to": "2026-10-01"},
+    ]:
+        assert request("GET", BASE, params=invalid).status_code == 422
+    assert request("GET", BASE).json()["total"] == before
+    with factory() as session:
+        assert session.scalar(select(func.count()).select_from(ComponentIntervention)) == before
+
+
 def test_odometer_reference_uses_only_readings_through_work_date(db):
     factory, _, batch = db
     with factory() as session:
@@ -296,7 +418,7 @@ def test_unassigned_system_previews_missing_frequency_and_accepts_explicit_life(
     assert saved.json()["items"][0]["system"] == ""
 
 
-def test_family_exception_groups_edit_restore_and_conflict_without_losing_unknowns(db):
+def test_retired_family_frequency_writes_are_rejected_without_mutation(db):
     from allin_persistence import ComponentWorkspaceSettings
 
     factory, _, _ = db
@@ -318,17 +440,14 @@ def test_family_exception_groups_edit_restore_and_conflict_without_losing_unknow
         "frequency_km": 9000,
         "expected_version": version,
     }
-    edited = request("PATCH", path, json=body)
-    assert edited.status_code == 200, edited.text
-    settings = edited.json()
-    assert settings["family_frequencies"]["MISMA FAMILIA"] == {
-        "OIL15": 9000,
-        "OIL10": 9000,
-        "OTHER": None,
-    }
-    assert request("PATCH", path, json=body).status_code == 409
-    restored = request(
-        "PATCH", path, json={**body, "expected_version": settings["version"], "inherit": True}
-    )
-    assert restored.status_code == 200, restored.text
-    assert restored.json()["family_frequencies"] == {"MISMA FAMILIA": {"OTHER": None}}
+    rejected = request("PATCH", path, json=body)
+    assert rejected.status_code == 422
+    assert request("PATCH", path, json={**body, "inherit": True}).status_code == 422
+    with factory() as session:
+        row = session.scalar(select(ComponentWorkspaceSettings))
+        assert row.version == version
+        assert row.family_frequencies["MISMA FAMILIA"]["OIL15"] == 12000
+        assert row.default_frequency_km == 15000
+    current = request("GET", path, params=scope)
+    assert current.status_code == 200
+    assert current.json()["settings"]["family_frequencies"] == {}

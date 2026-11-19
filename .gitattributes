@@ -1,2 +1,5 @@
 apps/web/** text eol=lf
+*.png binary
+*.webp binary
+*.woff2 binary
 legacy/** -text -diff

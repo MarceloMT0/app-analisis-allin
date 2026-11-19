@@ -1,10 +1,11 @@
 import { useRef, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { X } from 'lucide-react';
-import { api, appApi, date, type ComponentHistory, type ControlledComponentDetail } from './api';
+import { appApi, date, type ControlledComponentDetail } from './api';
 import type { CompatibilityPolicy, ComponentVariant } from './technicalApi';
 import { workspaceApi, type WorkspaceData, type WorkspacePatch } from './componentWorkspaceApi';
 import { Empty, ErrorBox, Modal } from './ui';
+import { useComponentHistory } from './useComponentHistory';
 
 export type WorkspaceDialog = {
   type: 'new' | 'rename' | 'delete' | 'move' | 'keywords' | 'all-keywords' | 'history';
@@ -43,18 +44,29 @@ export function WorkspaceDialogs({
   const [destination, setDestination] = useState(
     policies.find((p) => p.code === dialog.code)?.variant_id ?? 'component',
   );
-  const [patterns, setPatterns] = useState(dialog.variant?.keywords ?? workspace.settings.keywords);
+  const initialPatterns = dialog.variant
+    ? (dialog.variant.keywords ?? [])
+    : workspace.settings.keywords;
+  const [patterns, setPatterns] = useState(initialPatterns);
   const [pattern, setPattern] = useState(''),
     [error, setError] = useState('');
+  const keywordDirty =
+    Boolean(pattern.trim()) || JSON.stringify(patterns) !== JSON.stringify(initialPatterns);
+  function pendingPatterns() {
+    const next = pattern.trim();
+    const result =
+      next && !patterns.some((p) => p.toLocaleLowerCase() === next.toLocaleLowerCase())
+        ? [...patterns, next]
+        : patterns;
+    if (result.length > 20) throw new Error('Usa hasta 20 palabras clave.');
+    return result;
+  }
   const created = useRef<ComponentVariant | null>(null);
-  const history = useQuery({
-    queryKey: ['components-history'],
-    queryFn: ({ signal }) => api<ComponentHistory[]>('/componentes/historial', { signal }),
-    enabled: dialog.type === 'history',
-  });
+  const history = useComponentHistory(dialog.type === 'history');
   const save = useMutation({
     mutationFn: async () => {
       if (dialog.type === 'keywords') {
+        const nextPatterns = pendingPatterns();
         if (dialog.variant)
           return appApi(
             '/preventivos/componentes/compatibilidades/variantes/' +
@@ -63,12 +75,12 @@ export function WorkspaceDialogs({
             {
               method: 'PUT',
               body: JSON.stringify({
-                patterns,
+                patterns: nextPatterns,
                 expected_version: dialog.variant.keyword_version ?? null,
               }),
             },
           );
-        return onPatch({ action: 'keywords', patterns });
+        return onPatch({ action: 'keywords', patterns: nextPatterns });
       }
       if (dialog.type === 'delete')
         return workspaceApi('/variantes/' + dialog.variant!.id + '/eliminar', {
@@ -116,16 +128,13 @@ export function WorkspaceDialogs({
     },
   });
   function addPattern() {
-    const next = pattern.trim();
-    if (!next) return;
-    if (patterns.length >= 20) {
-      setError('Usa hasta 20 palabras clave.');
-      return;
+    try {
+      setPatterns(pendingPatterns());
+      setPattern('');
+      setError('');
+    } catch (reason) {
+      setError((reason as Error).message);
     }
-    if (!patterns.some((p) => p.toLocaleLowerCase() === next.toLocaleLowerCase()))
-      setPatterns([...patterns, next]);
-    setPattern('');
-    setError('');
   }
   const title =
     dialog.type === 'new'
@@ -140,7 +149,7 @@ export function WorkspaceDialogs({
               ? 'Historial'
               : 'Palabras clave';
   const historyItems =
-    history.data?.filter((entry) =>
+    history.entries?.filter((entry) =>
       [entry.new_values, entry.previous_values].some(
         (value) =>
           value?.component === component ||
@@ -231,7 +240,11 @@ export function WorkspaceDialogs({
                   value={pattern}
                   maxLength={200}
                   placeholder="*10*w*40*"
-                  onChange={(e) => setPattern(e.target.value)}
+                  disabled={save.isPending}
+                  onChange={(e) => {
+                    setPattern(e.target.value);
+                    setError('');
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
@@ -239,11 +252,19 @@ export function WorkspaceDialogs({
                     }
                   }}
                 />
-                <button type="button" className="button secondary" onClick={addPattern}>
+                <button
+                  type="button"
+                  className="button secondary"
+                  disabled={save.isPending}
+                  onClick={addPattern}
+                >
                   Añadir
                 </button>
               </div>
             </label>
+            <small className="cw-caption">
+              Guardar incluye también el texto del campo. Usa Añadir para escribir varias búsquedas.
+            </small>
             <div className="cw-pattern-list">
               {patterns.map((p) => (
                 <span className="cw-tag" key={p}>
@@ -252,6 +273,7 @@ export function WorkspaceDialogs({
                     type="button"
                     className="icon-button"
                     aria-label={'Quitar ' + p}
+                    disabled={save.isPending}
                     onClick={() => setPatterns(patterns.filter((value) => value !== p))}
                   >
                     <X size={13} />
@@ -259,7 +281,9 @@ export function WorkspaceDialogs({
                 </span>
               ))}
             </div>
-            {!patterns.length && <span className="cw-caption">Sin palabras clave</span>}
+            {!patterns.length && !pattern.trim() && (
+              <span className="cw-caption">Sin palabras clave</span>
+            )}
           </>
         )}
         {dialog.type === 'all-keywords' && (
@@ -286,21 +310,25 @@ export function WorkspaceDialogs({
         )}
         {dialog.type === 'history' && (
           <div className="cw-workspace-history">
-            {history.error && <ErrorBox error={history.error} />}{' '}
+            {history.error && (
+              <ErrorBox error={history.error} retry={() => void history.fetchNextPage()} />
+            )}{' '}
             {historyItems.map((entry) => (
               <article key={entry.id}>
                 <strong>
-                  {entry.action.startsWith('workspace_')
-                    ? 'Configuración de componente'
-                    : entry.action === 'variant_deleted'
-                      ? 'Variante eliminada'
-                      : entry.action === 'variant_saved'
-                        ? 'Variante actualizada'
-                        : entry.entity_kind === 'code_state'
-                          ? 'Estado del código'
-                          : entry.entity_kind === 'compatibility'
-                            ? 'Compatibilidad'
-                            : 'Cambio operativo'}
+                  {entry.action === 'workspace_tracking'
+                    ? 'Seguimiento en Ficha'
+                    : entry.action.startsWith('workspace_')
+                      ? 'Configuración de componente'
+                      : entry.action === 'variant_deleted'
+                        ? 'Variante eliminada'
+                        : entry.action === 'variant_saved'
+                          ? 'Variante actualizada'
+                          : entry.entity_kind === 'code_state'
+                            ? 'Estado del código'
+                            : entry.entity_kind === 'compatibility'
+                              ? 'Compatibilidad'
+                              : 'Cambio operativo'}
                 </strong>
                 <p>
                   {String(
@@ -310,12 +338,41 @@ export function WorkspaceDialogs({
                       '',
                   )}
                 </p>
+                {entry.action === 'workspace_tracking' && (
+                  <p>
+                    Controlar en Ficha:{' '}
+                    {entry.new_values?.ficha_tracking == null
+                      ? 'Valor importado'
+                      : entry.new_values.ficha_tracking
+                        ? 'Sí'
+                        : 'No'}
+                  </p>
+                )}
                 <small>
                   {date(entry.occurred_at, true)} · {entry.actor}
                 </small>
               </article>
             ))}
-            {history.isSuccess && !historyItems.length && <Empty title="Sin cambios registrados" />}
+            {history.isPending && <Empty title="Cargando historial…" />}
+            {history.isSuccess && !historyItems.length && (
+              <Empty
+                title={
+                  history.hasNextPage
+                    ? 'Sin cambios de este componente en los registros cargados'
+                    : 'Sin cambios registrados'
+                }
+              />
+            )}
+            {history.hasNextPage && (
+              <button
+                type="button"
+                className="button secondary"
+                disabled={history.isFetchingNextPage}
+                onClick={() => void history.fetchNextPage()}
+              >
+                {history.isFetchingNextPage ? 'Cargando cambios…' : 'Mostrar más cambios'}
+              </button>
+            )}
           </div>
         )}
         {error && (
@@ -334,7 +391,10 @@ export function WorkspaceDialogs({
             {dialog.type === 'all-keywords' || dialog.type === 'history' ? 'Cerrar' : 'Cancelar'}
           </button>
           {!['all-keywords', 'history'].includes(dialog.type) && (
-            <button className="button primary" disabled={save.isPending}>
+            <button
+              className="button primary"
+              disabled={save.isPending || (dialog.type === 'keywords' && !keywordDirty)}
+            >
               {save.isPending
                 ? 'Guardando…'
                 : dialog.type === 'delete'

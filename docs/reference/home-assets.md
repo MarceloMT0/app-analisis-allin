@@ -1,6 +1,59 @@
 # Recursos visuales de Inicio
 
+## Inicio reorganizado: dibujos uniformes (2026-11-11)
+
+El usuario aprobó tarjetas horizontales como la opción 3 y pidió sustituir las
+imágenes por dibujos con un estilo uniforme. Se generaron cinco recursos mediante
+`image_gen` integrado, con fondo transparente. Son decorativos; títulos y enlaces
+son HTML accesible. No se cambia el logo oficial ni los recursos del Inicio clásico.
+
+Los originales PNG se conservan en [el archivo de diseño](assets/home/illustrated/).
+La aplicación publica las versiones `-256.webp` y `-512.webp` desde
+`apps/web/public/assets/home/illustrated/`.
+
+| Nombre | Contenido |
+| --- | --- |
+| `flota` | Dos buses urbanos rojos y plateados |
+| `catalogo` | Filtro, alternador y disco de freno |
+| `mantenimiento` | Lista de comprobación, llave y engranaje |
+| `datos` | Portátil con tabla y base de datos |
+| `alertas` | Campana naranja con aviso |
+
+El navegador carga WebP adaptado al tamaño de la tarjeta. Regenerar las
+codificaciones, preservando dibujo y transparencia, con:
+
+```powershell
+uv run --with pillow python scripts/optimize_home_illustrations.py
+```
+
+Prompt común final (cada llamada añade el asunto de su fila):
+
+```text
+Create a production illustration asset for the Allin internal fleet-management homepage. The attached UI mockup is a reference ONLY for the object selection and Allin terracotta/red, sage and charcoal colors. IMPORTANT stylistic change: draw everything as a charming polished 2D cartoon / animated-film editorial illustration, hand-drawn-looking clean dark sage outlines of uniform weight, softly cel-shaded flat shapes, muted warm colors, friendly rounded geometry, modest details. NOT photorealistic, NOT glossy 3D, NOT a photograph, NOT an app screenshot. The whole illustration collection must look drawn by the same illustrator. Calm professional rather than childish, no smiling faces or eyes. Consistent three-quarter perspective, objects centered, generous clear padding of at least 12% on ALL edges. Landscape composition, 3:2 aspect, clean transparent background with only a very subtle drawn ground shadow. Isolated illustration only, no card, no background rectangle, no border, no logo, no lettering, no titles. Palette: warm terracotta #bf491f, red #d94e34, gray sage #dfe8e1, cream #faf5e9, deep charcoal #263c33, medium gray for metal, same soft upper-left light. Subject:
+```
+
+Asuntos finales:
+
+```text
+flota: Two friendly red and silver city buses parked side by side, three-quarter front view. Buses recognizable as modern public transit, red lower body, silver upper body, dark charcoal windows. No passengers.
+mantenimiento: A maintenance checklist clipboard, large chrome wrench diagonally across its base and a single small gear. Clipboard has three simple orange checkmarks, no text.
+catalogo: A neat small collection of bus spare parts: one cylindrical pleated air filter, one alternator and one brake disc. Clear distinctive silhouettes.
+datos: An open compact laptop with simple spreadsheet rows, next to a small database cylinder with two orange accent bands. Screen has abstract rows and tiny bus silhouette, absolutely no text.
+alertas: A single friendly orange notification bell with a small round cream exclamation badge, subtle little ringing accent strokes. Same drawn cartoon style as other objects, not a realistic glossy 3D object.
+```
+
+Comprobaciones: build y formato; revisión en navegador a 1440, 1024, 390 y 320 px,
+enlaces de las cinco tarjetas, foco y navegación por teclado. Capturas privadas en
+`data/local/reports/home-2026-11-11`. La prueba existente de adaptación clásica de
+Catálogo (`components.spec.ts:680`) falla en su primera apertura de ACEITE MOTOR,
+antes de visitar Inicio; no se modifica ese editor en esta entrega. Sin cambios
+de esquema, API, reglas ni datos operativos.
+
+## Recursos de la navegación clásica
+
 Fecha: 2026-10-01. Diseño aprobado: fusión de las opciones 1 y 5, con fondo neutro simple.
+Las rutas de las ilustraciones clásicas describen el estado histórico. Los archivos
+se conservan en el historial de Git con la etiqueta `pre-reorganizacion-app-20261104`.
 
 ## Logo oficial
 

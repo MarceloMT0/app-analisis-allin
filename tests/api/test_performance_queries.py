@@ -219,6 +219,118 @@ def test_projection_pins_publication_and_avoids_full_snapshot(db, monkeypatch):
     assert (
         request("GET", "/proyeccion/preventiva/vehiculos/missing", params=params).status_code == 404
     )
+
+
+def test_projection_demand_periods_and_need_breakdown_are_published_pages(db):
+    factory, _, batch = db
+    now = datetime.now(UTC)
+    need = {
+        "need_id": "1|MP1|12",
+        "source_row": 12,
+        "padron": "1",
+        "family": "QA",
+        "maintenance_type": "MP1",
+        "projected_date": "2026-01-20",
+        "original_code": "10.0001.R",
+        "code": "10.0001.N",
+        "component": "ACEITE MOTOR",
+        "system": "MOTOR",
+        "description": "ACEITE MOTOR NUEVO",
+        "quantity": 2,
+        "unit": "GLN",
+        "planned_quantity": 2,
+        "planned_unit": "GLN",
+        "selection_origin": "padron",
+        "selection_evidence": {
+            "date": "2025-12-01",
+            "work_order": "OT-77",
+            "padron": "1",
+            "code": "10.0001.N",
+            "unit": "GLN",
+            "description": "ACEITE MOTOR NUEVO",
+        },
+        "conversion": None,
+        "reference_price": 10,
+        "price_unit": "GLN",
+        "currency": "PEN",
+        "estimated_cost": 20,
+        "issues": [],
+    }
+    product = {
+        "code": need["code"],
+        "component": need["component"],
+        "description": need["description"],
+        "unit": "GLN",
+        "quantity": 2,
+        "events": 1,
+        "buses": 1,
+        "known_cost": 20,
+        "missing_price_events": 0,
+        "unresolved_code_events": 0,
+        "needs": [need["need_id"]],
+    }
+    vehicle = {
+        "padron": "1",
+        "family": "QA",
+        "maintenance_type": "MP1",
+        "target_odometer_km": 100,
+        "remaining_km": 20,
+        "last_reading_date": "2026-01-01",
+        "daily_average_km": 10,
+        "projected_date": "2026-01-20",
+        "within_horizon": True,
+        "issues": [],
+        "lines": [need],
+    }
+    with factory() as session:
+        run = CalculationRun(
+            id=uuid4(),
+            batch_id=batch,
+            calculation_type="preventive_status",
+            status="published",
+            rules_version="qa",
+            operations_cutoff_at=now,
+            published_at=now,
+        )
+        session.add(run)
+        session.flush()
+        session.add(
+            DerivedProjectionSnapshot(
+                calculation_run_id=run.id,
+                batch_id=batch,
+                horizon_days=90,
+                payload={
+                    "rules_version": "qa",
+                    "cutoff_date": "2026-01-01",
+                    "horizon_days": 90,
+                    "vehicles": [vehicle],
+                    "demand": [product],
+                    "needs": [need],
+                    "demand_periods": {"30": [product], "60": [product], "90": [product]},
+                    "unresolved_periods": {"30": [], "60": [], "90": []},
+                },
+            )
+        )
+        session.flush()
+        assert prepare_publication(session, run)
+        run_id = str(run.id)
+        session.commit()
+
+    params = {"calculation_id": run_id, "period_days": 30}
+    products = request("GET", "/proyeccion/preventiva/demanda", params=params)
+    assert products.status_code == 200, products.text
+    assert products.json()["items"][0]["description"] == "ACEITE MOTOR NUEVO"
+    assert products.json()["items"][0]["buses"] == 1
+    needs = request(
+        "GET",
+        "/proyeccion/preventiva/demanda/necesidades",
+        params={**params, "code": "10.0001.N", "unit": "GLN"},
+    )
+    assert needs.status_code == 200, needs.text
+    assert needs.json()["items"][0]["selection_evidence"]["work_order"] == "OT-77"
+    unresolved = request("GET", "/proyeccion/preventiva/demanda/por-resolver", params=params)
+    assert unresolved.status_code == 200, unresolved.text
+    assert unresolved.json()["total"] == 0
     assert (
         request(
             "GET", "/proyeccion/preventiva/vehiculos", params={**params, "limit": 101}

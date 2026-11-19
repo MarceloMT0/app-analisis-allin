@@ -1,3 +1,5 @@
+import { kilometers } from './distanceFormat';
+import { SiteFilter } from './SiteFilter';
 import { FilterToolbar } from './FilterToolbar';
 import { SummaryStrip } from './Visuals';
 import { navigate, useViewState } from './navigation';
@@ -83,6 +85,8 @@ function ComponentEvolution({ points }: { points: AnalysisComponent['evolution']
 }
 
 export function AnalysisComponentView() {
+  const [site, setSite] = useViewState<string[]>('site', []);
+  const [calculation] = useViewState('outputsCalculation', '');
   const [component, setComponent] = useViewState('component', '');
   const [system, setSystem] = useViewState('system', '');
   const [dateFrom, setDateFrom] = useViewState('dateFrom', '');
@@ -102,6 +106,8 @@ export function AnalysisComponentView() {
 
   const params = useMemo(() => {
     const value = queryParams({
+      site,
+      calculation_id: calculation,
       ranking_dimension: rankingDimension,
       ranking_metric: rankingMetric,
       component: component,
@@ -115,6 +121,8 @@ export function AnalysisComponentView() {
     });
     return value.toString();
   }, [
+    site,
+    calculation,
     component,
     condition,
     dateFrom,
@@ -130,6 +138,8 @@ export function AnalysisComponentView() {
   const query = useQuery({
     queryKey: [
       'analysis-component',
+      site,
+      calculation,
       component,
       system,
       dateFrom,
@@ -148,6 +158,7 @@ export function AnalysisComponentView() {
   const data = query.data;
   const selectedIdentity = component && system ? `${component}\u001f${system}` : '';
   const activeFilters = [
+    site.length,
     dateFrom,
     dateTo,
     family.length,
@@ -169,6 +180,7 @@ export function AnalysisComponentView() {
   }
 
   function clearFilters() {
+    setSite([]);
     setDateFrom('');
     setDateTo('');
     setFamily([]);
@@ -282,6 +294,11 @@ export function AnalysisComponentView() {
                 onChange={(event) => setDateTo(event.target.value)}
               />
             </label>
+            <SiteFilter
+              calculation={data?.calculation_id || calculation}
+              selected={site}
+              onChange={setSite}
+            />
             <MultiSelectFilter
               label="Familia"
               emptyLabel="Todas"
@@ -502,7 +519,7 @@ export function AnalysisComponentView() {
                       <small>
                         {movement.odometer_km == null
                           ? 'Sin km'
-                          : `${number(movement.odometer_km)} km`}
+                          : `${kilometers(movement.odometer_km)} km`}
                       </small>
                     </span>
                     <span>

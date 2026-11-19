@@ -1,7 +1,78 @@
 import { test, expect, type Page } from './officeFixture';
 
+test('Programación preserves detail tabs, part and page on reload; closing the part leaves the bus open', async ({
+  page,
+}) => {
+  const { writes } = await fixture(page);
+  await page.goto(
+    '/app/mantenimiento/programacion?scheduleCalculation=qa-run&scheduleOffset=25&offset=25&vehicle=QA-001',
+  );
+  const bus = page.getByRole('dialog', { name: 'Padrón QA-001', exact: true });
+  await bus.getByRole('tab', { name: /Historial/ }).click();
+  await expect(page).toHaveURL(/scheduleDetailTab=history/);
+  await page.reload();
+  await expect(bus.getByRole('tab', { name: /Historial/ })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await bus.getByRole('tab', { name: 'Próximo MP', exact: true }).click();
+  await bus.getByRole('button', { name: 'Filtro', exact: true }).click();
+  const part = page.getByRole('dialog', { name: 'Filtro', exact: true });
+  await expect(part).toBeVisible();
+  await page.reload();
+  await expect(part).toBeVisible();
+  expect(new URL(page.url()).searchParams.get('scheduleOffset')).toBe('25');
+  expect(new URL(page.url()).searchParams.get('offset')).toBe('25');
+  await page.keyboard.press('Escape');
+  await expect(part).toHaveCount(0);
+  await expect(bus).toBeVisible();
+  const link = bus.getByRole('link', { name: 'Abrir ficha del bus' });
+  const href = await link.getAttribute('href');
+  const destination = new URL(href!, 'http://localhost');
+  expect(destination.pathname).toBe('/app/flota/vehiculos/QA-001');
+  expect(destination.searchParams.get('vehicleCalculation')).toBe('qa-run');
+  expect(destination.searchParams.get('scheduleReturn')).toContain('offset=25');
+  await page.keyboard.press('Escape');
+  await expect(bus).toHaveCount(0);
+  expect(new URL(page.url()).searchParams.has('scheduleDetailTab')).toBe(false);
+  expect(new URL(page.url()).searchParams.get('scheduleOffset')).toBe('25');
+  expect(writes).toEqual([]);
+});
+
+test('MP protects its draft on Cancel, Escape and outside click without closing its parent', async ({
+  page,
+}) => {
+  const { writes } = await fixture(page);
+  await page.goto('/app/mantenimiento/programacion?scheduleCalculation=qa-run&vehicle=QA-001');
+  const bus = page.getByRole('dialog', { name: 'Padrón QA-001', exact: true });
+  await bus.getByRole('button', { name: 'Registrar MP', exact: true }).click();
+  const form = page.getByRole('dialog', { name: 'Registrar mantenimiento', exact: true });
+  await form.getByLabel('Orden de trabajo', { exact: true }).fill('BORRADOR-QA');
+  const guard = page.getByRole('dialog', { name: 'Cambios sin guardar', exact: true });
+  for (const method of ['cancel', 'escape', 'outside']) {
+    if (method === 'cancel')
+      await form.getByRole('button', { name: 'Cancelar', exact: true }).click();
+    else if (method === 'escape') await page.keyboard.press('Escape');
+    else await page.mouse.click(2, 2);
+    await expect(guard).toBeVisible();
+    await guard.getByRole('button', { name: 'Seguir editando' }).click();
+    await expect(form.getByLabel('Orden de trabajo', { exact: true })).toHaveValue('BORRADOR-QA');
+  }
+  await form.getByRole('button', { name: 'Cerrar', exact: true }).click();
+  await guard.getByRole('button', { name: 'Descartar y salir' }).click();
+  await expect(form).toHaveCount(0);
+  await expect(bus).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
 // Every API request is intercepted. No test writes to the real PostgreSQL database.
-async function fixture(page: Page, failSave = false, emptyPackage = false) {
+async function fixture(
+  page: Page,
+  failSave = false,
+  emptyPackage = false,
+  partPercents?: (number | null)[],
+  recordedCode = 'QA-FILTRO.N',
+) {
   const vehicle = {
     padron: 'QA-001',
     plate: 'TEST-001',
@@ -42,6 +113,10 @@ async function fixture(page: Page, failSave = false, emptyPackage = false) {
     alert_total: 1,
     families: ['FAMILIA QA'],
     states: ['Proximo MP2'],
+    state_options: [{ value: 'proximo', label: 'Próximo' }],
+    next_mps: ['MP2'],
+    sort_options: [{ value: 'priority', label: 'Prioridad' }],
+    attention_total: 1,
     offset: 0,
     limit: 25,
     batch_key: 'QA-20260903',
@@ -56,6 +131,18 @@ async function fixture(page: Page, failSave = false, emptyPackage = false) {
     if (route.request().isNavigationRequest()) return route.continue();
     const url = new URL(route.request().url());
     const path = url.pathname;
+    if (path.endsWith('/publicaciones/estado'))
+      return route.fulfill({
+        json: {
+          batch_key: panel.batch_key,
+          revisions: {},
+          active: false,
+          import: null,
+          publications: {
+            preventive_status: { calculation_id: panel.calculation_id, status: 'updated' },
+          },
+        },
+      });
     const method = route.request().method();
     if (method !== 'GET') {
       const body = route.request().postDataJSON() as Record<string, unknown>;
@@ -123,6 +210,16 @@ async function fixture(page: Page, failSave = false, emptyPackage = false) {
         json: { ...panel, items: matches ? [vehicle] : [], total: matches ? 1 : 0 },
       });
     }
+    if (path.endsWith('/repuestos-compatibles'))
+      return route.fulfill({
+        json: {
+          items: [{ code: 'QA-FILTRO.N', description: 'Filtro compatible de prueba' }],
+          calculation_id: 'qa-run',
+          compatibility_calculation_id: 'qa-compatibility',
+          status: 'ready',
+          message: '',
+        },
+      });
     if (path.endsWith('/alertas')) return route.fulfill({ json: [alert] });
     if (path === '/preventivos/importaciones')
       return route.fulfill({
@@ -228,6 +325,10 @@ async function fixture(page: Page, failSave = false, emptyPackage = false) {
             rules_version: 'maintenance-package-v1',
             family: 'FAMILIA QA',
             maintenance_type: 'MP2',
+            code_descriptions: {
+              [recordedCode]:
+                recordedCode === 'QA-FILTRO.N' ? 'Filtro de prueba' : 'Filtro realmente registrado',
+            },
             progress_version: 'component-progress-v1',
             cutoff_date: '2026-09-02',
             last_reading_date: '2026-09-02',
@@ -264,13 +365,27 @@ async function fixture(page: Page, failSave = false, emptyPackage = false) {
                       evidence: {
                         date: '2026-08-01',
                         work_order: 'OT-PIEZA',
+                        codes: [recordedCode],
+                        condition: 'Nuevo',
+                        resolution: 'Codigo unico',
+                        kind: 'erp_evidence',
                         odometer_km: 1800,
                         quantity: 2.5,
                         unit: 'UN',
                       },
                     },
                   },
-                ],
+                ].flatMap((item) =>
+                  partPercents
+                    ? partPercents.map((percent, index) => ({
+                        ...item,
+                        source_row: index,
+                        code: `QA-${index}.N`,
+                        component: `Componente ${index}`,
+                        progress: percent == null ? null : { ...item.progress, percent },
+                      }))
+                    : [item],
+                ),
             tasks: emptyPackage
               ? []
               : [
@@ -342,6 +457,13 @@ async function fixture(page: Page, failSave = false, emptyPackage = false) {
       });
     return route.fulfill({ status: 404, json: { detail: 'Endpoint no cubierto por fixture' } });
   });
+  await page.route('**/ficha/padrones/**/ultimas-salidas?*', (route) => {
+    if (route.request().method() !== 'GET') {
+      writes.push({ url: route.request().url(), body: {} });
+      return route.abort();
+    }
+    return route.fulfill({ json: { items: [], calculation_id: 'qa-run' } });
+  });
   return { writes, panel };
 }
 
@@ -353,46 +475,345 @@ async function fillMP(page: Page) {
 
 test('search, detail, source trace and keyboard close', async ({ page }) => {
   const { writes } = await fixture(page);
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Preventivos', exact: true }).click();
+  await page.goto('/app/preventivos/vehiculos');
   await expect(
-    page.getByRole('heading', { name: 'Vehículos', exact: true, level: 1 }),
+    page.getByRole('heading', { name: 'Programación de mantenimiento', exact: true, level: 1 }),
   ).toBeVisible();
-  await page.getByRole('button', { name: 'Ver padrón QA-001' }).click();
+  await page.getByRole('button', { name: 'Abrir próximo MP del padrón QA-001' }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
+  await page.getByRole('tab', { name: 'Historial' }).click();
   await expect(page.getByText('Excel · solo lectura')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Anular', exact: true })).toHaveCount(0);
-  await page.getByText('Origen y cálculo', { exact: true }).click();
+  await page.getByRole('tab', { name: 'Próximo MP' }).click();
+  await page.getByText('Detalle del cálculo', { exact: true }).click();
   await expect(page.getByText('Importado de Excel', { exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Ver padrón QA-001' })).toBeFocused();
+  await expect(
+    page.getByRole('button', { name: 'Abrir próximo MP del padrón QA-001' }),
+  ).toBeFocused();
   await page.getByLabel('Buscar por padrón o placa').fill('INEXISTENTE');
-  await expect(page.getByText('No encontramos vehículos')).toBeVisible();
+  await expect(page.getByText('No hay buses para estos filtros.')).toBeVisible();
   await page.getByRole('button', { name: 'Limpiar', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Ver padrón QA-001' })).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Abrir próximo MP del padrón QA-001' }),
+  ).toBeVisible();
   expect(writes).toHaveLength(0);
 });
 
 test('opens a vehicle by clicking anywhere in its row', async ({ page }) => {
   const { writes } = await fixture(page);
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Preventivos', exact: true }).click();
+  await page.goto('/app/preventivos/vehiculos');
   await page
-    .getByRole('row', { name: /QA-001/ })
-    .getByRole('cell', { name: 'FAMILIA QA OPERATIVO' })
+    .getByRole('button', { name: 'Abrir próximo MP del padrón QA-001' })
+    .getByRole('cell', { name: 'Padrón QA-001 FAMILIA QA' })
     .click();
   await expect(page.getByRole('dialog')).toBeVisible();
   expect(writes).toHaveLength(0);
+});
+
+test('Programación lists all compatible active alternatives lazily and distinguishes pending, empty and retry', async ({
+  page,
+}) => {
+  const { writes } = await fixture(page);
+  let mode: 'ready' | 'pending' | 'empty' | 'error' = 'ready';
+  const reads: URL[] = [];
+  await page.route('**/preventivos/padrones/**/repuestos-compatibles?*', (route) => {
+    reads.push(new URL(route.request().url()));
+    return route.fulfill({
+      status: mode === 'error' ? 503 : 200,
+      json:
+        mode === 'error'
+          ? { detail: 'Compatibilidad temporalmente no disponible' }
+          : {
+              status: mode === 'pending' ? 'pending' : 'ready',
+              message: 'Compatibilidad pendiente de actualización para este bus.',
+              calculation_id: 'qa-run',
+              compatibility_calculation_id: 'compat-qa',
+              items:
+                mode === 'ready'
+                  ? Array.from({ length: 105 }, (_, index) => ({
+                      code: `ALT-${index}.N`,
+                      description: `Alternativa compatible ${index}`,
+                    }))
+                  : [],
+            },
+    });
+  });
+  await page.goto('/app/mantenimiento/programacion?scheduleCalculation=qa-run');
+  await page.getByRole('button', { name: /Abrir próximo MP del padrón QA-001/ }).click();
+  await expect(
+    page.getByRole('region', { name: 'Repuestos del próximo MP', exact: true }),
+  ).toBeVisible();
+  expect(reads).toHaveLength(0);
+  const open = async () => {
+    await page.getByRole('button', { name: 'Filtro', exact: true }).click();
+    return page.getByRole('dialog', { name: 'Filtro', exact: true });
+  };
+  let part = await open();
+  await expect(part.locator('.part-compatible-list li')).toHaveCount(105);
+  await expect(part.getByText('Alternativa compatible 104', { exact: true })).toBeVisible();
+  for (const read of reads)
+    expect(Object.fromEntries(read.searchParams)).toEqual({
+      calculation_id: 'qa-run',
+      component: 'Filtro',
+      system: 'Motor',
+    });
+  await page.keyboard.press('Escape');
+  mode = 'pending';
+  part = await open();
+  await expect(
+    part.getByText('Compatibilidad pendiente de actualización para este bus.'),
+  ).toBeVisible();
+  mode = 'ready';
+  await part.getByRole('button', { name: 'Actualizar compatibilidad' }).click();
+  await expect(part.locator('.part-compatible-list li')).toHaveCount(105);
+  await page.keyboard.press('Escape');
+  mode = 'empty';
+  part = await open();
+  await expect(
+    part.getByText('No hay repuestos activos con compatibilidad confirmada para este bus.'),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+  mode = 'error';
+  part = await open();
+  await expect(part.getByText('Compatibilidad temporalmente no disponible')).toBeVisible();
+  mode = 'ready';
+  await part.getByRole('button', { name: 'Reintentar' }).click();
+  await expect(part.locator('.part-compatible-list li')).toHaveCount(105);
+  expect(writes).toEqual([]);
+});
+
+test('Programación resolves the recorded product and lazily shows five outputs across codes on its snapshot', async ({
+  page,
+}) => {
+  const { writes } = await fixture(page, false, false, undefined, 'QA-OTRO.N');
+  const reads: URL[] = [];
+  await page.route('**/ficha/padrones/**/ultimas-salidas?*', (route) => {
+    reads.push(new URL(route.request().url()));
+    return route.fulfill({
+      json: {
+        calculation_id: 'qa-run',
+        items: Array.from({ length: 5 }, (_, index) => ({
+          id: index + 1,
+          date: `2026-09-0${5 - index}`,
+          work_order: `OT-${index}`,
+          code: `OTRO-${index}.N`,
+          description: `Salida del componente ${index}`,
+          quantity: 0.5,
+          unit: 'GLN',
+        })),
+      },
+    });
+  });
+  await page.goto('/app/mantenimiento/programacion?scheduleCalculation=qa-run');
+  await page.getByRole('button', { name: /Abrir próximo MP del padrón QA-001/ }).click();
+  await expect(
+    page.getByRole('region', { name: 'Repuestos del próximo MP', exact: true }),
+  ).toBeVisible();
+  expect(reads).toHaveLength(0);
+  await page.getByRole('button', { name: 'Filtro', exact: true }).click();
+  const part = page.getByRole('dialog', { name: 'Filtro', exact: true });
+  await expect(part.getByText('Filtro realmente registrado', { exact: true })).toBeVisible();
+  await expect(part.getByText('Código ERP · QA-OTRO.N', { exact: true })).toBeVisible();
+  await expect(part.getByText('Repuestos compatibles vigentes', { exact: true })).toBeVisible();
+  await expect(part.getByText('Filtro compatible de prueba', { exact: true })).toBeVisible();
+  await expect(part.locator('.part-recent-outputs li')).toHaveCount(5);
+  await expect(part.locator('.part-recent-outputs li').first()).toContainText(
+    'Salida del componente 0',
+  );
+  // React StrictMode may cancel the first mount request and start it again.
+  expect(reads.length).toBeGreaterThanOrEqual(1);
+  expect(reads.length).toBeLessThanOrEqual(2);
+  for (const read of reads) {
+    expect(Object.fromEntries(read.searchParams)).toEqual({
+      calculation_id: 'qa-run',
+      component: 'Filtro',
+      system: 'Motor',
+    });
+  }
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Padrón QA-001', exact: true })).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+test('Programación retries only failed component outputs and hides a successful empty list', async ({
+  page,
+}) => {
+  const { writes } = await fixture(page);
+  let reads = 0;
+  let fail = true;
+  await page.route('**/ficha/padrones/**/ultimas-salidas?*', (route) => {
+    reads++;
+    return route.fulfill({
+      status: fail ? 503 : 200,
+      json: fail ? { detail: 'Salidas temporalmente no disponibles' } : { items: [] },
+    });
+  });
+  await page.goto('/app/mantenimiento/programacion?scheduleCalculation=qa-run');
+  await page.getByRole('button', { name: /Abrir próximo MP del padrón QA-001/ }).click();
+  await page.getByRole('button', { name: 'Filtro', exact: true }).click();
+  const part = page.getByRole('dialog', { name: 'Filtro', exact: true });
+  await expect(part.getByText('Salidas temporalmente no disponibles')).toBeVisible();
+  await expect(part.getByText('Filtro de prueba', { exact: true })).toBeVisible();
+  const beforeRetry = reads;
+  fail = false;
+  await part.getByRole('button', { name: /Reintentar/ }).click();
+  await expect(part.locator('.part-recent-outputs')).toHaveCount(0);
+  expect(reads).toBe(beforeRetry + 1);
+  expect(writes).toEqual([]);
+});
+
+test('Programación unifies buses and demand with a traceable product breakdown', async ({
+  page,
+}) => {
+  const { writes } = await fixture(page);
+  const demandReads: URL[] = [];
+  await page.route('**/proyeccion/preventiva/**', (route) => {
+    const url = new URL(route.request().url());
+    demandReads.push(url);
+    const metadata = {
+      calculation_id: 'qa-run',
+      batch_key: 'QA-20260903',
+      calculated_at: '2026-09-03T15:00:00Z',
+      offset: 0,
+      limit: 50,
+    };
+    if (url.pathname.endsWith('/demanda/por-resolver'))
+      return route.fulfill({ json: { ...metadata, items: [], total: 0 } });
+    if (url.pathname.endsWith('/demanda/necesidades'))
+      return route.fulfill({
+        json: {
+          ...metadata,
+          items: [
+            {
+              need_id: 'QA-001|MP2|12',
+              padron: 'QA-001',
+              family: 'FAMILIA QA',
+              maintenance_type: 'MP2',
+              projected_date: '2026-10-03',
+              original_code: 'ACEITE.R',
+              code: 'ACEITE.N',
+              component: 'Aceite motor',
+              description: 'Aceite compatible',
+              quantity: 2,
+              unit: 'GLN',
+              selection_origin: 'padron',
+              selection_evidence: {
+                date: '2026-08-20',
+                work_order: 'OT-772',
+                padron: 'QA-001',
+                code: 'ACEITE.N',
+                unit: 'GLN',
+                description: 'Aceite registrado en el bus',
+              },
+              issues: [],
+              estimated_cost: 20,
+            },
+          ],
+          total: 1,
+        },
+      });
+    return route.fulfill({
+      json: {
+        ...metadata,
+        items: [
+          {
+            code: 'ACEITE.N',
+            component: 'Aceite motor',
+            description: 'Aceite compatible',
+            unit: 'GLN',
+            quantity: 2,
+            events: 1,
+            buses: 1,
+            known_cost: 20,
+            missing_price_events: 0,
+            needs: ['QA-001|MP2|12'],
+          },
+        ],
+        total: 1,
+      },
+    });
+  });
+  await page.goto('/app/mantenimiento/programacion');
+  await expect(page.getByRole('heading', { name: 'Programación de mantenimiento' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
+  await expect(page.getByText('Vehículos del lote', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Último cálculo publicado', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Buses por atender', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Por atender' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await page.getByRole('button', { name: 'Demanda de repuestos' }).click();
+  await expect(
+    page.getByRole('heading', { name: 'Demanda de repuestos', exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText('Aceite compatible', { exact: true })).toBeVisible();
+  await expect(page.getByText('2 GLN', { exact: true })).toBeVisible();
+  expect(
+    demandReads.some((url) => url.searchParams.get('calculation_id') === 'qa-run'),
+  ).toBeTruthy();
+  expect(demandReads.some((url) => url.searchParams.get('period_days') === '90')).toBeTruthy();
+  await page.getByRole('button', { name: /Aceite compatible/ }).click();
+  await page.getByText('Salida de referencia', { exact: true }).click();
+  await expect(
+    page.getByText(/OT-772.*QA-001.*Aceite registrado en el bus.*ACEITE\.N/),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: /Padrón QA-001/ })).toBeVisible();
+  for (const width of [1440, 1024, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+    const navigation = page.getByRole('navigation', { name: 'Vistas de programación' });
+    const bounds = await navigation.boundingBox();
+    expect(bounds!.height).toBeLessThanOrEqual(66);
+    await navigation.getByRole('button', { name: 'Buses', exact: true }).click();
+    await expect(
+      page.getByRole('heading', { name: 'Buses por atender', exact: true }),
+    ).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+    await navigation.getByRole('button', { name: 'Demanda de repuestos', exact: true }).click();
+    await expect(
+      navigation.getByRole('button', { name: 'Demanda de repuestos', exact: true }),
+    ).toHaveAttribute('aria-pressed', 'true');
+  }
+  expect(writes).toEqual([]);
+});
+
+test('next MP orders parts by published progress with missing values last and stable ties', async ({
+  page,
+}) => {
+  const { writes } = await fixture(page, false, false, [22, null, 130, 0, 94, 130, null]);
+  await page.goto('/app/preventivos/vehiculos');
+  await page.getByRole('button', { name: 'Abrir próximo MP del padrón QA-001' }).click();
+  const parts = page.getByRole('region', { name: 'Repuestos del próximo MP', exact: true });
+  await expect(parts.locator('tbody .part-name')).toHaveText([
+    'Componente 2',
+    'Componente 5',
+    'Componente 4',
+    'Componente 0',
+    'Componente 3',
+    'Componente 1',
+    'Componente 6',
+    'Sin componente asignado',
+  ]);
+  await parts.getByRole('button', { name: 'Componente 2', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Componente 2', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(parts.getByRole('button', { name: 'Componente 2', exact: true })).toBeFocused();
+  expect(writes).toEqual([]);
 });
 
 test('next MP shows progress, nested detail and simple inspections without writes', async ({
   page,
 }) => {
   const { writes } = await fixture(page);
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Preventivos', exact: true }).click();
-  await page.getByRole('button', { name: 'Ver padrón QA-001' }).click();
+  await page.goto('/app/preventivos/vehiculos');
+  await page.getByRole('button', { name: 'Abrir próximo MP del padrón QA-001' }).click();
   await expect(page.getByRole('heading', { name: 'Detalle del próximo MP' })).toBeVisible();
   await expect(
     page.getByRole('region', { name: 'Repuestos del próximo MP', exact: true }),
@@ -407,17 +828,30 @@ test('next MP shows progress, nested detail and simple inspections without write
   await expect(section).not.toContainText('Origen del plan');
   await expect(section).not.toContainText('tblDetalleComponentesMP');
   await expect(section).not.toContainText('desgaste físico');
-  await page.getByRole('button', { name: 'Filtro de prueba', exact: true }).click();
-  const part = page.getByRole('dialog', { name: 'Filtro de prueba', exact: true });
+  await expect(section.getByRole('columnheader', { name: 'Componente controlado' })).toBeVisible();
+  await expect(section).not.toContainText('Filtro de prueba');
+  await page.getByRole('button', { name: 'Filtro', exact: true }).click();
+  const part = page.getByRole('dialog', { name: 'Filtro', exact: true });
   await expect(part.getByText('OT-PIEZA', { exact: true })).toBeVisible();
   await expect(part).toContainText('2,000 km');
+  await expect(part.getByText('Exceso de recorrido', { exact: true })).toBeVisible();
+  await expect(part.getByText('Frecuencia del plan', { exact: true })).toBeVisible();
+  await expect(part.getByText('Filtro de prueba', { exact: true })).toHaveCount(1);
+  await expect(
+    part
+      .getByRole('region', { name: 'Último registro' })
+      .getByText('Código ERP · QA-FILTRO.N', { exact: true }),
+  ).toBeVisible();
+  await expect(part).not.toContainText('%');
+  await part.getByText('Detalle de la referencia del plan', { exact: true }).click();
   await expect(part).toContainText('no desgaste físico medido');
   await page.screenshot({ path: 'test-results/part-detail-desktop.png' });
   await page.keyboard.press('Escape');
   await expect(part).toHaveCount(0);
   await expect(page.getByRole('dialog')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Filtro de prueba', exact: true })).toBeFocused();
-  await page.getByRole('button', { name: 'Elemento por definir', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Filtro', exact: true })).toBeFocused();
+  await page.getByRole('button', { name: 'Sin componente asignado', exact: true }).click();
+  await page.getByText('Detalle de la referencia del plan', { exact: true }).click();
   await expect(page.getByText('Codigo de repuesto pendiente en el plan.')).toBeVisible();
   await page.getByRole('button', { name: 'Volver a repuestos' }).click();
   await page.getByRole('tab', { name: /Inspecciones y otros trabajos/ }).click();
@@ -434,7 +868,7 @@ test('next MP shows progress, nested detail and simple inspections without write
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByRole('heading', { name: 'Detalle del próximo MP' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.getByRole('button', { name: 'Filtro de prueba', exact: true }).click();
+  await page.getByRole('button', { name: 'Filtro', exact: true }).click();
   await expect(part).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: 'test-results/part-detail-mobile.png' });
@@ -446,9 +880,8 @@ test('next MP shows progress, nested detail and simple inspections without write
 
 test('missing plan is explained without inventing any items', async ({ page }) => {
   await fixture(page, false, true);
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Preventivos', exact: true }).click();
-  await page.getByRole('button', { name: 'Ver padrón QA-001' }).click();
+  await page.goto('/app/preventivos/vehiculos');
+  await page.getByRole('button', { name: 'Abrir próximo MP del padrón QA-001' }).click();
   await expect(
     page.getByText('Este MP no tiene trabajos ni repuestos activos definidos en el plan.'),
   ).toBeVisible();
@@ -459,9 +892,8 @@ test('missing plan is explained without inventing any items', async ({ page }) =
 
 test('draft, confirm and void use the server version and refresh history', async ({ page }) => {
   const { writes } = await fixture(page);
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Preventivos', exact: true }).click();
-  await page.getByRole('button', { name: 'Ver padrón QA-001' }).click();
+  await page.goto('/app/preventivos/vehiculos');
+  await page.getByRole('button', { name: 'Abrir próximo MP del padrón QA-001' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Registrar MP' }).click();
   await expect(page.getByText('Ejecución del MP2')).toBeVisible();
   await page.getByLabel('Tipo de MP', { exact: true }).selectOption('MP1');
@@ -492,6 +924,7 @@ test('draft, confirm and void use the server version and refresh history', async
   expect(writes).toHaveLength(0);
   await page.getByLabel('¿Por qué no se realizó?').fill('No hubo acceso.');
   await page.getByRole('button', { name: 'Guardar borrador' }).click();
+  await page.getByRole('tab', { name: 'Historial' }).click();
   await expect(page.getByText('OT-QA', { exact: true })).toBeVisible();
   await page.getByText('1 de 2 elementos realizados', { exact: true }).click();
   await expect(page.locator('.execution-history')).toContainText('No hubo acceso.');
@@ -503,8 +936,9 @@ test('draft, confirm and void use the server version and refresh history', async
   ]);
   await page.getByRole('button', { name: 'Confirmar', exact: true }).click();
   await page.getByRole('button', { name: 'Confirmar MP', exact: true }).click();
-  await expect(page.getByText('Hay un recálculo pendiente.', { exact: false })).toBeVisible();
+  await expect(page.getByText('MP confirmado. El cambio quedó registrado.')).toBeVisible();
   expect(writes[1].body.expected_version).toBe(1);
+  await page.getByRole('tab', { name: 'Historial' }).click();
   await page.getByRole('button', { name: 'Anular', exact: true }).click();
   await page.getByRole('button', { name: 'Anular MP', exact: true }).click();
   await expect(page.getByText('Anulado', { exact: true })).toBeVisible();
@@ -513,8 +947,7 @@ test('draft, confirm and void use the server version and refresh history', async
 
 test('failed save retains form data and does not claim success', async ({ page }) => {
   const { writes } = await fixture(page, true);
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Preventivos', exact: true }).click();
+  await page.goto('/app/preventivos/vehiculos');
   await page.getByRole('button', { name: 'Registrar MP', exact: true }).click();
   await page.getByLabel('Padrón', { exact: true }).fill('QA-001');
   await fillMP(page);
@@ -643,9 +1076,10 @@ test('severe alert dismissal requires a reason and remains in attended cases', a
 test('responsive layout and unavailable API', async ({ page }) => {
   await fixture(page);
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Preventivos', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Ver padrón QA-001' })).toBeAttached();
+  await page.goto('/app/preventivos/vehiculos');
+  await expect(
+    page.getByRole('button', { name: 'Abrir próximo MP del padrón QA-001' }),
+  ).toBeAttached();
   await page.screenshot({ path: 'test-results/pilot-mobile.png', fullPage: true });
   const overflow = await page.evaluate(() =>
     [...document.querySelectorAll('*')]

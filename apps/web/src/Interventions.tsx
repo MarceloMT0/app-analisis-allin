@@ -1,9 +1,12 @@
-import { useState } from 'react';
-import { Search, Plus, ClipboardList, Layers } from 'lucide-react';
+import { kilometers } from './distanceFormat';
+import { useEffect, useId, useRef, useState } from 'react';
+import { BusFront, Check, FileText, Layers, Plus, Wrench } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { appApi, date, number } from './api';
+import { ApiError, appApi, date, number } from './api';
+import { useDraft } from './NavigationGuard';
+import { requestNavigation } from './navigationBlocker';
 import { ErrorBox, Modal } from './ui';
-import { usePublicationState } from './publicationState';
+import { InterventionPicker } from './InterventionPicker';
 import './styles/Interventions.css';
 
 type Work = {
@@ -15,15 +18,18 @@ type Work = {
   life_km: number | null;
   notes: string;
 };
-type Campaign = { id: string; name: string; notes: string; items: Work[]; version: number };
-type RecordRow = Work & {
+export type Campaign = { id: string; name: string; notes: string; items: Work[]; version: number };
+export type RecordRow = Work & {
   id: string;
   campaign_name: string;
+  campaign_id?: string | null;
   padron: string;
   performed_on: string;
   odometer_km: number;
   is_active: boolean;
   version: number;
+  base_frequency_km?: number | null;
+  updated_at?: string;
 };
 type Vehicle = { padron: string; performed_on: string; odometer_km: string | null };
 type OdometerReference = { odometer_km: number | null; reading_date: string | null };
@@ -32,7 +38,12 @@ const odometerKey = (vehicle: Vehicle) => [
   vehicle.padron,
   vehicle.performed_on,
 ];
-type Scope = { component: string; system: string; codes: string[] };
+type Scope = {
+  component: string;
+  system: string;
+  codes: string[];
+  products?: { code: string; description: string }[];
+};
 type Initial = {
   padron?: string;
   component?: string;
@@ -84,23 +95,23 @@ function InterventionVehicleFields({
     staleTime: 30000,
   });
   const manual = vehicle.odometer_km !== null;
+  const [editing, setEditing] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => setEditing(false), [vehicle.padron, vehicle.performed_on]);
   return (
-    <div className="form-grid">
-      <label>
-        Padrón
-        <select
-          required
-          value={vehicle.padron}
-          onChange={(e) => onChange({ padron: e.target.value, odometer_km: null })}
-        >
-          <option value="">Seleccionar</option>
-          {options.map((r) => (
-            <option value={r.padron} key={r.padron}>
-              {r.padron} · {r.family}
-            </option>
-          ))}
-        </select>
-      </label>
+    <article className="intervention-bus-card">
+      <InterventionPicker
+        label="Padrón"
+        required
+        value={vehicle.padron}
+        options={options.map((row) => ({
+          value: row.padron,
+          label: row.padron,
+          detail: row.family,
+        }))}
+        onChange={(padron) => onChange({ padron, odometer_km: null })}
+        placeholder="Buscar padrón…"
+      />
       <label>
         Fecha
         <input
@@ -108,42 +119,67 @@ function InterventionVehicleFields({
           required
           max={today()}
           value={vehicle.performed_on}
-          onChange={(e) => onChange({ performed_on: e.target.value, odometer_km: null })}
+          onChange={(event) => onChange({ performed_on: event.target.value, odometer_km: null })}
         />
       </label>
-      <div className="intervention-life">
+      <div className="intervention-odometer">
         <label>
-          Kilometraje al intervenir
+          Kilometraje
           <input
+            ref={input}
+            aria-label="Kilometraje al intervenir"
             type="number"
             min="0"
             max="100000000"
             step="any"
             required
-            value={vehicle.odometer_km ?? reading.data?.odometer_km ?? ''}
-            onChange={(e) => onChange({ odometer_km: e.target.value })}
+            readOnly={!editing && !manual && reading.data?.odometer_km != null}
+            value={
+              vehicle.odometer_km ??
+              (reading.data?.odometer_km == null ? '' : Math.round(reading.data.odometer_km))
+            }
+            onChange={(event) => onChange({ odometer_km: event.target.value })}
           />
         </label>
-        <small className="muted" role="status">
-          {manual
-            ? 'Kilometraje personalizado'
-            : reading.isFetching
-              ? 'Buscando kilometraje…'
-              : reading.data?.reading_date
-                ? 'Lectura del ' + date(reading.data.reading_date)
-                : vehicle.padron && !reading.error
-                  ? 'Sin lectura para esta fecha. Indica el kilometraje.'
-                  : ''}
-        </small>
-        {manual && (
-          <button
-            type="button"
-            className="text-button"
-            onClick={() => onChange({ odometer_km: null })}
-          >
-            Usar km importados
-          </button>
-        )}
+        <div className="intervention-odometer-status">
+          <small className="muted" role="status">
+            {manual
+              ? 'Kilometraje personalizado'
+              : reading.isFetching
+                ? 'Buscando kilometraje…'
+                : reading.data?.reading_date
+                  ? 'Automático · ' + date(reading.data.reading_date)
+                  : vehicle.padron && !reading.error
+                    ? 'Sin lectura para esta fecha. Indica el kilometraje.'
+                    : ''}
+          </small>
+          {manual ? (
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                setEditing(false);
+                onChange({ odometer_km: null });
+              }}
+            >
+              Usar km importados
+            </button>
+          ) : (
+            reading.data?.odometer_km != null &&
+            !editing && (
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => {
+                  setEditing(true);
+                  input.current?.focus();
+                }}
+              >
+                Editar
+              </button>
+            )
+          )}
+        </div>
         {reading.error && !manual && (
           <ErrorBox error={reading.error} retry={() => void reading.refetch()} />
         )}
@@ -153,7 +189,7 @@ function InterventionVehicleFields({
           Quitar padrón
         </button>
       )}
-    </div>
+    </article>
   );
 }
 
@@ -190,78 +226,80 @@ function InterventionLife({
   const key = item.condition === 'new' ? 'new_km' : 'repair_km';
   const automatic = uniform(key);
   const missingFrequency = rows.length > 0 && rows.every((r) => r[key] == null);
+  const radioName = useId();
   return (
     <>
-      <label>
-        Trabajo
-        <select
-          value={item.condition}
-          onChange={(e) => onChange({ condition: e.target.value as Work['condition'] })}
-        >
-          <option value="repair">
-            Reparación
-            {uniform('repair_km') != null ? ' · ' + number(uniform('repair_km')) + ' km' : ''}
-          </option>
-          <option value="new">
-            Reemplazo nuevo
-            {uniform('new_km') != null ? ' · ' + number(uniform('new_km')) + ' km' : ''}
-          </option>
-        </select>
-      </label>
-      <div className="intervention-life">
-        {custom ? (
-          <label>
-            Vida personalizada (km)
+      <fieldset className="intervention-type">
+        <legend>Tipo de trabajo</legend>
+        {(
+          [
+            { value: 'repair', label: 'Reparación' },
+            { value: 'new', label: 'Reemplazo nuevo' },
+          ] as const
+        ).map((option) => (
+          <label className={item.condition === option.value ? 'selected' : ''} key={option.value}>
             <input
-              type="number"
-              min="1"
-              max="10000000"
-              step="any"
-              required
-              value={item.life_km ?? ''}
-              onChange={(e) =>
-                onChange({ life_km: e.target.value ? Number(e.target.value) : null })
-              }
+              type="radio"
+              name={radioName}
+              value={option.value}
+              checked={item.condition === option.value}
+              onChange={() => onChange({ condition: option.value })}
             />
+            {item.condition === option.value && <Check size={18} aria-hidden="true" />}
+            {option.label}
           </label>
-        ) : (
-          <div>
-            <span className="filter-label">Vida que se asignará</span>
-            <strong aria-live="polite">
-              {!item.component
-                ? 'Selecciona un componente'
-                : !selected.length
-                  ? 'Selecciona un padrón de referencia'
-                  : preview.isFetching
-                    ? 'Calculando…'
-                    : preview.error
-                      ? 'No se pudo calcular'
-                      : automatic != null
-                        ? number(automatic) + ' km'
-                        : missingFrequency
-                          ? 'Sin frecuencia configurada'
-                          : rows.length
-                            ? 'Según cada padrón'
-                            : 'Sin datos de frecuencia'}
-            </strong>
-            {missingFrequency && (
-              <p className="muted">Define la frecuencia en Componentes o personaliza los km.</p>
-            )}
-            {!preview.isFetching && !missingFrequency && automatic == null && rows.length > 0 && (
-              <ul>
-                {rows.map((r) => (
-                  <li key={r.padron}>
-                    Padrón {r.padron}:{' '}
-                    {r[key] == null ? 'Indicar km personalizados' : number(r[key]) + ' km'}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-        {preview.error && !custom && (
-          <ErrorBox error={preview.error} retry={() => void preview.refetch()} />
-        )}
+        ))}
+      </fieldset>
+      <div className="intervention-life-strip">
+        <div className="intervention-life">
+          {custom ? (
+            <label>
+              Vida personalizada (km)
+              <input
+                type="number"
+                min="1"
+                max="10000000"
+                step="any"
+                required
+                value={item.life_km ?? ''}
+                onChange={(event) =>
+                  onChange({ life_km: event.target.value ? Number(event.target.value) : null })
+                }
+              />
+            </label>
+          ) : (
+            <div>
+              <span className="filter-label">Vida asignada</span>
+              <strong aria-live="polite">
+                {!item.component
+                  ? 'Selecciona un componente'
+                  : !selected.length
+                    ? 'Selecciona un padrón de referencia'
+                    : preview.isFetching
+                      ? 'Calculando…'
+                      : preview.error
+                        ? 'No se pudo calcular'
+                        : automatic != null
+                          ? kilometers(automatic) + ' km'
+                          : missingFrequency
+                            ? 'Sin frecuencia configurada'
+                            : rows.length
+                              ? 'Según cada padrón'
+                              : 'Sin datos de frecuencia'}
+              </strong>
+            </div>
+          )}
+        </div>
+        <div className="intervention-frequency">
+          <span className="filter-label">Frecuencia del componente</span>
+          <strong>
+            {uniform('new_km') != null
+              ? kilometers(uniform('new_km')) + ' km'
+              : selected.length && rows.length > 1
+                ? 'Según cada padrón'
+                : '—'}
+          </strong>
+        </div>
         <button
           type="button"
           className="text-button"
@@ -278,6 +316,28 @@ function InterventionLife({
           {custom ? 'Usar automática' : 'Personalizar km'}
         </button>
       </div>
+      {missingFrequency && !custom && (
+        <p className="intervention-inline-note">
+          Define la frecuencia en Catálogo o personaliza los km.
+        </p>
+      )}
+      {!preview.isFetching &&
+        !missingFrequency &&
+        automatic == null &&
+        rows.length > 1 &&
+        !custom && (
+          <ul className="intervention-frequency-list">
+            {rows.map((row) => (
+              <li key={row.padron}>
+                Padrón {row.padron}:{' '}
+                {row[key] == null ? 'Indicar km personalizados' : number(row[key]) + ' km'}
+              </li>
+            ))}
+          </ul>
+        )}
+      {preview.error && !custom && (
+        <ErrorBox error={preview.error} retry={() => void preview.refetch()} />
+      )}
     </>
   );
 }
@@ -286,11 +346,15 @@ export function InterventionForm({
   initial = {},
   campaign,
   editCampaign = false,
+  workPresentation = false,
+  onSaved,
   onClose,
 }: {
   initial?: Initial;
   campaign?: Campaign;
   editCampaign?: boolean;
+  workPresentation?: boolean;
+  onSaved?: (campaign?: Campaign) => void;
   onClose: () => void;
 }) {
   const client = useQueryClient();
@@ -305,6 +369,14 @@ export function InterventionForm({
   const [vehicles, setVehicles] = useState<Vehicle[]>([
     { padron: initial.padron ?? '', performed_on: today(), odometer_km: null },
   ]);
+  const contents = JSON.stringify({ name, notes, items, vehicles });
+  const original = useRef(contents);
+  const releaseDraft = useDraft(contents !== original.current);
+  const close = () =>
+    requestNavigation(() => {
+      releaseDraft();
+      onClose();
+    });
   const options = useQuery({
     queryKey: ['intervention-options'],
     queryFn: ({ signal }) =>
@@ -314,44 +386,77 @@ export function InterventionForm({
       ),
   });
   const save = useMutation({
-    mutationFn: () =>
-      appApi(editCampaign ? root + '/campanas' + (campaign ? '/' + campaign.id : '') : root, {
-        method: editCampaign && campaign ? 'PUT' : 'POST',
-        body: JSON.stringify(
-          editCampaign
-            ? { name, notes, items, expected_version: campaign?.version }
-            : {
-                request_id: requestId,
-                campaign_id: campaign?.id,
-                campaign_version: campaign?.version,
-                items,
-                notes,
-                vehicles: vehicles.map((v) => {
-                  const km =
-                    v.odometer_km ??
-                    client.getQueryData<OdometerReference>(odometerKey(v))?.odometer_km;
-                  if (km === '' || km == null)
-                    throw new Error('Indica el kilometraje de cada padrón.');
-                  return { ...v, odometer_km: Number(km) };
-                }),
-              },
-        ),
-      }),
+    mutationFn: () => {
+      if (
+        !options.data ||
+        items.some(
+          (item) =>
+            !options.data.components.some(
+              (scope) => scope.component === item.component && scope.system === item.system,
+            ),
+        )
+      )
+        throw new Error('Selecciona un componente del catálogo para cada trabajo.');
+      if (
+        !editCampaign &&
+        vehicles.some(
+          (vehicle) => !options.data.vehicles.some((row) => row.padron === vehicle.padron),
+        )
+      )
+        throw new Error('Selecciona un padrón de la lista para cada bus.');
+      return appApi<Campaign | { items: RecordRow[] }>(
+        editCampaign ? root + '/campanas' + (campaign ? '/' + campaign.id : '') : root,
+        {
+          method: editCampaign && campaign ? 'PUT' : 'POST',
+          body: JSON.stringify(
+            editCampaign
+              ? { name, notes, items, expected_version: campaign?.version }
+              : {
+                  request_id: requestId,
+                  campaign_id: campaign?.id,
+                  campaign_version: campaign?.version,
+                  items,
+                  notes,
+                  vehicles: vehicles.map((v) => {
+                    const km =
+                      v.odometer_km ??
+                      client.getQueryData<OdometerReference>(odometerKey(v))?.odometer_km;
+                    if (km === '' || km == null)
+                      throw new Error('Indica el kilometraje de cada padrón.');
+                    return { ...v, odometer_km: Number(km) };
+                  }),
+                },
+          ),
+        },
+      );
+    },
     retry: false,
-    onSuccess: async () => {
+    onSuccess: async (result) => {
       await client.invalidateQueries({ queryKey: ['interventions'] });
       await client.invalidateQueries({ queryKey: ['publication-state'] });
+      releaseDraft();
       onClose();
+      onSaved?.('id' in result ? result : undefined);
     },
   });
   const updateItem = (i: number, values: Partial<Work>) =>
     setItems((all) => all.map((r, j) => (i === j ? { ...r, ...values } : r)));
+  const invalidProduct =
+    options.data &&
+    items.some(
+      (item) =>
+        item.code &&
+        !options.data.components
+          .find((scope) => scope.component === item.component && scope.system === item.system)
+          ?.codes.includes(item.code),
+    );
   return (
     <Modal
       open
       description=""
       wide
       layer={2}
+      className="intervention-editor"
       title={
         editCampaign
           ? campaign
@@ -359,115 +464,130 @@ export function InterventionForm({
             : 'Nueva campaña'
           : campaign
             ? 'Registrar campaña · ' + campaign.name
-            : 'Registrar intervención'
+            : workPresentation
+              ? 'Registrar trabajo'
+              : 'Registrar intervención'
       }
-      onClose={onClose}
+      onClose={close}
       busy={save.isPending}
     >
       <form
         className="form intervention-form"
-        onSubmit={(e) => {
-          e.preventDefault();
+        onSubmit={(event) => {
+          event.preventDefault();
           save.mutate();
         }}
       >
-        {options.error && <ErrorBox error={options.error} />}
-        {save.error && <ErrorBox error={save.error} />}
-        <fieldset disabled={save.isPending || !options.data} className="form-grid">
-          {editCampaign && (
-            <label>
-              Nombre de la campaña
-              <input
-                required
-                maxLength={200}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-            </label>
-          )}
-          {!editCampaign && (
-            <section className="cw-section">
-              <h3>Padrones intervenidos</h3>
-              {vehicles.map((v, i) => (
-                <InterventionVehicleFields
-                  key={i}
-                  vehicle={v}
-                  options={options.data?.vehicles ?? []}
-                  onChange={(values) =>
-                    setVehicles((all) => all.map((r, j) => (i === j ? { ...r, ...values } : r)))
-                  }
-                  onRemove={
-                    vehicles.length > 1
-                      ? () => setVehicles((all) => all.filter((_, j) => j !== i))
-                      : undefined
-                  }
+        {options.error && (
+          <div className="intervention-form-notice">
+            <ErrorBox error={options.error} retry={() => void options.refetch()} />
+          </div>
+        )}
+        {save.error && (
+          <div className="intervention-form-notice">
+            <ErrorBox error={save.error} />
+          </div>
+        )}
+        <fieldset className="intervention-editor-layout" disabled={save.isPending || !options.data}>
+          <aside className="intervention-editor-buses">
+            <h3>
+              {editCampaign ? (
+                <Layers size={22} aria-hidden="true" />
+              ) : (
+                <BusFront size={23} aria-hidden="true" />
+              )}
+              {editCampaign ? 'Campaña' : vehicles.length > 1 ? 'Buses' : 'Bus'}
+            </h3>
+            {editCampaign ? (
+              <>
+                <label>
+                  Nombre de la campaña
+                  <input
+                    required
+                    maxLength={200}
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                  />
+                </label>
+                <InterventionPicker
+                  label="Padrón de referencia (opcional)"
+                  value={vehicles[0].padron}
+                  placeholder="Seleccionar padrón…"
+                  options={[
+                    { value: '', label: 'Sin padrón de referencia' },
+                    ...(options.data?.vehicles ?? []).map((row) => ({
+                      value: row.padron,
+                      label: row.padron,
+                      detail: row.family,
+                    })),
+                  ]}
+                  onChange={(padron) => setVehicles((all) => [{ ...all[0], padron }])}
                 />
-              ))}
-              <button
-                type="button"
-                className="button secondary"
-                onClick={() =>
-                  setVehicles((all) => [
-                    ...all,
-                    { padron: '', performed_on: today(), odometer_km: null },
-                  ])
-                }
-              >
-                + Padrón
-              </button>
-            </section>
-          )}
-          {editCampaign && (
-            <label>
-              Padrón de referencia (opcional)
-              <select
-                value={vehicles[0].padron}
-                onChange={(e) => setVehicles((all) => [{ ...all[0], padron: e.target.value }])}
-              >
-                <option value="">Seleccionar para ver los km automáticos</option>
-                {options.data?.vehicles.map((v) => (
-                  <option value={v.padron} key={v.padron}>
-                    {v.padron} · {v.family}
-                  </option>
+              </>
+            ) : (
+              <>
+                {vehicles.map((vehicle, index) => (
+                  <InterventionVehicleFields
+                    key={index}
+                    vehicle={vehicle}
+                    options={options.data?.vehicles ?? []}
+                    onChange={(values) =>
+                      setVehicles((all) =>
+                        all.map((row, i) => (i === index ? { ...row, ...values } : row)),
+                      )
+                    }
+                    onRemove={
+                      vehicles.length > 1
+                        ? () => setVehicles((all) => all.filter((_, i) => i !== index))
+                        : undefined
+                    }
+                  />
                 ))}
-              </select>
-            </label>
-          )}
-          <section className="cw-section">
-            <h3>Trabajos realizados</h3>
-            {items.map((item, i) => {
+                <button
+                  type="button"
+                  className="text-button intervention-add"
+                  onClick={() =>
+                    setVehicles((all) => [
+                      ...all,
+                      { padron: '', performed_on: today(), odometer_km: null },
+                    ])
+                  }
+                >
+                  <Plus size={17} />
+                  Añadir bus
+                </button>
+              </>
+            )}
+          </aside>
+          <section className="intervention-editor-work">
+            <h3>
+              <Wrench size={23} aria-hidden="true" />
+              {items.length > 1 ? 'Trabajos' : 'Trabajo'}
+            </h3>
+            {items.map((item, index) => {
               const scope = options.data?.components.find(
-                (r) => r.component === item.component && r.system === item.system,
+                (row) => row.component === item.component && row.system === item.system,
               );
+              const products =
+                scope?.products ?? scope?.codes.map((code) => ({ code, description: '' })) ?? [];
+              const unavailable = item.code && !scope?.codes.includes(item.code);
               return (
-                <article className="cw-frequency-variant" key={i}>
-                  <div className="form-grid">
-                    <label>
-                      Componente
-                      <select
-                        required
-                        value={JSON.stringify([item.component, item.system])}
-                        onChange={(e) => {
-                          const [component, system] = JSON.parse(e.target.value);
-                          updateItem(i, { component, system, code: '' });
-                        }}
-                      >
-                        <option value={JSON.stringify(['', ''])}>Seleccionar</option>
-                        {options.data?.components.map((r) => (
-                          <option
-                            value={JSON.stringify([r.component, r.system])}
-                            key={JSON.stringify(r)}
-                          >
-                            {r.component} · {r.system || 'Sistema por definir'}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <InterventionLife
-                      key={JSON.stringify([item.component, item.system, item.code])}
-                      item={item}
-                      padrones={vehicles.map((v) => v.padron).filter(Boolean)}
-                      onChange={(change) => updateItem(i, change)}
+                <article className="intervention-work-card" key={index}>
+                  <div className="intervention-work-identity">
+                    <InterventionPicker
+                      label="Componente controlado"
+                      required
+                      value={item.component ? JSON.stringify([item.component, item.system]) : ''}
+                      placeholder="Seleccionar componente…"
+                      options={(options.data?.components ?? []).map((row) => ({
+                        value: JSON.stringify([row.component, row.system]),
+                        label: row.component,
+                        detail: row.system || 'Sistema por definir',
+                      }))}
+                      onChange={(value) => {
+                        const [component, system] = JSON.parse(value);
+                        updateItem(index, { component, system, code: '' });
+                      }}
                     />
                     <label>
                       Cantidad
@@ -478,35 +598,64 @@ export function InterventionForm({
                         step="1"
                         required
                         value={item.quantity || ''}
-                        onChange={(e) => updateItem(i, { quantity: Number(e.target.value) })}
-                      />
-                    </label>
-                    <label>
-                      Código instalado (opcional)
-                      <select
-                        value={item.code}
-                        onChange={(e) => updateItem(i, { code: e.target.value })}
-                      >
-                        <option value="">Sin código identificado</option>
-                        {scope?.codes.map((code) => (
-                          <option key={code}>{code}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label>
-                      Observación del componente
-                      <input
-                        maxLength={1000}
-                        value={item.notes}
-                        onChange={(e) => updateItem(i, { notes: e.target.value })}
+                        onChange={(event) =>
+                          updateItem(index, { quantity: Number(event.target.value) })
+                        }
                       />
                     </label>
                   </div>
+                  <InterventionLife
+                    key={JSON.stringify([item.component, item.system, item.code])}
+                    item={item}
+                    padrones={vehicles.map((vehicle) => vehicle.padron).filter(Boolean)}
+                    onChange={(change) => updateItem(index, change)}
+                  />
+                  <details
+                    className="intervention-optional"
+                    open={Boolean(item.code || item.notes) || undefined}
+                  >
+                    <summary>
+                      <span>Producto instalado y observación</span>
+                      <small>Opcional</small>
+                    </summary>
+                    <div className="intervention-optional-body">
+                      {unavailable && (
+                        <p className="notice error" role="alert">
+                          El producto {item.code} ya no está activo o no pertenece a este
+                          componente. Selecciona otro producto o déjalo sin identificar.
+                        </p>
+                      )}
+                      <InterventionPicker
+                        label="Producto instalado (opcional)"
+                        value={item.code}
+                        disabled={!item.component}
+                        options={[
+                          { value: '', label: 'Sin producto identificado' },
+                          ...products.map((product) => ({
+                            value: product.code,
+                            label: product.description || 'Descripción no disponible',
+                            detail: product.code,
+                          })),
+                        ]}
+                        onChange={(code) => updateItem(index, { code })}
+                        placeholder="Seleccionar por descripción…"
+                      />
+                      <label>
+                        Observación del componente
+                        <textarea
+                          rows={2}
+                          maxLength={1000}
+                          value={item.notes}
+                          onChange={(event) => updateItem(index, { notes: event.target.value })}
+                        />
+                      </label>
+                    </div>
+                  </details>
                   {items.length > 1 && (
                     <button
                       className="text-button"
                       type="button"
-                      onClick={() => setItems((all) => all.filter((_, j) => j !== i))}
+                      onClick={() => setItems((all) => all.filter((_, i) => i !== index))}
                     >
                       Quitar componente
                     </button>
@@ -516,284 +665,138 @@ export function InterventionForm({
             })}
             {(!campaign || editCampaign) && (
               <button
-                className="button secondary"
                 type="button"
+                className="text-button intervention-add"
                 onClick={() => setItems((all) => [...all, blankWork()])}
               >
-                + Componente
+                <Plus size={17} />
+                Añadir componente
               </button>
             )}
+            <details className="intervention-optional intervention-general-notes">
+              <summary>
+                <span>
+                  <FileText size={18} aria-hidden="true" />
+                  Observación general
+                </span>
+                <small>Opcional</small>
+              </summary>
+              <div className="intervention-optional-body">
+                <label>
+                  Observación general
+                  <textarea
+                    rows={3}
+                    maxLength={1000}
+                    value={notes}
+                    onChange={(event) => setNotes(event.target.value)}
+                  />
+                </label>
+              </div>
+            </details>
           </section>
-          <label>
-            Observación general
-            <textarea maxLength={1000} value={notes} onChange={(e) => setNotes(e.target.value)} />
-          </label>
         </fieldset>
-        {!editCampaign && (
-          <p className="muted">
-            La vida se cuenta desde el kilometraje de la intervención. Sin salida ERP. Los valores
-            vacíos usan 100 % para nuevo y 50 % para reparación, por padrón.
-          </p>
-        )}
-        <div className="form-actions">
+        <footer className="form-actions intervention-editor-footer">
           <button
             type="button"
             className="button secondary"
-            onClick={onClose}
+            onClick={close}
             disabled={save.isPending}
           >
             Cancelar
           </button>
-          <button className="button primary" disabled={save.isPending || !options.data}>
+          <button
+            className="button primary"
+            disabled={
+              save.isPending ||
+              !options.data ||
+              Boolean(invalidProduct) ||
+              (save.error instanceof ApiError && save.error.uncertain)
+            }
+          >
             {save.isPending
               ? 'Guardando…'
               : editCampaign
                 ? 'Guardar campaña'
-                : 'Registrar y actualizar vencimientos'}
+                : campaign
+                  ? 'Registrar campaña'
+                  : 'Registrar trabajo'}
           </button>
-        </div>
+        </footer>
       </form>
     </Modal>
   );
 }
 
-export default function Interventions() {
-  const publication = usePublicationState();
+export function InterventionAnnul({ record, onClose }: { record: RecordRow; onClose: () => void }) {
   const client = useQueryClient();
-  const [modal, setModal] = useState<{ edit: boolean; campaign?: Campaign } | null>(null);
-  const [offset, setOffset] = useState(0);
-  const [padron, setPadron] = useState('');
-  const [cancel, setCancel] = useState<RecordRow | null>(null);
   const [reason, setReason] = useState('');
-  const campaigns = useQuery({
-    queryKey: ['interventions', 'campaigns'],
-    queryFn: ({ signal }) => appApi<Campaign[]>(root + '/campanas', { signal }),
-  });
-  const history = useQuery({
-    queryKey: ['interventions', 'history', padron, offset],
-    queryFn: ({ signal }) =>
-      appApi<{ items: RecordRow[]; has_more: boolean }>(
-        root + `?offset=${offset}&padron=${encodeURIComponent(padron)}`,
-        { signal },
-      ),
-  });
+  const releaseDraft = useDraft(Boolean(reason));
+  const close = () =>
+    requestNavigation(() => {
+      releaseDraft();
+      onClose();
+    });
   const annul = useMutation({
     mutationFn: () =>
-      appApi(root + '/' + cancel!.id + '/anular', {
+      appApi(root + '/' + record.id + '/anular', {
         method: 'POST',
-        body: JSON.stringify({ expected_version: cancel!.version, reason }),
+        body: JSON.stringify({ expected_version: record.version, reason }),
       }),
     retry: false,
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: ['interventions'] });
-      setCancel(null);
+      await client.invalidateQueries({ queryKey: ['publication-state'] });
+      releaseDraft();
+      onClose();
     },
   });
   return (
-    <section className="interventions-workspace" aria-label="Gestión de intervenciones y campañas">
-      {publication.data?.active && (
-        <p role="status" className="muted">
-          Actualizando vencimientos… Se conserva la última publicación.
+    <Modal
+      open
+      title="Anular trabajo"
+      description=""
+      onClose={close}
+      busy={annul.isPending}
+      layer={3}
+    >
+      <form
+        className="form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          annul.mutate();
+        }}
+      >
+        <p>
+          {record.component} · Padrón {record.padron} · {date(record.performed_on)}
         </p>
-      )}
-
-      <section className="interventions-panel" aria-labelledby="campaigns-heading">
-        <header className="interventions-section-heading">
-          <h2 id="campaigns-heading">
-            <Layers size={19} aria-hidden="true" />
-            Campañas
-          </h2>
-          <button className="button secondary" onClick={() => setModal({ edit: true })}>
-            <Plus size={16} aria-hidden="true" />
-            Nueva campaña
-          </button>
-        </header>
-        {campaigns.error && <ErrorBox error={campaigns.error} />}
-        {campaigns.isPending ? (
-          <p>Cargando campañas…</p>
-        ) : !campaigns.data?.length ? (
-          <div className="interventions-empty">
-            <p>Sin campañas creadas</p>
-          </div>
-        ) : (
-          campaigns.data.map((c) => (
-            <article className="interventions-campaign" key={c.id}>
-              <div className="interventions-campaign-content">
-                <h3>{c.name}</h3>
-                <p>
-                  {c.items
-                    .map(
-                      (r) =>
-                        `${r.component} × ${r.quantity ?? 1} · ${r.condition === 'new' ? 'Nuevo' : 'Reparar'}`,
-                    )
-                    .join(' / ')}
-                </p>
-              </div>
-              <div className="interventions-campaign-actions">
-                <button
-                  className="button primary"
-                  onClick={() => setModal({ edit: false, campaign: c })}
-                >
-                  Añadir padrones
-                </button>
-                <button
-                  className="text-button"
-                  onClick={() => setModal({ edit: true, campaign: c })}
-                >
-                  Editar campaña
-                </button>
-              </div>
-            </article>
-          ))
-        )}
-      </section>
-      <section className="interventions-panel" aria-labelledby="interventions-heading">
-        <header className="interventions-section-heading">
-          <h2 id="interventions-heading">
-            <ClipboardList size={19} aria-hidden="true" />
-            Intervenciones registradas
-          </h2>
-          <button className="button primary" onClick={() => setModal({ edit: false })}>
-            <Plus size={16} aria-hidden="true" />
-            Registrar intervención
-          </button>
-        </header>
-
-        <label className="interventions-search">
-          Buscar padrón
-          <span>
-            <Search size={17} aria-hidden="true" />
-            <input
-              placeholder="Número de padrón"
-              inputMode="numeric"
-              value={padron}
-              onChange={(e) => {
-                setPadron(e.target.value);
-                setOffset(0);
-              }}
-            />
-          </span>
+        {annul.error && <ErrorBox error={annul.error} />}
+        <label>
+          Motivo
+          <textarea
+            required
+            minLength={3}
+            maxLength={2000}
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+          />
         </label>
-        {history.error && <ErrorBox error={history.error} />}
-        {history.isPending ? (
-          <p>Cargando intervenciones…</p>
-        ) : !history.data?.items.length ? (
-          <div className="interventions-empty">
-            <p>
-              {padron ? 'Sin intervenciones para este padrón' : 'Sin intervenciones registradas'}
-            </p>
-          </div>
-        ) : (
-          <div className="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>Padrón / componente</th>
-                  <th>Fecha / km</th>
-                  <th>Trabajo / vida</th>
-                  <th>Observación</th>
-                  <th>Estado</th>
-                </tr>
-              </thead>
-              <tbody>
-                {history.data.items.map((r) => (
-                  <tr key={r.id}>
-                    <td>
-                      {r.padron} · {r.component}
-                      <small>Cantidad: {number(r.quantity ?? 1)}</small>
-                      <small>{r.campaign_name}</small>
-                    </td>
-                    <td>
-                      {date(r.performed_on)}
-                      <br />
-                      {number(r.odometer_km)} km
-                    </td>
-                    <td>
-                      {r.condition === 'new' ? 'Nuevo externo' : 'Reparación'}
-                      <br />
-                      {number(r.life_km)} km
-                    </td>
-                    <td>{r.notes || '—'}</td>
-                    <td>
-                      {r.is_active ? (
-                        <button
-                          className="text-button"
-                          onClick={() => {
-                            setCancel(r);
-                            setReason('');
-                            annul.reset();
-                          }}
-                        >
-                          Anular
-                        </button>
-                      ) : (
-                        'Anulada'
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-        {(offset > 0 || history.data?.has_more) && (
-          <nav className="interventions-pagination" aria-label="Páginas de intervenciones">
-            <button
-              className="button secondary"
-              disabled={!offset}
-              onClick={() => setOffset(Math.max(0, offset - 25))}
-            >
-              Anterior
-            </button>
-            <button
-              className="button secondary"
-              disabled={!history.data?.has_more}
-              onClick={() => setOffset(offset + 25)}
-            >
-              Siguiente
-            </button>
-          </nav>
-        )}
-      </section>
-      {modal && (
-        <InterventionForm
-          campaign={modal.campaign}
-          editCampaign={modal.edit}
-          onClose={() => setModal(null)}
-        />
-      )}
-      {cancel && (
-        <Modal
-          open
-          title="Anular intervención"
-          description=""
-          onClose={() => setCancel(null)}
-          busy={annul.isPending}
-        >
-          <form
-            className="form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              annul.mutate();
-            }}
+        <div className="form-actions">
+          <button
+            type="button"
+            className="button secondary"
+            onClick={close}
+            disabled={annul.isPending}
           >
-            {annul.error && <ErrorBox error={annul.error} />}
-            <label>
-              Motivo
-              <textarea
-                required
-                minLength={3}
-                maxLength={2000}
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
-              />
-            </label>
-            <button className="button primary" disabled={annul.isPending}>
-              Anular y actualizar vencimiento
-            </button>
-          </form>
-        </Modal>
-      )}
-    </section>
+            Cancelar
+          </button>
+          <button
+            className="button primary"
+            disabled={annul.isPending || (annul.error instanceof ApiError && annul.error.uncertain)}
+          >
+            {annul.isPending ? 'Anulando…' : 'Anular y actualizar vencimiento'}
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }

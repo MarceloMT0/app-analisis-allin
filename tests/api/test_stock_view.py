@@ -1,0 +1,383 @@
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from uuid import UUID, uuid4
+
+from allin_persistence import Actor, CalculationRun, RecalculationJob
+from allin_persistence.office_models import SourceCapture, StockRow, StockSnapshot
+from allin_persistence.performance_models import (
+    CalculationInputSnapshot,
+    CalculationProductReference,
+    PublishedQueryData,
+)
+from allin_persistence.stock import enqueue_stock, stock_origin
+from allin_worker.calculate_preventivos import run_next_job
+from allin_worker.stock import prepare_stock, publish_coverage_inputs
+from sqlalchemy import event, select
+from test_compatibility_api import db as db
+from test_compatibility_api import request
+
+
+def seed_stock(factory, batch, count=60, *, unresolved=False):
+    now = datetime.now(UTC)
+    with factory() as s:
+        run = CalculationRun(
+            batch_id=batch,
+            calculation_type="preventive_status",
+            status="published",
+            rules_version="qa",
+            operations_cutoff_at=now,
+            published_at=now,
+        )
+        s.add(run)
+        s.flush()
+        s.add(
+            CalculationInputSnapshot(
+                calculation_run_id=run.id,
+                signature="qa",
+                payload={
+                    "preventive_cutoff": {"effective_date": "2026-10-28"},
+                    "projection_selection_inputs": {
+                        "catalog": {},
+                        "policies": [],
+                        "technical_profiles": {},
+                    },
+                },
+            )
+        )
+        capture = SourceCapture(
+            identity=uuid4().hex,
+            source="stock",
+            target_day=now.date(),
+            captured_at=now,
+            status="stored",
+            manifest={"evidence": {"scope": {"kind": "all"}}},
+            packet_path="private",
+        )
+        s.add(capture)
+        s.flush()
+        stock = StockSnapshot(
+            capture_id=capture.id,
+            captured_at=now,
+            row_count=count,
+            original_sha256="qa",
+            headers=[],
+        )
+        s.add(stock)
+        s.flush()
+        s.add(
+            PublishedQueryData(
+                calculation_run_id=run.id,
+                kind="historical-demand-ready",
+                identity="",
+                payload={"cutoff": "2026-10-28"},
+            )
+        )
+        for i in range(count):
+            code = f"P{i:03}.N"
+            s.add(
+                StockRow(
+                    snapshot_id=stock.id,
+                    row_number=i + 2,
+                    quantity=6,
+                    payload={
+                        "Producto": code,
+                        "Descripción": f"Producto {i:03}",
+                        "Unidad": "UN",
+                        "Depósito": "A",
+                        "Sector": "1",
+                    },
+                )
+            )
+            s.add(
+                PublishedQueryData(
+                    calculation_run_id=run.id,
+                    kind="historical-demand-row",
+                    identity=str(i),
+                    payload={
+                        "kind": "need",
+                        "horizon": 90,
+                        "code": "" if unresolved and i == 0 else code,
+                        "unit": "UN",
+                        "description": f"Producto {i:03}",
+                        "component": "C",
+                        "system": "" if i == 0 else "M",
+                        "padron": "805",
+                        "family": "F",
+                        "total_quantity": "10",
+                        "preventive_quantity": "8",
+                        "additional_quantity": None if unresolved else "2",
+                        "unit_price": "2",
+                    },
+                )
+            )
+        s.flush()
+        identity = prepare_stock(s, stock.id, run.id)
+        s.commit()
+        return identity, stock.id, run.id
+
+
+def test_equivalent_coverage_keeps_distinct_pinned_publications(db, monkeypatch):
+    factory, _, batch = db
+    _, stock, first = seed_stock(factory, batch, count=1)
+    with factory() as session:
+        inputs = session.get(CalculationInputSnapshot, first).payload
+        selection = inputs["projection_selection_inputs"]
+        cutoff = date(2026, 10, 28)
+
+        def preventive(quantity):
+            now = datetime.now(UTC)
+            run = CalculationRun(
+                batch_id=batch,
+                calculation_type="preventive_status",
+                status="published",
+                rules_version="qa",
+                operations_cutoff_at=now,
+                published_at=now,
+            )
+            session.add(run)
+            session.flush()
+            session.add(
+                CalculationInputSnapshot(
+                    calculation_run_id=run.id,
+                    signature="qa",
+                    payload=inputs,
+                )
+            )
+            for kind, identity in (("historical-demand-ready", ""), ("historical-demand-row", "0")):
+                original = session.get(PublishedQueryData, (first, kind, identity))
+                payload = (
+                    original.payload
+                    if not identity
+                    else {
+                        **original.payload,
+                        "total_quantity": quantity,
+                    }
+                )
+                session.add(
+                    PublishedQueryData(
+                        calculation_run_id=run.id,
+                        kind=kind,
+                        identity=identity,
+                        payload=payload,
+                    )
+                )
+            publish_coverage_inputs(session, run, cutoff, selection)
+            session.flush()
+            return run.id
+
+        publish_coverage_inputs(session, session.get(CalculationRun, first), cutoff, selection)
+        a = prepare_stock(session, stock, first)
+        second = preventive("10")
+        with monkeypatch.context() as patch:
+
+            def unexpected(*args, **kwargs):
+                raise AssertionError("equivalent coverage recalculated")
+
+            patch.setattr("allin_worker.stock.build_scope", unexpected)
+            b = prepare_stock(session, stock, second)
+        third = preventive("5")
+        c = prepare_stock(session, stock, third)
+        assert stock_origin(session, b) == a
+        assert stock_origin(session, c) == c
+        assert prepare_stock(session, stock, second) == b
+        session.commit()
+
+    def products(identity):
+        response = request("GET", "/stock/productos", params={"calculation_id": str(identity)})
+        assert response.status_code == 200
+        return response.json()
+
+    previous, equivalent, changed = map(products, (a, b, c))
+    assert previous["items"] == equivalent["items"]
+    assert previous["items"][0]["state"] == "shortage"
+    assert changed["items"][0]["state"] == "covered"
+    assert previous["preventive_calculation_id"] == str(first)
+    assert equivalent["preventive_calculation_id"] == str(second)
+
+
+def test_shared_review_preserves_scope_filters_and_pagination(db):
+    factory, _, batch = db
+    identity, _, _ = seed_stock(factory, batch, count=2, unresolved=True)
+
+    def review(**params):
+        response = request(
+            "GET", "/stock/por-revisar", params={"calculation_id": str(identity), **params}
+        )
+        assert response.status_code == 200
+        return response.json()
+
+    all_rows = review()
+    local = review(warehouse="A", sector="1")
+    assert all_rows["total"] == local["total"] == 2
+    assert [row["reason_code"] for row in local["items"]] == ["unresolved", "partial"]
+    assert review(warehouse="A", offset=1, limit=1)["items"] == local["items"][1:]
+    assert (
+        review(warehouse="A", reason="unresolved", query="Prod*000")["items"] == local["items"][:1]
+    )
+    assert review(warehouse="A", sector="INEXISTENTE")["total"] == 0
+    assert review(warehouse="INEXISTENTE")["total"] == 0
+    assert review(horizon=30)["total"] == 0
+    with factory() as s:
+        shared = s.scalars(
+            select(PublishedQueryData).where(
+                PublishedQueryData.calculation_run_id == identity,
+                PublishedQueryData.kind == "stock-review-global",
+            )
+        ).all()
+    assert len(shared) == 1
+
+
+def test_prepared_pagination_filters_global_totals_and_exact_scope(db):
+    factory, _, batch = db
+    identity, _, _ = seed_stock(factory, batch)
+    p = {"calculation_id": str(identity)}
+    response = request("GET", "/stock/productos", params=p)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["total"] == 60 and len(body["items"]) == 50
+    assert Decimal(body["items"][0]["shortage"]) == 4
+    assert (
+        request("GET", "/stock/productos", params={**p, "offset": 50}).json()["items"][0]["code"]
+        == "P050.N"
+    )
+    assert request("GET", "/stock/resumen", params=p).json()["shortage"] == 60
+    freshness = request("GET", "/preventivos/publicaciones/cobertura", params=p).json()
+    assert freshness["calculation_id"] == str(identity)
+    assert freshness["demand_cutoff"] == "2026-10-28" and freshness["stock_captured_at"]
+    assert freshness["stock_scope"] == {"kind": "all"}
+    filtered = request("GET", "/stock/productos", params={**p, "component_scope": '["C",""]'})
+    assert filtered.json()["total"] == 1
+    assert request("GET", "/stock/productos", params={**p, "query": "P*059"}).json()["total"] == 1
+    assert request("GET", "/stock/productos", params={**p, "horizon": 30}).json()["total"] == 0
+    assert (
+        request(
+            "GET",
+            "/stock/detalle/necesidades",
+            params={**p, "code": "P000.N", "unit": "UN", "query_padron": "8*5"},
+        ).json()["total"]
+        == 1
+    )
+
+
+def test_stock_publication_is_fixed_and_validates_without_fallback(db):
+    factory, _, batch = db
+    a, _, _ = seed_stock(factory, batch, 2)
+    b, _, _ = seed_stock(factory, batch, 3)
+    assert a != b
+    assert (
+        request("GET", "/stock/productos", params={"calculation_id": str(a)}).json()["total"] == 2
+    )
+    for identity, status in (("invalid", 422), (str(uuid4()), 404)):
+        assert (
+            request("GET", "/stock/opciones", params={"calculation_id": identity}).status_code
+            == status
+        )
+    assert (
+        request(
+            "GET", "/stock/productos", params={"calculation_id": str(a), "component_scope": '["C"]'}
+        ).status_code
+        == 422
+    )
+    assert (
+        request(
+            "GET", "/stock/productos", params={"calculation_id": str(a), "horizon": 15}
+        ).status_code
+        == 422
+    )
+    assert (
+        request(
+            "GET", "/stock/productos", params={"calculation_id": str(a), "sector": "1"}
+        ).status_code
+        == 422
+    )
+
+
+def test_worker_resolves_reused_historical_product_and_failure_does_not_publish(db):
+    factory, _, batch = db
+    a, stock, origin = seed_stock(factory, batch, 1)
+    with factory() as s:
+        old = s.get(CalculationRun, origin)
+        newer = CalculationRun(
+            batch_id=batch,
+            calculation_type="preventive_status",
+            status="published",
+            rules_version="qa",
+            operations_cutoff_at=old.operations_cutoff_at,
+            published_at=datetime.now(UTC),
+        )
+        s.add(newer)
+        s.flush()
+        original = s.get(CalculationInputSnapshot, origin)
+        s.add(
+            CalculationInputSnapshot(
+                calculation_run_id=newer.id, signature="other", payload=original.payload
+            )
+        )
+        s.add(
+            CalculationProductReference(
+                calculation_run_id=newer.id,
+                product="historical_demand",
+                source_run_id=origin,
+                signature="same",
+            )
+        )
+        s.flush()
+        b = prepare_stock(s, stock, newer.id)
+        s.commit()
+    assert (
+        Decimal(
+            request("GET", "/stock/productos", params={"calculation_id": str(b)}).json()["items"][
+                0
+            ]["shortage"]
+        )
+        == 4
+    )
+    with factory() as s:
+        assert (
+            s.scalar(select(CalculationRun).where(CalculationRun.id == UUID(str(a)))).status
+            == "published"
+        )
+
+
+def test_preparation_recovery_is_idempotent_and_readers_do_not_write_or_scan_sources(db):
+    factory, _, batch = db
+    identity, stock, preventive = seed_stock(factory, batch, 2)
+    with factory() as s:
+        assert prepare_stock(s, stock, preventive) == identity
+    engine = factory.kw["bind"]
+    sql = []
+
+    def capture(_connection, _cursor, statement, _parameters, _context, _many):
+        sql.append(statement.lower())
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        p = {"calculation_id": str(identity)}
+        for path in ("/productos", "/resumen", "/por-revisar"):
+            assert request("GET", "/stock" + path, params=p).status_code == 200
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert not any(q.lstrip().startswith(("insert", "update", "delete")) for q in sql)
+    assert not any("import_source_rows" in q or "stock_rows" in q for q in sql)
+
+
+def test_fixed_pair_queue_retry_and_worker_recovery(db):
+    factory, url, batch = db
+    identity, stock, preventive = seed_stock(factory, batch, 1)
+    with factory() as session:
+        session.add(Actor(id=uuid4(), display_name="Stock QA"))
+        session.flush()
+        job = enqueue_stock(session, stock_id=stock)
+        session.flush()
+        assert job.target_mode == "pinned"
+        assert job.trigger_entity_id == f"{stock}:{preventive}"
+        assert enqueue_stock(session, stock_id=stock) is None
+        job.status = "failed"
+        job_id = job.id
+        session.commit()
+    response = request("POST", "/stock/reintentar", params={"job_id": str(job_id)})
+    assert response.status_code == 200, response.text
+    assert run_next_job(url).calculation_run_id == identity
+    with factory() as session:
+        job = session.get(RecalculationJob, job_id)
+        assert job.status == "completed" and job.calculation_run_id == identity

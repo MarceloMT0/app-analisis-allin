@@ -27,8 +27,17 @@ const item = {
     },
   ],
   frequency_km: 60000,
-  status: 'pending',
-  issues: ['La actividad del plan no coincide claramente con la clasificación del maestro.'],
+  status: 'conflict',
+  issues: ['El maestro contiene clasificaciones diferentes para el mismo código.'],
+  observations: [
+    {
+      kind: 'classification_conflict' as const,
+      message: 'El maestro contiene clasificaciones diferentes para el mismo código.',
+      family: '',
+      activity: '',
+      source_row: null,
+    },
+  ],
   classification_version: null,
   affected_vehicle_count: 7,
 };
@@ -386,6 +395,11 @@ async function fixture(page: Page, options: { liquidQuota?: boolean } = {}) {
         },
       });
     }
+    if (url.pathname.endsWith('/clasificacion-variantes')) {
+      return route.fulfill({
+        json: { variants: [], current_variant_id: null, policy_version: null },
+      });
+    }
     if (url.pathname === '/preventivos/componentes/2801.0011.N/correccion') {
       writes.push(request.postDataJSON());
       return route.fulfill({
@@ -427,6 +441,10 @@ async function fixture(page: Page, options: { liquidQuota?: boolean } = {}) {
           conflict_total: 0,
           corrected_total: 0,
           components: ['ACEITE MOTOR', 'ACEITE CAJA'],
+          component_systems: {
+            'ACEITE MOTOR': ['SISTEMAS GENERALES'],
+            'ACEITE CAJA': ['TRANSMISION'],
+          },
           systems: ['SISTEMAS GENERALES', 'TRANSMISION'],
           families: ['FAMILIA A'],
           statuses: [
@@ -463,20 +481,851 @@ async function fixture(page: Page, options: { liquidQuota?: boolean } = {}) {
   return writes;
 }
 
+async function selectComponent(page: Page, name: string) {
+  await page.getByRole('button', { name: 'Componente controlado', exact: true }).click();
+  await page
+    .getByRole('combobox', { name: 'Buscar componente controlado', exact: true })
+    .fill(name);
+  await page.getByRole('option', { name, exact: true }).click();
+}
+
+test('component tracking saves separately from code use, survives reload and restores imported value', async ({
+  page,
+}) => {
+  const writes = (await fixture(page)) as Record<string, unknown>[];
+  await page.goto(
+    '/app/catalogo/componentes/detalle?entity_component=ACEITE%20MOTOR&entity_system=SISTEMAS+GENERALES&section=configuracion',
+  );
+  const control = page.getByRole('switch', { name: 'Controlar en Ficha', exact: true });
+  await expect(control).toBeChecked();
+  await control.focus();
+  await control.press('Space');
+  await expect(control).not.toBeChecked();
+  expect(writes.filter((row) => row.action === 'tracking')).toEqual([
+    expect.objectContaining({ action: 'tracking', ficha_tracking: false }),
+  ]);
+  expect(writes.some((row) => 'active' in row || 'is_active' in row)).toBe(false);
+  await page.reload();
+  await expect(control).not.toBeChecked();
+  await expect(
+    page.getByRole('heading', { name: 'Seguimiento del componente', exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole('button', { name: 'Usar valor importado (Sí)', exact: true }),
+  ).not.toBeVisible();
+  await page.getByText('Opciones avanzadas', { exact: true }).click();
+  await page.getByRole('button', { name: 'Usar valor importado (Sí)', exact: true }).click();
+  await expect(control).toBeChecked();
+  expect(writes.filter((row) => row.action === 'tracking').at(-1)).toMatchObject({
+    ficha_tracking: null,
+  });
+  await page.getByRole('tab', { name: 'Productos y uso', exact: true }).click();
+  await page.getByRole('tab', { name: 'Configuración', exact: true }).click();
+  await expect(control).toBeChecked();
+  await page.getByRole('button', { name: 'Volver a la consulta', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('tracking failures retain the confirmed value and retry reads the configuration', async ({
+  page,
+}) => {
+  await fixture(page);
+  let fail = true;
+  await page.route('**/preventivos/componentes/mesa/configuracion', (route) => {
+    if (route.request().method() === 'PATCH' && fail)
+      return route.fulfill({
+        status: 409,
+        json: { detail: 'La configuración cambió. Actualiza el componente.' },
+      });
+    return route.fallback();
+  });
+  await page.goto(
+    '/app/catalogo/componentes/detalle?entity_component=ACEITE%20MOTOR&entity_system=SISTEMAS+GENERALES&section=configuracion',
+  );
+  const control = page.getByRole('switch', { name: 'Controlar en Ficha', exact: true });
+  await expect(control).toBeChecked();
+  await control.click();
+  await expect(
+    page.getByText('La configuración cambió. Actualiza el componente.', { exact: true }),
+  ).toBeVisible();
+  await expect(control).toBeChecked();
+  fail = false;
+  await page.getByRole('button', { name: 'Reintentar', exact: true }).click();
+  await control.click();
+  await expect(control).not.toBeChecked();
+});
+
+test('component tracking stays readable at small widths and respects consultation permissions', async ({
+  page,
+}, testInfo) => {
+  const writes = await fixture(page);
+  await page.route('**/auth/me', (route) =>
+    route.fulfill({ json: { enabled: true, username: 'consulta', role: 'viewer' } }),
+  );
+  await page.goto(
+    '/app/catalogo/componentes/detalle?entity_component=ACEITE%20MOTOR&entity_system=SISTEMAS+GENERALES&section=configuracion',
+  );
+  const control = page.getByRole('switch', { name: 'Controlar en Ficha', exact: true });
+  await expect(control).toBeDisabled();
+  for (const width of [1440, 1024, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(control).toBeVisible();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBe(true);
+    await page.screenshot({ path: testInfo.outputPath(`tracking-${width}.png`), fullPage: true });
+  }
+  expect(writes).toEqual([]);
+});
+
+test('keyword save includes typed text without requiring Add and persists after reopening and reload', async ({
+  page,
+}) => {
+  const writes = await fixture(page);
+  await page.goto('/app/componentes/controlados?edit_component=ACEITE%20MOTOR');
+  await page.getByRole('button', { name: 'Palabras clave', exact: true }).first().click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Editar', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: 'Palabras clave', exact: true });
+  await editor.getByLabel('Nueva palabra clave').fill('*filtro*aire*');
+  await editor.getByRole('button', { name: 'Guardar palabras clave', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+  expect(writes).toEqual([expect.objectContaining({ patterns: ['*filtro*aire*'] })]);
+  await page.getByRole('button', { name: 'Palabras clave', exact: true }).first().click();
+  await expect(page.getByRole('dialog')).toContainText('*filtro*aire*');
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await page.getByRole('button', { name: 'Palabras clave', exact: true }).first().click();
+  await expect(page.getByRole('dialog')).toContainText('*filtro*aire*');
+});
+
+test('keyword save preserves the input on error, retries, and combines added and pending words', async ({
+  page,
+}) => {
+  const writes = await fixture(page);
+  let fail = true;
+  await page.route('**/preventivos/componentes/mesa/configuracion', (route) => {
+    if (route.request().method() === 'PATCH' && fail) {
+      fail = false;
+      return route.fulfill({
+        status: 503,
+        json: { detail: 'No se pudo guardar la configuración.' },
+      });
+    }
+    return route.fallback();
+  });
+  await page.goto('/app/componentes/controlados?edit_component=ACEITE%20MOTOR');
+  await page.getByRole('button', { name: 'Palabras clave', exact: true }).first().click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Editar', exact: true }).click();
+  const editor = page.getByRole('dialog');
+  const input = editor.getByLabel('Nueva palabra clave');
+  await input.fill('*aire*');
+  await input.press('Enter');
+  await input.fill('  *filtro*  ');
+  await editor.getByRole('button', { name: 'Guardar palabras clave' }).click();
+  await expect(editor.getByRole('alert')).toContainText('No se pudo guardar');
+  await expect(input).toHaveValue('  *filtro*  ');
+  await expect(editor.getByLabel('Quitar *aire*')).toBeVisible();
+  expect(writes).toEqual([]);
+  await editor.getByRole('button', { name: 'Guardar palabras clave' }).click();
+  await expect(editor).toHaveCount(0);
+  expect(writes).toEqual([expect.objectContaining({ patterns: ['*aire*', '*filtro*'] })]);
+});
+
+test('keyword save enforces the twenty-word limit, deduplicates pending words and allows clearing', async ({
+  page,
+}) => {
+  const writes = await fixture(page);
+  await page.goto('/app/componentes/controlados?edit_component=ACEITE%20MOTOR');
+  const open = async () => {
+    await page.getByRole('button', { name: 'Palabras clave', exact: true }).first().click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Editar', exact: true }).click();
+  };
+  await open();
+  const editor = page.getByRole('dialog');
+  const input = editor.getByLabel('Nueva palabra clave');
+  for (let i = 0; i < 20; i++) {
+    await input.fill('*pieza' + i + '*');
+    await input.press('Enter');
+  }
+  await input.fill('*otra*');
+  await editor.getByRole('button', { name: 'Guardar palabras clave' }).click();
+  await expect(editor.getByRole('alert')).toContainText('Usa hasta 20 palabras clave.');
+  expect(writes).toEqual([]);
+  await input.fill('*PIEZA0*');
+  await editor.getByRole('button', { name: 'Guardar palabras clave' }).click();
+  await expect(editor).toHaveCount(0);
+  expect(writes).toEqual([
+    expect.objectContaining({ patterns: Array.from({ length: 20 }, (_, i) => '*pieza' + i + '*') }),
+  ]);
+  await open();
+  for (let i = 0; i < 20; i++) await editor.getByLabel('Quitar *pieza' + i + '*').click();
+  await editor.getByRole('button', { name: 'Guardar palabras clave' }).click();
+  await expect(editor).toHaveCount(0);
+  expect(writes.at(-1)).toMatchObject({ patterns: [] });
+});
+
+test('variant keyword save includes pending text and keeps it separate from component keywords', async ({
+  page,
+}) => {
+  const writes = await fixture(page);
+  const variant = {
+    id: '22222222-2222-2222-2222-222222222222',
+    subject_id: 'subject',
+    component: 'ACEITE MOTOR',
+    system: 'SISTEMAS GENERALES',
+    name: 'Filtro principal',
+    active: true,
+    alternatives: [],
+    exclusions: [],
+    version: 1,
+    subject_version: 1,
+    keywords: [] as string[],
+    keyword_version: null as number | null,
+  };
+  await page.route('**/preventivos/componentes/compatibilidades**', (route) => {
+    if (route.request().method() === 'PUT') {
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      variant.keywords = body.patterns;
+      variant.keyword_version = (variant.keyword_version ?? 0) + 1;
+      return route.fulfill({
+        json: { patterns: variant.keywords, version: variant.keyword_version },
+      });
+    }
+    return route.fulfill({
+      json: {
+        publication: {
+          status: 'updated',
+          calculated_at: null,
+          calculation_id: null,
+          batch_key: 'QA',
+        },
+        variants: [variant],
+        policies: [],
+        candidates: [],
+        proposals: [],
+        items: [],
+        total: 0,
+        counts: {},
+        states: {},
+      },
+    });
+  });
+  await page.goto('/app/componentes/controlados?edit_component=ACEITE%20MOTOR');
+  await page.getByRole('button', { name: 'Palabras clave', exact: true }).first().click();
+  await page
+    .getByRole('dialog')
+    .locator('.cw-keyword-scopes > div')
+    .filter({ hasText: 'Filtro principal' })
+    .getByRole('button', { name: 'Editar', exact: true })
+    .click();
+  const editor = page.getByRole('dialog');
+  await editor.getByLabel('Nueva palabra clave').fill('*primario*');
+  await editor.getByRole('button', { name: 'Guardar palabras clave' }).click();
+  await expect(editor).toHaveCount(0);
+  expect(writes).toEqual([
+    expect.objectContaining({ patterns: ['*primario*'], expected_version: null }),
+  ]);
+  await page.getByRole('button', { name: 'Palabras clave', exact: true }).first().click();
+  const scopes = page.getByRole('dialog').locator('.cw-keyword-scopes > div');
+  await expect(scopes.filter({ hasText: 'Filtro principal' })).toContainText('*primario*');
+  await expect(
+    scopes.filter({ has: page.getByText('ACEITE MOTOR', { exact: true }) }),
+  ).toContainText('Sin palabras clave');
+});
+
+test('new catalog preserves the filtered query, section, history and return focus', async ({
+  page,
+}, testInfo) => {
+  const writes = await fixture(page);
+  const origin =
+    '/app/catalogo/componentes?query=aceite&system=SISTEMAS+GENERALES&system=MOTOR&offset=50&sort=codes_desc';
+  await page.goto(origin);
+  await expect(
+    page
+      .getByRole('navigation', { name: 'Áreas de Allin', exact: true })
+      .locator(':scope > div > a'),
+  ).toHaveText(['Inicio', 'Alertas', 'Flota', 'Mantenimiento', 'Catálogo', 'Datos']);
+  const entry = page.locator('[id="catalog-component-ACEITE%20MOTOR"]');
+  await entry.click();
+  await expect(page).toHaveURL(/entity_system=SISTEMAS\+GENERALES/);
+  await expect(
+    page.getByRole('heading', { name: 'ACEITE MOTOR', exact: true, level: 1 }),
+  ).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.getByRole('tab', { name: 'Frecuencias', exact: true }).click();
+  await expect(page).toHaveURL(/section=frecuencias/);
+  await page.reload();
+  await expect(page.getByRole('tab', { name: 'Frecuencias', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await page.getByRole('tab', { name: 'Control de salidas', exact: true }).click();
+  await page.goBack();
+  await expect(page.getByRole('tab', { name: 'Frecuencias', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await page.goForward();
+  await expect(page.getByRole('tab', { name: 'Control de salidas', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await page.getByRole('tab', { name: 'Productos y uso', exact: true }).click();
+  await page.screenshot({ path: testInfo.outputPath('catalog-desktop.png'), fullPage: true });
+  await page.getByRole('button', { name: 'Volver a la consulta', exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(origin.replaceAll('?', '\\?').replaceAll('+', '\\+')));
+  await expect(entry).toBeFocused();
+  await entry.click();
+  await page
+    .getByRole('navigation', { name: 'Ubicación', exact: true })
+    .getByRole('link', { name: 'Componentes', exact: true })
+    .click();
+  await expect(page).toHaveURL(new RegExp(origin.replaceAll('?', '\\?').replaceAll('+', '\\+')));
+  expect(writes).toHaveLength(0);
+});
+
+test('new component page saves the existing frequency command and protects failed drafts', async ({
+  page,
+}) => {
+  const writes = await fixture(page);
+  await page.goto('/app/catalogo/componentes?query=aceite');
+  await page.locator('[id="catalog-component-ACEITE%20MOTOR"]').click();
+  await page.getByRole('tab', { name: 'Frecuencias', exact: true }).click();
+  await page
+    .getByRole('button', { name: 'Editar frecuencia de Frecuencia general', exact: true })
+    .click();
+  const input = page.getByRole('spinbutton', {
+    name: 'Frecuencia en km de Frecuencia general',
+    exact: true,
+  });
+  await input.fill('45000');
+  await page.getByRole('button', { name: 'Volver a la consulta', exact: true }).click();
+  const guard = page.getByRole('dialog', { name: 'Cambios sin guardar', exact: true });
+  await guard.getByRole('button', { name: 'Seguir editando', exact: true }).click();
+  await expect(input).toHaveValue('45000');
+  await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await expect(page.getByText('45,000 km', { exact: true })).toBeVisible();
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({
+    component: 'ACEITE MOTOR',
+    system: 'SISTEMAS GENERALES',
+    action: 'frequency',
+    scope: 'component',
+    frequency_km: 45000,
+  });
+  const conflicts: unknown[] = [];
+  await page.route('**/preventivos/componentes/mesa/configuracion', (route) => {
+    if (route.request().method() === 'GET') return route.fallback();
+    conflicts.push(route.request().postDataJSON());
+    return route.fulfill({
+      status: 409,
+      json: { detail: 'La versión cambió. Actualiza antes de guardar.' },
+    });
+  });
+  await page
+    .getByRole('button', { name: 'Editar frecuencia de Frecuencia general', exact: true })
+    .click();
+  await input.fill('47000');
+  await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await expect(page.getByText('La versión cambió. Actualiza antes de guardar.')).toBeVisible();
+  await expect(input).toHaveValue('47000');
+  await page.goBack();
+  await guard.getByRole('button', { name: 'Seguir editando', exact: true }).click();
+  await expect(input).toHaveValue('47000');
+  await page.getByRole('tab', { name: 'Productos y uso', exact: true }).click();
+  await guard.getByRole('button', { name: 'Descartar y salir', exact: true }).click();
+  await page.getByRole('tab', { name: 'Frecuencias', exact: true }).click();
+  await expect(input).toHaveCount(0);
+  expect(conflicts).toHaveLength(1);
+});
+
+test('new ERP code page classifies with the same contract and returns to the query', async ({
+  page,
+}, testInfo) => {
+  const writes = await fixture(page);
+  await page.goto('/app/catalogo/codigos?query=2801&offset=30');
+  await page
+    .getByRole('row', { name: /2801\.0011\.N/ })
+    .getByRole('button')
+    .first()
+    .click();
+  await expect(page).toHaveURL(/\/app\/catalogo\/codigos\/2801\.0011\.N/);
+  await selectComponent(page, 'ACEITE CAJA');
+  await expect(page.getByLabel('Sistema', { exact: true })).toHaveValue('TRANSMISION');
+  await page.getByRole('button', { name: 'Volver a la consulta', exact: true }).click();
+  await page
+    .getByRole('dialog', { name: 'Cambios sin guardar' })
+    .getByRole('button', { name: 'Seguir editando' })
+    .click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: testInfo.outputPath('catalog-code-mobile.png'), fullPage: true });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await expect(page).toHaveURL(/\/app\/catalogo\/codigos\?query=2801&offset=30$/);
+  await expect(page.locator('[id="catalog-code-2801.0011.N"]')).toBeFocused();
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({
+    component: 'ACEITE CAJA',
+    system: 'TRANSMISION',
+    expected_version: null,
+    recalculate: true,
+  });
+});
+
+test('new unclassified view is strict and remains separate from catalog review', async ({
+  page,
+}) => {
+  await fixture(page);
+  const observed: string[][] = [];
+  await page.route('**/preventivos/componentes?*', async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const statuses = params.getAll('status');
+    const onlyObservations = params.get('observations_only') === 'true';
+    observed.push(statuses);
+    await route.fulfill({
+      json: {
+        total: 2,
+        offset: 0,
+        limit: 30,
+        review_total: 2,
+        unclassified_total: 1,
+        conflict_total: 0,
+        corrected_total: 0,
+        components: ['ACEITE MOTOR'],
+        systems: ['SISTEMAS GENERALES'],
+        families: ['FAMILIA A'],
+        statuses: [
+          { value: 'unclassified', label: 'Sin clasificar' },
+          { value: 'pending', label: 'Pendiente' },
+        ],
+        batch_key: 'QA',
+        items: onlyObservations
+          ? [item]
+          : [item, { ...item, code: 'QA-SIN-CLASIFICAR', status: 'unclassified' }],
+      },
+    });
+  });
+  await page.goto('/app/catalogo/por-clasificar');
+  await expect(page.getByRole('row', { name: /QA-SIN-CLASIFICAR/ })).toBeVisible();
+  await expect(page.getByRole('row', { name: /2801\.0011\.N/ })).toHaveCount(0);
+  expect(observed.at(-1)).toEqual(['unclassified']);
+  await page
+    .getByRole('navigation', { name: 'Vistas de Catálogo' })
+    .getByRole('link', { name: 'Con observaciones' })
+    .click();
+  await expect(page.getByRole('row', { name: /2801\.0011\.N/ })).toBeVisible();
+  expect(observed.at(-1)).toEqual([]);
+  await expect(
+    page.getByRole('heading', { name: 'Con observaciones', exact: true, level: 1 }),
+  ).toBeVisible();
+  await expect(page).toHaveTitle(/Con observaciones/);
+});
+
+test('new navigation adapts legacy selections and ignores the retired classic layout', async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.goto(
+    '/app/componentes/controlados?edit_component=ACEITE%20MOTOR&frequencyCode=2801.0011.N',
+  );
+  await expect(page.getByRole('region', { name: 'ACEITE MOTOR', exact: true })).toBeVisible();
+  await page
+    .getByRole('region', { name: 'ACEITE MOTOR', exact: true })
+    .getByRole('button', { name: 'Volver a la consulta', exact: true })
+    .click();
+  await page.goto('/app/catalogo/componentes');
+  await expect(page).toHaveURL(/\/app\/catalogo\/componentes/);
+  await page.goto(
+    '/app/componentes/controlados?edit_component=ACEITE%20MOTOR&frequencyCode=2801.0011.N',
+  );
+  await expect(
+    page.getByRole('heading', { name: 'ACEITE MOTOR', level: 1, exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Frecuencias', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await expect(page).toHaveURL(/entity_component=ACEITE\+MOTOR/);
+  await page.goto(
+    '/app/componentes/controlados?edit_component=ACEITE%20MOTOR&frequencyCode=2801.0011.N&layout=classic',
+  );
+  await expect(page.getByRole('region', { name: 'ACEITE MOTOR', exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/app\/catalogo\/componentes\/detalle/);
+  await page.goto('/app/catalogo/componentes?edit_component=ACEITE%20MOTOR');
+  await expect(
+    page.getByRole('heading', { name: 'ACEITE MOTOR', level: 1, exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'ACEITE MOTOR', exact: true })).toHaveCount(0);
+});
+
+test('new component page flags mixed systems without exposing a shared editor', async ({
+  page,
+}) => {
+  const writes = await fixture(page);
+  await page.route('**/preventivos/componentes/agrupados/detalle?*', async (route) => {
+    await route.fulfill({
+      json: {
+        group: { ...controlledGroup, system: '', systems: ['MOTOR', 'TRANSMISION'] },
+        codes: [{ item, erp_descriptions: [] }],
+        frequencies: [],
+        classification_versions: {},
+        available_families: [],
+        output_quota_policies: [],
+      },
+    });
+  });
+  await page.goto(
+    '/app/catalogo/componentes/detalle?entity_component=ACEITE%20MOTOR&entity_system=MOTOR',
+  );
+  await expect(
+    page.getByRole('heading', { name: 'Revisa el sistema antes de editar reglas compartidas' }),
+  ).toBeVisible();
+  await expect(page.getByRole('tab')).toHaveCount(0);
+  await page.getByRole('button', { name: /2801\.0011\.N/ }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  expect(writes).toHaveLength(0);
+});
+
+test('new catalog remains usable on mobile with keyboard navigation and no eager fleet requests', async ({
+  page,
+}, testInfo) => {
+  const writes = await fixture(page);
+  const heavy: string[] = [];
+  page.on('request', (request) => {
+    if (/\/(panel|proyeccion|analisis)\??/.test(new URL(request.url()).pathname))
+      heavy.push(request.url());
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/app/catalogo/componentes');
+  await expect(page.getByRole('navigation', { name: 'Áreas de Allin', exact: true })).toBeHidden();
+  await page.getByRole('button', { name: 'Menú de Allin', exact: true }).click();
+  const nav = page.getByRole('navigation', { name: 'Vistas de Catálogo' });
+  await expect(nav).toBeVisible();
+  await nav.getByRole('link', { name: 'Componentes', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await page.locator('[id="catalog-component-ACEITE%20MOTOR"]').click();
+  await expect(page.getByRole('navigation', { name: 'Áreas de Allin', exact: true })).toBeHidden();
+  await page.getByRole('tab', { name: 'Frecuencias', exact: true }).click();
+  await expect(page.getByText('60,000 km', { exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('catalog-mobile.png'), fullPage: true });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(heavy).toEqual([]);
+  expect(writes).toHaveLength(0);
+});
+
+test('new catalog respects the consultation profile without sending writes', async ({ page }) => {
+  const writes = await fixture(page);
+  await page.route('**/auth/me', (route) =>
+    route.fulfill({ json: { enabled: true, role: 'viewer', username: 'consulta' } }),
+  );
+  await page.route('**/system/sources', (route) => route.fulfill({ json: [] }));
+  await page.goto('/app/catalogo/componentes/detalle?entity_component=ACEITE%20MOTOR');
+  await page.getByRole('tab', { name: 'Frecuencias', exact: true }).click();
+  await expect(page.getByText('60,000 km', { exact: true })).toBeVisible();
+  await page
+    .getByRole('button', { name: 'Editar frecuencia de Frecuencia general', exact: true })
+    .click();
+  await page
+    .getByRole('spinbutton', { name: 'Frecuencia en km de Frecuencia general', exact: true })
+    .fill('45000');
+  await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await expect(
+    page.getByText('Tu cuenta es de consulta. Solicita el cambio al administrador.'),
+  ).toBeVisible();
+  expect(writes).toHaveLength(0);
+});
+
+test('new route adapters preserve the old views, identities and repeated filters', async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.goto('/app/catalogo/componentes');
+  const results = await page.evaluate(async () => {
+    const modulePath = '/src/reorganization.ts';
+    const routingPath = '/src/navigation.ts';
+    const adapter = await import(modulePath);
+    const routing = await import(routingPath);
+    const oldPaths = [
+      '/app',
+      '/app/alertas/bandeja',
+      '/app/alertas/configuracion',
+      ...[
+        'vehiculos',
+        'componentes',
+        'componentes-criticos',
+        'consumo-liquidos',
+        'intervenciones',
+      ].map((view) => '/app/ficha/' + view),
+      ...['resumen', 'por-componente', 'vida-historica', 'salidas-repetidas'].map(
+        (view) => '/app/analisis/' + view,
+      ),
+      ...['vehiculos', 'alertas', 'importaciones'].map((view) => '/app/preventivos/' + view),
+      ...['controlados', 'codigos', 'planes', 'pendientes', 'historial'].map(
+        (view) => '/app/componentes/' + view,
+      ),
+      '/app/proyeccion/preventiva',
+      '/app/ficha/vehiculos/QA-001',
+      '/app/ficha/componentes/detalle?entity_component=ACEITE+MOTOR&entity_system=MOTOR',
+      '/app/componentes/controlados?edit_component=ACEITE+MOTOR&frequencyCode=ERP1&compatibilityCode=ERP2',
+      '/app/componentes/codigos?edit_code=ERP1',
+    ];
+    return oldPaths.map((path) => {
+      const original =
+        path +
+        (path.includes('?') ? '&' : '?') +
+        'query=aceite&system=MOTOR&system=FRENOS&offset=50';
+      const destination = adapter.reorganizedLocation(original);
+      const route = routing.resolveRoute(destination);
+      const before = routing.resolveRoute(original);
+      const classic = routing.resolveRoute(adapter.classicLocation(destination));
+      return {
+        original,
+        destination,
+        valid: route.valid && classic.valid,
+        identity: route.entity === before.entity && classic.entity === before.entity,
+        filters:
+          route.params.get('query') === 'aceite' &&
+          (original.startsWith('/app/analisis/resumen')
+            ? route.params.getAll('outputsSystem')
+            : route.params.getAll('system')
+          ).join(',') === 'MOTOR,FRENOS' &&
+          (original.startsWith('/app/proyeccion/preventiva')
+            ? route.params.get('scheduleOffset') === '50'
+            : route.params.get('offset') === '50'),
+        sameView: original.startsWith('/app/preventivos/alertas')
+          ? route.params.get('target') === 'mp' && route.params.get('kind') === 'overdue'
+          : original.startsWith('/app/proyeccion/preventiva')
+            ? route.params.get('scheduleTab') === 'buses' &&
+              destination.startsWith('/app/mantenimiento/programacion')
+            : original.startsWith('/app/analisis/resumen')
+              ? destination.startsWith('/app/datos/salidas?')
+              : before.base === route.base,
+      };
+    });
+  });
+  expect(results).toHaveLength(25);
+  expect(
+    results.filter(
+      (result) => !result.valid || !result.identity || !result.filters || !result.sameView,
+    ),
+  ).toEqual([]);
+});
+
+test('legacy forecast demand links retain their own offset when redirected to Programación', async ({}) => {
+  const destination = reorganizedLocation(
+    '/app/proyeccion/preventiva?forecastTab=demand&demandOffset=50&offset=25&calculation_id=run-1',
+  );
+  const url = new URL(destination, 'http://127.0.0.1');
+  expect(url.pathname).toBe('/app/mantenimiento/programacion');
+  expect(url.searchParams.get('scheduleTab')).toBe('demand');
+  expect(url.searchParams.get('scheduleCalculation')).toBe('run-1');
+  expect(url.searchParams.get('demandProductOffset')).toBe('50');
+  expect(url.searchParams.get('scheduleOffset')).toBe('25');
+});
+
+test('wildcards filter local product descriptions and code prefixes without losing rows', async ({
+  page,
+}) => {
+  const writes = await fixture(page);
+  await page.goto('/app/catalogo/componentes/detalle?entity_component=ACEITE%20MOTOR');
+  const products = page.locator('article[data-code]');
+  await expect(products).toHaveCount(2);
+  const search = page.getByRole('textbox', { name: 'Buscar código o producto', exact: true });
+  await expect(search).toHaveAttribute('title', /Usa \*/);
+  await search.fill('2801*');
+  await expect(products).toHaveCount(1);
+  await expect(products.first()).toHaveAttribute('data-code', '2801.0011.N');
+  await search.fill('*.N');
+  await expect(products).toHaveCount(2);
+  await search.fill('*TRANSMISIÓN*ACEITE*');
+  await expect(products).toHaveCount(0);
+  await search.fill('*ACEITE*TRANSMISIÓN*');
+  await expect(products).toHaveCount(2);
+  await search.fill('');
+  await expect(products).toHaveCount(2);
+  expect(writes).toEqual([]);
+});
+
+test('catalog ignores retired family filters on every list and removes the fixed status badge', async ({
+  page,
+}) => {
+  await fixture(page);
+  const requests: URL[] = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.startsWith('/preventivos/componentes'))
+      requests.push(new URL(request.url()));
+  });
+  for (const path of [
+    '/app/catalogo/componentes',
+    '/app/catalogo/codigos',
+    '/app/catalogo/por-clasificar',
+    '/app/catalogo/codigos?view=revision',
+  ]) {
+    await page.goto(path + (path.includes('?') ? '&' : '?') + 'family=FAMILIA+A&family=FAMILIA+B');
+    await expect(page.getByRole('button', { name: 'Familia', exact: true })).toHaveCount(0);
+    await expect(page.locator('.component-filters .component-status')).toHaveCount(0);
+    await expect(page).not.toHaveURL(/[?&]family=/);
+  }
+  expect(requests.length).toBeGreaterThan(0);
+  expect(requests.every((url) => !url.searchParams.has('family'))).toBe(true);
+});
+
+for (const [layout, codeUrl] of [
+  ['page', '/app/catalogo/codigos/2801.0011.N?codeTab=uso&family=FAMILIA+A'],
+  ['dialog', '/app/componentes/codigos?edit_code=2801.0011.N&codeTab=uso&family=FAMILIA+A'],
+]) {
+  test(`${layout}: classification picker loads direct-link options and searches accents, words and wildcards`, async ({
+    page,
+  }, testInfo) => {
+    const writes = await fixture(page);
+    await page.route('**/preventivos/componentes?*', async (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      if (params.get('limit') !== '1') return route.fallback();
+      expect(params.get('limit')).toBe('1');
+      expect(params.get('activity')).toBe('all');
+      return route.fulfill({
+        json: {
+          items: [],
+          components: ['ACEITE MOTOR', 'FILTRO DE ACEITE', 'FILTRO ÓRGANO'],
+          component_systems: {
+            'ACEITE MOTOR': ['SISTEMAS GENERALES'],
+            'FILTRO DE ACEITE': ['MOTOR'],
+            'FILTRO ÓRGANO': [],
+          },
+          systems: ['MOTOR'],
+          families: [],
+          statuses: [],
+          total: 0,
+        },
+      });
+    });
+    await page.goto(codeUrl);
+    await expect(page.getByRole('heading', { name: /ACEITE DE TRANSMISIÓN/ })).toBeVisible();
+    await expect(page).not.toHaveURL(/codeTab=|family=/);
+    await expect(page.getByRole('tab')).toHaveCount(0);
+    await expect(page.getByText('Datos de origen', { exact: true })).toHaveCount(0);
+    const trigger = page.getByRole('button', { name: 'Componente controlado', exact: true });
+    await trigger.click();
+    const search = page.getByRole('combobox', {
+      name: 'Buscar componente controlado',
+      exact: true,
+    });
+    await search.fill('organo filtro');
+    await expect(page.getByRole('option')).toHaveCount(1);
+    await expect(page.getByRole('option', { name: 'FILTRO ÓRGANO', exact: true })).toBeVisible();
+    await search.fill('*aceite*filtro*');
+    await expect(page.getByText('Sin coincidencias. Prueba otras palabras o usa *.')).toBeVisible();
+    await search.fill('filtro*aceite');
+    await expect(page.getByRole('option')).toHaveCount(1);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const create = page.getByRole('button', { name: 'Nuevo componente', exact: true });
+    await create.scrollIntoViewIfNeeded();
+    expect(
+      await create.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        return node.contains(
+          document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2),
+        );
+      }),
+    ).toBe(true);
+    await page.screenshot({
+      path: testInfo.outputPath('classification-picker-mobile.png'),
+      fullPage: true,
+    });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+    await search.press('Escape');
+    await expect(trigger).toBeFocused();
+    await expect(trigger).toHaveText('ACEITE MOTOR');
+    await trigger.click();
+    await search.fill('aceite filtro');
+    await search.press('ArrowDown');
+    await search.press('Enter');
+    await expect(trigger).toHaveText('FILTRO DE ACEITE');
+    expect(writes).toHaveLength(0);
+    await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({
+      component: 'FILTRO DE ACEITE',
+      system: 'MOTOR',
+      expected_version: null,
+      recalculate: true,
+    });
+  });
+}
+test('classification picker retries an option lookup and keeps creation separate from wildcard search', async ({
+  page,
+}) => {
+  const writes = await fixture(page);
+  let available = false;
+  await page.route('**/preventivos/componentes?*', (route) =>
+    available
+      ? route.fulfill({ json: { items: [], components: ['ACEITE MOTOR'], systems: ['MOTOR'] } })
+      : route.fulfill({ status: 503, json: { detail: 'Opciones no disponibles' } }),
+  );
+  await page.goto('/app/catalogo/codigos/2801.0011.N');
+  await page.getByRole('button', { name: 'Componente controlado', exact: true }).click();
+  const search = page.getByRole('combobox', { name: 'Buscar componente controlado' });
+  await search.fill('*aceite*');
+  await expect(page.getByText('No se pudo cargar el catálogo.')).toBeVisible();
+  available = true;
+  await page.getByRole('button', { name: 'Reintentar', exact: true }).click();
+  await expect(page.getByRole('option', { name: 'ACEITE MOTOR', exact: true })).toBeVisible();
+  await expect(search).toHaveValue('*aceite*');
+  await page.getByRole('button', { name: 'Nuevo componente', exact: true }).click();
+  const name = page.getByLabel('Nombre del nuevo componente', { exact: true });
+  await expect(name).toHaveValue('');
+  await name.fill('LUBRICANTE DE CAJA');
+  await name.press('Enter');
+  await expect(page.getByRole('button', { name: 'Componente controlado', exact: true })).toHaveText(
+    'LUBRICANTE DE CAJA',
+  );
+  expect(writes).toHaveLength(0);
+  await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({ component: 'LUBRICANTE DE CAJA' });
+});
+
+test('classification conflict retains the selected component and never retries the write', async ({
+  page,
+}) => {
+  await fixture(page);
+  const writes: unknown[] = [];
+  await page.route('**/preventivos/componentes/2801.0011.N/correccion', (route) => {
+    writes.push(route.request().postDataJSON());
+    return route.fulfill({
+      status: 409,
+      json: { detail: 'La clasificación cambió. Revisa antes de guardar.' },
+    });
+  });
+  await page.goto('/app/catalogo/codigos/2801.0011.N');
+  await selectComponent(page, 'ACEITE CAJA');
+  await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await expect(page.getByText('La clasificación cambió. Revisa antes de guardar.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Componente controlado', exact: true })).toHaveText(
+    'ACEITE CAJA',
+  );
+  expect(writes).toHaveLength(1);
+});
+
 test('reviews and saves a component correction without editing Excel', async ({ page }) => {
   const writes = await fixture(page);
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Componentes', exact: true }).click();
+  await page.goto('/app/catalogo/componentes');
   await openNavigation(page);
-  await expect(
-    page.getByRole('link', { name: 'Componentes controlados', exact: true }),
-  ).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('link', { name: 'Componentes', exact: true })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
   await expect(page.getByRole('navigation', { name: 'Vistas de Preventivos' })).not.toBeVisible();
   await expect(
-    page.getByRole('heading', { name: 'Componentes controlados', exact: true, level: 1 }),
+    page.getByRole('heading', { name: 'Componentes', exact: true, level: 1 }),
   ).toBeVisible();
-  await openView(page, 'Pendientes de clasificación');
-  await expect(page.getByText('Pendientes por revisar')).toBeVisible();
+  await openView(page, 'Con observaciones');
+  await expect(
+    page.getByRole('heading', { name: 'Con observaciones', exact: true, level: 2 }),
+  ).toBeVisible();
   await expect(page.getByText('2801.0011.N', { exact: true })).toBeVisible();
   const pendingRow = page.getByRole('row', { name: /2801\.0011\.N/ });
   await expect(pendingRow.getByText('ACEITE DE TRANSMISIÓN API GL-4 SAE 80W90')).toBeVisible();
@@ -495,29 +1344,16 @@ test('reviews and saves a component correction without editing Excel', async ({ 
   await description.click();
   await expect(
     page
-      .getByRole('dialog')
+      .getByRole('region', { name: item.erp_description, exact: true })
       .getByRole('heading', { name: 'ACEITE DE TRANSMISIÓN API GL-4 SAE 80W90', exact: true }),
   ).toBeVisible();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog.getByRole('region', { name: 'Por revisar', exact: true })).toBeVisible();
-  await expect(
-    dialog.getByRole('link', { name: 'Revisar frecuencias ↗', exact: true }),
-  ).toHaveAttribute('href', /frequencyCode=2801.0011.N/);
-  await dialog.getByText('Datos de origen', { exact: true }).click();
-  await expect(dialog.getByText('ACEITE DE TRANSMISIÓN API GL-4 SAE 80W90').first()).toBeVisible();
-  await expect(dialog.getByText('14 movimientos · última salida 28 ago. 2026')).toBeVisible();
-  await expect(dialog.getByText('Componente importado')).toBeVisible();
-  await dialog.getByLabel('Componente controlado').fill('ACEITE CAJA');
-  await dialog.getByLabel('Sistema', { exact: true }).fill('TRANSMISION');
-  await dialog.locator('summary').filter({ hasText: 'Códigos equivalentes' }).click();
-  await dialog.getByLabel('Añadir código equivalente', { exact: true }).fill('0109.0012.n');
-  await dialog.getByLabel('Añadir código equivalente', { exact: true }).press('Enter');
-  await expect(dialog.getByRole('list', { name: 'Códigos equivalentes añadidos' })).toContainText(
-    '0109.0012.N',
-  );
-  await dialog.getByRole('button', { name: 'Quitar equivalente 0109.0012.N', exact: true }).click();
-  await expect(dialog.getByText('Sin códigos equivalentes', { exact: true })).toBeVisible();
-  await dialog.getByLabel('Añadir código equivalente', { exact: true }).fill('0109.0012.N');
+  const dialog = page.getByRole('region', { name: item.erp_description, exact: true });
+  await expect(dialog.getByRole('region', { name: 'Por revisar', exact: true })).toHaveCount(0);
+  await expect(dialog.getByText('Datos de origen', { exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole('tab')).toHaveCount(0);
+  await selectComponent(page, 'ACEITE CAJA');
+  await expect(dialog.getByLabel('Sistema', { exact: true })).toHaveValue('TRANSMISION');
+  await expect(dialog.getByText('Códigos equivalentes', { exact: true })).toHaveCount(0);
   await expect(dialog.getByLabel('Motivo de la corrección')).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Guardar', exact: true }).click();
   await expect(page.getByText('Corrección guardada.')).toBeVisible();
@@ -526,68 +1362,74 @@ test('reviews and saves a component correction without editing Excel', async ({ 
   expect(writes[0]).toMatchObject({
     component: 'ACEITE CAJA',
     system: 'TRANSMISION',
-    equivalent_codes: ['0109.0012.N'],
+    equivalent_codes: [],
     recalculate: true,
   });
 });
 
-test('pending classification filters unclassified codes and preserves the selection on reload', async ({
+test('observations exclude unclassified and keep corrected codes with unresolved issues on reload', async ({
   page,
 }) => {
   await fixture(page);
+  const corrected = {
+    ...item,
+    code: 'QA-CORRECTED',
+    status: 'corrected',
+    classification_version: 3,
+  };
   const unclassified = {
     ...item,
     code: 'QA-SIN-CLASIFICAR',
     status: 'unclassified',
     effective_component: '',
     effective_system: '',
-    issues: [],
   };
-  await page.route('**/preventivos/componentes?*', async (route) => {
+  await page.route('**/preventivos/componentes?*', (route) => {
     const params = new URL(route.request().url()).searchParams;
+    expect(params.get('observations_only')).toBe('true');
     const statuses = params.getAll('status');
-    expect(statuses.length).toBeGreaterThan(0);
-    const items = [item, unclassified, secondItem].filter(
-      (value) => !statuses.length || statuses.includes(value.status),
+    const items = [item, corrected, unclassified, secondItem].filter(
+      (value) =>
+        value.effective_component &&
+        value.issues.length &&
+        (!statuses.length || statuses.includes(value.status)),
     );
     return route.fulfill({
       json: {
         items,
         total: items.length,
-        offset: Number(params.get('offset') || 0),
+        offset: 0,
         limit: 30,
-        review_total: 2,
+        review_total: 3,
+        observation_total: 2,
         unclassified_total: 1,
         conflict_total: 0,
-        corrected_total: 0,
+        corrected_total: 1,
         components: ['ACEITE MOTOR'],
         systems: ['SISTEMAS GENERALES'],
-        families: ['FAMILIA A'],
+        families: [],
         statuses: [
-          { value: 'unclassified', label: 'Sin clasificar' },
           { value: 'pending', label: 'Pendiente' },
-          { value: 'conflict', label: 'Con conflicto' },
           { value: 'corrected', label: 'Corregido' },
+          { value: 'unclassified', label: 'Sin clasificar' },
         ],
         batch_key: 'QA',
       },
     });
   });
   await page.goto('/app/componentes/pendientes');
-  await expect(page.getByRole('button', { name: 'Familia', exact: true })).toHaveCount(0);
   await expect(page.getByRole('row', { name: /2801\.0011\.N/ })).toBeVisible();
+  await expect(page.getByRole('row', { name: /QA-CORRECTED/ })).toBeVisible();
+  await expect(page.getByRole('row', { name: /QA-SIN-CLASIFICAR/ })).toHaveCount(0);
   await page.getByRole('button', { name: 'Estado', exact: true }).click();
-  await expect(page.getByRole('checkbox', { name: 'Corregido', exact: true })).toHaveCount(0);
-  const response = page.waitForResponse(
-    (r) => new URL(r.url()).searchParams.get('status') === 'unclassified',
-  );
-  await page.getByRole('checkbox', { name: 'Sin clasificar', exact: true }).check();
-  await response;
+  await expect(page.getByRole('checkbox', { name: 'Sin clasificar', exact: true })).toHaveCount(0);
+  await page.getByRole('checkbox', { name: 'Corregido', exact: true }).check();
+  await page.keyboard.press('Escape');
   await expect(page.getByRole('row', { name: /2801\.0011\.N/ })).toHaveCount(0);
-  await expect(page.getByRole('row', { name: /QA-SIN-CLASIFICAR/ })).toBeVisible();
+  await expect(page.getByRole('row', { name: /QA-CORRECTED/ })).toBeVisible();
   await page.reload();
+  await expect(page.getByRole('row', { name: /QA-CORRECTED/ })).toBeVisible();
   await expect(page.getByRole('row', { name: /2801\.0011\.N/ })).toHaveCount(0);
-  await expect(page.getByRole('row', { name: /QA-SIN-CLASIFICAR/ })).toBeVisible();
   await page.getByRole('button', { name: 'Limpiar', exact: true }).click();
   await expect(page.getByRole('row', { name: /2801\.0011\.N/ })).toBeVisible();
 });
@@ -606,9 +1448,8 @@ test('shows loading feedback while pending components arrive', async ({ page }) 
     return route.fallback();
   });
 
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Componentes', exact: true }).click();
-  await openView(page, 'Pendientes de clasificación');
+  await page.goto('/app/catalogo/componentes');
+  await openView(page, 'Con observaciones');
   await expect(page.getByRole('status')).toHaveText('Cargando pendientes…');
   releasePending();
   await expect(page.getByRole('row', { name: /2801\.0011\.N/ })).toBeVisible();
@@ -746,7 +1587,7 @@ test('configures an outside-plan component with frequency and family options', a
     compatibility: true,
   });
   await page.goto('/app/componentes/controlados?edit_component=ALTERNADOR');
-  const dialog = page.getByRole('dialog', { name: 'ALTERNADOR', exact: true });
+  const dialog = page.getByRole('region', { name: 'ALTERNADOR', exact: true });
   await dialog.getByRole('tab', { name: 'Frecuencias', exact: true }).click();
   await dialog
     .getByRole('button', { name: 'Editar frecuencia de Frecuencia general', exact: true })
@@ -814,6 +1655,7 @@ test('frequency hierarchy keeps product structure separate and saves technical e
       json: {
         attributes: [
           { key: 'gearbox_make', label: 'Caja de cambios' },
+          { key: 'family', label: 'Familia' },
           { key: 'engine_make', label: 'Motor' },
         ],
         values: [
@@ -881,7 +1723,7 @@ test('frequency hierarchy keeps product structure separate and saves technical e
     });
   });
   await page.goto('/app/componentes/controlados?edit_component=ACEITE%20MOTOR');
-  const workspace = page.getByRole('dialog', { name: 'ACEITE MOTOR', exact: true });
+  const workspace = page.getByRole('region', { name: 'ACEITE MOTOR', exact: true });
   await expect(workspace.getByLabel('Opciones del componente', { exact: true })).toBeVisible();
   await workspace.getByRole('tab', { name: 'Frecuencias', exact: true }).click();
   await expect(workspace.getByLabel('Opciones del componente', { exact: true })).not.toBeVisible();
@@ -890,6 +1732,7 @@ test('frequency hierarchy keeps product structure separate and saves technical e
   );
   await workspace.getByRole('button', { name: 'Añadir excepción a 10W40', exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'Nueva excepción', exact: true });
+  await expect(editor.locator('option[value="family"]')).toHaveCount(0);
   await expect(
     editor.getByRole('button', { name: 'Guardar excepción', exact: true }),
   ).toBeDisabled();
@@ -929,107 +1772,10 @@ test('frequency hierarchy keeps product structure separate and saves technical e
   await expect(workspace.getByText('Caja de cambios: MERITOR', { exact: true })).toHaveCount(0);
 });
 
-test('shows activities across MPs and keeps their components in the detail panel', async ({
-  page,
-}) => {
-  const writes = await fixture(page);
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Componentes', exact: true }).click();
-  await openView(page, 'Planes por familia');
-  await expect(page.getByRole('heading', { name: 'Cómo avanza el plan' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Mantenimientos extraordinarios' })).toBeVisible();
-  await expect(page.locator('.family-plan-node.selected')).toHaveText('MP1');
-  await expect(page.getByRole('button', { name: 'MP0', exact: true })).toHaveCount(0);
-  const table = page.locator('.family-plan-table');
-  await expect(table.locator('tbody tr')).toHaveCount(4);
-  const detail = page.getByLabel('Detalle de actividad');
-  await expect(detail).toHaveCount(0);
-  await expect(table.getByRole('columnheader', { name: 'MP4' })).toBeVisible();
-  await page.getByRole('button', { name: 'MP4', exact: true }).first().click();
-  await expect(table.getByRole('columnheader', { name: 'MP4' })).toHaveClass(/active-mp/);
-  await table
-    .getByRole('row', { name: /Cambiar aceite de caja/ })
-    .locator('td')
-    .nth(1)
-    .click();
-  await expect(detail.getByRole('heading', { name: 'Cambiar aceite de caja' })).toBeVisible();
-  await expect(detail.getByText('Aceite motor')).toBeVisible();
-  await expect(detail.getByText('Filtro aceite')).toBeVisible();
-  await expect(detail.getByText('2801.0011.N')).toBeVisible();
-  await expect(detail.getByText('2801.0012.N')).toBeVisible();
-  await expect(detail.getByText('2801.0013.N')).toBeVisible();
-  await expect(detail.getByText('3004.0059.N')).toBeVisible();
-  await expect(detail.getByText('Aceite SAE 50')).toHaveCount(0);
-  await detail.getByRole('button', { name: 'Quitar sustituto 2801.0012.N' }).click();
-  await detail.getByLabel('Código ERP sustituto de 2801.0011.N').fill('0109.0012.N');
-  await detail.getByRole('button', { name: 'Agregar' }).first().click();
-  await detail.getByRole('button', { name: 'Guardar sustitutos' }).click();
-  await expect(detail.getByText('0109.0012.N')).toBeVisible();
-  expect(writes.at(-1)).toMatchObject({
-    primary_code: '2801.0011.N',
-    substitute_codes: ['0109.0012.N', '2801.0013.N'],
-    expected_version: null,
-  });
-  await detail.getByRole('button', { name: 'Cerrar detalle' }).click();
-  await expect(detail).toHaveCount(0);
-  await expect(table.getByRole('row', { name: /Cambiar aceite de caja/ })).toBeVisible();
-  await table
-    .getByRole('row', { name: /Revisar soportes de motor/ })
-    .locator('td')
-    .last()
-    .click();
-  await expect(detail.getByRole('heading', { name: 'Revisar soportes de motor' })).toBeVisible();
-  await expect(detail.getByText('Soporte motor')).toBeVisible();
-  await expect(table).toBeVisible();
-  await page.getByPlaceholder('Buscar actividad, componente o código ERP').fill('3004.0059.N');
-  await expect(table.locator('tbody tr')).toHaveCount(1);
-  await expect(detail).toHaveCount(0);
-  await expect(table.getByText('Cambiar aceite de caja')).toBeVisible();
-  await table.getByRole('row', { name: /Cambiar aceite de caja/ }).focus();
-  await page.keyboard.press('Enter');
-  await expect(detail.getByRole('heading', { name: 'Cambiar aceite de caja' })).toBeVisible();
-  await page.getByPlaceholder('Buscar actividad, componente o código ERP').clear();
-  await page.getByRole('button', { name: 'Tipo de trabajo', exact: true }).click();
-  await page.getByRole('checkbox', { name: 'Inspección', exact: true }).check();
-  await page.keyboard.press('Escape');
-  await expect(table.locator('tbody tr')).toHaveCount(2);
-  await page.getByRole('button', { name: 'Filtrar por MP', exact: true }).click();
-  await page.getByRole('checkbox', { name: 'MP4', exact: true }).check();
-  await page.keyboard.press('Escape');
-  await expect(table.locator('tbody tr')).toHaveCount(2);
-  await page.setViewportSize({ width: 390, height: 844 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-});
-
-test('edits a plan transition from the kilometre flow', async ({ page }) => {
-  const writes = await fixture(page);
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Componentes', exact: true }).click();
-  await openView(page, 'Planes por familia');
-  await page.getByRole('button', { name: 'Editar recorrido de MP1 a MP2' }).click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog.getByText('Valor original del Excel')).toBeVisible();
-  await dialog.getByLabel('Nuevo recorrido en km').fill('18000');
-  await dialog.getByLabel('Motivo del cambio').fill('Ajuste aprobado del plan.');
-  await dialog.getByRole('button', { name: 'Guardar y recalcular' }).click();
-  await expect(
-    page.getByText('Kilometraje del plan actualizado. Se inició el recálculo.'),
-  ).toBeVisible();
-  expect(writes.at(-1)).toMatchObject({
-    family: 'FAMILIA A',
-    current_maintenance: 'MP1',
-    next_maintenance: 'MP2',
-    interval_km: 18000,
-    expected_version: null,
-    recalculate: true,
-  });
-});
-
 test('component catalog remains usable on a narrow screen', async ({ page }) => {
   await fixture(page);
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Componentes', exact: true }).click();
+  await page.goto('/app/catalogo/componentes');
   await openView(page, 'Códigos ERP');
   await expect(
     page.getByRole('heading', { name: 'Códigos ERP', level: 1, exact: true }),
@@ -1041,7 +1787,7 @@ test('component catalog remains usable on a narrow screen', async ({ page }) => 
 test('manages component names and inline frequencies without family forms', async ({ page }) => {
   const writes = await fixture(page);
   await page.goto('/app/componentes/controlados?edit_component=ACEITE%20MOTOR');
-  const component = page.getByRole('dialog', { name: 'ACEITE MOTOR', exact: true });
+  const component = page.getByRole('region', { name: 'ACEITE MOTOR', exact: true });
   await expect(
     component
       .getByRole('tabpanel', { name: 'Productos y uso', exact: true })
@@ -1053,7 +1799,7 @@ test('manages component names and inline frequencies without family forms', asyn
   await name.getByLabel('Nombre', { exact: true }).fill('LUBRICANTE MOTOR');
   await name.getByRole('combobox', { name: 'Sistema', exact: true }).fill('MOTOR');
   await name.getByRole('button', { name: 'Guardar', exact: true }).click();
-  const renamed = page.getByRole('dialog', { name: 'LUBRICANTE MOTOR', exact: true });
+  const renamed = page.getByRole('region', { name: 'LUBRICANTE MOTOR', exact: true });
   await renamed.getByRole('tab', { name: 'Frecuencias', exact: true }).click();
   await renamed
     .getByRole('button', { name: 'Editar frecuencia de Frecuencia general', exact: true })
@@ -1107,8 +1853,7 @@ test('groups search keystrokes and shows progress until results arrive', async (
     });
   });
 
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Componentes', exact: true }).click();
+  await page.goto('/app/catalogo/componentes');
   await expect(page.getByRole('row', { name: /ACEITE MOTOR/ })).toBeVisible();
   await page.getByLabel('Buscar componente controlado o código').pressSequentially('aceite', {
     delay: 25,
@@ -1142,13 +1887,7 @@ test('an ambiguous system cannot be silently chosen by a frequency edit', async 
     }),
   );
   await page.goto('/app/componentes/controlados?edit_component=ACEITE%20MOTOR');
-  await page.getByRole('tab', { name: 'Frecuencias', exact: true }).click();
-  await page
-    .getByRole('button', { name: 'Definir sistema en Productos y uso', exact: true })
-    .click();
-  await expect(
-    page.getByRole('button', { name: 'Definir sistema del componente', exact: true }),
-  ).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('sistema');
   await expect(
     page.getByRole('button', { name: 'Editar frecuencia de Frecuencia general', exact: true }),
   ).toHaveCount(0);
@@ -1169,7 +1908,7 @@ test('frequency conflicts retain the inline draft and do not change consumption'
     });
   });
   await page.goto('/app/componentes/controlados?edit_component=ACEITE%20MOTOR');
-  const workspace = page.getByRole('dialog', { name: 'ACEITE MOTOR', exact: true });
+  const workspace = page.getByRole('region', { name: 'ACEITE MOTOR', exact: true });
   await workspace.getByRole('tab', { name: 'Frecuencias', exact: true }).click();
   await workspace
     .getByRole('button', { name: 'Editar frecuencia de Frecuencia general', exact: true })
@@ -1190,11 +1929,12 @@ test('frequency conflicts retain the inline draft and do not change consumption'
   });
   expect(requests[0].output_quota_policies).toBeUndefined();
   await workspace.getByRole('tab', { name: 'Productos y uso', exact: true }).click();
-  await expect(input).toHaveCount(0);
-  await workspace.getByRole('tab', { name: 'Frecuencias', exact: true }).click();
+  const guard = page.getByRole('dialog', { name: 'Cambios sin guardar' });
+  await expect(guard).toBeVisible();
+  await guard.getByRole('button', { name: 'Seguir editando' }).click();
   await expect(input).toHaveValue('45000');
   await workspace.getByRole('button', { name: 'Cancelar', exact: true }).click();
-  await workspace.getByRole('tab', { name: 'Consumo', exact: true }).click();
+  await workspace.getByRole('tab', { name: 'Control de salidas', exact: true }).click();
   await expect(workspace.getByText('120 %', { exact: false })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await workspace.evaluate((e) => e.scrollWidth <= e.clientWidth + 1)).toBe(true);
@@ -1203,8 +1943,8 @@ test('frequency conflicts retain the inline draft and do not change consumption'
 test('shows and edits the liquid control with conditional inline fields', async ({ page }) => {
   await fixture(page, { liquidQuota: true });
   await page.goto('/app/componentes/controlados?edit_component=ACEITE%20MOTOR');
-  const dialog = page.getByRole('dialog', { name: 'ACEITE MOTOR', exact: true });
-  await dialog.getByRole('tab', { name: 'Consumo', exact: true }).click();
+  const dialog = page.getByRole('region', { name: 'ACEITE MOTOR', exact: true });
+  await dialog.getByRole('tab', { name: 'Control de salidas', exact: true }).click();
   await expect(
     dialog.getByRole('heading', { name: 'Salidas repetidas', exact: true }),
   ).toBeVisible();
@@ -1215,68 +1955,55 @@ test('shows and edits the liquid control with conditional inline fields', async 
   await expect(dialog.getByLabel('Unidad', { exact: true })).toHaveValue('GL');
 });
 
-test('edits and restores minimum change quantities inside Consumption on mobile', async ({
-  page,
-}) => {
+test('edits and restores one component minimum on mobile', async ({ page }) => {
   const writes = await fixture(page, { liquidQuota: true });
-  let quantity = 2;
+  let configured: number | null = null;
   let version: number | null = null;
-  let source = 'excel';
-  await page.route('**/preventivos/componentes/mesa/cantidades-minimas**', async (route) => {
+  await page.route('**/preventivos/componentes/mesa/cantidades-minimas**', (route) => {
     if (route.request().method() === 'PUT') {
       const body = route.request().postDataJSON();
       writes.push(body);
-      quantity = body.quantity ?? 2;
+      configured = body.quantity == null ? null : Number(body.quantity);
       version = (version ?? 0) + 1;
-      source = body.quantity == null ? 'excel' : 'override';
     }
     return route.fulfill({
       json: {
         batch_key: 'QA',
-        general: { quantity: 2, source: 'excel', own: false, units: ['GLN'] },
-        variants: [],
-        settings_version: null,
-        items: [
-          {
-            code: '2801.0011.N',
-            description: 'Aceite QA',
-            quantity,
-            imported_quantities: [2],
-            units: ['GLN'],
-            source,
-            version,
-            variant_id: null,
-            is_active: true,
-            inherited_quantity: 2,
-            inherited_source: 'excel',
-          },
-        ],
+        general: {
+          quantity: configured ?? 2,
+          source: configured == null ? 'excel' : 'component',
+          own: configured != null,
+          units: ['GLN', 'LTR'],
+        },
+        code_count: 2,
+        settings_version: version,
+        imported_quantities: [1, 2],
       },
     });
   });
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/app/componentes/controlados?edit_component=ACEITE%20MOTOR');
-  const dialog = page.getByRole('dialog', { name: 'ACEITE MOTOR', exact: true });
-  await dialog.getByRole('tab', { name: 'Consumo', exact: true }).click();
-  const card = dialog.getByRole('region', { name: 'Cantidad mínima para reconocer un cambio' });
-  await card.getByText('1 código', { exact: true }).click();
-  await card.getByRole('button', { name: 'Editar mínimo de 2801.0011.N' }).click();
-  await card.getByLabel('Cantidad mínima de 2801.0011.N').fill('0.5');
-  await card.getByRole('button', { name: 'Guardar mínimo', exact: true }).click();
-  await expect(card.getByText('Propia del código')).toBeVisible();
+  await page.getByRole('tab', { name: 'Control de salidas', exact: true }).click();
+  const card = page.getByRole('region', { name: 'Mínimo para reconocer un cambio' });
+  await expect(card.getByRole('button', { name: 'Editar mínimo', exact: true })).toHaveCount(1);
+  await expect(card.getByText('2 por salida', { exact: true })).toBeVisible();
+  await expect(card.getByText(/GLN, LTR/)).toBeVisible();
+  await card.getByRole('button', { name: 'Editar mínimo', exact: true }).click();
+  await card.getByRole('spinbutton', { name: 'Cantidad mínima del componente' }).fill('0.5');
+  expect(await card.evaluate((e) => e.scrollWidth <= e.clientWidth + 1)).toBe(true);
+  await card.getByRole('button', { name: 'Guardar mínimo' }).click();
+  await expect(card.getByText('0.5 por salida', { exact: true })).toBeVisible();
   expect(writes.at(-1)).toEqual({
     component: 'ACEITE MOTOR',
     system: 'SISTEMAS GENERALES',
-    scope: 'code',
-    code: '2801.0011.N',
-    quantity: 0.5,
+    scope: 'component',
+    quantity: '0.5',
     expected_version: null,
     expected_batch_key: 'QA',
   });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await card.getByRole('button', { name: 'Editar mínimo de 2801.0011.N' }).click();
-  expect(await dialog.evaluate((e) => e.scrollWidth <= e.clientWidth + 1)).toBe(true);
-  await card.getByRole('button', { name: 'Usar dato de Excel', exact: true }).click();
-  await expect(card.getByRole('button', { name: 'Editar mínimo de 2801.0011.N' })).toBeVisible();
+  await card.getByText('Origen del mínimo', { exact: true }).click();
+  await card.getByRole('button', { name: 'Usar mínimo del Maestro', exact: true }).click();
+  await expect(card.getByText('2 por salida', { exact: true })).toBeVisible();
   expect(writes.at(-1)).toMatchObject({ quantity: null, expected_version: 1 });
   expect(writes).toHaveLength(2);
 });
@@ -1298,141 +2025,25 @@ test('a minimum quantity conflict retains the draft and never retries the write'
       json: {
         batch_key: 'QA',
         general: { quantity: 2, source: 'excel', own: false, units: ['GLN'] },
-        variants: [],
+        code_count: 2,
         settings_version: null,
-        items: [
-          {
-            code: '2801.0011.N',
-            description: 'Aceite QA',
-            quantity: 2,
-            imported_quantities: [2],
-            units: ['GLN'],
-            source: 'excel',
-            version: null,
-            variant_id: null,
-            is_active: true,
-            inherited_quantity: 2,
-            inherited_source: 'excel',
-          },
-        ],
+        imported_quantities: [2],
       },
     });
   });
   await page.goto('/app/componentes/controlados?edit_component=ACEITE%20MOTOR');
-  await page.getByRole('tab', { name: 'Consumo', exact: true }).click();
-  const card = page.getByRole('region', { name: 'Cantidad mínima para reconocer un cambio' });
-  await card.getByText('1 código', { exact: true }).click();
-  await card.getByRole('button', { name: 'Editar mínimo de 2801.0011.N' }).click();
-  const input = card.getByLabel('Cantidad mínima de 2801.0011.N');
+  await page.getByRole('tab', { name: 'Control de salidas', exact: true }).click();
+  const card = page.getByRole('region', { name: 'Mínimo para reconocer un cambio' });
+  await card.getByRole('button', { name: 'Editar mínimo', exact: true }).click();
+  const input = card.getByRole('spinbutton', { name: 'Cantidad mínima del componente' });
   await input.fill('1.5');
-  await card.getByRole('button', { name: 'Guardar mínimo', exact: true }).click();
+  await card.getByRole('button', { name: 'Guardar mínimo' }).click();
   await expect(card.getByText('La versión cambió. Actualiza el formulario.')).toBeVisible();
   await expect(input).toHaveValue('1.5');
   expect(writes).toBe(1);
 });
 
-test('minimums inherit general then variant and keep a code exception', async ({ page }) => {
-  await fixture(page);
-  let general: number | null = null;
-  let variant: number | null = null;
-  let own: number | null = null;
-  let settingsVersion: number | null = null;
-  let codeVersion: number | null = null;
-  const writes: Record<string, unknown>[] = [];
-  const variantId = 'minimum-variant';
-  const code = '2801.0011.N';
-  await page.route('**/preventivos/componentes/mesa/cantidades-minimas**', (route) => {
-    if (route.request().method() === 'PUT') {
-      const body = route.request().postDataJSON();
-      writes.push(body);
-      if (body.scope === 'component') general = body.quantity;
-      else if (body.scope === 'variant') variant = body.quantity;
-      else own = body.quantity;
-      if (body.scope === 'code') codeVersion = (codeVersion ?? 0) + 1;
-      else settingsVersion = (settingsVersion ?? 0) + 1;
-    }
-    const inherited = variant ?? general ?? 2;
-    const source = variant != null ? 'variant' : general != null ? 'component' : 'excel';
-    return route.fulfill({
-      json: {
-        batch_key: 'QA',
-        settings_version: settingsVersion,
-        general: {
-          quantity: general ?? 2,
-          own: general != null,
-          source: general != null ? 'component' : 'excel',
-          units: ['GLN'],
-        },
-        variants: [
-          {
-            id: variantId,
-            name: 'Aceite QA',
-            version: 1,
-            quantity: inherited,
-            source,
-            own: variant != null,
-            units: ['GLN'],
-          },
-        ],
-        items: [
-          {
-            code,
-            description: 'Aceite QA',
-            quantity: own ?? inherited,
-            imported_quantities: [2],
-            units: ['GLN'],
-            source: own != null ? 'override' : source,
-            version: codeVersion,
-            variant_id: variantId,
-            is_active: true,
-            inherited_quantity: inherited,
-            inherited_source: source,
-          },
-        ],
-      },
-    });
-  });
-  await page.goto('/app/componentes/controlados?edit_component=ACEITE%20MOTOR');
-  await page.getByRole('tab', { name: 'Consumo', exact: true }).click();
-  const card = page.getByRole('region', { name: 'Cantidad mínima para reconocer un cambio' });
-  await expect(card.getByText(code, { exact: true })).toHaveCount(0);
-  await card.getByRole('button', { name: 'Editar mínimo general' }).click();
-  await card.getByLabel('Cantidad mínima de Mínimo general', { exact: true }).fill('3');
-  await card.getByRole('button', { name: 'Guardar mínimo' }).click();
-  await expect(card.getByText('General del componente', { exact: true })).toBeVisible();
-  expect(writes.at(-1)).toMatchObject({ scope: 'component', quantity: 3, expected_version: null });
-  await card.getByRole('button', { name: 'Editar mínimo de Aceite QA', exact: true }).click();
-  await card.getByLabel('Cantidad mínima de Aceite QA', { exact: true }).fill('4');
-  await card.getByRole('button', { name: 'Guardar mínimo' }).click();
-  await expect(card.getByText('Propia de esta variante', { exact: true })).toBeVisible();
-  expect(writes.at(-1)).toMatchObject({
-    scope: 'variant',
-    quantity: 4,
-    variant_id: variantId,
-    expected_version: 1,
-    variant_expected_version: 1,
-  });
-  await card.getByText('1 código', { exact: true }).click();
-  await card.getByRole('button', { name: `Editar mínimo de ${code}`, exact: true }).click();
-  await card.getByLabel(`Cantidad mínima de ${code}`, { exact: true }).fill('0.5');
-  await card.getByRole('button', { name: 'Guardar mínimo' }).click();
-  await expect(card.getByText('Propia del código', { exact: true })).toBeVisible();
-  await page.setViewportSize({ width: 390, height: 844 });
-  await card.getByRole('button', { name: 'Usar variante', exact: true }).click();
-  await expect(card.getByText('De la variante', { exact: true })).toBeVisible();
-  await card.getByRole('button', { name: 'Usar general', exact: true }).click();
-  await expect(card.getByText('Propia de esta variante', { exact: true })).toHaveCount(0);
-  await card.getByRole('button', { name: 'Usar dato de Excel', exact: true }).click();
-  await expect(card.getByRole('button', { name: 'Usar dato de Excel', exact: true })).toHaveCount(
-    0,
-  );
-  expect(writes).toHaveLength(6);
-  expect(await card.evaluate((e) => e.scrollWidth <= e.clientWidth + 1)).toBe(true);
-});
-
-test('code details show current frequency and compatibility with old plan only in origin on mobile', async ({
-  page,
-}) => {
+test('code details only assign component and system on mobile', async ({ page }) => {
   await fixture(page);
   await page.route('**/preventivos/componentes/2801.0011.N', (route) =>
     route.fulfill({
@@ -1478,20 +2089,1023 @@ test('code details show current frequency and compatibility with old plan only i
   );
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/app/componentes/codigos?edit_code=2801.0011.N');
-  const dialog = page.getByRole('dialog');
-  const current = dialog.getByRole('region', { name: 'Configuración actual', exact: true });
-  await expect(current).toContainText('15,000 km');
-  await expect(current).toContainText('Motor: FPT');
+  const dialog = page.locator('.catalog-detail-page');
+  await expect(
+    dialog.getByRole('region', { name: 'Configuración actual', exact: true }),
+  ).toHaveCount(0);
   await expect(dialog.getByRole('region', { name: 'Por revisar' })).toHaveCount(0);
-  await expect(dialog.getByText('Sin frecuencia en origen', { exact: true })).toBeHidden();
-  await current.getByText('Ver por familia', { exact: true }).click();
-  await expect(current).toContainText('7 compatibles');
-  await expect(dialog.getByText('Componente importado', { exact: true })).toBeHidden();
-  await expect(dialog.getByLabel('Añadir código equivalente', { exact: true })).toBeHidden();
-  await dialog.locator('summary').filter({ hasText: 'Códigos equivalentes' }).click();
-  await expect(dialog.getByLabel('Añadir código equivalente', { exact: true })).toBeVisible();
-  await dialog.getByText('Datos de origen', { exact: true }).click();
-  await expect(dialog.getByText('Componente importado', { exact: true })).toBeVisible();
-  await expect(dialog.getByText('Sin frecuencia en origen', { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('tab')).toHaveCount(0);
+  await expect(dialog.getByText('Datos de origen', { exact: true })).toHaveCount(0);
+  await expect(dialog.getByText('Componente importado', { exact: true })).toHaveCount(0);
+  await expect(dialog.getByText('Códigos equivalentes', { exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: /Dejar de usar|Reactivar/ })).toHaveCount(0);
+  await expect(
+    dialog.getByRole('button', { name: 'Componente controlado', exact: true }),
+  ).toBeVisible();
+  await expect(dialog.getByLabel('Sistema', { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
 });
+
+for (const [mode, url] of [
+  ['page', '/app/catalogo/codigos/2801.0011.N'],
+  ['dialog', '/app/componentes/codigos?edit_code=2801.0011.N'],
+] as const) {
+  test(`classification-only ${mode} preserves existing equivalences when saving`, async ({
+    page,
+  }) => {
+    const writes = await fixture(page);
+    const existingLinks = ['0109.0012.N', 'QA-EXISTING-LINK'];
+    await page.route('**/preventivos/componentes/2801.0011.N', (route) =>
+      route.fulfill({
+        json: {
+          item: { ...item, equivalent_codes: existingLinks, classification_version: 7 },
+          erp_descriptions: erpDescriptions,
+          classification_id: 12,
+        },
+      }),
+    );
+    await page.goto(url);
+    await expect(
+      page.getByRole('button', { name: 'Componente controlado', exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText('Códigos equivalentes', { exact: true })).toHaveCount(0);
+    await expect(page.getByLabel('Añadir código equivalente', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Dejar de usar|Reactivar/ })).toHaveCount(0);
+    await selectComponent(page, 'ACEITE CAJA');
+    await expect(page.getByRole('combobox', { name: 'Sistema', exact: true })).toHaveValue(
+      'TRANSMISION',
+    );
+    await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+    await expect(page.getByText('Corrección guardada.')).toBeVisible();
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toEqual({
+      component: 'ACEITE CAJA',
+      system: 'TRANSMISION',
+      equivalent_codes: existingLinks,
+      expected_version: 7,
+      recalculate: true,
+    });
+  });
+}
+
+for (const [mode, url] of [
+  ['page', '/app/catalogo/codigos/2801.0011.N'],
+  ['dialog', '/app/componentes/codigos?edit_code=2801.0011.N'],
+] as const) {
+  for (const systems of [[], ['MOTOR'], ['MOTOR', 'TRANSMISION']]) {
+    test(`${mode} assigns a component with ${systems.length} systems and clears the previous system`, async ({
+      page,
+    }) => {
+      const writes = await fixture(page);
+      await page.route('**/preventivos/componentes?*', (route) => {
+        if (new URL(route.request().url()).searchParams.get('limit') !== '1')
+          return route.fallback();
+        return route.fulfill({
+          json: {
+            items: [],
+            components: ['ACEITE MOTOR', 'ACEITE CAJA'],
+            component_systems: { 'ACEITE MOTOR': ['SISTEMAS GENERALES'], 'ACEITE CAJA': systems },
+            systems: ['SISTEMAS GENERALES', ...systems],
+          },
+        });
+      });
+      await page.goto(url);
+      await selectComponent(page, 'ACEITE CAJA');
+      const scope = page.getByRole('region', { name: 'Clasificación del código', exact: true });
+      const system = scope.getByLabel('Sistema', { exact: true });
+      const save = page.getByRole('button', { name: 'Guardar', exact: true });
+      if (systems.length === 1) {
+        await expect(system).toHaveValue('MOTOR');
+        await expect(system).toHaveAttribute('readonly', '');
+      } else {
+        await expect(system).toHaveValue('');
+        if (systems.length > 1) {
+          await expect(save).toBeDisabled();
+          await expect(system.getByRole('option')).toHaveText([
+            'Selecciona un sistema',
+            ...systems,
+          ]);
+          await system.selectOption('TRANSMISION');
+        } else {
+          await expect(
+            scope.getByText('Este componente no tiene sistema. Puedes guardar el campo vacío.'),
+          ).toBeVisible();
+        }
+      }
+      await expect(save).toBeEnabled();
+      expect(writes).toHaveLength(0);
+      await save.click();
+      await expect(page.getByText('Corrección guardada.')).toBeVisible();
+      expect(writes).toHaveLength(1);
+      expect(writes[0]).toMatchObject({
+        component: 'ACEITE CAJA',
+        system: systems.length > 1 ? 'TRANSMISION' : (systems[0] ?? ''),
+        equivalent_codes: [],
+        expected_version: null,
+      });
+    });
+  }
+}
+
+test('system metadata loading blocks saving until the component associations are known', async ({
+  page,
+}) => {
+  await fixture(page);
+  let release: () => void = () => {};
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**/preventivos/componentes?*', async (route) => {
+    if (new URL(route.request().url()).searchParams.get('limit') !== '1') return route.fallback();
+    await pending;
+    await route.fulfill({
+      json: {
+        items: [],
+        components: ['ACEITE MOTOR'],
+        systems: ['MOTOR'],
+        component_systems: { 'ACEITE MOTOR': ['MOTOR'] },
+      },
+    });
+  });
+  await page.goto('/app/catalogo/codigos/2801.0011.N');
+  const save = page.getByRole('button', { name: 'Guardar', exact: true });
+  await expect(page.getByText('Consultando los sistemas del componente…')).toBeVisible();
+  await expect(save).toBeDisabled();
+  release();
+  await expect(page.getByLabel('Sistema', { exact: true })).toHaveValue('MOTOR');
+  await expect(save).toBeEnabled();
+});
+
+const existingVariant = {
+  id: '22222222-2222-2222-2222-222222222222',
+  name: 'Aceite 15W40',
+  version: 2,
+};
+for (const [mode, url] of [
+  ['page', '/app/catalogo/codigos/2801.0011.N'],
+  ['dialog', '/app/componentes/codigos?edit_code=2801.0011.N'],
+] as const) {
+  test(`${mode} classifies and assigns an existing variant with one save`, async ({ page }) => {
+    const writes = await fixture(page);
+    await page.route('**/clasificacion-variantes?*', (route) => {
+      const component = new URL(route.request().url()).searchParams.get('component');
+      return route.fulfill({
+        json: {
+          variants: component === 'ACEITE CAJA' ? [existingVariant] : [],
+          current_variant_id: null,
+          policy_version: 5,
+        },
+      });
+    });
+    await page.goto(url);
+    await expect(page.getByLabel('Variante', { exact: true })).toHaveCount(0);
+    await selectComponent(page, 'ACEITE CAJA');
+    const variant = page.getByLabel('Variante', { exact: true });
+    await expect(variant).toBeVisible();
+    await expect(variant.getByRole('option')).toHaveText(['Sin variante', existingVariant.name]);
+    await variant.selectOption(existingVariant.id);
+    expect(writes).toHaveLength(0);
+    await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+    await expect(page.getByText('Corrección guardada.')).toBeVisible();
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({
+      component: 'ACEITE CAJA',
+      system: 'TRANSMISION',
+      equivalent_codes: [],
+      expected_version: null,
+      variant_assignment: {
+        variant_id: existingVariant.id,
+        variant_expected_version: 2,
+        expected_version: 5,
+      },
+    });
+  });
+}
+
+test('variant conflict keeps the draft and changing component clears the previous variant', async ({
+  page,
+}) => {
+  await fixture(page);
+  const writes: Record<string, unknown>[] = [];
+  await page.route('**/clasificacion-variantes?*', (route) =>
+    route.fulfill({
+      json: {
+        variants: [existingVariant],
+        current_variant_id: null,
+        policy_version: 3,
+      },
+    }),
+  );
+  await page.route('**/preventivos/componentes/2801.0011.N/correccion', (route) => {
+    writes.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: { detail: 'La versión de la variante cambió.' } });
+  });
+  await page.goto('/app/catalogo/codigos/2801.0011.N');
+  await page.getByLabel('Variante', { exact: true }).selectOption(existingVariant.id);
+  await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await expect(page.getByText('La versión de la variante cambió.')).toBeVisible();
+  await expect(page.getByLabel('Variante', { exact: true })).toHaveValue(existingVariant.id);
+  expect(writes).toHaveLength(1);
+  await selectComponent(page, 'ACEITE CAJA');
+  await expect(page.getByLabel('Variante', { exact: true })).toHaveValue('');
+});
+
+test('current variant is selected and unchanged saves preserve its association', async ({
+  page,
+}) => {
+  const writes = await fixture(page);
+  await page.route('**/clasificacion-variantes?*', (route) =>
+    route.fulfill({
+      json: {
+        variants: [existingVariant],
+        current_variant_id: existingVariant.id,
+        policy_version: 3,
+      },
+    }),
+  );
+  await page.goto('/app/catalogo/codigos/2801.0011.N');
+  await expect(page.getByLabel('Variante', { exact: true })).toHaveValue(existingVariant.id);
+  await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await expect(page.getByText('Corrección guardada.')).toBeVisible();
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).not.toHaveProperty('variant_assignment');
+});
+
+test('variant loading failure blocks saving and retry restores the choices', async ({ page }) => {
+  await fixture(page);
+  let ready = false;
+  await page.route('**/clasificacion-variantes?*', (route) =>
+    ready
+      ? route.fulfill({
+          json: { variants: [existingVariant], current_variant_id: null, policy_version: null },
+        })
+      : route.fulfill({ status: 503, json: { detail: 'No se pudieron consultar las variantes.' } }),
+  );
+  await page.goto('/app/catalogo/codigos/2801.0011.N');
+  await expect(page.getByText('No se pudieron consultar las variantes.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Guardar', exact: true })).toBeDisabled();
+  ready = true;
+  await page.getByRole('button', { name: 'Reintentar', exact: true }).click();
+  await expect(page.getByLabel('Variante', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Guardar', exact: true })).toBeEnabled();
+});
+
+for (const [name, url, pageSize] of [
+  ['unclassified', '/app/catalogo/por-clasificar', 30],
+  ['review', '/app/catalogo/codigos?view=revision', 30],
+  ['legacy pending', '/app/componentes/pendientes', 30],
+  ['ERP codes', '/app/catalogo/codigos', 50],
+] as const) {
+  test(`${name} pagination reaches every code and resets when searching`, async ({ page }) => {
+    await fixture(page);
+    const codes = Array.from(
+      { length: 65 },
+      (_, index) => `QA-PENDING-${String(index + 1).padStart(3, '0')}`,
+    );
+    const requests: { offset: number; limit: number; query: string | null; statuses: string[] }[] =
+      [];
+    await page.route('**/preventivos/componentes?*', (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      const offset = Number(params.get('offset') ?? 0),
+        limit = Number(params.get('limit') ?? 50);
+      const query = params.get('query');
+      requests.push({ offset, limit, query, statuses: params.getAll('status') });
+      const matching = codes.filter((code) => !query || code.includes(query));
+      return route.fulfill({
+        json: {
+          items: matching.slice(offset, offset + limit).map((code) => ({
+            ...item,
+            code,
+            status: name === 'unclassified' ? 'unclassified' : 'pending',
+          })),
+          total: matching.length,
+          offset,
+          limit,
+          review_total: 65,
+          unclassified_total: 65,
+          conflict_total: 0,
+          corrected_total: 0,
+          components: ['ACEITE MOTOR'],
+          systems: ['SISTEMAS GENERALES'],
+          component_systems: { 'ACEITE MOTOR': ['SISTEMAS GENERALES'] },
+          families: [],
+          statuses: [],
+          batch_key: 'QA',
+        },
+      });
+    });
+    await page.goto(url);
+    const pager = page.getByRole('navigation', { name: 'Páginas del catálogo', exact: true });
+    const previous = pager.getByRole('button', { name: 'Anterior', exact: true });
+    const next = pager.getByRole('button', { name: 'Siguiente', exact: true });
+    await expect(pager).toContainText(`1–${pageSize} de 65`);
+    await expect(previous).toBeDisabled();
+    const seen: string[] = [];
+    for (let offset = 0; offset < codes.length; offset += pageSize) {
+      await expect(pager).toContainText(`${offset + 1}–${Math.min(offset + pageSize, 65)} de 65`);
+      seen.push(
+        ...(await page.locator('.component-table tbody .component-erp-code').allTextContents()),
+      );
+      if (offset + pageSize < codes.length) await next.click();
+    }
+    expect(seen).toEqual(codes);
+    await expect(next).toBeDisabled();
+    await expect(previous).toBeEnabled();
+    await page.reload();
+    const lastOffset = Math.floor(64 / pageSize) * pageSize;
+    await expect(pager).toContainText(`${lastOffset + 1}–65 de 65`);
+    await previous.click();
+    await expect(pager).toContainText(`${lastOffset - pageSize + 1}–${lastOffset} de 65`);
+    await next.click();
+    await expect(pager).toContainText(`${lastOffset + 1}–65 de 65`);
+    await page
+      .getByRole('textbox', { name: 'Buscar componente por código o descripción ERP', exact: true })
+      .fill('QA-PENDING-065');
+    await expect(pager).toContainText('1–1 de 1');
+    await expect(previous).toBeDisabled();
+    await expect(next).toBeDisabled();
+    expect(requests.at(-1)).toMatchObject({ offset: 0, limit: pageSize, query: 'QA-PENDING-065' });
+    if (name === 'unclassified')
+      expect(requests.every((request) => request.statuses.join() === 'unclassified')).toBe(true);
+    expect(requests.every((request) => request.limit === pageSize)).toBe(true);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(pager).toBeVisible();
+    expect(await pager.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  });
+}
+
+function auditFixtureEntries(component = 'ACEITE MOTOR') {
+  return Array.from({ length: 123 }, (_, index) => ({
+    id: `history-${index}`,
+    entity_kind: 'frequency',
+    entity_id: index === 0 || index === 75 ? 'same-entity' : `entity-${index}`,
+    action: 'frequency_updated',
+    actor: 'QA',
+    occurred_at: '2026-11-04T12:00:00Z',
+    previous_values: null,
+    new_values: {
+      component,
+      code: `HISTORY-${index}`,
+      frequency_km: 10000,
+      active: index === 0 || index === 75,
+      version: index === 75 ? 2 : 3,
+    },
+  }));
+}
+
+for (const url of ['/app/catalogo/historial', '/app/componentes/historial']) {
+  test(`history loads beyond 100 entries and keeps older revisions protected: ${url}`, async ({
+    page,
+  }) => {
+    await fixture(page);
+    const entries = auditFixtureEntries();
+    const offsets: number[] = [];
+    await page.route('**/preventivos/componentes/historial**', (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      const offset = Number(params.get('offset') ?? 0);
+      expect(params.get('limit')).toBe('51');
+      offsets.push(offset);
+      return route.fulfill({ json: entries.slice(offset, offset + 51) });
+    });
+    await page.goto(url);
+    const rows = page.locator('.component-history-row');
+    await expect(rows).toHaveCount(50);
+    await expect(page.getByRole('button', { name: 'Deshacer', exact: true })).toHaveCount(1);
+    const more = page.getByRole('button', { name: 'Mostrar más cambios', exact: true });
+    await more.click();
+    await expect(rows).toHaveCount(100);
+    await expect(page.getByRole('button', { name: 'Deshacer', exact: true })).toHaveCount(1);
+    await more.click();
+    await expect(rows).toHaveCount(123);
+    await expect(more).toHaveCount(0);
+    expect(await rows.locator('.history-change span').allTextContents()).toEqual(
+      entries.map((entry) => entry.new_values.code),
+    );
+    expect([...new Set(offsets)]).toEqual([0, 50, 100]);
+    if (url.includes('/catalogo/')) {
+      // Reuse the loaded cache in the component's contextual history.
+      await page
+        .getByRole('navigation', { name: 'Vistas de Catálogo' })
+        .getByRole('link', { name: 'Componentes', exact: true })
+        .click();
+      await page.locator('[id="catalog-component-ACEITE%20MOTOR"]').click();
+      await page.getByLabel('Opciones del componente', { exact: true }).click();
+      await page.getByRole('button', { name: 'Historial', exact: true }).click();
+      await expect(page.getByRole('dialog').locator('.cw-workspace-history article')).toHaveCount(
+        123,
+      );
+    }
+  });
+}
+
+test('component history can reach matching changes older than the first 100 global events', async ({
+  page,
+}) => {
+  await fixture(page);
+  const entries = auditFixtureEntries('OTRO COMPONENTE').map((entry, index) =>
+    index < 115
+      ? entry
+      : {
+          ...entry,
+          new_values: { ...entry.new_values, component: 'ACEITE MOTOR' },
+        },
+  );
+  await page.route('**/preventivos/componentes/historial**', (route) => {
+    const offset = Number(new URL(route.request().url()).searchParams.get('offset') ?? 0);
+    return route.fulfill({ json: entries.slice(offset, offset + 51) });
+  });
+  await page.goto(
+    '/app/catalogo/componentes/detalle?entity_component=ACEITE+MOTOR&entity_system=SISTEMAS+GENERALES',
+  );
+  await page.getByLabel('Opciones del componente', { exact: true }).click();
+  await page.getByRole('button', { name: 'Historial', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(
+    dialog.getByText('Sin cambios de este componente en los registros cargados'),
+  ).toBeVisible();
+  const more = dialog.getByRole('button', { name: 'Mostrar más cambios', exact: true });
+  await more.click();
+  await more.click();
+  await expect(dialog.locator('.cw-workspace-history article')).toHaveCount(8);
+  await expect(more).toHaveCount(0);
+});
+
+test('controlled components paginate all groups without dropping the system filter', async ({
+  page,
+}) => {
+  await fixture(page);
+  const names = Array.from(
+    { length: 65 },
+    (_, index) => `QA-GROUP-${String(index).padStart(3, '0')}`,
+  );
+  await page.route('**/preventivos/componentes/agrupados?*', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const offset = Number(params.get('offset') ?? 0),
+      limit = Number(params.get('limit'));
+    expect(limit).toBe(50);
+    expect(params.getAll('system')).toEqual(['SISTEMAS GENERALES']);
+    const query = params.get('query');
+    const matching = names.filter((name) => !query || name.includes(query));
+    return route.fulfill({
+      json: {
+        items: matching
+          .slice(offset, offset + limit)
+          .map((component) => ({ ...controlledGroup, component })),
+        total: matching.length,
+        offset,
+        limit,
+        systems: ['SISTEMAS GENERALES'],
+        families: [],
+        batch_key: 'QA',
+      },
+    });
+  });
+  await page.goto('/app/catalogo/componentes?system=SISTEMAS+GENERALES');
+  const pager = page.getByRole('navigation', { name: 'Páginas del catálogo', exact: true });
+  await expect(pager).toContainText('1–50 de 65');
+  const labels = page.locator('.controlled-component-table tbody button.component-code');
+  const first = await labels.allTextContents();
+  await pager.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await expect(pager).toContainText('51–65 de 65');
+  expect([...first, ...(await labels.allTextContents())]).toEqual(names);
+  await expect(pager.getByRole('button', { name: 'Siguiente', exact: true })).toBeDisabled();
+  await pager.getByRole('button', { name: 'Anterior', exact: true }).click();
+  await expect(pager).toContainText('1–50 de 65');
+  await page
+    .getByRole('textbox', { name: 'Buscar componente controlado o código', exact: true })
+    .fill('QA-GROUP-064');
+  await expect(pager).toContainText('1–1 de 1');
+});
+
+test('component inbox reaches every page and search resets its own offset', async ({ page }) => {
+  await fixture(page);
+  const codes = Array.from(
+    { length: 55 },
+    (_, index) => `QA-INBOX-${String(index).padStart(3, '0')}`,
+  );
+  await page.route('**/preventivos/componentes/mesa/bandeja?*', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const offset = Number(params.get('offset') ?? 0),
+      query = params.get('query');
+    expect(params.get('component')).toBe('ACEITE MOTOR');
+    expect(params.get('system')).toBe('SISTEMAS GENERALES');
+    const matching = codes.filter((code) => !query || code.includes(query));
+    return route.fulfill({
+      json: {
+        items: matching.slice(offset, offset + 25).map((code) => ({
+          code,
+          description: code,
+          classification_version: null,
+          policy_version: null,
+          is_active: true,
+          activity_version: null,
+          destinations: [],
+          dismissed: false,
+        })),
+        total: matching.length,
+        counts: { all: 55, suggested: 55, discarded: 0 },
+        offset,
+        limit: 25,
+        batch_key: 'QA',
+        subject_id: null,
+      },
+    });
+  });
+  await page.goto(
+    '/app/catalogo/componentes/detalle?entity_component=ACEITE+MOTOR&entity_system=SISTEMAS+GENERALES',
+  );
+  const inbox = page.getByRole('complementary', { name: 'Sin clasificar', exact: true });
+  const pager = inbox.locator('.cw-inbox-pager');
+  const cards = inbox.locator('.cw-inbox-codes [data-code]');
+  await expect(pager).toContainText('1–25 de 55');
+  const seen = await cards.evaluateAll((nodes) =>
+    nodes.map((node) => node.getAttribute('data-code')),
+  );
+  await pager.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await expect(pager).toContainText('26–50 de 55');
+  seen.push(
+    ...(await cards.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-code')))),
+  );
+  await pager.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await expect(pager).toContainText('51–55 de 55');
+  seen.push(
+    ...(await cards.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-code')))),
+  );
+  expect(seen).toEqual(codes);
+  await expect(pager.getByRole('button', { name: 'Siguiente', exact: true })).toBeDisabled();
+  await pager.getByRole('button', { name: 'Anterior', exact: true }).click();
+  await expect(pager).toContainText('26–50 de 55');
+  await page
+    .getByRole('textbox', { name: 'Buscar código o producto', exact: true })
+    .fill('QA-INBOX-054');
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toHaveAttribute('data-code', 'QA-INBOX-054');
+  await expect(pager).toHaveCount(0);
+});
+
+async function observedCodeFixture(
+  page: Page,
+  observations: import('../src/api').CatalogObservation[],
+) {
+  await fixture(page);
+  const observed = {
+    ...item,
+    observations,
+    issues: observations.map((value) => value.message),
+    status: 'corrected',
+    classification_version: 4,
+  };
+  await page.route('**/preventivos/componentes?*', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('observations_only') !== 'true') return route.fallback();
+    return route.fulfill({
+      json: {
+        items: [observed],
+        total: 61,
+        offset: Number(params.get('offset') ?? 0),
+        limit: 30,
+        observation_total: 61,
+        review_total: 70,
+        unclassified_total: 9,
+        conflict_total: 0,
+        corrected_total: 1,
+        components: ['ACEITE MOTOR'],
+        component_systems: { 'ACEITE MOTOR': ['SISTEMAS GENERALES'] },
+        systems: ['SISTEMAS GENERALES'],
+        families: [],
+        statuses: [],
+        batch_key: 'QA',
+      },
+    });
+  });
+  await page.route('**/preventivos/componentes/2801.0011.N', (route) =>
+    route.fulfill({
+      json: {
+        item: observed,
+        classification_id: null,
+        erp_descriptions: erpDescriptions,
+      },
+    }),
+  );
+}
+
+test('classification observation opens the code context and returns to the exact filtered page after reload', async ({
+  page,
+}) => {
+  await observedCodeFixture(page, item.observations);
+  const origin = '/app/catalogo/codigos?view=revision&query=2801&offset=30';
+  await page.goto(origin);
+  await page
+    .getByRole('row', { name: /2801\.0011\.N/ })
+    .getByRole('button', { name: item.erp_description, exact: true })
+    .click();
+  await expect(page).toHaveURL(/\/app\/catalogo\/codigos\/2801\.0011\.N/);
+  const context = page.getByRole('region', { name: 'Observación a revisar', exact: true });
+  await expect(context).toContainText(item.issues[0]);
+  await expect(
+    page.getByRole('button', { name: 'Componente controlado', exact: true }),
+  ).toBeVisible();
+  await page.reload();
+  await expect(context).toContainText(item.issues[0]);
+  await page.getByRole('button', { name: 'Volver a la consulta', exact: true }).click();
+  expect(new URL(page.url()).pathname + new URL(page.url()).search).toBe(origin);
+});
+
+for (const kind of ['frequency_missing', 'frequency_conflict'] as const) {
+  test(`${kind} opens the affected family and code in the plan, then its operational frequencies`, async ({
+    page,
+  }) => {
+    const observation = {
+      kind,
+      message: 'Problema de frecuencia en el plan importado.',
+      family: 'FAMILIA B',
+      activity: kind === 'frequency_missing' ? 'CAMBIAR ACEITE DE MOTOR' : '',
+      source_row: null,
+    };
+    await observedCodeFixture(page, [observation]);
+    let readFamily = '';
+    await page.route('**/preventivos/componentes/planes?*', (route) => {
+      readFamily = new URL(route.request().url()).searchParams.get('family') ?? '';
+      const planItem = {
+        family: readFamily,
+        activity: 'CAMBIAR ACEITE DE MOTOR',
+        component: 'ACEITE MOTOR',
+        system: 'SISTEMAS GENERALES',
+        activity_role: 'change',
+        activity_types: ['CAMBIO'],
+        maintenance_types: ['MP1'],
+        codes: ['2801.0011.N'],
+        frequency_km: null,
+        frequency_role: 'component_interval',
+        conflicting: kind === 'frequency_conflict',
+        source_rows: [33],
+        parts: [],
+      };
+      return route.fulfill({
+        json: {
+          family: readFamily,
+          families: ['FAMILIA A', 'FAMILIA B'],
+          maintenance_types: ['MP1'],
+          vehicle_count: 3,
+          sequence_steps: [],
+          special_maintenances: [],
+          batch_key: 'QA',
+          activities: [planItem, { ...planItem, activity: 'OTRA ACTIVIDAD', codes: ['OTHER.N'] }],
+        },
+      });
+    });
+    const origin = '/app/catalogo/codigos?view=revision&offset=30';
+    await page.goto(origin);
+    await page
+      .getByRole('link', { name: /Problema de frecuencia.*Ver problema en el plan/ })
+      .click();
+    await expect(page).toHaveURL(/\/app\/mantenimiento\/planes/);
+    const context = page.getByRole('region', { name: 'Observación a revisar', exact: true });
+    await expect(context).toContainText(observation.message);
+    await expect(context).toContainText('FAMILIA B');
+    await expect(context).toContainText('El problema está en el plan importado.');
+    await expect(page.locator('.plan-parts-table .plan-row-trigger')).toHaveCount(1);
+    expect(readFamily).toBe('FAMILIA B');
+    await expect(page.locator('.plan-entry-detail')).toContainText('CAMBIAR ACEITE DE MOTOR');
+    await page
+      .getByRole('link', { name: 'Editar frecuencias del componente', exact: true })
+      .click();
+    await expect(page.getByRole('tab', { name: 'Frecuencias', exact: true })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await expect(
+      page.getByRole('heading', { name: 'Frecuencia general', exact: true }),
+    ).toBeVisible();
+    await context.getByRole('link', { name: 'Volver a Con observaciones', exact: true }).click();
+    expect(new URL(page.url()).pathname + new URL(page.url()).search).toBe(origin);
+  });
+}
+
+test('each observation keeps its own destination and obsolete unclassified filters cannot hide the review queue', async ({
+  page,
+}) => {
+  await observedCodeFixture(page, [
+    item.observations[0],
+    {
+      kind: 'frequency_conflict',
+      message: 'Conflicto de frecuencias.',
+      family: 'FAMILIA A',
+      activity: '',
+      source_row: null,
+    },
+  ]);
+  await page.goto('/app/catalogo/codigos?view=revision&status=unclassified&offset=30');
+  await expect(page).not.toHaveURL(/status=|offset=/);
+  const links = page
+    .getByRole('list', { name: 'Observaciones de 2801.0011.N', exact: true })
+    .getByRole('link');
+  await expect(links).toHaveCount(2);
+  await expect(links.nth(0)).toHaveAttribute('href', /\/catalogo\/codigos\/2801/);
+  await expect(links.nth(1)).toHaveAttribute('href', /\/mantenimiento\/planes/);
+});
+
+for (const kind of ['frequency_current_missing', 'association_conflict'] as const) {
+  test(`${kind} opens the existing operational editor for the exact code`, async ({ page }) => {
+    await observedCodeFixture(page, [
+      {
+        kind,
+        message: 'Observación de la configuración vigente.',
+        family: '',
+        activity: '',
+        source_row: null,
+      },
+    ]);
+    await page.goto('/app/catalogo/codigos?view=revision');
+    await page
+      .getByRole('list', { name: 'Observaciones de 2801.0011.N', exact: true })
+      .getByRole('link')
+      .click();
+    await expect(page).toHaveURL(/\/app\/catalogo\/componentes\/detalle/);
+    const url = new URL(page.url());
+    expect(url.searchParams.get('entity_component')).toBe('ACEITE MOTOR');
+    expect(url.searchParams.get('entity_system')).toBe('SISTEMAS GENERALES');
+    if (kind === 'frequency_current_missing') {
+      expect(url.searchParams.get('frequencyCode')).toBe('2801.0011.N');
+      await expect(page.getByRole('tab', { name: 'Frecuencias', exact: true })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      );
+      await expect(
+        page.getByRole('spinbutton', {
+          name: 'Frecuencia en km de Frecuencia general',
+          exact: true,
+        }),
+      ).toBeVisible();
+    } else {
+      expect(url.searchParams.get('compatibilityCode')).toBe('2801.0011.N');
+      await expect(
+        page
+          .getByRole('dialog')
+          .getByRole('heading', { name: 'Compatibilidad del código', exact: true }),
+      ).toBeVisible();
+    }
+  });
+}
+
+test('technical observations link to affected vehicles, keeping the technical tab and review context', async ({
+  page,
+}) => {
+  const observation = {
+    kind: 'compatibility_missing_data' as const,
+    message: 'Datos técnicos pendientes.',
+    family: '',
+    activity: '',
+    source_row: null,
+    padrons: ['17', '23'],
+  };
+  await observedCodeFixture(page, [observation]);
+  await page.goto('/app/catalogo/codigos?view=revision&query=2801');
+  const link = page.getByRole('link', {
+    name: /Datos técnicos pendientes.*Revisar datos técnicos/,
+  });
+  const target = new URL((await link.getAttribute('href')) ?? '', 'http://127.0.0.1');
+  expect(target.pathname).toBe('/app/flota/vehiculos/17');
+  expect(target.searchParams.get('vehicleSection')).toBe('technical');
+  expect(target.searchParams.get('reviewReturn')).toBe(
+    '/app/catalogo/codigos?view=revision&query=2801',
+  );
+});
+
+test('retired family frequency data and deep links cannot reopen the old editor', async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.route('**/preventivos/componentes/mesa/**', (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/configuracion'))
+      return route.fulfill({
+        json: {
+          settings: {
+            version: 7,
+            keywords: [],
+            dismissed_codes: [],
+            default_alternatives: [],
+            default_frequency_km: 60000,
+            variant_frequencies: {},
+            code_frequencies: { '2801.0011.N': 45000 },
+            frequency_exceptions: {},
+            family_frequencies: {
+              'FAMILIA A': { '2801.0011.N': null },
+              'FAMILIA B': { '2801.0011.N': 20000 },
+            },
+          },
+          frequency_results: {
+            component: {
+              km: 60000,
+              origin: 'component',
+              inherited_km: 60000,
+              inherited_origin: 'component',
+            },
+          },
+          legacy_frequency_km: 60000,
+          legacy_code_frequencies: {},
+          batch_key: 'QA',
+        },
+      });
+    if (path.endsWith('/bandeja'))
+      return route.fulfill({
+        json: {
+          items: [],
+          total: 0,
+          counts: { all: 0, suggested: 0, discarded: 0 },
+          offset: 0,
+          limit: 25,
+          batch_key: 'QA',
+        },
+      });
+    return route.fallback();
+  });
+  await page.goto(
+    '/app/catalogo/componentes/detalle?entity_component=ACEITE+MOTOR&entity_system=SISTEMAS+GENERALES&section=frecuencias&frequencyFamily=FAMILIA+B',
+  );
+  await expect(
+    page.getByRole('heading', { name: 'Frecuencia general', exact: true }),
+  ).toBeVisible();
+  await expect(page).not.toHaveURL(/frequencyFamily=/);
+  await expect(
+    page.getByRole('heading', { name: 'Excepciones por familia y código', exact: true }),
+  ).toHaveCount(0);
+  await expect(page.getByRole('dialog', { name: 'Editar excepción', exact: true })).toHaveCount(0);
+  await expect(page.getByText('60,000 km', { exact: true })).toBeVisible();
+});
+
+test('an old MP comparison link reports that the observation is no longer current', async ({
+  page,
+}) => {
+  await observedCodeFixture(page, []);
+  const origin = '/app/catalogo/codigos?view=revision&query=2801';
+  await page.goto(
+    '/app/catalogo/codigos/2801.0011.N?reviewCode=2801.0011.N&reviewIssue=activity_mismatch&reviewReturn=' +
+      encodeURIComponent(origin),
+  );
+  const context = page.getByRole('region', { name: 'Observación a revisar', exact: true });
+  await expect(context).toContainText('Esta observación ya no aparece en el catálogo actual.');
+  await expect(context).not.toContainText('La actividad del plan no coincide');
+  await context.getByRole('link', { name: 'Volver a Con observaciones', exact: true }).click();
+  expect(new URL(page.url()).pathname + new URL(page.url()).search).toBe(origin);
+});
+
+for (const [name, path] of [
+  ['catalog', '/app/catalogo/codigos'],
+  ['classic', '/app/componentes/codigos'],
+]) {
+  test(`${name}: MP membership without a frequency stays correct and shows an explicit absence`, async ({
+    page,
+  }) => {
+    await fixture(page);
+    const neutral = {
+      ...item,
+      frequency_km: null,
+      frequency_min_km: null,
+      frequency_max_km: null,
+      frequency_state: 'undefined',
+      status: 'correct',
+      issues: [],
+      observations: [],
+    };
+    await page.route('**/preventivos/componentes?*', (route) =>
+      route.fulfill({
+        json: {
+          items: [neutral],
+          total: 1,
+          offset: 0,
+          limit: 50,
+          observation_total: 0,
+          review_total: 0,
+          unclassified_total: 0,
+          conflict_total: 0,
+          corrected_total: 0,
+          components: ['ACEITE MOTOR'],
+          component_systems: { 'ACEITE MOTOR': ['SISTEMAS GENERALES'] },
+          systems: ['SISTEMAS GENERALES'],
+          families: ['FAMILIA A'],
+          statuses: [],
+          batch_key: 'QA',
+        },
+      }),
+    );
+    await page.goto(path);
+    const row = page.getByRole('row').filter({ has: page.getByText(item.code, { exact: true }) });
+    await expect(row.getByText('Sin frecuencia definida', { exact: true })).toBeVisible();
+    await expect(row.getByText('Correcto', { exact: true })).toBeVisible();
+    await expect(row).not.toContainText('Por revisar');
+    await expect(row).not.toContainText('Revisar frecuencia vigente');
+  });
+}
+
+test('an unresolved current frequency rule keeps its warning while the absent value has a neutral label', async ({
+  page,
+}) => {
+  await fixture(page);
+  const warning = 'Faltan datos técnicos para evaluar una excepción de frecuencia.';
+  await page.route('**/preventivos/componentes?*', (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          {
+            ...item,
+            frequency_km: null,
+            frequency_min_km: null,
+            frequency_max_km: null,
+            frequency_state: 'missing',
+            status: 'pending',
+            issues: [warning],
+            observations: [
+              {
+                kind: 'frequency_technical_missing',
+                message: warning,
+                family: '',
+                activity: '',
+                source_row: null,
+              },
+            ],
+          },
+        ],
+        total: 1,
+        offset: 0,
+        limit: 30,
+        observation_total: 1,
+        review_total: 1,
+        unclassified_total: 0,
+        conflict_total: 0,
+        corrected_total: 0,
+        components: ['ACEITE MOTOR'],
+        component_systems: { 'ACEITE MOTOR': ['SISTEMAS GENERALES'] },
+        systems: ['SISTEMAS GENERALES'],
+        families: [],
+        statuses: [],
+        batch_key: 'QA',
+      },
+    }),
+  );
+  await page.goto('/app/catalogo/codigos?view=revision');
+  const row = page.getByRole('row').filter({ has: page.getByText(item.code, { exact: true }) });
+  await expect(row.getByText('Sin frecuencia definida', { exact: true })).toBeVisible();
+  await expect(row.getByText('Pendiente', { exact: true })).toBeVisible();
+  await expect(
+    row.getByRole('link', { name: /Faltan datos técnicos.*Revisar frecuencia vigente/ }),
+  ).toBeVisible();
+});
+
+test('a component without a system can read its undefined frequency without enabling writes', async ({
+  page,
+}) => {
+  const writes = await fixture(page);
+  await page.route('**/preventivos/componentes/agrupados/detalle?*', (route) =>
+    route.fulfill({
+      json: {
+        group: { ...controlledGroup, system: '', systems: [] },
+        codes: [{ item: { ...item, effective_system: '' }, erp_descriptions: [] }],
+        frequencies: [],
+        classification_versions: {},
+        is_in_plan: true,
+        available_families: ['FAMILIA A'],
+        independent_policy: null,
+        output_quota_policies: [],
+      },
+    }),
+  );
+  let settingsRead = false;
+  await page.route('**/preventivos/componentes/mesa/configuracion?*', (route) => {
+    expect(new URL(route.request().url()).searchParams.get('system')).toBe('');
+    settingsRead = true;
+    return route.fulfill({
+      json: {
+        settings: {
+          version: null,
+          keywords: [],
+          dismissed_codes: [],
+          default_alternatives: [],
+          default_frequency_km: null,
+          variant_frequencies: {},
+          code_frequencies: {},
+          frequency_exceptions: {},
+        },
+        frequency_results: { component: { km: null, origin: 'undefined' } },
+        items: [],
+        total: 0,
+        counts: { all: 0, suggested: 0, discarded: 0 },
+        batch_key: 'QA',
+      },
+    });
+  });
+  await page.goto(
+    '/app/catalogo/componentes/detalle?entity_component=ACEITE%20MOTOR&section=frecuencias',
+  );
+  await expect(
+    page.getByRole('heading', { name: 'Frecuencia general', exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText('Sin frecuencia definida', { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Editar frecuencia de Frecuencia general', exact: true }),
+  ).toBeDisabled();
+  expect(settingsRead).toBe(true);
+  expect(writes).toHaveLength(0);
+});
+import { reorganizedLocation } from '../src/reorganization';

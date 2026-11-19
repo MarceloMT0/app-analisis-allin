@@ -10,12 +10,15 @@ export interface Vehicle {
   preventive_state: string | null;
   next_maintenance_type: string | null;
   remaining_km: number | null;
+  projected_date?: string | null;
+  projection_issues?: string[];
 }
 export interface Panel {
   items: Vehicle[];
   total: number;
   fleet_total: number;
   alert_total: number;
+  attention_total?: number;
   offset: number;
   limit: number;
   families: string[];
@@ -137,6 +140,7 @@ export interface VehicleComponentSheet {
   components: VehicleSheetComponent[];
 }
 export interface FichaDetail {
+  code_descriptions?: Record<string, string>;
   vehicle: FichaVehicle;
   preventive_status: PreventiveStatus | null;
   component_sheet: VehicleComponentSheet | null;
@@ -164,7 +168,24 @@ export interface FichaInsufficientOutputs {
   calculation_id: string;
   calculated_at: string | null;
 }
+export interface FichaRecentOutputs {
+  items: {
+    sites?: string[];
+    id: number;
+    date: string;
+    work_order: string;
+    code: string;
+    description: string;
+    quantity: number;
+    unit: string;
+  }[];
+  batch_key: string;
+  calculation_id: string;
+  source_calculation_id: string;
+  calculated_at: string | null;
+}
 export interface FichaComponentSummary {
+  matched_codes?: string[];
   component: string;
   system: string;
   vehicle_count: number;
@@ -176,6 +197,7 @@ export interface FichaComponentSummary {
   frequency_max_km: number | null;
 }
 export interface FichaComponentPanel {
+  code_search_available?: boolean;
   items: FichaComponentSummary[];
   total: number;
   offset: number;
@@ -262,6 +284,7 @@ export interface FichaCriticalVehicle {
   components: FichaCriticalComponentItem[];
 }
 export interface FichaCriticalComparison {
+  code_descriptions?: Record<string, string>;
   rules_version: string;
   selection_count: number;
   included_states: string[];
@@ -314,6 +337,8 @@ export interface AnalysisGeneral {
   ranking_dimensions: { value: AnalysisRankingDimension; label: string }[];
   ranking_metrics: { value: AnalysisRankingMetric; label: string }[];
   options: {
+    sites?: { value: string; label: string }[];
+    sites_available?: boolean;
     families: string[];
     systems: string[];
     components: string[];
@@ -326,6 +351,44 @@ export interface AnalysisGeneral {
   calculated_at: string;
 }
 export type AnalysisComponentRankingDimension = 'padron' | 'family' | 'code';
+export interface AnalysisOutput {
+  site_attributions?: {
+    site: string;
+    quantity: string;
+    source_rows: { row: number; site_raw?: string }[];
+  }[];
+  sites?: string[];
+  id: number;
+  movement_date: string;
+  work_order: string;
+  padron: string;
+  family: string;
+  code: string;
+  description: string;
+  quantity: number;
+  unit: string;
+  component: string;
+  system: string;
+  condition: string;
+  odometer_km: number | null;
+}
+export interface AnalysisOutputs {
+  items: AnalysisOutput[];
+  total: number;
+  offset: number;
+  limit: number;
+  options: AnalysisGeneral['options'];
+  batch_key: string;
+  calculation_id: string;
+  source_calculation_id: string;
+  calculated_at: string;
+}
+export interface AnalysisOutputDetail extends Omit<
+  AnalysisOutputs,
+  'items' | 'total' | 'offset' | 'limit' | 'options'
+> {
+  item: AnalysisOutput;
+}
 export type AnalysisComponentRankingMetric = 'outputs' | 'cost';
 export interface AnalysisComponent {
   rules_version: string;
@@ -376,6 +439,7 @@ export interface AnalysisComponent {
   calculated_at: string;
 }
 export interface RepeatedOutputEvent {
+  sites?: string[];
   date: string;
   work_order: string;
   padron: string;
@@ -391,6 +455,7 @@ export interface RepeatedOutputEvent {
   condition: string;
 }
 export interface RepeatedOutputCase {
+  sites?: string[];
   id: number;
   case_type: string;
   reason_code: string;
@@ -438,6 +503,14 @@ export interface RepeatedOutputPanel {
   severities: { value: string; label: string }[];
   batch_key: string;
   calculation_id: string;
+  calculated_at: string;
+  source_calculation_id?: string;
+}
+export interface RepeatedOutputDetail {
+  item: RepeatedOutputCase;
+  calculation_id: string;
+  source_calculation_id: string;
+  batch_key: string;
   calculated_at: string;
 }
 export interface ComponentProgress {
@@ -494,6 +567,7 @@ export interface MaintenancePlan {
   independent_tasks: PlannedItem[];
 }
 export interface MaintenancePackage {
+  code_descriptions?: Record<string, string>;
   rules_version: string;
   family: string;
   maintenance_type: string;
@@ -589,6 +663,24 @@ export interface FamilyPlanPanel {
   activities: FamilyPlanComponentActivity[];
   batch_key: string;
 }
+export interface CatalogObservation {
+  kind:
+    | 'unclassified'
+    | 'classification_conflict'
+    | 'frequency_conflict'
+    | 'frequency_missing'
+    | 'association_conflict'
+    | 'compatibility_missing_data'
+    | 'frequency_technical_missing'
+    | 'frequency_current_missing'
+    | 'frequency_current_conflict'
+    | 'configuration_conflict';
+  message: string;
+  family: string;
+  activity: string;
+  source_row: number | null;
+  padrons?: string[];
+}
 export interface ComponentItem {
   code: string;
   erp_name: string;
@@ -610,6 +702,7 @@ export interface ComponentItem {
   frequency_min_km?: number | null;
   frequency_max_km?: number | null;
   issues: string[];
+  observations?: CatalogObservation[];
   classification_version: number | null;
   is_active?: boolean;
   activity_version?: number | null;
@@ -621,10 +714,12 @@ export interface ComponentPanel {
   offset: number;
   limit: number;
   review_total: number;
+  observation_total?: number;
   unclassified_total: number;
   conflict_total: number;
   corrected_total: number;
   components: string[];
+  component_systems: Record<string, string[]>;
   systems: string[];
   families: string[];
   statuses: { value: ComponentStatus; label: string }[];
@@ -855,3 +950,9 @@ export const date = (value: string | null | undefined, time = false) => {
   const parsed = new Date(value.length === 10 ? `${value}T12:00:00` : value);
   return (time ? instantFormatter : dayFormatter).format(parsed);
 };
+
+export interface CodeVariantOptions {
+  variants: { id: string; name: string; version: number }[];
+  current_variant_id: string | null;
+  policy_version: number | null;
+}

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date
+from math import isfinite
 from statistics import median
 
 from allin_core.analysis import AnalysisMovement
@@ -13,6 +15,7 @@ from allin_core.identifiers import normalize_identifier
 from allin_core.preventive_status import normalize_family
 
 REPEATED_OUTPUTS_RULES_VERSION = "repeated-outputs-v4"
+REPEATED_OUTPUT_SEVERITY_ORDER = ("critical", "high", "medium", "review")
 NORMAL_WINDOW_DAYS = 20
 MIN_MEDIAN_EVENTS = 10
 LIQUID_WINDOW_KM = 15_000
@@ -113,6 +116,8 @@ def _normalized(value: str) -> str:
 def _consolidate(movements: list[AnalysisMovement]) -> list[RepeatedOutputEvent]:
     grouped: dict[tuple[date, str, str, str, str], list[AnalysisMovement]] = defaultdict(list)
     for movement in movements:
+        if not movement.component:
+            continue
         grouped[
             (
                 movement.movement_date,
@@ -374,35 +379,69 @@ def _fixed_quota_cases(
     return cases
 
 
-def _liquid_window(
-    events: list[RepeatedOutputEvent],
-    current: RepeatedOutputEvent,
-    policy: OutputQuotaPolicy,
-) -> tuple[list[RepeatedOutputEvent], list[RepeatedOutputEvent]]:
-    """Return comparable and non-comparable events in the strict kilometre window."""
-    valid, invalid = [], []
-    current_km = current.odometer_km
-    if current_km is None:
+class _LiquidWindows:
+    def __init__(self, events, unit, window_km):
+        self.events = events
+        self.unit = unit
+        self.window_km = window_km
+        points = sorted(
+            (event.odometer_km, ordinal)
+            for ordinal, event in enumerate(events)
+            if event.odometer_km is not None and isfinite(event.odometer_km)
+        )
+        self.km = [point[0] for point in points]
+        self.ordinals = [point[1] for point in points]
+
+    def at(self, current):
+        """Retain chronological evidence and the strict lower kilometre boundary."""
+        valid, invalid = [], []
+        current_km = current.odometer_km
+        if current_km is None or not isfinite(current_km) or not self.window_km > 0:
+            return valid, invalid
+        end = bisect_right(self.km, current_km)
+        # Compare differences directly to preserve the floating-point boundary.
+        start = bisect_right(self.km, -self.window_km, hi=end, key=lambda km: km - current_km)
+        cutoff = current.movement_date, current.work_order
+        for ordinal in sorted(self.ordinals[start:end]):
+            item = self.events[ordinal]
+            if (item.movement_date, item.work_order) <= cutoff:
+                if item.unit == self.unit and item.quantity is not None:
+                    valid.append(item)
+                else:
+                    invalid.append(item)
         return valid, invalid
-    cutoff = (current.movement_date, current.work_order)
-    unit = _normalized(policy.unit)
-    for item in events:
-        if (
-            item.odometer_km is not None
-            and 0 <= current_km - item.odometer_km < policy.window_km
-            and (item.movement_date, item.work_order) <= cutoff
-        ):
-            if item.unit == unit and item.quantity is not None:
-                valid.append(item)
-            else:
-                invalid.append(item)
-    return valid, invalid
+
+
+class _LiquidFleet:
+    def __init__(self, fleet_events, unit, window_km):
+        self.timeline = sorted(
+            fleet_events, key=lambda item: (item.movement_date, item.work_order, item.padron)
+        )
+        by_vehicle = defaultdict(list)
+        for event in fleet_events:
+            by_vehicle[event.padron].append(event)
+        self.windows = {}
+        self.totals = {}
+        for padron, events in by_vehicle.items():
+            events.sort(key=lambda item: (item.movement_date, item.work_order))
+            windows = _LiquidWindows(events, unit, window_km)
+            self.windows[padron] = windows
+            for event in events:
+                if (
+                    event.odometer_km is None
+                    or event.odometer_km <= 0
+                    or event.quantity is None
+                    or event.unit != unit
+                ):
+                    continue
+                valid, _ = windows.at(event)
+                self.totals[event.key] = sum(item.quantity or 0 for item in valid)
 
 
 def _liquid_cases(
     events: list[RepeatedOutputEvent],
     policy: OutputQuotaPolicy,
-    fleet_events: list[RepeatedOutputEvent],
+    fleet: _LiquidFleet,
 ) -> list[RepeatedOutputCase]:
     """Compare each OT with one prior rolling total per other valid bus."""
     cases: list[RepeatedOutputCase] = []
@@ -412,31 +451,11 @@ def _liquid_cases(
     for vehicle_events in by_vehicle.values():
         vehicle_events.sort(key=lambda item: (item.movement_date, item.work_order))
 
-    rolling_totals: dict[str, float] = {}
-    fleet_by_vehicle: dict[str, list[RepeatedOutputEvent]] = defaultdict(list)
-    for event in fleet_events:
-        fleet_by_vehicle[event.padron].append(event)
-    for vehicle_events in fleet_by_vehicle.values():
-        vehicle_events.sort(key=lambda item: (item.movement_date, item.work_order))
-        for current in vehicle_events:
-            if (
-                current.odometer_km is None
-                or current.odometer_km <= 0
-                or current.quantity is None
-                or current.unit != _normalized(policy.unit)
-            ):
-                continue
-            valid, _ = _liquid_window(vehicle_events, current, policy)
-            total = sum(item.quantity or 0 for item in valid)
-            rolling_totals[current.key] = total
-
     references: dict[str, tuple[float | None, str, int]] = {}
     latest_by_bus: dict[str, tuple[str, float]] = {}
     selected_keys = {event.key for event in events}
-    for current in sorted(
-        fleet_events, key=lambda item: (item.movement_date, item.work_order, item.padron)
-    ):
-        if current.key not in rolling_totals:
+    for current in fleet.timeline:
+        if current.key not in fleet.totals:
             continue
         if current.key in selected_keys:
             peers = [
@@ -459,9 +478,13 @@ def _liquid_cases(
                 )
             else:
                 references[current.key] = (None, "", len(peers))
-        latest_by_bus[current.padron] = (current.family, rolling_totals[current.key])
+        latest_by_bus[current.padron] = (current.family, fleet.totals[current.key])
 
-    for vehicle_events in by_vehicle.values():
+    unit = _normalized(policy.unit)
+    for (padron, _), vehicle_events in by_vehicle.items():
+        windows = fleet.windows[padron]
+        if windows.events != vehicle_events:
+            windows = _LiquidWindows(vehicle_events, unit, policy.window_km)
         for current in vehicle_events:
             if current.odometer_km is None or current.odometer_km <= 0:
                 cases.append(
@@ -473,7 +496,7 @@ def _liquid_cases(
                     )
                 )
                 continue
-            if current.quantity is None or current.unit != _normalized(policy.unit):
+            if current.quantity is None or current.unit != unit:
                 cases.append(
                     _quality_case(
                         current,
@@ -484,8 +507,8 @@ def _liquid_cases(
                     )
                 )
                 continue
-            valid, invalid = _liquid_window(vehicle_events, current, policy)
-            total = rolling_totals[current.key]
+            valid, invalid = windows.at(current)
+            total = fleet.totals[current.key]
             usual, scope, sample_count = references[current.key]
             effective_limit = (
                 usual * (1 + policy.tolerance_percent / 100) if usual is not None else None
@@ -526,7 +549,7 @@ def _liquid_cases(
                         start_km=current.odometer_km,
                         end_km=current.odometer_km,
                         quantity_total=total,
-                        unit=_normalized(policy.unit),
+                        unit=unit,
                         event_count=len(all_events),
                         codes=tuple(
                             sorted({code for item in all_events.values() for code in item.codes})
@@ -604,18 +627,23 @@ def build_repeated_output_cases(
         else:
             ordinary.append(event)
 
+    liquid_fleets = {}
     for key, selected in quota_events.items():
         policy = policies[key]
         if policy.policy_type == "liquid":
-            fleet_events = [
-                event
-                for other_key, other_events in quota_events.items()
-                if policies[other_key].policy_type == "liquid"
-                and other_key[1] == key[1]
-                and _normalized(policies[other_key].unit) == _normalized(policy.unit)
-                for event in other_events
-            ]
-            cases.extend(_liquid_cases(selected, policy, fleet_events))
+            unit = _normalized(policy.unit)
+            fleet_key = key[1], unit, policy.window_km
+            if fleet_key not in liquid_fleets:
+                fleet_events = [
+                    event
+                    for other_key, other_events in quota_events.items()
+                    if policies[other_key].policy_type == "liquid"
+                    and other_key[1] == key[1]
+                    and _normalized(policies[other_key].unit) == unit
+                    for event in other_events
+                ]
+                liquid_fleets[fleet_key] = _LiquidFleet(fleet_events, unit, policy.window_km)
+            cases.extend(_liquid_cases(selected, policy, liquid_fleets[fleet_key]))
         else:
             cases.extend(_fixed_quota_cases(selected, policy))
 

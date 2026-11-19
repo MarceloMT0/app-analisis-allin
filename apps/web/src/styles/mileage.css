@@ -1,0 +1,140 @@
+.mileage-filters {
+  display: grid;
+  grid-template-columns:
+    minmax(140px, 1.3fr) minmax(120px, 1fr) minmax(130px, 1fr) minmax(145px, 1fr)
+    minmax(145px, 1fr) auto;
+  align-items: end;
+  gap: 16px;
+}
+
+.mileage-filters > label {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.mileage-filters input,
+.mileage-filters select {
+  width: 100%;
+  min-width: 0;
+}
+
+.mileage-table {
+  min-width: 760px;
+}
+.mileage-table th:first-child {
+  width: 25%;
+}
+.mileage-table th:nth-child(2) {
+  width: 18%;
+}
+.mileage-table td:nth-child(2),
+.mileage-table td:nth-child(4) {
+  white-space: nowrap;
+}
+
+.mileage-observation {
+  display: inline-block;
+  padding: 5px 9px;
+  border-radius: 6px;
+  background: var(--canvas);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.mileage-observation.behind {
+  color: #855415;
+  background: #fff4df;
+}
+.mileage-observation.negative {
+  color: #962f28;
+  background: #fceae8;
+}
+.mileage-negative {
+  color: #962f28;
+}
+.mileage-history h3 {
+  margin: 20px 0 12px;
+  font-size: 17px;
+}
+
+.mileage-history-table {
+  width: 100%;
+  min-width: 290px;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.mileage-history-table th,
+.mileage-history-table td {
+  padding: 9px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.mileage-history-table th {
+  background: var(--canvas);
+  color: var(--muted);
+}
+.mileage-source {
+  margin-top: 20px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.mileage-source summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.mileage-source dl {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+.mileage-source dl > div {
+  display: grid;
+  grid-template-columns: 65px minmax(0, 1fr);
+}
+.mileage-source dt {
+  color: var(--muted);
+}
+.mileage-source dd {
+  margin: 0;
+}
+.mileage-source ul {
+  display: grid;
+  gap: 6px;
+  padding-left: 20px;
+}
+.mileage-dialog .data-output-detail-actions {
+  justify-content: flex-end;
+}
+
+@media (max-width: 1280px) {
+  .mileage-filters {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .mileage-filters > button {
+    justify-self: start;
+  }
+}
+
+@media (max-width: 640px) {
+  .mileage-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .mileage-filters .data-output-search {
+    grid-column: 1 / -1;
+  }
+  .mileage-history-table th,
+  .mileage-history-table td {
+    padding: 8px;
+  }
+}

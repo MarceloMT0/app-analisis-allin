@@ -10,6 +10,7 @@ import './module-home.css';
 import './vehicle-modules.css';
 import './styles/workspaces.css';
 import './styles/auto-sidebar.css';
+import './styles/reorganization.css';
 
 const queryClient = new QueryClient({
   defaultOptions: {

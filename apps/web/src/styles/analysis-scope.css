@@ -1,0 +1,17 @@
+.analysis-scope-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 8px 12px;
+  background: #fff3ec;
+  color: var(--accent);
+  border: 1px solid #edcabb;
+  border-radius: 8px;
+  max-width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.analysis-scope-filter svg {
+  flex-shrink: 0;
+}

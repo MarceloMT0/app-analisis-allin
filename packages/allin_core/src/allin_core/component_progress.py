@@ -18,10 +18,12 @@ from allin_core.component_management import (
     IndependentComponentPolicy,
     resolve_independent_component_frequency,
 )
+from allin_core.component_tracking import historical_master_rows
 from allin_core.maintenance_package import PlannedItem, PlanSourceRow
+from allin_core.minimum_change import MINIMUM_FIELD
 from allin_core.preventive_status import OdometerReading
 
-PROGRESS_VERSION = "component-progress-v6"
+PROGRESS_VERSION = "component-progress-v7-tracking"
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,67 @@ def cumulative_readings(readings: list[OdometerReading]) -> list[tuple[date, flo
     return result
 
 
+def _latest_changes(events):
+    latest = {}
+    for event in events:
+        lookup = (event[2], erp.upper_key(event[6]), erp.upper_key(event[7]))
+        previous = latest.get(lookup)
+        if previous is None or (event[0], event[9], event[1]) > (
+            previous[0],
+            previous[9],
+            previous[1],
+        ):
+            latest[lookup] = event
+    return latest
+
+
+def apply_change_minimums_to_context(
+    baseline, plan_rows, original, effective, sales, fleet, readings
+):
+    """Rebuild whole affected orders so cancellations and kit expansion stay intact."""
+    changed_codes = {
+        erp.upper_key(after.values.get("Codigo Producto"))
+        for before, after in zip(original, effective, strict=True)
+        if before.values.get(MINIMUM_FIELD) != after.values.get(MINIMUM_FIELD)
+    }
+    affected_orders = {
+        (erp.key(row.values.get("Padron")), erp.key(row.values.get("Orden Mantenimiento")))
+        for row in sales
+        if erp.upper_key(row.values.get("Codigo Producto")) in changed_codes
+    }
+    if not affected_orders:
+        return baseline
+    affected_sales = [
+        row
+        for row in sales
+        if (erp.key(row.values.get("Padron")), erp.key(row.values.get("Orden Mantenimiento")))
+        in affected_orders
+    ]
+    updated = build_component_context(
+        plan_rows,
+        effective,
+        affected_sales,
+        fleet,
+        readings,
+        baseline.cutoff,
+    )
+    events = [
+        event for event in baseline.historical_events if (event[2], event[1]) not in affected_orders
+    ] + updated.historical_events
+    events.sort(key=lambda event: (event[2], event[6], event[0], event[1]))
+    return replace(
+        baseline,
+        latest=_latest_changes(events),
+        historical_events=events,
+        insufficient_outputs=[
+            row
+            for row in baseline.insufficient_outputs
+            if (row["padron"], row["work_order"]) not in affected_orders
+        ]
+        + updated.insufficient_outputs,
+    )
+
+
 def build_component_context(
     plan_rows: list[PlanSourceRow],
     master_rows: list[PlanSourceRow],
@@ -88,9 +151,11 @@ def build_component_context(
     recorded_changes: list[RecordedComponentChange] | None = None,
     independent_policies: list[IndependentComponentPolicy] | None = None,
     output_interval_families: set[tuple[str, str]] | None = None,
+    *,
+    reconcile=erp.salidas_netas_por_anulacion,
 ) -> ComponentContext:
     plans = [r.values for r in plan_rows]
-    masters = [r.values for r in master_rows]
+    masters = historical_master_rows(r.values for r in master_rows)
     km = {p: cumulative_readings(values) for p, values in readings.items()}
     source_rows: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
     cancellation_rows: dict[tuple[str, str, str], list[int]] = defaultdict(list)
@@ -112,7 +177,7 @@ def build_component_context(
                     erp.upper_key(row.get("Codigo Producto")),
                 )
             ].append(source.row_number)
-    net, cancellations = erp.salidas_netas_por_anulacion(selected, fleet)
+    net, cancellations = reconcile(selected, fleet)
     insufficient_outputs = []
     events = erp.build_salidas_eventos(
         {"Maestro": masters, "PlanComponentes": plans},
@@ -137,9 +202,7 @@ def build_component_context(
         liquid_rows = [
             row for row in selected if erp.upper_key(row.get("Codigo Producto")) in liquid_codes
         ]
-        liquid_net, liquid_cancellations = erp.salidas_netas_por_anulacion(
-            liquid_rows, fleet, separate_units=True
-        )
+        liquid_net, liquid_cancellations = reconcile(liquid_rows, fleet, separate_units=True)
         # A cancellation without a unit cannot safely reduce a known-unit amount.
         uncertain_units = {
             (
@@ -222,22 +285,12 @@ def build_component_context(
             }
         )
     # Do not silently skip a newer ambiguous/zero-km event in favour of an older one.
-    latest = {}
-    for event in events:
-        lookup = (event[2], erp.upper_key(event[6]), erp.upper_key(event[7]))
-        previous = latest.get(lookup)
-        if previous is None or (event[0], event[9], event[1]) > (
-            previous[0],
-            previous[9],
-            previous[1],
-        ):
-            latest[lookup] = event
+    latest = _latest_changes(events)
     exact, by_component = erp.build_family_component_frequency_lookup(plans, masters)
     frequency_rows: dict[tuple[str, str], list[int]] = defaultdict(list)
     component_frequency_rows: dict[tuple[str, str], list[int]] = defaultdict(list)
     classifications: dict[str, set[tuple[str, str]]] = defaultdict(set)
-    for source in master_rows:
-        row = source.values
+    for row in masters:
         if erp.is_active(row.get("Activo en Ficha")):
             classifications[erp.upper_key(row.get("Codigo Producto"))].add(
                 (erp.upper_key(row.get("Componente Controlado")), erp.upper_key(row.get("Sistema")))
@@ -316,6 +369,56 @@ def build_component_context(
         output_interval_quantities,
         insufficient_outputs=insufficient_outputs,
         liquid_net_rows=liquid_net,
+    )
+
+
+def merge_context_vehicles(previous, rebuilt, kept):
+    """Combine disjoint vehicle evidence under the same frozen domain rules."""
+
+    def by_vehicle(old, new):
+        return {**{key: value for key, value in old.items() if key in kept}, **new}
+
+    def by_scope(old, new):
+        return {**{key: value for key, value in old.items() if key[0] in kept}, **new}
+
+    def events(old, new):
+        return sorted(
+            [event for event in old if event[2] in kept] + new,
+            key=lambda event: (event[2], event[6], event[0], event[1]),
+        )
+
+    return replace(
+        rebuilt,
+        km=by_vehicle(previous.km, rebuilt.km),
+        latest=by_scope(previous.latest, rebuilt.latest),
+        evidence_rows=by_scope(previous.evidence_rows, rebuilt.evidence_rows),
+        recorded_exact=by_scope(previous.recorded_exact, rebuilt.recorded_exact),
+        recorded_component=by_scope(previous.recorded_component, rebuilt.recorded_component),
+        historical_events=events(previous.historical_events, rebuilt.historical_events),
+        output_interval_events=events(
+            previous.output_interval_events or [],
+            rebuilt.output_interval_events or [],
+        )
+        if rebuilt.output_interval_events is not None
+        else None,
+        output_interval_quantities=by_scope(
+            previous.output_interval_quantities,
+            rebuilt.output_interval_quantities,
+        ),
+        insufficient_outputs=[row for row in previous.insufficient_outputs if row["padron"] in kept]
+        + rebuilt.insufficient_outputs,
+        liquid_net_rows=sorted(
+            [row for row in previous.liquid_net_rows if row["_padron"] in kept]
+            + rebuilt.liquid_net_rows,
+            key=lambda row: (
+                row["_ot"],
+                row["_padron"],
+                row["_code"],
+                erp.upper_key(row.get("Unidad") or row.get("Unidad Medida")),
+                row["_fecha"],
+                erp.key(row.get("Descripcion")),
+            ),
+        ),
     )
 
 

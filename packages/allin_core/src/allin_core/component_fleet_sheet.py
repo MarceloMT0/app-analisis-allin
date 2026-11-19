@@ -325,3 +325,22 @@ def build_critical_component_comparison(
         "sort": sort,
         "items": rows,
     }
+
+
+def search_component_fleet_index(index, query="", systems=(), code_options=None):
+    """Search published identities/codes before paging, without deriving component state."""
+    from allin_core.text_search import text_search
+
+    pattern = text_search(query)
+    selected_systems = {_identity(value) for value in systems if _identity(value)}
+    result = []
+    for item in index:
+        if selected_systems and _identity(item["system"]) not in selected_systems:
+            continue
+        codes = (code_options or {}).get((item["component"], item["system"]), ())
+        matches = sorted(
+            {code for code in codes if not pattern.unrestricted and pattern.matches(code)}
+        )
+        if pattern.matches_fields((item["component"], item["system"]), joined=True) or matches:
+            result.append({**item, "matched_codes": matches})
+    return result

@@ -384,9 +384,6 @@
 .technical-extra-filters {
   margin-bottom: 12px;
 }
-.technical-help {
-  font-size: 13px;
-}
 .code-with-compatibility {
   grid-template-columns: 24px minmax(0, 1.2fr) minmax(0, 1fr) 140px 32px;
   align-items: center;

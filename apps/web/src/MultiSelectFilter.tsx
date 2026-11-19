@@ -1,11 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, Search } from 'lucide-react';
-
-const normalizeName = (value: string) =>
-  value
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLocaleLowerCase('es');
+import { textSearch, searchHint } from './textSearch';
 
 export interface FilterOption {
   value: string;
@@ -45,10 +40,8 @@ export function MultiSelectFilter({
         .map((value) => options.find((option) => option.value === value)?.label || value)
         .join(', ')
     : emptyLabel;
-  const terms = normalizeName(search).trim().split(/\s+/).filter(Boolean);
-  const visibleOptions = options.filter((option) =>
-    terms.every((term) => normalizeName(option.label).includes(term)),
-  );
+  const matches = textSearch(search, { words: true, ignoreAccents: true });
+  const visibleOptions = options.filter((option) => matches(option.label));
   return (
     <div
       className="multi-filter"
@@ -106,6 +99,7 @@ export function MultiSelectFilter({
             <input
               className="multi-search"
               type="search"
+              title={searchHint}
               aria-label={'Buscar opciones de ' + label}
               placeholder="Buscar por nombre…"
               autoComplete="off"

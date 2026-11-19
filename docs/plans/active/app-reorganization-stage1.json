@@ -1,0 +1,4664 @@
+{
+  "version": 1,
+  "date": "2026-11-04",
+  "source_commit": "36164fb5d0eaaf13f56232c979013d03e8e263d6",
+  "scope": "Etapa 1: especificación e inventario. Ninguna ruta futura está activada en la app.",
+  "human_validation": "Pendiente; revisión técnica del agente y prototipo con datos sintéticos, sin pruebas con usuarios.",
+  "permissions": {
+    "R": "Consulta: admin y viewer autenticados; actor local en analisis-base sin autenticación.",
+    "W": "Escritura: admin autenticado o actor local autorizado. También simulaciones POST y reintentos. El backend conserva CSRF/origen/versiones.",
+    "RW": "Lectura R; cambios y simulaciones W. Ocultar controles no sustituye autorización del backend.",
+    "SELF": "Cuenta propia autenticada: contraseña y cierre; login público. No trasladar administración CLI de cuentas a la web.",
+    "ADMIN": "Seguimiento detallado y reintento de ingestas: administrador, solo donde la función de oficina ya esté habilitada."
+  },
+  "areas": [
+    {
+      "id": "inicio",
+      "label": "Inicio",
+      "entry": "home",
+      "purpose": "Ver prioridades y abrir su consulta de origen."
+    },
+    {
+      "id": "alertas",
+      "label": "Alertas",
+      "entry": "alerts",
+      "purpose": "Investigar casos severos y registrar atención."
+    },
+    {
+      "id": "flota",
+      "label": "Flota",
+      "entry": "vehicles",
+      "purpose": "Consultar un bus, sus piezas y su consumo."
+    },
+    {
+      "id": "mantenimiento",
+      "label": "Mantenimiento",
+      "entry": "schedule",
+      "purpose": "Programar y registrar MP, trabajos y campañas."
+    },
+    {
+      "id": "catalogo",
+      "label": "Catálogo",
+      "entry": "catalog",
+      "purpose": "Clasificar códigos y configurar productos y reglas."
+    },
+    {
+      "id": "datos",
+      "label": "Datos",
+      "entry": "erp",
+      "purpose": "Investigar movimientos y consultar o actualizar fuentes."
+    }
+  ],
+  "destinations": [
+    {
+      "id": "home",
+      "area": "inicio",
+      "label": "Inicio",
+      "path": "/app",
+      "parent": null,
+      "availability": "resumen nuevo",
+      "note": "No es un editor ni una publicación común artificial."
+    },
+    {
+      "id": "alerts",
+      "area": "alertas",
+      "label": "Bandeja",
+      "path": "/app/alertas/bandeja",
+      "parent": null,
+      "availability": "reutilizar",
+      "note": ""
+    },
+    {
+      "id": "criteria",
+      "area": "alertas",
+      "label": "Criterios de severidad",
+      "path": "/app/alertas/criterios",
+      "parent": "alerts",
+      "availability": "reutilizar",
+      "note": ""
+    },
+    {
+      "id": "vehicles",
+      "area": "flota",
+      "label": "Vehículos",
+      "path": "/app/flota/vehiculos?lista=1",
+      "parent": null,
+      "availability": "reutilizar",
+      "note": ""
+    },
+    {
+      "id": "vehicle",
+      "area": "flota",
+      "label": "Ficha del vehículo",
+      "path": "/app/flota/vehiculos/:padron",
+      "parent": "vehicles",
+      "availability": "reutilizar",
+      "note": ""
+    },
+    {
+      "id": "pieces",
+      "area": "flota",
+      "label": "Estado de piezas",
+      "path": "/app/flota/estado-piezas",
+      "parent": null,
+      "availability": "reutilizar",
+      "note": ""
+    },
+    {
+      "id": "piece",
+      "area": "flota",
+      "label": "Pieza en la flota",
+      "path": "/app/flota/estado-piezas/detalle?entity_component=:component&entity_system=:system",
+      "parent": "pieces",
+      "availability": "reutilizar",
+      "note": ""
+    },
+    {
+      "id": "critics",
+      "area": "flota",
+      "label": "Comparar críticos",
+      "path": "/app/flota/estado-piezas/criticos",
+      "parent": "pieces",
+      "availability": "reutilizar",
+      "note": ""
+    },
+    {
+      "id": "historical",
+      "area": "flota",
+      "label": "Histórico por intervalos",
+      "path": "/app/flota/estado-piezas/historico",
+      "parent": "pieces",
+      "availability": "reutilizar",
+      "note": ""
+    },
+    {
+      "id": "liquids",
+      "area": "flota",
+      "label": "Consumo de líquidos",
+      "path": "/app/flota/consumo-liquidos",
+      "parent": null,
+      "availability": "reutilizar",
+      "note": ""
+    },
+    {
+      "id": "schedule",
+      "area": "mantenimiento",
+      "label": "Programación",
+      "path": "/app/mantenimiento/programacion",
+      "parent": null,
+      "availability": "reutilizar",
+      "note": ""
+    },
+    {
+      "id": "forecast",
+      "area": "mantenimiento",
+      "label": "Previsión y demanda",
+      "path": "/app/mantenimiento/programacion/prevision",
+      "parent": "schedule",
+      "availability": "reutilizar",
+      "note": ""
+    },
+    {
+      "id": "works",
+      "area": "mantenimiento",
+      "label": "Trabajos",
+      "path": "/app/mantenimiento/trabajos",
+      "parent": null,
+      "availability": "reutilizar",
+      "note": "Lista existente de intervenciones; MP global requiere GAP02. MP por bus conserva su lector actual."
+    },
+    {
+      "id": "work",
+      "area": "mantenimiento",
+      "label": "Trabajo registrado",
+      "path": "/app/mantenimiento/trabajos/:workId",
+      "parent": "works",
+      "availability": "lector de detalle pendiente",
+      "note": "No inventar un GET por ID ni buscar un ID recorriendo todas las páginas."
+    },
+    {
+      "id": "campaigns",
+      "area": "mantenimiento",
+      "label": "Campañas",
+      "path": "/app/mantenimiento/campanas",
+      "parent": null,
+      "availability": "reutilizar",
+      "note": ""
+    },
+    {
+      "id": "campaign",
+      "area": "mantenimiento",
+      "label": "Campaña",
+      "path": "/app/mantenimiento/campanas/:campaignId",
+      "parent": "campaigns",
+      "availability": "lectura contextual pendiente",
+      "note": "Plantilla existente; participantes/ejecuciones paginados requieren GAP01."
+    },
+    {
+      "id": "plans",
+      "area": "mantenimiento",
+      "label": "Planes preventivos",
+      "path": "/app/mantenimiento/planes",
+      "parent": null,
+      "availability": "reutilizar",
+      "note": ""
+    },
+    {
+      "id": "catalog",
+      "area": "catalogo",
+      "label": "Componentes",
+      "path": "/app/catalogo/componentes",
+      "parent": null,
+      "availability": "reutilizar",
+      "note": ""
+    },
+    {
+      "id": "catalogDetail",
+      "area": "catalogo",
+      "label": "Gestión del componente",
+      "path": "/app/catalogo/componentes/detalle?entity_component=:component&entity_system=:system",
+      "parent": "catalog",
+      "availability": "calificar identidad",
+      "note": "Un único workspace; no resolver homónimos solo por nombre."
+    },
+    {
+      "id": "codes",
+      "area": "catalogo",
+      "label": "Códigos ERP",
+      "path": "/app/catalogo/codigos",
+      "parent": null,
+      "availability": "reutilizar",
+      "note": ""
+    },
+    {
+      "id": "code",
+      "area": "catalogo",
+      "label": "Código ERP",
+      "path": "/app/catalogo/codigos/:code",
+      "parent": "codes",
+      "availability": "reutilizar",
+      "note": ""
+    },
+    {
+      "id": "unclassified",
+      "area": "catalogo",
+      "label": "Por clasificar",
+      "path": "/app/catalogo/por-clasificar",
+      "parent": null,
+      "availability": "consulta acotada nueva",
+      "note": "Exclusivamente status=unclassified; no equivale al antiguo Pendientes."
+    },
+    {
+      "id": "catalogHistory",
+      "area": "catalogo",
+      "label": "Historial del catálogo",
+      "path": "/app/catalogo/historial",
+      "parent": "catalog",
+      "availability": "reutilizar",
+      "note": ""
+    },
+    {
+      "id": "technicalCatalog",
+      "area": "catalogo",
+      "label": "Catálogos técnicos",
+      "path": "/app/catalogo/tecnico",
+      "parent": null,
+      "availability": "extraer editor existente",
+      "note": "Valores y alias compartidos; corrección de un bus permanece en su ficha."
+    },
+    {
+      "id": "erp",
+      "area": "datos",
+      "label": "Salidas ERP",
+      "path": "/app/datos/salidas?view=resumen",
+      "parent": null,
+      "availability": "reutilizar",
+      "note": ""
+    },
+    {
+      "id": "repeat",
+      "area": "datos",
+      "label": "Repeticiones",
+      "path": "/app/datos/salidas/repeticiones",
+      "parent": "erp",
+      "availability": "reutilizar",
+      "note": ""
+    },
+    {
+      "id": "odometer",
+      "area": "datos",
+      "label": "Kilometraje",
+      "path": "/app/datos/kilometraje",
+      "parent": null,
+      "availability": "lector pendiente",
+      "note": "GAP03; las previsualizaciones por bus/fecha no son un listado global."
+    },
+    {
+      "id": "imports",
+      "area": "datos",
+      "label": "Importaciones",
+      "path": "/app/datos/importaciones",
+      "parent": null,
+      "availability": "reutilizar",
+      "note": ""
+    },
+    {
+      "id": "importJob",
+      "area": "datos",
+      "label": "Revisión de importación",
+      "path": "/app/datos/importaciones/:jobId",
+      "parent": "imports",
+      "availability": "selección de trabajo pendiente",
+      "note": "GET por ID existente; la UI actual trabaja con el último job."
+    },
+    {
+      "id": "dataStatus",
+      "area": "datos",
+      "label": "Actualización de datos",
+      "path": "/app/datos/actualizacion",
+      "parent": "imports",
+      "availability": "extraer utilidad existente",
+      "note": "Solo capacidades ya habilitadas; no activar ingesta de oficina en esta copia."
+    },
+    {
+      "id": "account",
+      "area": "utilidades",
+      "label": "Mi cuenta",
+      "path": "utilidad sin ruta nueva",
+      "parent": null,
+      "availability": "conservar",
+      "note": "Conservar estado y controles de sesión fuera del menú operativo."
+    }
+  ],
+  "profiles": {
+    "NAV": {
+      "url_now": [],
+      "local_now": "Selector de módulos, plegado escritorio/móvil, foco.",
+      "future": "",
+      "notes": "Conservar preferencia allin.navigation.sidebar.v1; módulos no son roles."
+    },
+    "PV": {
+      "url_now": [
+        "query",
+        "family",
+        "states",
+        "nextMps",
+        "sort",
+        "offset",
+        "vehicle"
+      ],
+      "local_now": "Registro MP y borrador; cálculo seleccionado por panel.",
+      "future": "calculation_id para enlace fijado; contexto de retorno.",
+      "notes": "25 vehículos por página; arrays repetidos y vacíos explícitos."
+    },
+    "FV": {
+      "url_now": [
+        "query",
+        "family",
+        "operationalStatus",
+        "offset",
+        "lista"
+      ],
+      "local_now": "Último padrón allin.ficha.last-padron.",
+      "future": "",
+      "notes": "Entrada nueva de menú usa lista=1; alias antiguo sin lista conserva autoapertura actual."
+    },
+    "BUS": {
+      "url_now": [
+        "vehicleSection",
+        "componentQuery",
+        "system",
+        "state",
+        "focusedSystem"
+      ],
+      "local_now": "Componente abierto y borrador técnico.",
+      "future": "component_detail, entity_component/entity_system solo para apertura enlazable.",
+      "notes": "vehicleSection=compatibility ya cae a components; no reactivar pestaña retirada."
+    },
+    "PIECES": {
+      "url_now": [
+        "query",
+        "system",
+        "offset"
+      ],
+      "local_now": "",
+      "future": "",
+      "notes": "La identidad del detalle está en entity_component y entity_system."
+    },
+    "PIECE": {
+      "url_now": [
+        "entity_component",
+        "entity_system",
+        "family",
+        "state",
+        "code",
+        "offset"
+      ],
+      "local_now": "Detalle de uso de código y bus abierto.",
+      "future": "calculation_id y use_detail solo cuando haya resolución publicada por identidad.",
+      "notes": "code vacío = Todos; no convertirlo en cualquier código nuevo."
+    },
+    "CRIT": {
+      "url_now": [
+        "criticalScope",
+        "query",
+        "system",
+        "critical",
+        "states",
+        "family",
+        "operationalStatus",
+        "sort",
+        "offset"
+      ],
+      "local_now": "Filas desplegadas y detalle.",
+      "future": "calculation_id.",
+      "notes": "critical es JSON repetido {component,system}; mantener selección y scope manual/preventive_plan."
+    },
+    "CAT": {
+      "url_now": [
+        "query",
+        "component",
+        "system",
+        "family",
+        "status",
+        "activity",
+        "sort",
+        "offset",
+        "edit_code",
+        "edit_component"
+      ],
+      "local_now": "Pestaña de ERP y del workspace.",
+      "future": "entity_component/entity_system; section=productos|frecuencias|control-salidas; codeTab; view=revision; limit=30 si viene de Pendientes.",
+      "notes": "50 filas salvo Pendientes=30. activity aquí es disponibilidad, no actividad del plan."
+    },
+    "CW": {
+      "url_now": [
+        "frequencyCode",
+        "compatibilityCode"
+      ],
+      "local_now": "Búsqueda de mesa, bandeja suggested/all/discarded, página, variantes desplegadas, formulario, pestaña.",
+      "future": "section y búsqueda/página de mesa con claves propias (inboxQuery,inboxView,inboxOffset).",
+      "notes": "componentSection está retirado. El setter actual solo trata vehicle/edit_code/edit_component como entidad: otros cambios de clave pueden borrar offset. Separar página padre antes del traslado; no serializar formularios."
+    },
+    "PLAN": {
+      "url_now": [
+        "planFamily",
+        "planMp",
+        "activitySearch",
+        "activityRole",
+        "activityMp",
+        "activity"
+      ],
+      "local_now": "Transición o detalle de actividad abierto.",
+      "future": "sequence, part_detail si hay clave estable.",
+      "notes": "activity es aquí detalle de actividad del plan, no disponibilidad de código."
+    },
+    "HISTORY": {
+      "url_now": [],
+      "local_now": "Motivo de deshacer y aviso.",
+      "future": "entity_component/entity_system/code para contexto; no filtrar solo por nombre.",
+      "notes": "El historial global y el contextual usan el mismo lector y operación deshacer."
+    },
+    "AG": {
+      "url_now": [
+        "dateFrom",
+        "dateTo",
+        "family",
+        "system",
+        "component",
+        "padron",
+        "rankingDimension",
+        "rankingMetric",
+        "evolutionView"
+      ],
+      "local_now": "",
+      "future": "view=resumen y calculation_id cuando el lector admita fijarlo.",
+      "notes": "Conservar scope de totales y coste referencial."
+    },
+    "AC": {
+      "url_now": [
+        "component",
+        "system",
+        "dateFrom",
+        "dateTo",
+        "family",
+        "padron",
+        "condition",
+        "unit",
+        "rankingDimension",
+        "rankingMetric"
+      ],
+      "local_now": "",
+      "future": "view=componente y calculation_id cuando sea soportado.",
+      "notes": "component/system son únicos aquí, repetidos en Resumen. No aplanar arrays."
+    },
+    "REPEAT": {
+      "url_now": [
+        "family",
+        "component",
+        "padron",
+        "caseType",
+        "severity",
+        "offset"
+      ],
+      "local_now": "Caso seleccionado.",
+      "future": "case_id (id del resultado actual) + calculation_id para detalle, previa resolución acotada.",
+      "notes": "No convertir los casos históricos en episodios severos ni agregarles atención independiente."
+    },
+    "HL": {
+      "url_now": [
+        "component",
+        "system",
+        "family",
+        "code",
+        "condition",
+        "groupBy",
+        "offset"
+      ],
+      "local_now": "Intervalos abiertos; válido/excluido/todos y página; publicación del panel.",
+      "future": "intervals=1, interval_status, interval_offset y calculation_id.",
+      "notes": "condition=GLOBAL y familia/código únicos; no reutilizar estos parámetros como listas de Salidas."
+    },
+    "LIQ": {
+      "url_now": [
+        "liquid",
+        "until",
+        "family",
+        "view",
+        "vehicle"
+      ],
+      "local_now": "offset del ranking, months=3/6/12, evidencia abierta, periodo y página.",
+      "future": "offset, months, evidence, evidenceFrom/evidenceTo/evidenceOffset y calculation_id.",
+      "notes": "15.000 km y GLN US; days/from/unit antiguos no seleccionan ventana ni excluyen litros."
+    },
+    "PROJ": {
+      "url_now": [
+        "view",
+        "family",
+        "query",
+        "offset",
+        "demandOffset"
+      ],
+      "local_now": "Cálculo fijado, vehículos desplegados y página de repuestos.",
+      "future": "expanded_vehicle, partsOffset, calculation_id.",
+      "notes": "view=upcoming/demand; vehículos=25, demanda/repuestos=50; familia/query no filtran demanda global."
+    },
+    "ALERT": {
+      "url_now": [
+        "kind",
+        "view",
+        "subject",
+        "query",
+        "offset",
+        "alert_case",
+        "target"
+      ],
+      "local_now": "Publicación fijada, página de evidencia, motivo y borrador de atención.",
+      "future": "calculation_id y evidenceOffset.",
+      "notes": "25 casos; target=mp se conserva desde Preventivos. No confundir view active/history con proyección o líquidos."
+    },
+    "CRITERIA": {
+      "url_now": [],
+      "local_now": "subject, borrador, versión, motivo, simulation_id y snapshot.",
+      "future": "subject en URL; simulación y borrador solo memoria del editor.",
+      "notes": "Cambiar un borrador invalida simulación. API de simulación POST requiere W."
+    },
+    "INT": {
+      "url_now": [],
+      "local_now": "padron, offset, campaña/operación seleccionada y borrador.",
+      "future": "padron, offset, campaign_id y work_type en consultas; form/campaign en apertura; nunca fechas/notas de borrador.",
+      "notes": "La UI actual no restaura estos filtros tras recarga; no declarar que ya lo hace."
+    },
+    "IMPORT": {
+      "url_now": [],
+      "local_now": "Archivos elegidos, job más reciente, progreso y aceptación.",
+      "future": "jobId en ruta; job/subview como adaptador solo de consulta.",
+      "notes": "No conservar archivos ni aceptación de advertencias en URL o almacenamiento de navegación."
+    },
+    "TECH": {
+      "url_now": [],
+      "local_now": "Atributo, alias, editor por padrón y borrador.",
+      "future": "attribute en Catálogo técnico; dato del bus desde vehicleSection=technical.",
+      "notes": "Nunca confundir alias compartido con corrección por padrón."
+    },
+    "LEGACY_ALERT": {
+      "url_now": [
+        "attention_status",
+        "alert_page"
+      ],
+      "local_now": "Acción seleccionada.",
+      "future": "Mantener lector legacy contextual en próximo MP; no traducir estados a episodios severos sin equivalencia.",
+      "notes": "No crear otra bandeja severa. Estos controles siguen en AlertList/VehicleDetail aunque el acceso principal redirige."
+    },
+    "SESSION": {
+      "url_now": [],
+      "local_now": "Acceso, contraseña, error, estado de fuentes y reintento.",
+      "future": "",
+      "notes": "Nunca contraseñas, csrf, cookies o archivos en navegación. Datos de oficina solo con capacidades ya habilitadas."
+    }
+  },
+  "sources": {
+    "nav": {
+      "frontend": [
+        {
+          "file": "apps/web/src/App.tsx",
+          "symbol": "App",
+          "line": 78
+        },
+        {
+          "file": "apps/web/src/navigation.ts",
+          "symbol": "resolveRoute",
+          "line": 81
+        },
+        {
+          "file": "apps/web/src/navigation.ts",
+          "symbol": "navigate",
+          "line": 139
+        },
+        {
+          "file": "apps/web/src/AutoSidebar.tsx",
+          "symbol": "AutoSidebar",
+          "line": 6
+        },
+        {
+          "file": "apps/web/src/ModuleHome.tsx",
+          "symbol": "ModuleHome",
+          "line": 14
+        }
+      ],
+      "endpoints": [],
+      "authority": "Presentación y estado de navegación; no permisos."
+    },
+    "pv": {
+      "frontend": [
+        {
+          "file": "apps/web/src/App.tsx",
+          "symbol": "App",
+          "line": 78
+        },
+        {
+          "file": "apps/web/src/VehicleDetail.tsx",
+          "symbol": "VehicleDetail",
+          "line": 19
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/panel.py",
+          "symbol": "panel",
+          "line": 58,
+          "method": "GET",
+          "path": "/preventivos/panel"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/preventivos.py",
+          "symbol": "get_padron_detail",
+          "line": 395,
+          "method": "GET",
+          "path": "/preventivos/padrones/{padron}"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/preventivos.py",
+          "symbol": "list_padron_alerts",
+          "line": 761,
+          "method": "GET",
+          "path": "/preventivos/padrones/{padron}/alertas"
+        }
+      ],
+      "authority": "Publicación preventiva y operaciones MP; no cálculo en React."
+    },
+    "mp": {
+      "frontend": [
+        {
+          "file": "apps/web/src/Operations.tsx",
+          "symbol": "MaintenanceForm",
+          "line": 24
+        },
+        {
+          "file": "apps/web/src/Operations.tsx",
+          "symbol": "MaintenanceTransition",
+          "line": 410
+        },
+        {
+          "file": "apps/web/src/NextMaintenancePackage.tsx",
+          "symbol": "NextMaintenancePackage",
+          "line": 297
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/preventivos.py",
+          "symbol": "get_maintenance_plan",
+          "line": 334,
+          "method": "GET",
+          "path": "/preventivos/padrones/{padron}/plan-mantenimiento"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/preventivos.py",
+          "symbol": "create_maintenance",
+          "line": 532,
+          "method": "POST",
+          "path": "/preventivos/mantenimientos"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/preventivos.py",
+          "symbol": "update_maintenance_status",
+          "line": 650,
+          "method": "PATCH",
+          "path": "/preventivos/mantenimientos/{record_id}/estado"
+        }
+      ],
+      "authority": "Operations es el único editor MP; estado y ejecución auditados."
+    },
+    "ficha": {
+      "frontend": [
+        {
+          "file": "apps/web/src/Ficha.tsx",
+          "symbol": "FichaVehicles",
+          "line": 154
+        },
+        {
+          "file": "apps/web/src/Ficha.tsx",
+          "symbol": "FichaVehicle",
+          "line": 1500
+        },
+        {
+          "file": "apps/web/src/Ficha.tsx",
+          "symbol": "FichaComponents",
+          "line": 397
+        },
+        {
+          "file": "apps/web/src/Ficha.tsx",
+          "symbol": "FichaComponent",
+          "line": 1073
+        },
+        {
+          "file": "apps/web/src/Ficha.tsx",
+          "symbol": "FichaCriticalComponents",
+          "line": 598
+        },
+        {
+          "file": "apps/web/src/Ficha.tsx",
+          "symbol": "ComponentSheetDetail",
+          "line": 1803
+        },
+        {
+          "file": "apps/web/src/Ficha.tsx",
+          "symbol": "CodeUsageDetail",
+          "line": 1419
+        },
+        {
+          "file": "apps/web/src/Ficha.tsx",
+          "symbol": "InsufficientOutputs",
+          "line": 1945
+        },
+        {
+          "file": "apps/web/src/VehicleModules.tsx",
+          "symbol": "VehicleModules",
+          "line": 39
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/ficha.py",
+          "symbol": "list_ficha_vehicles",
+          "line": 487,
+          "method": "GET",
+          "path": "/ficha/padrones"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/ficha.py",
+          "symbol": "get_ficha_vehicle",
+          "line": 555,
+          "method": "GET",
+          "path": "/ficha/padrones/{padron}"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/ficha.py",
+          "symbol": "list_ficha_components",
+          "line": 157,
+          "method": "GET",
+          "path": "/ficha/componentes"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/ficha.py",
+          "symbol": "get_ficha_component",
+          "line": 388,
+          "method": "GET",
+          "path": "/ficha/componentes/detalle"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/ficha.py",
+          "symbol": "compare_ficha_components",
+          "line": 251,
+          "method": "GET",
+          "path": "/ficha/componentes/comparacion"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/ficha.py",
+          "symbol": "get_insufficient_outputs",
+          "line": 53,
+          "method": "GET",
+          "path": "/ficha/padrones/{padron}/salidas-bajo-minimo"
+        }
+      ],
+      "authority": "Resultados publicados de Ficha; evidencia y últimos usos conservan cálculo y código exacto."
+    },
+    "tech": {
+      "frontend": [
+        {
+          "file": "apps/web/src/TechnicalCompatibility.tsx",
+          "symbol": "VehicleTechnicalPanel",
+          "line": 62
+        },
+        {
+          "file": "apps/web/src/TechnicalCompatibility.tsx",
+          "symbol": "TechnicalFieldEditor",
+          "line": 134
+        },
+        {
+          "file": "apps/web/src/TechnicalCompatibility.tsx",
+          "symbol": "CatalogTools",
+          "line": 339
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/compatibility.py",
+          "symbol": "technical_catalog",
+          "line": 167,
+          "method": "GET",
+          "path": "/ficha/catalogo-tecnico"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/compatibility.py",
+          "symbol": "add_catalog_value",
+          "line": 194,
+          "method": "POST",
+          "path": "/ficha/catalogo-tecnico"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/compatibility.py",
+          "symbol": "set_alias",
+          "line": 212,
+          "method": "POST",
+          "path": "/ficha/catalogo-tecnico/alias"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/compatibility.py",
+          "symbol": "technical_profile",
+          "line": 258,
+          "method": "GET",
+          "path": "/ficha/padrones/{padron}/datos-tecnicos"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/compatibility.py",
+          "symbol": "correct_profile",
+          "line": 279,
+          "method": "PATCH",
+          "path": "/ficha/padrones/{padron}/datos-tecnicos"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/compatibility.py",
+          "symbol": "restore_profile",
+          "line": 354,
+          "method": "POST",
+          "path": "/ficha/padrones/{padron}/datos-tecnicos/restaurar"
+        }
+      ],
+      "authority": "Corrección por padrón en Flota; valores/alias compartidos en Catálogo. Fuentes Excel no se reescriben."
+    },
+    "catalog": {
+      "frontend": [
+        {
+          "file": "apps/web/src/Components.tsx",
+          "symbol": "Components",
+          "line": 125
+        },
+        {
+          "file": "apps/web/src/Components.tsx",
+          "symbol": "ComponentEditor",
+          "line": 1488
+        },
+        {
+          "file": "apps/web/src/CodeActivity.tsx",
+          "symbol": "CodeActivityDialog",
+          "line": 6
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/components.py",
+          "symbol": "list_components",
+          "line": 569,
+          "method": "GET",
+          "path": "/preventivos/componentes"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/components.py",
+          "symbol": "list_controlled_components",
+          "line": 1088,
+          "method": "GET",
+          "path": "/preventivos/componentes/agrupados"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/components.py",
+          "symbol": "get_controlled_component",
+          "line": 1145,
+          "method": "GET",
+          "path": "/preventivos/componentes/agrupados/detalle"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/components.py",
+          "symbol": "get_component",
+          "line": 1153,
+          "method": "GET",
+          "path": "/preventivos/componentes/{code}"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/components.py",
+          "symbol": "save_component_correction",
+          "line": 1976,
+          "method": "POST",
+          "path": "/preventivos/componentes/{code}/correccion"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/components.py",
+          "symbol": "save_controlled_component",
+          "line": 1518,
+          "method": "POST",
+          "path": "/preventivos/componentes/agrupados/correccion"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/components.py",
+          "symbol": "set_code_state",
+          "line": 1928,
+          "method": "PATCH",
+          "path": "/preventivos/componentes/{code}/estado"
+        }
+      ],
+      "authority": "Catálogo operativo sobre Maestro/Plan y códigos observados en Salidas; equivalencias/clasificación y disponibilidad independientes."
+    },
+    "workspace": {
+      "frontend": [
+        {
+          "file": "apps/web/src/ComponentWorkspace.tsx",
+          "symbol": "ComponentWorkspace",
+          "line": 29
+        },
+        {
+          "file": "apps/web/src/WorkspaceDialogs.tsx",
+          "symbol": "WorkspaceDialogs",
+          "line": 14
+        },
+        {
+          "file": "apps/web/src/ComponentLegacyEditor.tsx",
+          "symbol": "WorkspaceEditor",
+          "line": 48
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/component_workspace.py",
+          "symbol": "workspace_configuration",
+          "line": 631,
+          "method": "GET",
+          "path": "/preventivos/componentes/mesa/configuracion"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/component_workspace.py",
+          "symbol": "workspace_inbox",
+          "line": 636,
+          "method": "GET",
+          "path": "/preventivos/componentes/mesa/bandeja"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/component_workspace.py",
+          "symbol": "configure",
+          "line": 707,
+          "method": "PATCH",
+          "path": "/preventivos/componentes/mesa/configuracion"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/component_workspace.py",
+          "symbol": "move",
+          "line": 806,
+          "method": "POST",
+          "path": "/preventivos/componentes/mesa/mover"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/component_workspace.py",
+          "symbol": "remove_variant",
+          "line": 842,
+          "method": "POST",
+          "path": "/preventivos/componentes/mesa/variantes/{identity}/eliminar"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/compatibility.py",
+          "symbol": "create_variant",
+          "line": 709,
+          "method": "POST",
+          "path": "/preventivos/componentes/compatibilidades/variantes"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/compatibility.py",
+          "symbol": "update_variant",
+          "line": 801,
+          "method": "PUT",
+          "path": "/preventivos/componentes/compatibilidades/variantes/{identity}"
+        }
+      ],
+      "authority": "Productos y uso es la autoridad de estructura. Arrastrar y Mover a comparten operación."
+    },
+    "compat": {
+      "frontend": [
+        {
+          "file": "apps/web/src/TechnicalCompatibility.tsx",
+          "symbol": "CodeCompatibilityDialog",
+          "line": 498
+        },
+        {
+          "file": "apps/web/src/TechnicalCompatibility.tsx",
+          "symbol": "VariantCompatibilityDialog",
+          "line": 590
+        },
+        {
+          "file": "apps/web/src/TechnicalCompatibility.tsx",
+          "symbol": "ComponentRuleDialog",
+          "line": 1212
+        },
+        {
+          "file": "apps/web/src/TechnicalCompatibility.tsx",
+          "symbol": "CompatibilityResults",
+          "line": 1467
+        },
+        {
+          "file": "apps/web/src/OilProposals.tsx",
+          "symbol": "OilProposals",
+          "line": 6
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/compatibility.py",
+          "symbol": "compatibility_configuration",
+          "line": 656,
+          "method": "GET",
+          "path": "/preventivos/componentes/compatibilidades/configuracion"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/compatibility.py",
+          "symbol": "compatibility_results",
+          "line": 661,
+          "method": "GET",
+          "path": "/preventivos/componentes/compatibilidades/resultados"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/compatibility.py",
+          "symbol": "compatibility_proposals",
+          "line": 691,
+          "method": "GET",
+          "path": "/preventivos/componentes/compatibilidades/propuestas"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/compatibility.py",
+          "symbol": "save_declarations",
+          "line": 813,
+          "method": "POST",
+          "path": "/preventivos/componentes/compatibilidades/lote"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/compatibility.py",
+          "symbol": "preview",
+          "line": 835,
+          "method": "POST",
+          "path": "/preventivos/componentes/compatibilidades/simular"
+        }
+      ],
+      "authority": "Declaraciones explícitas actuales, simulación y publicación independiente de compatibilidad."
+    },
+    "keywords": {
+      "frontend": [
+        {
+          "file": "apps/web/src/WorkspaceDialogs.tsx",
+          "symbol": "WorkspaceDialogs",
+          "line": 14
+        },
+        {
+          "file": "apps/web/src/ComponentWorkspace.tsx",
+          "symbol": "ComponentWorkspace",
+          "line": 29
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/component_workspace.py",
+          "symbol": "configure",
+          "line": 707,
+          "method": "PATCH",
+          "path": "/preventivos/componentes/mesa/configuracion"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/component_workspace.py",
+          "symbol": "workspace_inbox",
+          "line": 636,
+          "method": "GET",
+          "path": "/preventivos/componentes/mesa/bandeja"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/compatibility.py",
+          "symbol": "save_keywords",
+          "line": 721,
+          "method": "PUT",
+          "path": "/preventivos/componentes/compatibilidades/variantes/{identity}/palabras-clave"
+        }
+      ],
+      "authority": "Patrones/sugerencias sin clasificar; guardar patrones no clasifica ni cambia reglas técnicas."
+    },
+    "freq": {
+      "frontend": [
+        {
+          "file": "apps/web/src/WorkspaceFrequencies.tsx",
+          "symbol": "WorkspaceFrequencies",
+          "line": 10
+        },
+        {
+          "file": "apps/web/src/WorkspaceFrequencyException.tsx",
+          "symbol": "WorkspaceFrequencyException",
+          "line": 25
+        },
+        {
+          "file": "apps/web/src/ComponentWorkspace.tsx",
+          "symbol": "ComponentWorkspace",
+          "line": 29
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/component_workspace.py",
+          "symbol": "preview_frequency",
+          "line": 657,
+          "method": "POST",
+          "path": "/preventivos/componentes/mesa/frecuencias/simular"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/component_workspace.py",
+          "symbol": "configure",
+          "line": 707,
+          "method": "PATCH",
+          "path": "/preventivos/componentes/mesa/configuracion"
+        }
+      ],
+      "authority": "Frecuencia general/variante/excepción técnica en workspace; datos heredados conservados como transición."
+    },
+    "minimum": {
+      "frontend": [
+        {
+          "file": "apps/web/src/MinimumChange.tsx",
+          "symbol": "MinimumChange",
+          "line": 42
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/component_workspace.py",
+          "symbol": "minimum_quantities",
+          "line": 220,
+          "method": "GET",
+          "path": "/preventivos/componentes/mesa/cantidades-minimas"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/component_workspace.py",
+          "symbol": "save_minimum_quantity",
+          "line": 225,
+          "method": "PUT",
+          "path": "/preventivos/componentes/mesa/cantidades-minimas"
+        }
+      ],
+      "authority": "Mínimo código > variante > componente > Excel; editor separado, con versiones."
+    },
+    "consumption": {
+      "frontend": [
+        {
+          "file": "apps/web/src/WorkspaceConsumption.tsx",
+          "symbol": "WorkspaceConsumption",
+          "line": 113
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/component_workspace.py",
+          "symbol": "recent_outputs",
+          "line": 364,
+          "method": "GET",
+          "path": "/preventivos/componentes/mesa/salidas"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/component_workspace.py",
+          "symbol": "consumption",
+          "line": 937,
+          "method": "PUT",
+          "path": "/preventivos/componentes/mesa/consumo"
+        }
+      ],
+      "authority": "Tipo de control, capacidad/cupo/unidad y ventana existentes; no umbrales de severidad."
+    },
+    "plans": {
+      "frontend": [
+        {
+          "file": "apps/web/src/Components.tsx",
+          "symbol": "FamilyPlanView",
+          "line": 618
+        },
+        {
+          "file": "apps/web/src/Components.tsx",
+          "symbol": "PlanSubstituteEditor",
+          "line": 502
+        },
+        {
+          "file": "apps/web/src/Components.tsx",
+          "symbol": "SequenceIntervalEditor",
+          "line": 957
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/components.py",
+          "symbol": "family_plan_components",
+          "line": 747,
+          "method": "GET",
+          "path": "/preventivos/componentes/planes"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/components.py",
+          "symbol": "save_plan_code_substitutes",
+          "line": 843,
+          "method": "POST",
+          "path": "/preventivos/componentes/planes/sustitutos"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/components.py",
+          "symbol": "save_plan_sequence_interval",
+          "line": 959,
+          "method": "POST",
+          "path": "/preventivos/componentes/planes/secuencia/intervalo"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/components.py",
+          "symbol": "restore_plan_sequence_interval",
+          "line": 1036,
+          "method": "POST",
+          "path": "/preventivos/componentes/planes/secuencia/intervalo/restaurar"
+        }
+      ],
+      "authority": "Plan por familia y secuencia MP. No duplicar aquí editor de frecuencia del producto."
+    },
+    "history": {
+      "frontend": [
+        {
+          "file": "apps/web/src/Components.tsx",
+          "symbol": "ComponentHistoryView",
+          "line": 1905
+        },
+        {
+          "file": "apps/web/src/WorkspaceDialogs.tsx",
+          "symbol": "WorkspaceDialogs",
+          "line": 14
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/components.py",
+          "symbol": "component_history",
+          "line": 692,
+          "method": "GET",
+          "path": "/preventivos/componentes/historial"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/components.py",
+          "symbol": "undo_component_correction",
+          "line": 2114,
+          "method": "POST",
+          "path": "/preventivos/componentes/correcciones/{kind}/{correction_id}/deshacer"
+        }
+      ],
+      "authority": "Auditoría y deshacer con motivo/versión; historial contextual reutiliza el mismo lector."
+    },
+    "analysis": {
+      "frontend": [
+        {
+          "file": "apps/web/src/Analysis.tsx",
+          "symbol": "AnalysisGeneralView",
+          "line": 138
+        },
+        {
+          "file": "apps/web/src/AnalysisComponent.tsx",
+          "symbol": "AnalysisComponentView",
+          "line": 85
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/analysis.py",
+          "symbol": "get_analysis_general",
+          "line": 141,
+          "method": "GET",
+          "path": "/analisis/general"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/analysis.py",
+          "symbol": "get_analysis_component",
+          "line": 296,
+          "method": "GET",
+          "path": "/analisis/componentes"
+        }
+      ],
+      "authority": "Movimientos y resúmenes publicados de Salidas; costes referenciales, no contables."
+    },
+    "repeat": {
+      "frontend": [
+        {
+          "file": "apps/web/src/Analysis.tsx",
+          "symbol": "RepeatedOutputsView",
+          "line": 590
+        },
+        {
+          "file": "apps/web/src/Analysis.tsx",
+          "symbol": "RepeatedCaseDetail",
+          "line": 479
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/analysis.py",
+          "symbol": "get_repeated_outputs",
+          "line": 577,
+          "method": "GET",
+          "path": "/analisis/salidas-repetidas"
+        }
+      ],
+      "authority": "Investigación histórica por reglas publicadas; distinta de atención de Alertas."
+    },
+    "historical": {
+      "frontend": [
+        {
+          "file": "apps/web/src/HistoricalLife.tsx",
+          "symbol": "HistoricalLifeView",
+          "line": 284
+        },
+        {
+          "file": "apps/web/src/HistoricalLife.tsx",
+          "symbol": "IntervalDetail",
+          "line": 119
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/historical_life.py",
+          "symbol": "historical_life",
+          "line": 30,
+          "method": "GET",
+          "path": "/analisis/vida-historica"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/historical_life.py",
+          "symbol": "historical_intervals",
+          "line": 164,
+          "method": "GET",
+          "path": "/analisis/vida-historica/intervalos"
+        }
+      ],
+      "authority": "Intervalos históricos, exclusiones y tasas históricas; no ventana actual de líquidos."
+    },
+    "liquid": {
+      "frontend": [
+        {
+          "file": "apps/web/src/LiquidConsumption.tsx",
+          "symbol": "LiquidConsumption",
+          "line": 78
+        },
+        {
+          "file": "apps/web/src/LiquidConsumption.tsx",
+          "symbol": "LiquidDetail",
+          "line": 312
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/liquid_consumption.py",
+          "symbol": "options",
+          "line": 65,
+          "method": "GET",
+          "path": "/ficha/consumo-liquidos/opciones"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/liquid_consumption.py",
+          "symbol": "ranking",
+          "line": 84,
+          "method": "GET",
+          "path": "/ficha/consumo-liquidos/ranking"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/liquid_consumption.py",
+          "symbol": "history",
+          "line": 117,
+          "method": "GET",
+          "path": "/ficha/consumo-liquidos/padrones/{padron}"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/liquid_consumption.py",
+          "symbol": "evidence",
+          "line": 149,
+          "method": "GET",
+          "path": "/ficha/consumo-liquidos/padrones/{padron}/salidas"
+        }
+      ],
+      "authority": "Hechos diarios publicados, 15.000 km, GLN US y referencia familiar/flota excluyendo propio bus."
+    },
+    "projection": {
+      "frontend": [
+        {
+          "file": "apps/web/src/Projection.tsx",
+          "symbol": "Projection",
+          "line": 168
+        },
+        {
+          "file": "apps/web/src/Projection.tsx",
+          "symbol": "VehicleLines",
+          "line": 106
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/projection.py",
+          "symbol": "projection_summary",
+          "line": 105,
+          "method": "GET",
+          "path": "/proyeccion/preventiva/resumen"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/projection.py",
+          "symbol": "projection_vehicles",
+          "line": 128,
+          "method": "GET",
+          "path": "/proyeccion/preventiva/vehiculos"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/projection.py",
+          "symbol": "projection_demand",
+          "line": 168,
+          "method": "GET",
+          "path": "/proyeccion/preventiva/demanda"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/projection.py",
+          "symbol": "projection_vehicle",
+          "line": 188,
+          "method": "GET",
+          "path": "/proyeccion/preventiva/vehiculos/{padron}"
+        }
+      ],
+      "authority": "Proyección preventiva publicada, páginas y demanda global; no stock ni demanda histórica externa."
+    },
+    "alerts": {
+      "frontend": [
+        {
+          "file": "apps/web/src/OperationalAlerts.tsx",
+          "symbol": "OperationalAlerts",
+          "line": 32
+        },
+        {
+          "file": "apps/web/src/OperationalAlerts.tsx",
+          "symbol": "AlertDetail",
+          "line": 250
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/alerts.py",
+          "symbol": "summary",
+          "line": 125,
+          "method": "GET",
+          "path": "/alertas/resumen"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/alerts.py",
+          "symbol": "listing",
+          "line": 194,
+          "method": "GET",
+          "path": "/alertas"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/alerts.py",
+          "symbol": "detail",
+          "line": 389,
+          "method": "GET",
+          "path": "/alertas/{alert_id}"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/alerts.py",
+          "symbol": "evidence",
+          "line": 415,
+          "method": "GET",
+          "path": "/alertas/{alert_id}/evidencia"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/alerts.py",
+          "symbol": "attention",
+          "line": 467,
+          "method": "POST",
+          "path": "/alertas/{alert_id}/acciones"
+        }
+      ],
+      "authority": "Casos, episodios y atención únicos; temporalidad y publicación de Alertas."
+    },
+    "criteria": {
+      "frontend": [
+        {
+          "file": "apps/web/src/AlertConfiguration.tsx",
+          "symbol": "AlertConfiguration",
+          "line": 15
+        },
+        {
+          "file": "apps/web/src/AlertConfiguration.tsx",
+          "symbol": "SettingsEditor",
+          "line": 59
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/alerts.py",
+          "symbol": "settings_read",
+          "line": 234,
+          "method": "GET",
+          "path": "/alertas/configuracion"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/alerts.py",
+          "symbol": "simulate",
+          "line": 260,
+          "method": "POST",
+          "path": "/alertas/configuracion/simular"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/alerts.py",
+          "symbol": "simulation_read",
+          "line": 295,
+          "method": "GET",
+          "path": "/alertas/configuracion/simular/{simulation_id}"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/alerts.py",
+          "symbol": "settings_write",
+          "line": 368,
+          "method": "PUT",
+          "path": "/alertas/configuracion"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/alerts.py",
+          "symbol": "component_settings_write",
+          "line": 373,
+          "method": "PUT",
+          "path": "/alertas/configuracion/componentes/{subject_id}"
+        }
+      ],
+      "authority": "Criterios globales o por sujeto componente/sistema; simulación del borrador antes de guardar."
+    },
+    "intervention": {
+      "frontend": [
+        {
+          "file": "apps/web/src/Interventions.tsx",
+          "symbol": "Interventions",
+          "line": 560
+        },
+        {
+          "file": "apps/web/src/Interventions.tsx",
+          "symbol": "InterventionForm",
+          "line": 285
+        },
+        {
+          "file": "apps/web/src/Interventions.tsx",
+          "symbol": "InterventionVehicleFields",
+          "line": 60
+        },
+        {
+          "file": "apps/web/src/Interventions.tsx",
+          "symbol": "InterventionLife",
+          "line": 160
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/interventions.py",
+          "symbol": "history",
+          "line": 186,
+          "method": "GET",
+          "path": "/ficha/intervenciones"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/interventions.py",
+          "symbol": "options",
+          "line": 63,
+          "method": "GET",
+          "path": "/ficha/intervenciones/opciones"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/interventions.py",
+          "symbol": "odometer_preview",
+          "line": 113,
+          "method": "GET",
+          "path": "/ficha/intervenciones/kilometraje"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/interventions.py",
+          "symbol": "frequency_preview",
+          "line": 292,
+          "method": "GET",
+          "path": "/ficha/intervenciones/frecuencias"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/interventions.py",
+          "symbol": "execute",
+          "line": 329,
+          "method": "POST",
+          "path": "/ficha/intervenciones"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/interventions.py",
+          "symbol": "cancel",
+          "line": 421,
+          "method": "POST",
+          "path": "/ficha/intervenciones/{identity}/anular"
+        }
+      ],
+      "authority": "Registro externo, vida asignada, cantidad, idempotencia y anulación versionada; no salidas ERP."
+    },
+    "campaign": {
+      "frontend": [
+        {
+          "file": "apps/web/src/Interventions.tsx",
+          "symbol": "Interventions",
+          "line": 560
+        },
+        {
+          "file": "apps/web/src/Interventions.tsx",
+          "symbol": "InterventionForm",
+          "line": 285
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/interventions.py",
+          "symbol": "campaigns",
+          "line": 147,
+          "method": "GET",
+          "path": "/ficha/intervenciones/campanas"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/interventions.py",
+          "symbol": "create_campaign",
+          "line": 154,
+          "method": "POST",
+          "path": "/ficha/intervenciones/campanas"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/interventions.py",
+          "symbol": "update_campaign",
+          "line": 168,
+          "method": "PUT",
+          "path": "/ficha/intervenciones/campanas/{identity}"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/interventions.py",
+          "symbol": "execute",
+          "line": 329,
+          "method": "POST",
+          "path": "/ficha/intervenciones"
+        }
+      ],
+      "authority": "La plantilla y su ejecución son operaciones distintas; reutilizar InterventionForm sin copiarlo."
+    },
+    "import": {
+      "frontend": [
+        {
+          "file": "apps/web/src/ExcelImport.tsx",
+          "symbol": "ExcelImport",
+          "line": 47
+        },
+        {
+          "file": "apps/web/src/views.tsx",
+          "symbol": "BatchList",
+          "line": 125
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/preventivos.py",
+          "symbol": "list_import_batches",
+          "line": 299,
+          "method": "GET",
+          "path": "/preventivos/importaciones"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/excel_imports.py",
+          "symbol": "catalog",
+          "line": 77,
+          "method": "GET",
+          "path": "/preventivos/importaciones/excel"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/excel_imports.py",
+          "symbol": "create_upload",
+          "line": 89,
+          "method": "POST",
+          "path": "/preventivos/importaciones/excel"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/excel_imports.py",
+          "symbol": "get_upload",
+          "line": 127,
+          "method": "GET",
+          "path": "/preventivos/importaciones/excel/{job_id}"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/excel_imports.py",
+          "symbol": "upload_file",
+          "line": 132,
+          "method": "PUT",
+          "path": "/preventivos/importaciones/excel/{job_id}/archivos/{file_name}"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/excel_imports.py",
+          "symbol": "validate_upload",
+          "line": 170,
+          "method": "POST",
+          "path": "/preventivos/importaciones/excel/{job_id}/validar"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/excel_imports.py",
+          "symbol": "confirm_upload",
+          "line": 182,
+          "method": "POST",
+          "path": "/preventivos/importaciones/excel/{job_id}/confirmar"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/excel_imports.py",
+          "symbol": "cancel_upload",
+          "line": 203,
+          "method": "POST",
+          "path": "/preventivos/importaciones/excel/{job_id}/descartar"
+        }
+      ],
+      "authority": "Carga, revisión, confirmación y worker existentes. Mantener catálogo real de archivos admitidos."
+    },
+    "publication": {
+      "frontend": [
+        {
+          "file": "apps/web/src/publicationState.ts",
+          "symbol": "usePublicationObserver",
+          "line": 32
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/publications.py",
+          "symbol": "publication_state",
+          "line": 16,
+          "method": "GET",
+          "path": "/preventivos/publicaciones/estado"
+        }
+      ],
+      "authority": "Estado pequeño; no recalcular ni descargar todos los módulos al navegar."
+    },
+    "legacyAlerts": {
+      "frontend": [
+        {
+          "file": "apps/web/src/views.tsx",
+          "symbol": "AlertList",
+          "line": 9
+        },
+        {
+          "file": "apps/web/src/Operations.tsx",
+          "symbol": "AlertActionForm",
+          "line": 487
+        },
+        {
+          "file": "apps/web/src/VehicleDetail.tsx",
+          "symbol": "VehicleDetail",
+          "line": 19
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/routes/preventivos.py",
+          "symbol": "list_all_alerts",
+          "line": 782,
+          "method": "GET",
+          "path": "/preventivos/alertas"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/preventivos.py",
+          "symbol": "list_padron_alerts",
+          "line": 761,
+          "method": "GET",
+          "path": "/preventivos/padrones/{padron}/alertas"
+        },
+        {
+          "file": "apps/api/src/allin_api/routes/preventivos.py",
+          "symbol": "create_alert_action",
+          "line": 797,
+          "method": "POST",
+          "path": "/preventivos/alertas/{alert_id}/acciones"
+        }
+      ],
+      "authority": "Identidades legacy y acciones existentes. Acceso principal de Preventivos ya redirige a Alertas severas."
+    },
+    "session": {
+      "frontend": [
+        {
+          "file": "apps/web/src/session.tsx",
+          "symbol": "SessionBoundary",
+          "line": 123
+        },
+        {
+          "file": "apps/web/src/session.tsx",
+          "symbol": "Freshness",
+          "line": 55
+        }
+      ],
+      "endpoints": [
+        {
+          "file": "apps/api/src/allin_api/auth.py",
+          "symbol": "login",
+          "line": 111,
+          "method": "POST",
+          "path": "/auth/login"
+        },
+        {
+          "file": "apps/api/src/allin_api/auth.py",
+          "symbol": "me",
+          "line": 171,
+          "method": "GET",
+          "path": "/auth/me"
+        },
+        {
+          "file": "apps/api/src/allin_api/auth.py",
+          "symbol": "logout",
+          "line": 184,
+          "method": "POST",
+          "path": "/auth/logout"
+        },
+        {
+          "file": "apps/api/src/allin_api/auth.py",
+          "symbol": "change_password",
+          "line": 204,
+          "method": "POST",
+          "path": "/auth/password"
+        },
+        {
+          "file": "apps/api/src/allin_api/office_status.py",
+          "symbol": "sources",
+          "line": 36,
+          "method": "GET",
+          "path": "/system/sources"
+        },
+        {
+          "file": "apps/api/src/allin_api/office_status.py",
+          "symbol": "ingestions",
+          "line": 79,
+          "method": "GET",
+          "path": "/system/ingestions"
+        },
+        {
+          "file": "apps/api/src/allin_api/office_status.py",
+          "symbol": "retry_ingestion",
+          "line": 101,
+          "method": "POST",
+          "path": "/system/ingestions/{capture_id}/retry"
+        }
+      ],
+      "authority": "Sesión y estado de fuentes existentes; no configurar oficina ni exponer herramientas de cuentas CLI."
+    }
+  },
+  "routes": [
+    {
+      "id": "R00",
+      "old": "/ ; /app ; /app/",
+      "destination": "home",
+      "profiles": [
+        "NAV"
+      ],
+      "transform": "Inicio futuro resume; el selector actual queda accesible en menú global durante la transición.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R01",
+      "old": "/app/alertas/bandeja",
+      "destination": "alerts",
+      "profiles": [
+        "ALERT"
+      ],
+      "transform": "Copiar parámetros tipados del perfil sin cambiar valores ni alcance.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R02",
+      "old": "/app/alertas/configuracion",
+      "destination": "criteria",
+      "profiles": [
+        "CRITERIA"
+      ],
+      "transform": "Mismo SettingsEditor; subject pasa a estado consultable en la URL futura, no el borrador.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R03",
+      "old": "/app/ficha/vehiculos",
+      "destination": "vehicles",
+      "profiles": [
+        "FV"
+      ],
+      "transform": "Conservar lista=1 y autoapertura del alias sin lista. La entrada nueva del menú pide lista=1 explícitamente.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R04",
+      "old": "/app/ficha/vehiculos/:padron",
+      "destination": "vehicle",
+      "profiles": [
+        "FV",
+        "BUS"
+      ],
+      "transform": "encodeURIComponent del padrón; conservar pestaña, sistema enfocado y filtros. La identidad va en ruta, no se deriva de una búsqueda.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R05",
+      "old": "/app/ficha/componentes",
+      "destination": "pieces",
+      "profiles": [
+        "PIECES"
+      ],
+      "transform": "Copiar parámetros tipados del perfil sin cambiar valores ni alcance.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R06",
+      "old": "/app/ficha/componentes/detalle",
+      "destination": "piece",
+      "profiles": [
+        "PIECE"
+      ],
+      "transform": "Identidad obligatoria entity_component + entity_system, incluido sistema vacío explícito; no separar por guion ni inferir por descripción.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R07",
+      "old": "/app/ficha/componentes-criticos",
+      "destination": "critics",
+      "profiles": [
+        "CRIT"
+      ],
+      "transform": "Copiar parámetros tipados del perfil sin cambiar valores ni alcance.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R08",
+      "old": "/app/ficha/consumo-liquidos",
+      "destination": "liquids",
+      "profiles": [
+        "LIQ"
+      ],
+      "transform": "Copiar parámetros tipados del perfil sin cambiar valores ni alcance.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R09",
+      "old": "/app/ficha/intervenciones",
+      "destination": "works",
+      "profiles": [
+        "INT"
+      ],
+      "transform": "La página antigua combina campañas e intervenciones. Conservar como composición temporal bajo view=legacy; nueva navegación separa Trabajos y Campañas.",
+      "fallback": "No redirigir a un listado que oculte las campañas o las operaciones aún no trasladadas.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R10",
+      "old": "/app/analisis/resumen",
+      "destination": "erp",
+      "profiles": [
+        "AG"
+      ],
+      "transform": "Añadir view=resumen; conservar filtros múltiples, periodo, ranking y evolución.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R11",
+      "old": "/app/analisis/por-componente",
+      "destination": "erp",
+      "profiles": [
+        "AC"
+      ],
+      "transform": "Añadir view=componente; conservar component/system únicos, condición, unidad y ranking; no convertirlos en arrays.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R12",
+      "old": "/app/analisis/vida-historica",
+      "destination": "historical",
+      "profiles": [
+        "HL"
+      ],
+      "transform": "Copiar parámetros tipados del perfil sin cambiar valores ni alcance.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R13",
+      "old": "/app/analisis/salidas-repetidas",
+      "destination": "repeat",
+      "profiles": [
+        "REPEAT"
+      ],
+      "transform": "Copiar parámetros tipados del perfil sin cambiar valores ni alcance.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R14",
+      "old": "/app/preventivos/vehiculos",
+      "destination": "schedule",
+      "profiles": [
+        "PV"
+      ],
+      "transform": "vehicle abre el detalle del próximo MP, no otra ficha general. Desde él se enlaza a la ficha canónica de Flota.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R15",
+      "old": "/app/preventivos/alertas",
+      "destination": "alerts",
+      "profiles": [
+        "ALERT",
+        "LEGACY_ALERT"
+      ],
+      "transform": "Conservar kind=overdue&target=mp. Solo filtros compatibles pasan a bandeja; los demás permanecen en el contexto de retorno. No traducir atención legacy a episodios severos.",
+      "fallback": "App.tsx hoy redirige a una URL constante. Las acciones legacy conservan su lector contextual; no crear segunda bandeja severa.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R16",
+      "old": "/app/preventivos/importaciones",
+      "destination": "imports",
+      "profiles": [
+        "IMPORT"
+      ],
+      "transform": "Copiar parámetros tipados del perfil sin cambiar valores ni alcance.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R17",
+      "old": "/app/componentes/controlados",
+      "destination": "catalog",
+      "profiles": [
+        "CAT",
+        "CW"
+      ],
+      "transform": "Copiar parámetros tipados del perfil sin cambiar valores ni alcance.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R18",
+      "old": "/app/componentes/codigos",
+      "destination": "codes",
+      "profiles": [
+        "CAT",
+        "CW"
+      ],
+      "transform": "Copiar parámetros tipados del perfil sin cambiar valores ni alcance.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R19",
+      "old": "/app/componentes/planes",
+      "destination": "plans",
+      "profiles": [
+        "PLAN"
+      ],
+      "transform": "Copiar parámetros tipados del perfil sin cambiar valores ni alcance.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R20",
+      "old": "/app/componentes/pendientes",
+      "destination": "codes",
+      "profiles": [
+        "CAT"
+      ],
+      "transform": "Añadir view=revision, sort=status y limit=30 solo cuando no estaban fijados. status válido repetido conserva selección; sin selección, expandir pending/conflict/unclassified como hace Components. No equivale a Por clasificar.",
+      "fallback": "Conservar la vista actual hasta soportar la misma consulta. Solo un status=unclassified exclusivo puede ofrecer el enlace equivalente a Por clasificar.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R21",
+      "old": "/app/componentes/historial",
+      "destination": "catalogHistory",
+      "profiles": [
+        "HISTORY"
+      ],
+      "transform": "Copiar parámetros tipados del perfil sin cambiar valores ni alcance.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R22",
+      "old": "/app/proyeccion/preventiva",
+      "destination": "forecast",
+      "profiles": [
+        "PROJ"
+      ],
+      "transform": "Copiar parámetros tipados del perfil sin cambiar valores ni alcance.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R23",
+      "old": "Cualquier ruta de Componentes con edit_code=:code",
+      "destination": "code",
+      "profiles": [
+        "CAT",
+        "CW"
+      ],
+      "transform": "Priorizar código exacto; si se abrió sobre un componente, conservar ese padre y su consulta en el retorno. No copiar el editor de código.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R24",
+      "old": "Cualquier ruta de Componentes con edit_component=:component",
+      "destination": "catalogDetail",
+      "profiles": [
+        "CAT",
+        "CW"
+      ],
+      "transform": "Calificar sistema desde contexto o lector actual inequívoco. Sin sistema o con homónimos, mantener gestión agrupada de transición y pedir selección; no inventar identidad.",
+      "fallback": "GAP04: el lector agrupado actual recibe solo component. No activar una gestión por par sobre un grupo ambiguo.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    },
+    {
+      "id": "R25",
+      "old": "edit_component + frequencyCode / compatibilityCode",
+      "destination": "catalogDetail",
+      "profiles": [
+        "CAT",
+        "CW"
+      ],
+      "transform": "Mantener código exacto y padre; frequencyCode abre sección frecuencias, compatibilityCode abre su regla en Productos y uso. componentSection antiguo no reactiva una pestaña retirada.",
+      "fallback": "Mantener la consulta actual hasta verificar el adaptador.",
+      "return_to": "Consulta exacta de origen; sin historial válido, padre semántico del destino."
+    }
+  ],
+  "surfaces": [
+    {
+      "id": "U01",
+      "label": "Inicio: selector actual",
+      "kind": "pantalla",
+      "source": "nav",
+      "destination": "home",
+      "routes": [
+        "R00"
+      ],
+      "profiles": [
+        "NAV"
+      ],
+      "read_actions": [
+        "Elegir módulo",
+        "Ir a Inicio"
+      ],
+      "write_actions": [],
+      "treatment": "sustituir",
+      "permission": "R",
+      "editor_owner": "inicio",
+      "notes": "Resumen operativo futuro sin duplicar lectores ni editores."
+    },
+    {
+      "id": "U02",
+      "label": "Navegación global, local, móvil y ancestros",
+      "kind": "navegación",
+      "source": "nav",
+      "destination": "home",
+      "routes": [
+        "R00"
+      ],
+      "profiles": [
+        "NAV"
+      ],
+      "read_actions": [
+        "Cambiar módulo",
+        "Plegar/desplegar",
+        "Menú móvil",
+        "Ancestro",
+        "Atrás/Adelante",
+        "Enlace directo"
+      ],
+      "write_actions": [],
+      "treatment": "unificar",
+      "permission": "R",
+      "editor_owner": "inicio",
+      "notes": "Seis áreas; barra desplegada por defecto. Mismos permisos en ambas distribuciones."
+    },
+    {
+      "id": "U03",
+      "label": "Actualizar vista, avisos y recuperación de carga",
+      "kind": "estado",
+      "source": "publication",
+      "destination": "home",
+      "routes": [
+        "R00"
+      ],
+      "profiles": [
+        "NAV"
+      ],
+      "read_actions": [
+        "Actualizar consulta",
+        "Reintentar lectura",
+        "Cerrar aviso",
+        "Recuperar módulo",
+        "Consultar estado pequeño"
+      ],
+      "write_actions": [],
+      "treatment": "conservar",
+      "permission": "R",
+      "editor_owner": "inicio",
+      "notes": "Mantener última publicación válida; no disparar cálculo por navegar."
+    },
+    {
+      "id": "U04",
+      "label": "Página no encontrada",
+      "kind": "estado",
+      "source": "nav",
+      "destination": "home",
+      "routes": [
+        "R00"
+      ],
+      "profiles": [
+        "NAV"
+      ],
+      "read_actions": [
+        "Volver a Inicio"
+      ],
+      "write_actions": [],
+      "treatment": "conservar",
+      "permission": "R",
+      "editor_owner": "inicio",
+      "notes": "No aceptar cualquier URL desconocida ni transformar un identificador inválido en primer registro."
+    },
+    {
+      "id": "U05",
+      "label": "Acceso, contraseña y sesión",
+      "kind": "formulario",
+      "source": "session",
+      "destination": "account",
+      "routes": [],
+      "profiles": [
+        "SESSION"
+      ],
+      "read_actions": [
+        "Consultar perfil",
+        "Cerrar sesión"
+      ],
+      "write_actions": [
+        "Ingresar",
+        "Cambiar contraseña"
+      ],
+      "treatment": "conservar",
+      "permission": "SELF",
+      "editor_owner": "utilidades",
+      "notes": ""
+    },
+    {
+      "id": "U06",
+      "label": "Estado de fuentes y publicaciones",
+      "kind": "utilidad",
+      "source": "session",
+      "destination": "dataStatus",
+      "routes": [],
+      "profiles": [
+        "SESSION"
+      ],
+      "read_actions": [
+        "Consultar estado por fuente",
+        "Último día correcto"
+      ],
+      "write_actions": [],
+      "treatment": "unificar",
+      "permission": "R",
+      "editor_owner": "datos",
+      "notes": "La utilidad global abre el mismo seguimiento de Datos; stock solo conserva estado/archivo, no crea módulo operativo nuevo."
+    },
+    {
+      "id": "U07",
+      "label": "Seguimiento y reintento de ingestas",
+      "kind": "formulario",
+      "source": "session",
+      "destination": "dataStatus",
+      "routes": [],
+      "profiles": [
+        "SESSION"
+      ],
+      "read_actions": [
+        "Consultar intentos y errores"
+      ],
+      "write_actions": [
+        "Reintentar captura"
+      ],
+      "treatment": "trasladar",
+      "permission": "ADMIN",
+      "editor_owner": "datos",
+      "notes": "Conservar capacidad de oficina ya habilitada; no configurarla ni activarla aquí."
+    },
+    {
+      "id": "A01",
+      "label": "Bandeja severa y resúmenes",
+      "kind": "pantalla",
+      "source": "alerts",
+      "destination": "alerts",
+      "routes": [
+        "R01",
+        "R15"
+      ],
+      "profiles": [
+        "ALERT"
+      ],
+      "read_actions": [
+        "Filtrar tipo/estado/sujeto/texto",
+        "Paginar",
+        "Abrir caso",
+        "Actualizar publicación"
+      ],
+      "write_actions": [],
+      "treatment": "conservar",
+      "permission": "R",
+      "editor_owner": "alertas",
+      "notes": ""
+    },
+    {
+      "id": "A02",
+      "label": "Caso severo, evidencia e historial",
+      "kind": "diálogo",
+      "source": "alerts",
+      "destination": "alerts",
+      "routes": [
+        "R01"
+      ],
+      "profiles": [
+        "ALERT"
+      ],
+      "read_actions": [
+        "Ver hechos y episodio",
+        "Paginar evidencia",
+        "Ver acciones",
+        "Abrir vehículo",
+        "Abrir catálogo",
+        "Abrir investigación"
+      ],
+      "write_actions": [],
+      "treatment": "conservar",
+      "permission": "R",
+      "editor_owner": "alertas",
+      "notes": "Caso/episodio únicos; enlaces de líquidos y repeticiones conservan publicación, periodo y retorno."
+    },
+    {
+      "id": "A03",
+      "label": "Atención del caso severo",
+      "kind": "formulario",
+      "source": "alerts",
+      "destination": "alerts",
+      "routes": [
+        "R01"
+      ],
+      "profiles": [
+        "ALERT"
+      ],
+      "read_actions": [
+        "Revisar estado actual"
+      ],
+      "write_actions": [
+        "Guardar atención con motivo y versión"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "alertas",
+      "notes": "409 conserva borrador; no crear acciones ficticias al abrir o navegar."
+    },
+    {
+      "id": "A04",
+      "label": "Criterios globales y por componente/sistema",
+      "kind": "pantalla",
+      "source": "criteria",
+      "destination": "criteria",
+      "routes": [
+        "R02"
+      ],
+      "profiles": [
+        "CRITERIA"
+      ],
+      "read_actions": [
+        "Elegir alcance",
+        "Consultar umbrales y vigencias"
+      ],
+      "write_actions": [
+        "Editar umbrales"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "alertas",
+      "notes": ""
+    },
+    {
+      "id": "A05",
+      "label": "Simular criterios, guardar o usar general",
+      "kind": "formulario",
+      "source": "criteria",
+      "destination": "criteria",
+      "routes": [
+        "R02"
+      ],
+      "profiles": [
+        "CRITERIA"
+      ],
+      "read_actions": [
+        "Consultar simulación y publicación"
+      ],
+      "write_actions": [
+        "Simular borrador",
+        "Guardar con motivo y versión",
+        "Restaurar a general con simulación vigente"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "alertas",
+      "notes": "No reutilizar simulación de otro borrador, revisión o publicación."
+    },
+    {
+      "id": "F01",
+      "label": "Lista y selección automática de vehículos",
+      "kind": "pantalla",
+      "source": "ficha",
+      "destination": "vehicles",
+      "routes": [
+        "R03"
+      ],
+      "profiles": [
+        "FV"
+      ],
+      "read_actions": [
+        "Buscar padrón exacto",
+        "Filtrar familia/estado operativo",
+        "Paginar",
+        "Abrir ficha",
+        "Ver lista",
+        "Recordar último padrón"
+      ],
+      "write_actions": [],
+      "treatment": "trasladar",
+      "permission": "R",
+      "editor_owner": "flota",
+      "notes": ""
+    },
+    {
+      "id": "F02",
+      "label": "Ficha por padrón y sistemas",
+      "kind": "pantalla",
+      "source": "ficha",
+      "destination": "vehicle",
+      "routes": [
+        "R04"
+      ],
+      "profiles": [
+        "BUS"
+      ],
+      "read_actions": [
+        "Cambiar padrón",
+        "Ver estado de piezas",
+        "Abrir sistema",
+        "Todos los sistemas",
+        "Buscar pieza",
+        "Filtrar estados",
+        "Ver procedencia y corte"
+      ],
+      "write_actions": [],
+      "treatment": "unificar",
+      "permission": "R",
+      "editor_owner": "flota",
+      "notes": "Única ficha canónica; no confundir componente/sistema con identidad del código."
+    },
+    {
+      "id": "F03",
+      "label": "Detalle de pieza del bus y salidas bajo mínimo",
+      "kind": "diálogo",
+      "source": "ficha",
+      "destination": "vehicle",
+      "routes": [
+        "R04"
+      ],
+      "profiles": [
+        "BUS"
+      ],
+      "read_actions": [
+        "Consultar progreso y evidencia",
+        "Paginar salidas inferiores al mínimo",
+        "Abrir compatibilidad en Catálogo",
+        "Ir a trabajos",
+        "Abrir registro de intervención"
+      ],
+      "write_actions": [],
+      "treatment": "conservar",
+      "permission": "R",
+      "editor_owner": "flota",
+      "notes": ""
+    },
+    {
+      "id": "F04",
+      "label": "Datos técnicos efectivos del bus",
+      "kind": "pantalla",
+      "source": "tech",
+      "destination": "vehicle",
+      "routes": [
+        "R04"
+      ],
+      "profiles": [
+        "BUS",
+        "TECH"
+      ],
+      "read_actions": [
+        "Consultar valor, procedencia y discrepancia"
+      ],
+      "write_actions": [],
+      "treatment": "conservar",
+      "permission": "R",
+      "editor_owner": "flota",
+      "notes": ""
+    },
+    {
+      "id": "F05",
+      "label": "Corrección/restauración técnica por atributo",
+      "kind": "formulario",
+      "source": "tech",
+      "destination": "vehicle",
+      "routes": [
+        "R04"
+      ],
+      "profiles": [
+        "BUS",
+        "TECH"
+      ],
+      "read_actions": [
+        "Consultar opciones y corrección previa"
+      ],
+      "write_actions": [
+        "Guardar atributo verificado",
+        "Restaurar dato importado con motivo/versión"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "flota",
+      "notes": "No trasladar este editor a Catálogo técnico compartido."
+    },
+    {
+      "id": "F06",
+      "label": "Componentes en toda la flota",
+      "kind": "pantalla",
+      "source": "ficha",
+      "destination": "pieces",
+      "routes": [
+        "R05"
+      ],
+      "profiles": [
+        "PIECES"
+      ],
+      "read_actions": [
+        "Buscar componente",
+        "Filtrar sistemas",
+        "Paginar",
+        "Abrir identidad componente/sistema"
+      ],
+      "write_actions": [],
+      "treatment": "trasladar",
+      "permission": "R",
+      "editor_owner": "flota",
+      "notes": ""
+    },
+    {
+      "id": "F07",
+      "label": "Estado de pieza por código y bus",
+      "kind": "pantalla",
+      "source": "ficha",
+      "destination": "piece",
+      "routes": [
+        "R06"
+      ],
+      "profiles": [
+        "PIECE"
+      ],
+      "read_actions": [
+        "Elegir Todos/código exacto",
+        "Filtrar familia/estado",
+        "Paginar padrones",
+        "Abrir bus",
+        "Consultar análisis",
+        "Abrir gestión del producto"
+      ],
+      "write_actions": [],
+      "treatment": "trasladar",
+      "permission": "R",
+      "editor_owner": "flota",
+      "notes": ""
+    },
+    {
+      "id": "F08",
+      "label": "Último uso del código en un bus",
+      "kind": "diálogo",
+      "source": "ficha",
+      "destination": "piece",
+      "routes": [
+        "R06"
+      ],
+      "profiles": [
+        "PIECE"
+      ],
+      "read_actions": [
+        "Consultar uso abierto/cerrado",
+        "Ver código, descripción y evidencia"
+      ],
+      "write_actions": [],
+      "treatment": "conservar",
+      "permission": "R",
+      "editor_owner": "flota",
+      "notes": "No afirmar instalación física ni reabrir uso cerrado por cambio de otro código."
+    },
+    {
+      "id": "F09",
+      "label": "Selección y comparación de críticos",
+      "kind": "pantalla",
+      "source": "ficha",
+      "destination": "critics",
+      "routes": [
+        "R07"
+      ],
+      "profiles": [
+        "CRIT"
+      ],
+      "read_actions": [
+        "Elegir alcance manual/plan",
+        "Buscar/seleccionar componentes",
+        "Quitar selección",
+        "Filtrar familias/estados",
+        "Ordenar",
+        "Paginar",
+        "Desplegar padrón y pieza"
+      ],
+      "write_actions": [],
+      "treatment": "trasladar",
+      "permission": "R",
+      "editor_owner": "flota",
+      "notes": ""
+    },
+    {
+      "id": "F10",
+      "label": "Histórico por intervalos",
+      "kind": "pantalla",
+      "source": "historical",
+      "destination": "historical",
+      "routes": [
+        "R12"
+      ],
+      "profiles": [
+        "HL"
+      ],
+      "read_actions": [
+        "Seleccionar componente/sistema",
+        "Elegir familia/código/condición únicos",
+        "Agrupar",
+        "Paginar",
+        "Abrir intervalos"
+      ],
+      "write_actions": [],
+      "treatment": "trasladar",
+      "permission": "R",
+      "editor_owner": "flota",
+      "notes": ""
+    },
+    {
+      "id": "F11",
+      "label": "Detalle de intervalos válidos/excluidos",
+      "kind": "diálogo",
+      "source": "historical",
+      "destination": "historical",
+      "routes": [
+        "R12"
+      ],
+      "profiles": [
+        "HL"
+      ],
+      "read_actions": [
+        "Cambiar válido/excluido/todos",
+        "Paginar",
+        "Consultar evidencia y cantidades"
+      ],
+      "write_actions": [],
+      "treatment": "conservar",
+      "permission": "R",
+      "editor_owner": "flota",
+      "notes": "Fijar cálculo del panel; no reevaluar con reglas actuales."
+    },
+    {
+      "id": "F12",
+      "label": "Ranking de consumo de líquidos",
+      "kind": "pantalla",
+      "source": "liquid",
+      "destination": "liquids",
+      "routes": [
+        "R08"
+      ],
+      "profiles": [
+        "LIQ"
+      ],
+      "read_actions": [
+        "Seleccionar líquido y corte",
+        "Filtrar familia/comparables",
+        "Paginar",
+        "Abrir padrón",
+        "Actualizar publicación"
+      ],
+      "write_actions": [],
+      "treatment": "trasladar",
+      "permission": "R",
+      "editor_owner": "flota",
+      "notes": ""
+    },
+    {
+      "id": "F13",
+      "label": "Histórico mensual de consumo",
+      "kind": "diálogo",
+      "source": "liquid",
+      "destination": "liquids",
+      "routes": [
+        "R08"
+      ],
+      "profiles": [
+        "LIQ"
+      ],
+      "read_actions": [
+        "Elegir 3/6/12 meses",
+        "Consultar tasa/referencia",
+        "Abrir evidencia del mes",
+        "Cerrar y recuperar foco"
+      ],
+      "write_actions": [],
+      "treatment": "conservar",
+      "permission": "R",
+      "editor_owner": "flota",
+      "notes": ""
+    },
+    {
+      "id": "F14",
+      "label": "Evidencia ERP del consumo",
+      "kind": "detalle",
+      "source": "liquid",
+      "destination": "liquids",
+      "routes": [
+        "R08"
+      ],
+      "profiles": [
+        "LIQ"
+      ],
+      "read_actions": [
+        "Elegir periodo mensual",
+        "Paginar salidas",
+        "Consultar código/OT/unidad original"
+      ],
+      "write_actions": [],
+      "treatment": "conservar",
+      "permission": "R",
+      "editor_owner": "flota",
+      "notes": "No confundir sus tasas con Vida histórica ni el detector de repeticiones."
+    },
+    {
+      "id": "M01",
+      "label": "Estado preventivo por padrón",
+      "kind": "pantalla",
+      "source": "pv",
+      "destination": "schedule",
+      "routes": [
+        "R14"
+      ],
+      "profiles": [
+        "PV"
+      ],
+      "read_actions": [
+        "Buscar placa/padrón",
+        "Filtrar familia/estado/próximo MP",
+        "Ordenar",
+        "Paginar",
+        "Abrir próximo MP"
+      ],
+      "write_actions": [],
+      "treatment": "trasladar",
+      "permission": "R",
+      "editor_owner": "mantenimiento",
+      "notes": ""
+    },
+    {
+      "id": "M02",
+      "label": "Detalle preventivo y procedencia",
+      "kind": "diálogo",
+      "source": "pv",
+      "destination": "schedule",
+      "routes": [
+        "R14"
+      ],
+      "profiles": [
+        "PV"
+      ],
+      "read_actions": [
+        "Consultar anclas/km/estado",
+        "Ver incidencias",
+        "Abrir ficha canónica de Flota"
+      ],
+      "write_actions": [],
+      "treatment": "unificar",
+      "permission": "R",
+      "editor_owner": "mantenimiento",
+      "notes": "Extraer detalle de mantenimiento de VehicleDetail; no crear otra ficha general."
+    },
+    {
+      "id": "M03",
+      "label": "Paquete del próximo MP",
+      "kind": "detalle",
+      "source": "mp",
+      "destination": "schedule",
+      "routes": [
+        "R14"
+      ],
+      "profiles": [
+        "PV"
+      ],
+      "read_actions": [
+        "Consultar cambios/tareas/pendientes",
+        "Pestañas del paquete",
+        "Abrir repuesto, frecuencia, compatibilidad y evidencia"
+      ],
+      "write_actions": [],
+      "treatment": "conservar",
+      "permission": "R",
+      "editor_owner": "mantenimiento",
+      "notes": ""
+    },
+    {
+      "id": "M04",
+      "label": "Detalle de producto del paquete MP",
+      "kind": "diálogo",
+      "source": "mp",
+      "destination": "schedule",
+      "routes": [
+        "R14"
+      ],
+      "profiles": [
+        "PV"
+      ],
+      "read_actions": [
+        "Ver código/alternativas/evidencia",
+        "Abrir gestión única de Catálogo"
+      ],
+      "write_actions": [],
+      "treatment": "conservar",
+      "permission": "R",
+      "editor_owner": "mantenimiento",
+      "notes": ""
+    },
+    {
+      "id": "M05",
+      "label": "Registro de ejecución MP",
+      "kind": "formulario",
+      "source": "mp",
+      "destination": "schedule",
+      "routes": [
+        "R14"
+      ],
+      "profiles": [
+        "PV"
+      ],
+      "read_actions": [
+        "Consultar plan vigente"
+      ],
+      "write_actions": [
+        "Registrar padrón/MP/fecha/OT/notas/estado",
+        "Marcar actividades y observación por no realizadas"
+      ],
+      "treatment": "unificar",
+      "permission": "RW",
+      "editor_owner": "mantenimiento",
+      "notes": "Único MaintenanceForm desde programación, bus y atajos. Mantener bloqueo ante resultado de escritura incierto."
+    },
+    {
+      "id": "M06",
+      "label": "Historial MP por bus",
+      "kind": "detalle",
+      "source": "pv",
+      "destination": "works",
+      "routes": [
+        "R14"
+      ],
+      "profiles": [
+        "PV"
+      ],
+      "read_actions": [
+        "Consultar origen/estado/observaciones/checklist",
+        "Abrir confirmación o anulación"
+      ],
+      "write_actions": [],
+      "treatment": "unificar",
+      "permission": "R",
+      "editor_owner": "mantenimiento",
+      "notes": "Lector actual por bus. Listado global MP pendiente GAP02; no escanear todos los buses."
+    },
+    {
+      "id": "M07",
+      "label": "Confirmar/anular MP registrado",
+      "kind": "formulario",
+      "source": "mp",
+      "destination": "works",
+      "routes": [
+        "R14"
+      ],
+      "profiles": [
+        "PV"
+      ],
+      "read_actions": [
+        "Consultar registro y elegibilidad"
+      ],
+      "write_actions": [
+        "Confirmar pendiente",
+        "Anular con motivo/versión"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "mantenimiento",
+      "notes": "No editar ni anular fuentes Excel; conservar ventanas y reglas existentes."
+    },
+    {
+      "id": "M08",
+      "label": "Previsión de próximos MP",
+      "kind": "pantalla",
+      "source": "projection",
+      "destination": "forecast",
+      "routes": [
+        "R22"
+      ],
+      "profiles": [
+        "PROJ"
+      ],
+      "read_actions": [
+        "Filtrar vehículos por familia/texto",
+        "Paginar",
+        "Expandir repuestos",
+        "Actualizar publicación"
+      ],
+      "write_actions": [],
+      "treatment": "trasladar",
+      "permission": "R",
+      "editor_owner": "mantenimiento",
+      "notes": ""
+    },
+    {
+      "id": "M09",
+      "label": "Demanda global y repuestos paginados",
+      "kind": "detalle",
+      "source": "projection",
+      "destination": "forecast",
+      "routes": [
+        "R22"
+      ],
+      "profiles": [
+        "PROJ"
+      ],
+      "read_actions": [
+        "Cambiar próximos MP/demanda",
+        "Paginar demanda",
+        "Paginar repuestos de padrón",
+        "Ver costes parciales"
+      ],
+      "write_actions": [],
+      "treatment": "conservar",
+      "permission": "R",
+      "editor_owner": "mantenimiento",
+      "notes": "Demanda no se filtra por búsqueda/familia de vehículos; conservar horizonte contractual."
+    },
+    {
+      "id": "M10",
+      "label": "Lista de intervenciones externas",
+      "kind": "pantalla",
+      "source": "intervention",
+      "destination": "works",
+      "routes": [
+        "R09"
+      ],
+      "profiles": [
+        "INT"
+      ],
+      "read_actions": [
+        "Buscar padrón",
+        "Paginar",
+        "Ver campaña, cantidad, vida, fecha/km y estado"
+      ],
+      "write_actions": [],
+      "treatment": "trasladar",
+      "permission": "R",
+      "editor_owner": "mantenimiento",
+      "notes": ""
+    },
+    {
+      "id": "M11",
+      "label": "Registrar reparación/reemplazo externo",
+      "kind": "formulario",
+      "source": "intervention",
+      "destination": "works",
+      "routes": [
+        "R09",
+        "R04"
+      ],
+      "profiles": [
+        "INT"
+      ],
+      "read_actions": [
+        "Previsualizar km por bus/fecha",
+        "Consultar frecuencia y vida efectiva"
+      ],
+      "write_actions": [
+        "Añadir/quitar padrones",
+        "Registrar componentes, cantidad, condición, vida, código opcional y observaciones"
+      ],
+      "treatment": "unificar",
+      "permission": "RW",
+      "editor_owner": "mantenimiento",
+      "notes": "Mismo InterventionForm desde pieza, trabajos y campañas; no inventa consumo ERP."
+    },
+    {
+      "id": "M12",
+      "label": "Anular intervención externa",
+      "kind": "formulario",
+      "source": "intervention",
+      "destination": "work",
+      "routes": [
+        "R09"
+      ],
+      "profiles": [
+        "INT"
+      ],
+      "read_actions": [
+        "Consultar registro"
+      ],
+      "write_actions": [
+        "Anular con motivo/versión"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "mantenimiento",
+      "notes": "Detalle por ID pendiente; mantener acción en fila existente hasta tener lector GAP02."
+    },
+    {
+      "id": "M13",
+      "label": "Campañas existentes",
+      "kind": "pantalla",
+      "source": "campaign",
+      "destination": "campaigns",
+      "routes": [
+        "R09"
+      ],
+      "profiles": [
+        "INT"
+      ],
+      "read_actions": [
+        "Consultar plantillas y componentes",
+        "Abrir campaña",
+        "Añadir padrones"
+      ],
+      "write_actions": [],
+      "treatment": "trasladar",
+      "permission": "R",
+      "editor_owner": "mantenimiento",
+      "notes": ""
+    },
+    {
+      "id": "M14",
+      "label": "Crear/editar plantilla de campaña",
+      "kind": "formulario",
+      "source": "campaign",
+      "destination": "campaign",
+      "routes": [
+        "R09"
+      ],
+      "profiles": [
+        "INT"
+      ],
+      "read_actions": [
+        "Consultar plantilla y versión"
+      ],
+      "write_actions": [
+        "Guardar nombre/notas/componentes/condición/cantidad/vida",
+        "Editar plantilla existente"
+      ],
+      "treatment": "unificar",
+      "permission": "RW",
+      "editor_owner": "mantenimiento",
+      "notes": "Guardar plantilla no registra ejecución. Versiones y cantidades conservadas."
+    },
+    {
+      "id": "M15",
+      "label": "Aplicar campaña a padrones",
+      "kind": "formulario",
+      "source": "campaign",
+      "destination": "campaign",
+      "routes": [
+        "R09"
+      ],
+      "profiles": [
+        "INT"
+      ],
+      "read_actions": [
+        "Consultar plantilla",
+        "Previsualizar vida/km por bus"
+      ],
+      "write_actions": [
+        "Añadir/quitar padrones con fechas/km",
+        "Registrar ejecución idempotente"
+      ],
+      "treatment": "unificar",
+      "permission": "RW",
+      "editor_owner": "mantenimiento",
+      "notes": "Se reutiliza InterventionForm con campaign; detalle de participantes/ejecuciones requiere GAP01."
+    },
+    {
+      "id": "M16",
+      "label": "Planes por familia y MP",
+      "kind": "pantalla",
+      "source": "plans",
+      "destination": "plans",
+      "routes": [
+        "R19"
+      ],
+      "profiles": [
+        "PLAN"
+      ],
+      "read_actions": [
+        "Elegir familia/MP",
+        "Consultar secuencia ordinaria/extraordinaria",
+        "Filtrar/buscar actividades",
+        "Abrir detalle"
+      ],
+      "write_actions": [],
+      "treatment": "trasladar",
+      "permission": "R",
+      "editor_owner": "mantenimiento",
+      "notes": ""
+    },
+    {
+      "id": "M17",
+      "label": "Editar/restaurar recorrido entre MP",
+      "kind": "formulario",
+      "source": "plans",
+      "destination": "plans",
+      "routes": [
+        "R19"
+      ],
+      "profiles": [
+        "PLAN"
+      ],
+      "read_actions": [
+        "Consultar transición y buses afectados"
+      ],
+      "write_actions": [
+        "Guardar intervalo versionado",
+        "Restaurar intervalo con motivo"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "mantenimiento",
+      "notes": ""
+    },
+    {
+      "id": "M18",
+      "label": "Sustitutos de código del plan",
+      "kind": "formulario",
+      "source": "plans",
+      "destination": "plans",
+      "routes": [
+        "R19"
+      ],
+      "profiles": [
+        "PLAN"
+      ],
+      "read_actions": [
+        "Consultar repuesto y sustitutos"
+      ],
+      "write_actions": [
+        "Añadir/quitar sustitutos permitidos",
+        "Guardar con versión"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "mantenimiento",
+      "notes": "No es equivalencia de producto ni otro editor de frecuencias."
+    },
+    {
+      "id": "C01",
+      "label": "Componentes controlados",
+      "kind": "pantalla",
+      "source": "catalog",
+      "destination": "catalog",
+      "routes": [
+        "R17"
+      ],
+      "profiles": [
+        "CAT"
+      ],
+      "read_actions": [
+        "Buscar componente/código",
+        "Filtrar sistema/familia",
+        "Ordenar",
+        "Paginar",
+        "Abrir gestión"
+      ],
+      "write_actions": [],
+      "treatment": "trasladar",
+      "permission": "R",
+      "editor_owner": "catalogo",
+      "notes": ""
+    },
+    {
+      "id": "C02",
+      "label": "Catálogo de códigos ERP",
+      "kind": "pantalla",
+      "source": "catalog",
+      "destination": "codes",
+      "routes": [
+        "R18"
+      ],
+      "profiles": [
+        "CAT"
+      ],
+      "read_actions": [
+        "Buscar código/descripción",
+        "Filtrar componente/sistema/familia/estado/actividad",
+        "Ordenar",
+        "Paginar",
+        "Abrir código"
+      ],
+      "write_actions": [],
+      "treatment": "unificar",
+      "permission": "R",
+      "editor_owner": "catalogo",
+      "notes": "Vista del mismo catálogo, sin editor duplicado."
+    },
+    {
+      "id": "C03",
+      "label": "Pendientes actuales: pending/conflict/unclassified",
+      "kind": "pantalla",
+      "source": "catalog",
+      "destination": "codes",
+      "routes": [
+        "R20"
+      ],
+      "profiles": [
+        "CAT"
+      ],
+      "read_actions": [
+        "Consultar problemas",
+        "Filtrar estados de revisión",
+        "Paginar 30",
+        "Abrir código"
+      ],
+      "write_actions": [],
+      "treatment": "conservar",
+      "permission": "R",
+      "editor_owner": "catalogo",
+      "notes": "Composición de revisión conservada; solo unclassified alimenta Por clasificar."
+    },
+    {
+      "id": "C04",
+      "label": "Código ERP: Datos y procedencia",
+      "kind": "diálogo",
+      "source": "catalog",
+      "destination": "code",
+      "routes": [
+        "R23"
+      ],
+      "profiles": [
+        "CAT"
+      ],
+      "read_actions": [
+        "Consultar Maestro/Plan/descripciones ERP",
+        "Ver equivalentes",
+        "Ver disponibilidad"
+      ],
+      "write_actions": [
+        "Corregir componente/sistema y equivalencias explícitas con versión"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "catalogo",
+      "notes": ""
+    },
+    {
+      "id": "C05",
+      "label": "Código ERP: Uso y Frecuencia",
+      "kind": "detalle",
+      "source": "catalog",
+      "destination": "code",
+      "routes": [
+        "R23",
+        "R25"
+      ],
+      "profiles": [
+        "CAT",
+        "CW"
+      ],
+      "read_actions": [
+        "Ver uso heredado/propio",
+        "Abrir regla",
+        "Ver frecuencia actual y procedencia",
+        "Ir al editor único"
+      ],
+      "write_actions": [],
+      "treatment": "unificar",
+      "permission": "R",
+      "editor_owner": "catalogo",
+      "notes": "Frecuencia enlaza al workspace; no crear otra implementación de jerarquía."
+    },
+    {
+      "id": "C06",
+      "label": "Dejar de usar/reactivar código",
+      "kind": "formulario",
+      "source": "catalog",
+      "destination": "code",
+      "routes": [
+        "R23"
+      ],
+      "profiles": [
+        "CAT"
+      ],
+      "read_actions": [
+        "Consultar estado y versión"
+      ],
+      "write_actions": [
+        "Guardar disponibilidad con motivo/versión"
+      ],
+      "treatment": "unificar",
+      "permission": "RW",
+      "editor_owner": "catalogo",
+      "notes": "Casilla de mesa y diálogo del código comparten PATCH de estado; no desclasifica ni solicita recálculo."
+    },
+    {
+      "id": "C07",
+      "label": "Gestión del componente: tres secciones",
+      "kind": "diálogo",
+      "source": "workspace",
+      "destination": "catalogDetail",
+      "routes": [
+        "R24",
+        "R25"
+      ],
+      "profiles": [
+        "CAT",
+        "CW"
+      ],
+      "read_actions": [
+        "Productos y uso",
+        "Frecuencias",
+        "Control de salidas",
+        "Buscar código/producto",
+        "Consultar publicación"
+      ],
+      "write_actions": [],
+      "treatment": "trasladar",
+      "permission": "R",
+      "editor_owner": "catalogo",
+      "notes": "Convertir en página de gestión; mantener formularios breves en diálogo y misma lógica."
+    },
+    {
+      "id": "C08",
+      "label": "Nombre y sistema del componente",
+      "kind": "formulario",
+      "source": "workspace",
+      "destination": "catalogDetail",
+      "routes": [
+        "R24"
+      ],
+      "profiles": [
+        "CAT",
+        "CW"
+      ],
+      "read_actions": [
+        "Consultar identidad actual"
+      ],
+      "write_actions": [
+        "Editar nombre/sistema con concurrencia",
+        "Definir sistema faltante"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "catalogo",
+      "notes": "La mudanza no ejecuta renombrados ni adapta identidades guardadas."
+    },
+    {
+      "id": "C09",
+      "label": "Añadir, desasociar o mover código",
+      "kind": "formulario",
+      "source": "workspace",
+      "destination": "catalogDetail",
+      "routes": [
+        "R24"
+      ],
+      "profiles": [
+        "CAT",
+        "CW"
+      ],
+      "read_actions": [
+        "Elegir destino explícito",
+        "Buscar código sin clasificar"
+      ],
+      "write_actions": [
+        "Asociar código",
+        "Desasociar",
+        "Arrastrar",
+        "Mover a variante/directo/componente"
+      ],
+      "treatment": "unificar",
+      "permission": "RW",
+      "editor_owner": "catalogo",
+      "notes": "Una operación agrupada atómica; mantener expected_batch_key/versiones, sin selección múltiple nueva."
+    },
+    {
+      "id": "C10",
+      "label": "Crear/renombrar/eliminar variante",
+      "kind": "formulario",
+      "source": "workspace",
+      "destination": "catalogDetail",
+      "routes": [
+        "R24"
+      ],
+      "profiles": [
+        "CAT",
+        "CW"
+      ],
+      "read_actions": [
+        "Consultar variantes"
+      ],
+      "write_actions": [
+        "Crear nombre",
+        "Renombrar",
+        "Eliminar con confirmación"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "catalogo",
+      "notes": "Eliminar conserva códigos en componente y excepciones propias; no crea subvariantes."
+    },
+    {
+      "id": "C11",
+      "label": "Regla de compatibilidad general",
+      "kind": "formulario",
+      "source": "compat",
+      "destination": "catalogDetail",
+      "routes": [
+        "R24"
+      ],
+      "profiles": [
+        "CW"
+      ],
+      "read_actions": [
+        "Consultar alternativas y perfiles"
+      ],
+      "write_actions": [
+        "Editar condiciones OR/AND",
+        "Simular",
+        "Guardar regla general"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "catalogo",
+      "notes": ""
+    },
+    {
+      "id": "C12",
+      "label": "Compatibilidad compartida de variante",
+      "kind": "formulario",
+      "source": "compat",
+      "destination": "catalogDetail",
+      "routes": [
+        "R24"
+      ],
+      "profiles": [
+        "CW"
+      ],
+      "read_actions": [
+        "Consultar herencia y excepciones"
+      ],
+      "write_actions": [
+        "Editar regla compartida",
+        "Simular",
+        "Guardar sin cambiar excepciones propias"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "catalogo",
+      "notes": ""
+    },
+    {
+      "id": "C13",
+      "label": "Regla propia o heredada de código",
+      "kind": "formulario",
+      "source": "compat",
+      "destination": "catalogDetail",
+      "routes": [
+        "R25"
+      ],
+      "profiles": [
+        "CW"
+      ],
+      "read_actions": [
+        "Ver regla y vehículos",
+        "Paginar resultados",
+        "Filtrar estado/perfil"
+      ],
+      "write_actions": [
+        "Definir excepción",
+        "Usar compartida",
+        "Simular",
+        "Guardar borrador vigente"
+      ],
+      "treatment": "unificar",
+      "permission": "RW",
+      "editor_owner": "catalogo",
+      "notes": "Accesos desde código, mesa y ficha usan el mismo CodeCompatibilityDialog."
+    },
+    {
+      "id": "C14",
+      "label": "Palabras clave de componente/variante",
+      "kind": "formulario",
+      "source": "keywords",
+      "destination": "catalogDetail",
+      "routes": [
+        "R24"
+      ],
+      "profiles": [
+        "CW"
+      ],
+      "read_actions": [
+        "Consultar patrones y coincidencias"
+      ],
+      "write_actions": [
+        "Añadir/quitar/guardar patrones"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "catalogo",
+      "notes": "WorkspaceDialogs es el editor alcanzable; VariantKeywordsDialog queda como código auxiliar sin acceso actual."
+    },
+    {
+      "id": "C15",
+      "label": "Bandeja y sugerencias Sin clasificar",
+      "kind": "detalle",
+      "source": "keywords",
+      "destination": "unclassified",
+      "routes": [
+        "R20",
+        "R24"
+      ],
+      "profiles": [
+        "CW",
+        "CAT"
+      ],
+      "read_actions": [
+        "Buscar",
+        "Elegir sugeridas/todas/descartadas",
+        "Paginar",
+        "Ver ambigüedad y destino sugerido"
+      ],
+      "write_actions": [
+        "Asociar explícitamente",
+        "Descartar",
+        "Restaurar sugerencia"
+      ],
+      "treatment": "unificar",
+      "permission": "RW",
+      "editor_owner": "catalogo",
+      "notes": "Vista general y bandeja contextual comparten consulta/acción; no deducir compatibilidad desde palabras."
+    },
+    {
+      "id": "C16",
+      "label": "Frecuencia general y por variante",
+      "kind": "formulario",
+      "source": "freq",
+      "destination": "catalogDetail",
+      "routes": [
+        "R25"
+      ],
+      "profiles": [
+        "CW"
+      ],
+      "read_actions": [
+        "Consultar frecuencia efectiva/origen",
+        "Consultar simulación"
+      ],
+      "write_actions": [
+        "Editar general/variante",
+        "Usar herencia",
+        "Simular antes de guardar"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "catalogo",
+      "notes": "No cambiar secuencia MP ni crear frecuencias ficticias desde el prototipo."
+    },
+    {
+      "id": "C17",
+      "label": "Excepciones técnicas por variante",
+      "kind": "formulario",
+      "source": "freq",
+      "destination": "catalogDetail",
+      "routes": [
+        "R25"
+      ],
+      "profiles": [
+        "CW",
+        "TECH"
+      ],
+      "read_actions": [
+        "Consultar condiciones y perfiles afectados"
+      ],
+      "write_actions": [
+        "Crear/editar excepción",
+        "Eliminar con confirmación",
+        "Guardar con versión y simulación"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "catalogo",
+      "notes": ""
+    },
+    {
+      "id": "C18",
+      "label": "Transición de frecuencias y restricciones previas",
+      "kind": "formulario",
+      "source": "workspace",
+      "destination": "catalogDetail",
+      "routes": [
+        "R24",
+        "R25"
+      ],
+      "profiles": [
+        "CW"
+      ],
+      "read_actions": [
+        "Consultar frecuencias heredadas por código/familia",
+        "Revisar familias permitidas previas"
+      ],
+      "write_actions": [
+        "Restaurar ajuste previo o restricción mediante operación existente"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "catalogo",
+      "notes": "No reintroducir en navegación principal editores nuevos por familia/código retirados; preservar accesos transitorios existentes."
+    },
+    {
+      "id": "C19",
+      "label": "Cantidad mínima por general/variante/código",
+      "kind": "formulario",
+      "source": "minimum",
+      "destination": "catalogDetail",
+      "routes": [
+        "R24"
+      ],
+      "profiles": [
+        "CW"
+      ],
+      "read_actions": [
+        "Desplegar valores y procedencia"
+      ],
+      "write_actions": [
+        "Editar excepción o general",
+        "Restaurar herencia/Excel con versiones"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "catalogo",
+      "notes": ""
+    },
+    {
+      "id": "C20",
+      "label": "Control de salidas: piezas, varias unidades, líquidos",
+      "kind": "formulario",
+      "source": "consumption",
+      "destination": "catalogDetail",
+      "routes": [
+        "R24"
+      ],
+      "profiles": [
+        "CW"
+      ],
+      "read_actions": [
+        "Consultar política y diferencias",
+        "Ver salidas recientes"
+      ],
+      "write_actions": [
+        "Editar tipo/unidad/cupo/capacidad/ventana existentes",
+        "Guardar o cancelar"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "catalogo",
+      "notes": "Etiqueta nueva Control de salidas; mantiene reglas históricas y controles independientes de severidad."
+    },
+    {
+      "id": "C21",
+      "label": "Propuestas de aceite",
+      "kind": "diálogo",
+      "source": "compat",
+      "destination": "catalogDetail",
+      "routes": [
+        "R24"
+      ],
+      "profiles": [
+        "CW"
+      ],
+      "read_actions": [
+        "Consultar propuestas y códigos por revisar"
+      ],
+      "write_actions": [],
+      "treatment": "conservar",
+      "permission": "R",
+      "editor_owner": "catalogo",
+      "notes": "Acceso contextual actual de ACEITE MOTOR; no aplicar inicializaciones al reorganizar."
+    },
+    {
+      "id": "C22",
+      "label": "Historial contextual y global del catálogo",
+      "kind": "pantalla",
+      "source": "history",
+      "destination": "catalogHistory",
+      "routes": [
+        "R21",
+        "R24"
+      ],
+      "profiles": [
+        "HISTORY"
+      ],
+      "read_actions": [
+        "Consultar antes/después, actor, motivo y entidad",
+        "Abrir historial contextual"
+      ],
+      "write_actions": [],
+      "treatment": "unificar",
+      "permission": "R",
+      "editor_owner": "catalogo",
+      "notes": "Un lector; filtrar por identidad/códigos sin mezclar homónimos. Global conserva todo historial existente."
+    },
+    {
+      "id": "C23",
+      "label": "Deshacer corrección de catálogo",
+      "kind": "formulario",
+      "source": "history",
+      "destination": "catalogHistory",
+      "routes": [
+        "R21"
+      ],
+      "profiles": [
+        "HISTORY"
+      ],
+      "read_actions": [
+        "Consultar corrección seleccionada"
+      ],
+      "write_actions": [
+        "Deshacer con motivo/versión y conflicto"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "catalogo",
+      "notes": ""
+    },
+    {
+      "id": "C24",
+      "label": "Valores y alias técnicos compartidos",
+      "kind": "formulario",
+      "source": "tech",
+      "destination": "technicalCatalog",
+      "routes": [
+        "R04"
+      ],
+      "profiles": [
+        "TECH"
+      ],
+      "read_actions": [
+        "Elegir atributo",
+        "Consultar valores/alias"
+      ],
+      "write_actions": [
+        "Crear valor",
+        "Declarar/actualizar alias con versión"
+      ],
+      "treatment": "trasladar",
+      "permission": "RW",
+      "editor_owner": "catalogo",
+      "notes": "Actualmente dentro de Datos técnicos de un bus; extraer CatalogTools, dejando enlace desde la ficha."
+    },
+    {
+      "id": "D01",
+      "label": "Resumen de salidas ERP",
+      "kind": "pantalla",
+      "source": "analysis",
+      "destination": "erp",
+      "routes": [
+        "R10"
+      ],
+      "profiles": [
+        "AG"
+      ],
+      "read_actions": [
+        "Filtrar fechas/familias/sistemas/componentes/padrones",
+        "Cambiar ranking y métrica",
+        "Cambiar evolución",
+        "Limpiar filtros"
+      ],
+      "write_actions": [],
+      "treatment": "unificar",
+      "permission": "R",
+      "editor_owner": "datos",
+      "notes": ""
+    },
+    {
+      "id": "D02",
+      "label": "Salidas por componente/sistema",
+      "kind": "pantalla",
+      "source": "analysis",
+      "destination": "erp",
+      "routes": [
+        "R11"
+      ],
+      "profiles": [
+        "AC"
+      ],
+      "read_actions": [
+        "Seleccionar identidad",
+        "Filtrar periodo/familia/padrón/condición/unidad",
+        "Cambiar ranking",
+        "Ver movimientos",
+        "Abrir Histórico"
+      ],
+      "write_actions": [],
+      "treatment": "unificar",
+      "permission": "R",
+      "editor_owner": "datos",
+      "notes": "El lector actual devuelve resúmenes/movimientos; consulta ERP detallada paginada transversal depende de GAP05."
+    },
+    {
+      "id": "D03",
+      "label": "Investigación de repeticiones",
+      "kind": "pantalla",
+      "source": "repeat",
+      "destination": "repeat",
+      "routes": [
+        "R13"
+      ],
+      "profiles": [
+        "REPEAT"
+      ],
+      "read_actions": [
+        "Filtrar familia/componente/padrón/tipo/severidad",
+        "Paginar",
+        "Abrir caso"
+      ],
+      "write_actions": [],
+      "treatment": "trasladar",
+      "permission": "R",
+      "editor_owner": "datos",
+      "notes": ""
+    },
+    {
+      "id": "D04",
+      "label": "Evidencia del caso histórico repetido",
+      "kind": "diálogo",
+      "source": "repeat",
+      "destination": "repeat",
+      "routes": [
+        "R13"
+      ],
+      "profiles": [
+        "REPEAT"
+      ],
+      "read_actions": [
+        "Consultar eventos/OTs/códigos/km/cupo/referencia",
+        "Cerrar al mismo caso/lista"
+      ],
+      "write_actions": [],
+      "treatment": "conservar",
+      "permission": "R",
+      "editor_owner": "datos",
+      "notes": "No ofrece nuevo editor de atención. Enlace a Alertas solo si existe identidad de episodio relacionada."
+    },
+    {
+      "id": "D05",
+      "label": "Carga y revisión de archivos Excel",
+      "kind": "formulario",
+      "source": "import",
+      "destination": "imports",
+      "routes": [
+        "R16"
+      ],
+      "profiles": [
+        "IMPORT"
+      ],
+      "read_actions": [
+        "Ver archivos admitidos y límites",
+        "Consultar estado de carga"
+      ],
+      "write_actions": [
+        "Elegir fuentes completas",
+        "Crear carga",
+        "Subir archivos",
+        "Validar",
+        "Reintentar misma carga",
+        "Descartar"
+      ],
+      "treatment": "trasladar",
+      "permission": "RW",
+      "editor_owner": "datos",
+      "notes": ""
+    },
+    {
+      "id": "D06",
+      "label": "Confirmación y resultado de importación",
+      "kind": "formulario",
+      "source": "import",
+      "destination": "importJob",
+      "routes": [
+        "R16"
+      ],
+      "profiles": [
+        "IMPORT"
+      ],
+      "read_actions": [
+        "Ver tablas/filas/fechas/errores/advertencias",
+        "Consultar trabajo y publicación"
+      ],
+      "write_actions": [
+        "Aceptar revisión y confirmar una vez",
+        "Descartar",
+        "Revalidar según estado"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "datos",
+      "notes": "Idempotencia existente; no automatizar aceptación de advertencias ni inventar importaciones de prueba."
+    },
+    {
+      "id": "D07",
+      "label": "Historial de lotes e importaciones",
+      "kind": "pantalla",
+      "source": "import",
+      "destination": "imports",
+      "routes": [
+        "R16"
+      ],
+      "profiles": [
+        "IMPORT"
+      ],
+      "read_actions": [
+        "Consultar lotes, estados, conteos y errores",
+        "Recuperar trabajo por ID"
+      ],
+      "write_actions": [],
+      "treatment": "unificar",
+      "permission": "R",
+      "editor_owner": "datos",
+      "notes": "Selección por ID requiere conectar GET ya existente; hoy la UI se centra en último job y BatchList."
+    },
+    {
+      "id": "L01",
+      "label": "Atención legacy por padrón",
+      "kind": "formulario",
+      "source": "legacyAlerts",
+      "destination": "schedule",
+      "routes": [
+        "R14",
+        "R15"
+      ],
+      "profiles": [
+        "LEGACY_ALERT",
+        "PV"
+      ],
+      "read_actions": [
+        "Consultar alertas y acciones existentes",
+        "Filtrar atención/página en lector legacy"
+      ],
+      "write_actions": [
+        "Registrar acción legacy con motivo/versión"
+      ],
+      "treatment": "conservar",
+      "permission": "RW",
+      "editor_owner": "mantenimiento",
+      "notes": "Solo acceso contextual existente; no genera segunda bandeja severa ni migra acciones a otra identidad."
+    }
+  ],
+  "journeys": [
+    {
+      "id": "J01",
+      "task": "Encontrar un bus",
+      "first_area": "flota",
+      "steps": [
+        "vehicles",
+        "vehicle",
+        "vehicle"
+      ],
+      "surfaces": [
+        "F01",
+        "F02",
+        "F04",
+        "F05"
+      ],
+      "expected": "Padrón/placa visibles; una ficha y procedencia; Datos técnicos es del bus.",
+      "recovery": "Volver a lista conserva query, familia, operationalStatus, offset y lista=1; un enlace directo vuelve al padre semántico.",
+      "label_decision": "Flota > Vehículos; buscar por padrón exacto y ver placa. La búsqueda por placa disponible en Programación no se declara implementada en la ficha."
+    },
+    {
+      "id": "J02",
+      "task": "Clasificar un código",
+      "first_area": "catalogo",
+      "steps": [
+        "unclassified",
+        "code",
+        "catalogDetail",
+        "unclassified"
+      ],
+      "surfaces": [
+        "C02",
+        "C04",
+        "C09",
+        "C10",
+        "C15"
+      ],
+      "expected": "Código exacto asociado tras revisión humana al componente/sistema/variante elegidos; sin cambios de compatibilidad inferidos.",
+      "recovery": "409 conserva borrador y lista; cerrar vuelve a sugerencias y filtro/página originales; código no clasificado sigue visible.",
+      "label_decision": "Por clasificar significa solo sin clasificación. Conflictos/faltantes se consultan desde revisión del catálogo, no se mezclan bajo esa etiqueta."
+    },
+    {
+      "id": "J03",
+      "task": "Cambiar una frecuencia",
+      "first_area": "catalogo",
+      "steps": [
+        "catalog",
+        "catalogDetail",
+        "catalogDetail",
+        "catalog"
+      ],
+      "surfaces": [
+        "C07",
+        "C16",
+        "C17",
+        "C18"
+      ],
+      "expected": "Editor único en Frecuencias con general/variante/excepción, simulación vigente y publicación posterior.",
+      "recovery": "Cambiar borrador invalida simulación; 409 no reintenta escritura ni borra borrador. Regresar conserva componente, sección y lista.",
+      "label_decision": "Catálogo > Componentes > Frecuencias; el recorrido entre MPs se busca en Mantenimiento > Planes."
+    },
+    {
+      "id": "J04",
+      "task": "Registrar una reparación",
+      "first_area": "mantenimiento",
+      "steps": [
+        "works",
+        "vehicle",
+        "works",
+        "work"
+      ],
+      "surfaces": [
+        "M10",
+        "M11",
+        "M12",
+        "F03"
+      ],
+      "expected": "Trabajo externo con bus, componente, condición, vida, cantidad, fecha/km y auditoría; no genera salida ERP.",
+      "recovery": "Consulta de frecuencia/km fallida impide confirmar valor ficticio; mantener formulario en memoria y volver al origen sin cambiar datos.",
+      "label_decision": "Trabajos agrupa intervenciones y reparaciones; botón Registrar intervención conserva término operativo y distingue Nuevo externo/Reparación."
+    },
+    {
+      "id": "J05",
+      "task": "Aplicar una campaña",
+      "first_area": "mantenimiento",
+      "steps": [
+        "campaigns",
+        "campaign",
+        "campaign",
+        "works"
+      ],
+      "surfaces": [
+        "M13",
+        "M14",
+        "M15",
+        "M10"
+      ],
+      "expected": "Plantilla separada de ejecución; padrones/fechas/km por ejecución, un registro idempotente por operación.",
+      "recovery": "Guardar plantilla no ejecuta campaña. Reintento no duplica trabajos. Regreso conserva campaña; listado completo requiere GAP01.",
+      "label_decision": "Campañas > campaña > Registrar ejecución (equivale al actual Añadir padrones); no confundir participantes previstos con ejecutados."
+    },
+    {
+      "id": "J06",
+      "task": "Investigar una alerta",
+      "first_area": "alertas",
+      "steps": [
+        "alerts",
+        "alerts",
+        "vehicle",
+        "catalogDetail",
+        "alerts"
+      ],
+      "surfaces": [
+        "A01",
+        "A02",
+        "A03",
+        "C13",
+        "D04"
+      ],
+      "expected": "Mismo caso/episodio, evidencia publicada, atención e historial; acceso al origen sin perder filtro ni publicación.",
+      "recovery": "Faltantes se distinguen de cero; evidencia falla con reintento de lectura. Al volver, mismo caso y offset; 409 conserva motivo.",
+      "label_decision": "Alertas > Bandeja; Criterios de severidad configura umbrales, Control de salidas configura mínimos/cupos del producto."
+    },
+    {
+      "id": "J07",
+      "task": "Importar Salidas",
+      "first_area": "datos",
+      "steps": [
+        "imports",
+        "importJob",
+        "importJob",
+        "erp"
+      ],
+      "surfaces": [
+        "D05",
+        "D06",
+        "D07",
+        "D01"
+      ],
+      "expected": "Una carga revisada/confirmada y publicación coherente; se conservan fuentes completas admitidas y la última versión válida.",
+      "recovery": "Archivo inválido no publica; advertencia requiere aceptación; recepción puede continuar con mismos nombres; error conserva job y datos publicados.",
+      "label_decision": "Datos > Importaciones > Actualizar desde Excel; Salidas ERP consulta movimientos y no dispara una importación."
+    }
+  ],
+  "gaps": [
+    {
+      "id": "GAP01",
+      "destinations": [
+        "campaign"
+      ],
+      "stage": 4,
+      "needed": "Lectura por campaign_id de plantilla, participantes/ejecuciones e historial paginado; hoy GET /campanas lista plantillas y GET /intervenciones solo filtra padrón.",
+      "fallback": "Mantener composición y operaciones actuales, sin escanear todas las páginas ni simular participantes.",
+      "schema": "No se justifica migración para el menú; evaluar contrato/índices al implementar."
+    },
+    {
+      "id": "GAP02",
+      "destinations": [
+        "works",
+        "work"
+      ],
+      "stage": 4,
+      "needed": "GET de intervención por ID y lista global MP acotada. El historial MP actual es por bus y no existe detalle de intervención por ID.",
+      "fallback": "Mantener lista de intervenciones y MP contextual por bus; no mostrar un agregado incompleto como todos los trabajos.",
+      "schema": "No proponer esquema hasta verificar lector y plan de consulta."
+    },
+    {
+      "id": "GAP03",
+      "destinations": [
+        "odometer"
+      ],
+      "stage": 6,
+      "needed": "Contrato de lecturas de kilometraje por padrón/periodo, procedencia, paginación y publicación/lote. No hay listado web/API global adecuado.",
+      "fallback": "Destino reservado en el mapa/prototipo; no activar una pestaña operativa vacía.",
+      "schema": "Evaluar proyección/índices; ninguna migración se ejecuta en etapa 1."
+    },
+    {
+      "id": "GAP04",
+      "destinations": [
+        "catalogDetail",
+        "unclassified",
+        "catalogHistory"
+      ],
+      "stage": 3,
+      "needed": "Resolver identidad compuesta desde lectores agrupados actuales por nombre; vista Por clasificar general y sugerencias por destino; historial contextual sin mezclar homónimos.",
+      "fallback": "Mantener grupo actual si no hay sistema inequívoco; selección explícita antes de escribir. Pendientes legacy conserva pending/conflict/unclassified.",
+      "schema": "Reutilizar sujeto estable existente; no renombrar productos ni IDs por cambiar URL."
+    },
+    {
+      "id": "GAP05",
+      "destinations": [
+        "erp",
+        "repeat"
+      ],
+      "stage": 6,
+      "needed": "Consulta transversal ERP paginada y detalle de caso por identidad/cálculo. Los resúmenes actuales no constituyen un navegador arbitrario de toda la fuente.",
+      "fallback": "Mantener Resumen, Por componente y caso local hasta existir reemplazo probado, con sus alcances.",
+      "schema": "Lecturas preparadas e indexadas; no leer todas las filas importadas en HTTP."
+    },
+    {
+      "id": "GAP06",
+      "destinations": [
+        "home"
+      ],
+      "stage": 7,
+      "needed": "Indicadores sustentados en resúmenes existentes; cobertura/corte/publicación por origen. Algunos indicadores propuestos carecen de contrato.",
+      "fallback": "Mostrar solo indicadores con fuente y denominador; ausencia no se vuelve cero.",
+      "schema": "No crear una tabla/publicación común para aparentar un corte único."
+    },
+    {
+      "id": "GAP07",
+      "destinations": [
+        "importJob",
+        "criteria",
+        "liquids",
+        "historical",
+        "forecast"
+      ],
+      "stage": 2,
+      "needed": "Estado consultable hoy local: job elegido, subject de criterios, páginas de líquidos, intervalos, repuestos desplegados y retorno entre áreas. Lectores fijados por cálculo no están implementados de forma uniforme.",
+      "fallback": "Definir adaptadores antes de activar enlaces profundos; no prometer restauración de un estado que la URL actual no codifica.",
+      "schema": "Estado de presentación; no persistir borradores ni crear esquema para navegación."
+    }
+  ],
+  "not_new_features": [
+    "VariantKeywordsDialog conserva código sin importación actual; editor alcanzable de patrones = WorkspaceDialogs.",
+    "ComponentLegacyEditor contiene tipos antiguos no ofrecidos en todos los recorridos; conservar transiciones alcanzables sin reactivar editores retirados.",
+    "Endpoints de capacidad/version/productos/referencias y scripts CLI no crean pantallas por sí solos.",
+    "Stock no tiene sección operativa en esta copia; solo seguimiento de fuente ya existente.",
+    "Funciones XLSM aún pendientes no se incorporan al inventario como implementadas."
+  ],
+  "retained_api_only": [
+    {
+      "file": "apps/api/src/allin_api/routes/compatibility.py",
+      "symbol": "compatibility_panel",
+      "line": 637,
+      "method": "GET",
+      "path": "/preventivos/componentes/compatibilidades",
+      "note": "Contrato conservado, sin pantalla independiente en este mapa; no retirarlo por reorganizar menús."
+    },
+    {
+      "file": "apps/api/src/allin_api/routes/compatibility.py",
+      "symbol": "saved_suggestions",
+      "line": 780,
+      "method": "GET",
+      "path": "/preventivos/componentes/compatibilidades/variantes/{identity}/sugerencias",
+      "note": "Contrato conservado, sin pantalla independiente en este mapa; no retirarlo por reorganizar menús."
+    },
+    {
+      "file": "apps/api/src/allin_api/routes/compatibility.py",
+      "symbol": "preview_suggestions",
+      "line": 790,
+      "method": "POST",
+      "path": "/preventivos/componentes/compatibilidades/variantes/{identity}/sugerencias",
+      "note": "Contrato conservado, sin pantalla independiente en este mapa; no retirarlo por reorganizar menús."
+    },
+    {
+      "file": "apps/api/src/allin_api/routes/compatibility.py",
+      "symbol": "create_declaration",
+      "line": 806,
+      "method": "POST",
+      "path": "/preventivos/componentes/compatibilidades",
+      "note": "Contrato conservado, sin pantalla independiente en este mapa; no retirarlo por reorganizar menús."
+    },
+    {
+      "file": "apps/api/src/allin_api/routes/compatibility.py",
+      "symbol": "update_declaration",
+      "line": 830,
+      "method": "PUT",
+      "path": "/preventivos/componentes/compatibilidades/{identity}",
+      "note": "Contrato conservado, sin pantalla independiente en este mapa; no retirarlo por reorganizar menús."
+    },
+    {
+      "file": "apps/api/src/allin_api/routes/component_workspace.py",
+      "symbol": "workspace",
+      "line": 618,
+      "method": "GET",
+      "path": "/preventivos/componentes/mesa",
+      "note": "Contrato conservado, sin pantalla independiente en este mapa; no retirarlo por reorganizar menús."
+    },
+    {
+      "file": "apps/api/src/allin_api/routes/interventions.py",
+      "symbol": "references",
+      "line": 92,
+      "method": "GET",
+      "path": "/ficha/intervenciones/referencias/{padron}",
+      "note": "Contrato conservado, sin pantalla independiente en este mapa; no retirarlo por reorganizar menús."
+    },
+    {
+      "file": "apps/api/src/allin_api/routes/preventivos.py",
+      "symbol": "search_padrones",
+      "line": 306,
+      "method": "GET",
+      "path": "/preventivos/padrones",
+      "note": "Contrato conservado, sin pantalla independiente en este mapa; no retirarlo por reorganizar menús."
+    },
+    {
+      "file": "apps/api/src/allin_api/routes/projection.py",
+      "symbol": "preventive_projection",
+      "line": 27,
+      "method": "GET",
+      "path": "/proyeccion/preventiva",
+      "note": "Contrato conservado, sin pantalla independiente en este mapa; no retirarlo por reorganizar menús."
+    },
+    {
+      "file": "apps/api/src/allin_api/routes/publications.py",
+      "symbol": "publication_products",
+      "line": 57,
+      "method": "GET",
+      "path": "/preventivos/publicaciones/{calculation_id}/productos",
+      "note": "Contrato conservado, sin pantalla independiente en este mapa; no retirarlo por reorganizar menús."
+    },
+    {
+      "file": "apps/api/src/allin_api/office_status.py",
+      "symbol": "capacity",
+      "line": 16,
+      "method": "GET",
+      "path": "/system/capacity",
+      "note": "Contrato conservado, sin pantalla independiente en este mapa; no retirarlo por reorganizar menús."
+    },
+    {
+      "file": "apps/api/src/allin_api/office_status.py",
+      "symbol": "version",
+      "line": 27,
+      "method": "GET",
+      "path": "/system/version",
+      "note": "Contrato conservado, sin pantalla independiente en este mapa; no retirarlo por reorganizar menús."
+    }
+  ],
+  "return_contract": [
+    "Identidad primero: padrón y código exactos codificados; componente+system y sujeto/variante/campaña/trabajo por identidad estable. No usar etiqueta o descripción como ID.",
+    "Conservar parámetros repetidos, vacíos explícitos, tipos, orden y offset. Cambiar filtros reinicia solo la página de su consulta; abrir detalle no cambia filtros.",
+    "Vista y detalle comparten calculation_id/batch/origen de producto donde el lector lo admite. Si no, conservar consulta actual hasta conectar lectura fijada; nunca etiquetar datos viejos con publicación nueva.",
+    "Filtros usan replace; apertura/cierre y salto entre entidades usan entradas de historial coherentes. Atrás/Adelante y recarga reconstruyen estado consultable; foco vuelve al control/fila de origen.",
+    "Guardar el origen y su selección en history.state y memoria de navegación versionada solo con rutas internas /app validadas. No añadir return_to externo ni motivos, contraseñas, archivos o formularios a URL/sessionStorage.",
+    "Volver a consulta usa origen exacto si existe. En entrada directa sin origen válido, usar padre semántico y filtros explícitos de URL; no history.back() a una página ajena.",
+    "Borrador operativo solo en memoria del editor durante error/409; al salir con cambios, ofrecer seguir editando o descartar. No afirmar conservación actual entre módulos: hoy no existe.",
+    "No colisionar view de Alertas/Líquidos/Proyección/Salidas ni activity de códigos/planes. Cada adaptador usa el perfil de su lector, no un reemplazo global de strings.",
+    "El adaptador es de interfaz, no renombra endpoints, entidades ni datos. Si el reemplazo no mantiene alcance, filtros o publicación, conserva la consulta anterior hasta probar equivalencia."
+  ],
+  "openings": [
+    {
+      "id": "O01",
+      "surfaces": [
+        "M05"
+      ],
+      "parents": [
+        "schedule",
+        "vehicle"
+      ],
+      "future": "form=registrar-mp y padrón de la ruta/selección.",
+      "current": "Registro abierto en estado local de App/VehicleDetail.",
+      "close": "Cerrar al mismo detalle/consulta; el padrón preseleccionado no cambia por navegar."
+    },
+    {
+      "id": "O02",
+      "surfaces": [
+        "M07"
+      ],
+      "parents": [
+        "works",
+        "schedule"
+      ],
+      "future": "form=confirmar-mp o anular-mp; record_id identifica el registro.",
+      "current": "MaintenanceTransition local desde historial por bus.",
+      "close": "Conservar publicación/listado; motivos, estado solicitado y expected_version son del editor, no de la URL."
+    },
+    {
+      "id": "O03",
+      "surfaces": [
+        "M11"
+      ],
+      "parents": [
+        "works",
+        "vehicle"
+      ],
+      "future": "form=intervencion; padrón y par componente/sistema solo como selección inicial.",
+      "current": "InterventionForm local desde lista/pieza.",
+      "close": "Volver a la pieza o al listado exacto; no persistir notas, fechas/km editados o vida en navegación."
+    },
+    {
+      "id": "O04",
+      "surfaces": [
+        "M14"
+      ],
+      "parents": [
+        "campaigns",
+        "campaign"
+      ],
+      "future": "form=nueva-campana en lista; form=editar-campana sobre campaignId.",
+      "current": "InterventionForm(editCampaign) local.",
+      "close": "Crear/editar plantilla no equivale a registrar una ejecución."
+    },
+    {
+      "id": "O05",
+      "surfaces": [
+        "M15"
+      ],
+      "parents": [
+        "campaign"
+      ],
+      "future": "form=registrar-ejecucion sobre campaignId.",
+      "current": "InterventionForm(campaign) local, acceso Añadir padrones.",
+      "close": "Volver a la misma campaña; request_id/versión permanecen en el comando idempotente, nunca en navegación."
+    },
+    {
+      "id": "O06",
+      "surfaces": [
+        "M12"
+      ],
+      "parents": [
+        "work",
+        "works"
+      ],
+      "future": "form=anular-intervencion con workId de ruta o selección; detalle por ID depende de GAP02.",
+      "current": "Modal local desde la fila, que ya contiene ID/versión.",
+      "close": "Volver a fila/página original; no exigir GET inexistente para mantener acción actual."
+    },
+    {
+      "id": "O07",
+      "surfaces": [
+        "F05"
+      ],
+      "parents": [
+        "vehicle"
+      ],
+      "future": "vehicleSection=technical y edit_attribute identifica el atributo.",
+      "current": "TechnicalFieldEditor local por atributo.",
+      "close": "Mismo padrón y pestaña; valor, motivo y restauración solo en el editor versionado."
+    },
+    {
+      "id": "O08",
+      "surfaces": [
+        "C08",
+        "C09",
+        "C10",
+        "C14",
+        "C15"
+      ],
+      "parents": [
+        "catalogDetail",
+        "unclassified",
+        "code"
+      ],
+      "future": "section=productos; dialog identifica editar-componente/asociar/mover/variante/patrones; variant_id y código exacto cuando corresponda.",
+      "current": "WorkspaceEditor/WorkspaceDialogs locales; solo edit_component/edit_code están en URL.",
+      "close": "Mantener workspace y origen; asociar desde Por clasificar usa la misma operación. No reabrir variante eliminada por nombre."
+    },
+    {
+      "id": "O09",
+      "surfaces": [
+        "C04",
+        "C05",
+        "C06"
+      ],
+      "parents": [
+        "code",
+        "catalogDetail"
+      ],
+      "future": "codeTab=datos/uso/frecuencia. dialog=estado-codigo solo para acceso de diálogo; la casilla conserva escritura puntual actual.",
+      "current": "Pestaña ERP y confirmación locales.",
+      "close": "Volver a código y padre exactos; availability no desclasifica ni cambia compatibilidad."
+    },
+    {
+      "id": "O10",
+      "surfaces": [
+        "C11",
+        "C12",
+        "C13"
+      ],
+      "parents": [
+        "catalogDetail"
+      ],
+      "future": "section=productos; compatibilityCode abre código; variant_id y dialog=compatibilidad-variante/general para otros alcances.",
+      "current": "compatibilityCode ya en URL; otros editores son locales.",
+      "close": "Mismo par de identidad y código; borrador/simulación en memoria, no URL."
+    },
+    {
+      "id": "O11",
+      "surfaces": [
+        "C16",
+        "C17",
+        "C18"
+      ],
+      "parents": [
+        "catalogDetail"
+      ],
+      "future": "section=frecuencias; frequencyCode solo para transición por código; variant_id, exception_id y dialog para selección de excepción.",
+      "current": "frequencyCode en URL; excepción y herencias locales.",
+      "close": "Simulación de borrador vigente; cerrar no crea un ajuste por familia/código retirado."
+    },
+    {
+      "id": "O12",
+      "surfaces": [
+        "C19",
+        "C20"
+      ],
+      "parents": [
+        "catalogDetail"
+      ],
+      "future": "section=control-salidas; edición general/variante/código puede seguir local si no se necesita enlace profundo.",
+      "current": "Mínimos y política de consumo con formularios separados en Consumo.",
+      "close": "Cancelar mantiene valores guardados. No convertir umbrales severos en parámetros de este editor."
+    },
+    {
+      "id": "O13",
+      "surfaces": [
+        "C23"
+      ],
+      "parents": [
+        "catalogHistory"
+      ],
+      "future": "correction_id y correction_kind identifican selección; motivo permanece local.",
+      "current": "Deshacer se abre localmente desde entrada de auditoría.",
+      "close": "Conservar historial y foco; no eliminar auditoría ni alterar la fuente importada."
+    },
+    {
+      "id": "O14",
+      "surfaces": [
+        "A02",
+        "A03"
+      ],
+      "parents": [
+        "alerts"
+      ],
+      "future": "alert_case y calculation_id; evidenceOffset para lectura.",
+      "current": "alert_case en URL; motivo/acción y evidencia en estado local del detalle.",
+      "close": "Al mismo caso, filtro y publicación; motivo obligatorio y concurrencia existentes."
+    },
+    {
+      "id": "O15",
+      "surfaces": [
+        "A04",
+        "A05"
+      ],
+      "parents": [
+        "criteria"
+      ],
+      "future": "subject vacío para general, o ID estable por componente/sistema.",
+      "current": "subject también es local, no guardado en URL hoy.",
+      "close": "Cambiar alcance no guarda. simulation_id/snapshot y razón no se serializan en navegación."
+    },
+    {
+      "id": "O16",
+      "surfaces": [
+        "D05",
+        "D06",
+        "D07"
+      ],
+      "parents": [
+        "imports",
+        "importJob"
+      ],
+      "future": "jobId de ruta para lectura/continuación de la misma carga.",
+      "current": "Último trabajo y selección de archivos locales; GET por ID ya existe.",
+      "close": "No copiar aceptación de advertencias ni File a URL/sessionStorage; conservar trabajo persistente y datos publicados."
+    },
+    {
+      "id": "O17",
+      "surfaces": [
+        "C24"
+      ],
+      "parents": [
+        "technicalCatalog"
+      ],
+      "future": "attribute selecciona catálogo; alias/valor editado permanece local.",
+      "current": "CatalogTools local dentro de ficha técnica.",
+      "close": "Regresar a ficha por origen sin aplicar alias por navegar ni corregir automáticamente un bus."
+    },
+    {
+      "id": "O18",
+      "surfaces": [
+        "F08",
+        "F11",
+        "F13",
+        "F14",
+        "M04",
+        "M09",
+        "D04"
+      ],
+      "parents": [
+        "piece",
+        "historical",
+        "liquids",
+        "schedule",
+        "forecast",
+        "repeat"
+      ],
+      "future": "Identidad de uso/caso/repuesto + calculation_id y parámetros de detalle del perfil. En Proyección, expanded_vehicle repetido y partsOffset por padrón.",
+      "current": "Diálogos, meses, intervalos y repuestos principalmente locales; no todos admiten recarga directa.",
+      "close": "Cerrar conserva consulta padre, páginas independientes y foco; no cambiar de publicación por una lectura de detalle."
+    },
+    {
+      "id": "O19",
+      "surfaces": [
+        "L01"
+      ],
+      "parents": [
+        "schedule"
+      ],
+      "future": "legacy_alert identifica acción legacy en detalle MP; no se traduce a alert_case severo.",
+      "current": "AlertActionForm local en AlertList del vehículo.",
+      "close": "Conservar atención y publicación legacy; no crear episodios o acciones en otra identidad."
+    },
+    {
+      "id": "O20",
+      "surfaces": [
+        "U05",
+        "U07"
+      ],
+      "parents": [
+        "account",
+        "dataStatus"
+      ],
+      "future": "Sin formulario nuevo en URL; cuenta propia y captura seleccionada en utilidad existente.",
+      "current": "Formularios de sesión y reintento local; condicionados a capacidades habilitadas.",
+      "close": "Sin credenciales en navegación y sin habilitar ingestas o modificar oficina."
+    },
+    {
+      "id": "O21",
+      "surfaces": [
+        "M17",
+        "M18"
+      ],
+      "parents": [
+        "plans"
+      ],
+      "future": "planFamily/planMp y actividad/parte de origen; sequence identifica transición actual→siguiente para recorrido. Sustitutos pueden seguir en editor local de parte.",
+      "current": "SequenceIntervalEditor local y PlanSubstituteEditor en actividad del plan.",
+      "close": "Conservar familia, MP, búsqueda/roles de actividad y detalle. No cambiar intervalo o sustitutos al abrir ni restaurar sin comando explícito."
+    }
+  ]
+}

@@ -229,3 +229,304 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.intervention-editor.dialog-wide {
+  width: min(1120px, calc(100vw - 32px));
+}
+.intervention-editor .dialog-heading {
+  padding: 22px 28px;
+}
+.intervention-editor .dialog-heading h2 {
+  font-size: 23px;
+  font-weight: 650;
+}
+.intervention-editor .intervention-form {
+  display: block;
+  padding: 0;
+}
+.intervention-editor .intervention-editor-layout {
+  display: grid;
+  grid-template-columns: minmax(250px, 0.9fr) minmax(0, 2fr);
+  gap: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.intervention-editor-buses,
+.intervention-editor-work {
+  min-width: 0;
+  padding: 26px;
+}
+.intervention-editor-buses {
+  background: #f1f5f2;
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+.intervention-editor-work > h3,
+.intervention-editor-buses > h3 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 2px;
+  font-size: 20px;
+  font-weight: 650;
+}
+.intervention-editor-work > h3 {
+  margin-bottom: 20px;
+}
+.intervention-editor label,
+.intervention-picker > .filter-label {
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.intervention-editor input,
+.intervention-editor textarea {
+  min-width: 0;
+  width: 100%;
+}
+.intervention-bus-card {
+  display: grid;
+  gap: 22px;
+  min-width: 0;
+}
+.intervention-bus-card + .intervention-bus-card {
+  padding-top: 24px;
+  border-top: 1px solid var(--border);
+}
+.intervention-odometer-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+.intervention-odometer-status .text-button {
+  padding: 0;
+  font-size: 12px;
+}
+.intervention-add {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+  margin-top: 6px;
+}
+.intervention-work-card {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+  margin-bottom: 18px;
+}
+.intervention-work-card + .intervention-work-card {
+  border-top: 1px solid var(--border);
+  padding-top: 24px;
+}
+.intervention-work-identity {
+  display: grid;
+  grid-template-columns: minmax(0, 2.4fr) minmax(95px, 0.8fr);
+  gap: 18px;
+  align-items: end;
+}
+.intervention-editor .intervention-type {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.intervention-type legend {
+  padding: 0;
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.intervention-editor .intervention-type label {
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 8px;
+  min-height: 46px;
+  border: 1px solid #bdcbc4;
+  border-radius: 8px;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.intervention-type label.selected {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.intervention-type label:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.intervention-type input[type='radio'] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  opacity: 0;
+}
+.intervention-life-strip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 18px;
+  align-items: center;
+  padding: 18px 0;
+  border-block: 1px solid var(--border);
+}
+.intervention-life-strip .filter-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+.intervention-life-strip .intervention-life strong {
+  font-size: 22px;
+}
+.intervention-frequency {
+  border-left: 1px solid var(--border);
+  padding-left: 18px;
+}
+.intervention-frequency strong {
+  display: block;
+  margin-top: 7px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.intervention-life-strip > .text-button {
+  padding-inline: 0;
+  font-size: 13px;
+}
+.intervention-inline-note,
+.intervention-frequency-list {
+  margin: -4px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.intervention-optional {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.intervention-optional > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 16px;
+  font-weight: 600;
+  font-size: 14px;
+  cursor: pointer;
+  list-style: none;
+}
+.intervention-optional > summary::-webkit-details-marker {
+  display: none;
+}
+.intervention-optional > summary > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.intervention-optional > summary > small {
+  margin-left: auto;
+  font-weight: 400;
+  color: var(--muted);
+  font-size: 12px;
+}
+.intervention-optional > summary::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-bottom: 1.5px solid currentColor;
+  border-right: 1.5px solid currentColor;
+  transform: rotate(45deg);
+  margin-left: 4px;
+}
+.intervention-optional[open] > summary::after {
+  transform: rotate(225deg);
+}
+.intervention-optional-body {
+  display: grid;
+  gap: 18px;
+  padding: 4px 16px 16px;
+  min-width: 0;
+}
+.intervention-general-notes {
+  margin-top: 22px;
+}
+.intervention-form-notice {
+  padding: 16px 24px 0;
+}
+.intervention-editor .intervention-editor-footer {
+  position: sticky;
+  bottom: 0;
+  margin: 0;
+  padding: 18px 26px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+  z-index: 2;
+}
+@media (max-width: 850px) {
+  .intervention-life-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .intervention-life-strip > .text-button {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+}
+@media (max-width: 640px) {
+  .intervention-editor.dialog-wide {
+    width: calc(100vw - 16px);
+  }
+  .intervention-editor .dialog-heading {
+    padding: 18px 16px;
+  }
+  .intervention-editor .dialog-heading h2 {
+    font-size: 20px;
+  }
+  .intervention-editor .intervention-editor-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .intervention-editor-buses,
+  .intervention-editor-work {
+    padding: 20px 16px;
+  }
+  .intervention-editor-buses {
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .intervention-work-identity {
+    grid-template-columns: minmax(0, 1fr) 80px;
+    gap: 12px;
+  }
+  .intervention-editor .intervention-type label {
+    font-size: 13px;
+  }
+  .intervention-optional > summary {
+    padding-inline: 12px;
+    font-size: 13px;
+  }
+  .intervention-optional > summary small {
+    display: none;
+  }
+  .intervention-editor .intervention-editor-footer {
+    padding: 14px 16px;
+    gap: 10px;
+  }
+  .intervention-life-strip .intervention-life strong {
+    font-size: 19px;
+  }
+}

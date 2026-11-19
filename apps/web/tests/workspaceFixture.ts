@@ -10,6 +10,7 @@ export async function workspaceFixture(
   },
 ) {
   let settings = {
+    ficha_tracking: null as boolean | null,
     version: null as number | null,
     keywords: [] as string[],
     dismissed_codes: [] as string[],
@@ -26,6 +27,7 @@ export async function workspaceFixture(
       options.onWrite?.(body);
       settings = { ...settings, version: (settings.version ?? 0) + 1 };
       if (body.action === 'keywords') settings.keywords = body.patterns;
+      if (body.action === 'tracking') settings.ficha_tracking = body.ficha_tracking;
       if (body.action === 'frequency') {
         if (body.scope === 'component') settings.default_frequency_km = body.frequency_km;
         else {
@@ -47,21 +49,9 @@ export async function workspaceFixture(
         json: {
           batch_key: 'QA',
           general: { quantity: 2, source: 'excel', own: false, units: ['GLN'] },
-          variants: [],
+          code_count: codes.length,
           settings_version: null,
-          items: codes.map((code) => ({
-            code,
-            description: 'Producto QA',
-            quantity: 2,
-            imported_quantities: [2],
-            units: ['GLN'],
-            source: 'excel',
-            version: null,
-            variant_id: null,
-            is_active: true,
-            inherited_quantity: 2,
-            inherited_source: 'excel',
-          })),
+          imported_quantities: [2],
         },
       });
     }
@@ -116,6 +106,11 @@ export async function workspaceFixture(
     return route.fulfill({
       json: {
         settings,
+        tracking: {
+          enabled: settings.ficha_tracking ?? true,
+          imported_enabled: true,
+          source: settings.ficha_tracking == null ? 'imported' : 'configuration',
+        },
         frequency_results,
         legacy_frequency_km: legacy,
         legacy_code_frequencies: {},

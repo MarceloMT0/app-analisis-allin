@@ -1,21 +1,37 @@
-"""First preventive projection: one real next MP and its planned demand."""
+"""Published next-maintenance dates and demand selected from compatible ERP history."""
 
 from __future__ import annotations
 
 import math
 from collections import defaultdict
 from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from allin_core.compatibility import evaluate, normalized
 from allin_core.identifiers import normalize_identifier, parse_decimal
+from allin_core.liquid_consumption import LITERS_PER_GALLON, gallon_factor
 from allin_core.maintenance_package import PlanSourceRow
 from allin_core.preventive_status import OdometerReading, PreventiveStatus
 
-PROJECTION_RULES_VERSION = "preventive-projection-v1"
+PROJECTION_RULES_VERSION = "preventive-projection-v2"
 PROJECTION_HORIZON_DAYS = 90
 AVERAGE_WINDOW_DAYS = 90
 MIN_CONTINUOUS_DAYS = 60
 MAX_READING_AGE_DAYS = 7
+
+_COUNT_UNITS = {
+    "UN": "UN",
+    "UND": "UN",
+    "U": "UN",
+    "UNIDAD": "UN",
+    "UNIDADES": "UN",
+    "PZA": "UN",
+    "PZAS": "UN",
+    "PIEZA": "UN",
+    "PIEZAS": "UN",
+    "EA": "UN",
+}
 
 
 def _daily_average(
@@ -47,21 +63,252 @@ def _daily_average(
     return average, last_date, None
 
 
-def _new_code(original: str, master: dict[str, list[dict[str, Any]]]) -> tuple[str, str | None]:
-    code = normalize_identifier(original).upper()
-    candidate = code[:-2] + ".N" if code.endswith(".R") else code
-    if not candidate.endswith(".N") or candidate not in master:
-        return "", "CODIGO_NUEVO_NO_RESUELTO"
-    meanings = {
+def _unit_key(value: Any) -> str:
+    return " ".join(normalize_identifier(value).upper().split())
+
+
+def _convert_quantity(quantity: Any, source_unit: Any, target_unit: Any):
+    """Return quantity, target unit, applied conversion and any unresolved reason."""
+    try:
+        amount = Decimal(str(quantity))
+    except (InvalidOperation, ValueError, TypeError):
+        return None, "", None, "CANTIDAD_NO_VALIDA"
+    if not amount.is_finite() or amount <= 0:
+        return None, "", None, "CANTIDAD_NO_VALIDA"
+    source = _unit_key(source_unit)
+    target = _unit_key(target_unit)
+    if not source or not target:
+        return None, "", None, "UNIDAD_NO_RESUELTA"
+    if source in _COUNT_UNITS and target in _COUNT_UNITS:
+        return amount, _COUNT_UNITS[target], None, None
+    if source == target:
+        return amount, target, None, None
+    source_factor = gallon_factor(source)
+    target_factor = gallon_factor(target)
+    if source_factor is not None and target_factor is not None:
+        converted = amount * source_factor / target_factor
+        canonical = "GLN" if target_factor == Decimal(1) else "L"
+        conversion = f"{source} a {canonical} (1 galón = {LITERS_PER_GALLON} litros)"
+        return converted, canonical, conversion, None
+    return None, "", None, "UNIDAD_NO_CONVERTIBLE"
+
+
+def _movement_order(movement):
+    """Latest date first; remaining fields provide a stable date-only tie break."""
+    return (
+        -movement.movement_date.toordinal(),
+        normalized(movement.work_order),
+        normalized(movement.code),
+        normalized(movement.description),
+        _unit_key(movement.unit),
+        normalized(movement.padron),
+    )
+
+
+def _policy_index(policies):
+    result = {}
+    for policy in policies:
+        code = normalized(policy.get("code"))
+        if code:
+            result[code] = policy
+    return result
+
+
+def _selection_indexes(movements, catalog, cutoff):
+    """Index eligible-shaped history once; target compatibility is evaluated later."""
+    by_vehicle = defaultdict(list)
+    by_fleet = defaultdict(list)
+    for movement in movements:
+        code = normalized(movement.code)
+        component = normalized(movement.component)
+        system = normalized(movement.system)
+        if (
+            movement.movement_date > cutoff
+            or not math.isfinite(float(movement.quantity))
+            or movement.quantity <= 0
+            or not code.endswith(".N")
+            or not component
+        ):
+            continue
+        item = catalog.get(code)
+        if (
+            item is None
+            or not item.is_active
+            or normalized(item.effective_component) != component
+            or normalized(item.effective_system) != system
+            or item.status not in {"correct", "corrected"}
+        ):
+            continue
+        key = (component, system)
+        by_vehicle[(movement.padron, *key)].append(movement)
+        by_fleet[key].append(movement)
+    for group in (*by_vehicle.values(), *by_fleet.values()):
+        group.sort(key=_movement_order)
+    return by_vehicle, by_fleet
+
+
+def _compatible_candidate(movement, padron, profile_map, catalog, policies, cache):
+    code = normalized(movement.code)
+    key = (padron, code)
+    if key in cache:
+        return cache[key]
+    target = profile_map.get(padron)
+    item = catalog.get(code)
+    policy = policies.get(code)
+    if not target or not item or not policy:
+        cache[key] = False
+        return False
+    if normalized(policy.get("component")) != normalized(item.effective_component) or normalized(
+        policy.get("system")
+    ) != normalized(item.effective_system):
+        cache[key] = False
+        return False
+    result = evaluate(
+        target.get("fields", {}),
+        policy,
+        policy.get("exclusions", []),
+    )
+    compatible = result["state"] == "compatible"
+    cache[key] = compatible
+    return compatible
+
+
+def _latest_compatible(candidates, padron, profile_map, catalog, policies, compatibility_cache):
+    for movement in candidates:
+        if _compatible_candidate(
+            movement, padron, profile_map, catalog, policies, compatibility_cache
+        ):
+            return movement
+    return None
+
+
+def select_compatible_replacement(
+    padron,
+    component,
+    system,
+    by_vehicle,
+    by_fleet,
+    profiles,
+    catalog,
+    policies,
+    cache,
+    resolve_candidate=None,
+):
+    key = padron, component, system
+    local = by_vehicle.get(key, [])
+    fleet = by_fleet.get((component, system), [])
+
+    def select():
+        candidate = _latest_compatible(local, padron, profiles, catalog, policies, cache)
+        if candidate is not None:
+            return candidate, "padron"
+        candidate = _latest_compatible(fleet, padron, profiles, catalog, policies, cache)
+        return candidate, "flota" if candidate is not None else "unresolved"
+
+    if resolve_candidate is not None:
+        return resolve_candidate(key, local, fleet, profiles.get(padron, {}), policies, select)
+    return select()
+
+
+def _master_index(master_rows):
+    result = defaultdict(list)
+    for source in master_rows:
+        code = normalized(source.values.get("Codigo Producto"))
+        if code:
+            result[code].append(source.values)
+    return result
+
+
+def _selected_description(movement, master_rows):
+    if movement.description:
+        return normalize_identifier(movement.description)
+    return next(
         (
-            normalize_identifier(row.get("Componente Controlado")).upper(),
-            normalize_identifier(row.get("Sistema")).upper(),
+            description
+            for row in master_rows
+            if (description := normalize_identifier(row.get("Descripcion ERP")))
+        ),
+        "",
+    )
+
+
+def _selected_price(master_rows):
+    for row in master_rows:
+        price = parse_decimal(row.get("Precio Referencial"))
+        if price is None or price <= 0:
+            continue
+        unit = _unit_key(row.get("Unidad Medida") or row.get("Unidad"))
+        if unit:
+            return float(price), unit
+    return None, ""
+
+
+def aggregate_projection_needs(needs, cutoff: date, period_days: int = 90):
+    """Filter published needs by date, then aggregate only usable code/unit pairs."""
+    until = cutoff + timedelta(days=period_days)
+    groups = {}
+    unresolved = []
+    for need in needs:
+        try:
+            projected_date = date.fromisoformat(need["projected_date"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if projected_date > until:
+            continue
+        blocking = {
+            "CODIGO_COMPATIBLE_NO_RESUELTO",
+            "COMPONENTE_AMBIGUO",
+            "CANTIDAD_NO_VALIDA",
+            "UNIDAD_NO_RESUELTA",
+            "UNIDAD_NO_CONVERTIBLE",
+        }
+        issues = set(need.get("issues", []))
+        if (
+            not need.get("code")
+            or need.get("quantity") is None
+            or not need.get("unit")
+            or issues & blocking
+        ):
+            unresolved.append(need)
+            continue
+        key = (need["code"], _unit_key(need["unit"]))
+        group = groups.setdefault(
+            key,
+            {
+                "code": need["code"],
+                "component": need.get("component", ""),
+                "description": need.get("description", ""),
+                "unit": need["unit"],
+                "quantity": Decimal(0),
+                "events": 0,
+                "buses": set(),
+                "known_cost": 0.0,
+                "missing_price_events": 0,
+                "unresolved_code_events": 0,
+                "needs": [],
+            },
         )
-        for row in master[candidate]
-    }
-    if len(meanings) > 1:
-        return "", "CODIGO_MAESTRO_AMBIGUO"
-    return candidate, None
+        group["quantity"] += Decimal(str(need["quantity"]))
+        group["events"] += 1
+        group["buses"].add(need["padron"])
+        group["needs"].append(need["need_id"])
+        cost = need.get("estimated_cost")
+        if cost is None:
+            group["missing_price_events"] += 1
+        else:
+            group["known_cost"] += float(cost)
+    result = []
+    for group in groups.values():
+        group["quantity"] = float(group["quantity"])
+        group["buses"] = len(group["buses"])
+        group["known_cost"] = round(group["known_cost"], 2)
+        result.append(group)
+    return (
+        sorted(result, key=lambda item: (-item["events"], item["code"], item["unit"])),
+        sorted(
+            unresolved, key=lambda item: (item["projected_date"], item["padron"], item["need_id"])
+        ),
+    )
 
 
 def build_preventive_projection(
@@ -71,15 +318,22 @@ def build_preventive_projection(
     master_rows: list[PlanSourceRow],
     cutoff: date,
     horizon_days: int = PROJECTION_HORIZON_DAYS,
+    *,
+    movements=(),
+    catalog=None,
+    technical_profiles=None,
+    compatibility_policies=(),
+    resolve_candidate=None,
 ) -> dict[str, Any]:
-    """Build a typed, published snapshot; API and React only filter or present it."""
-    master: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for source in master_rows:
-        code = normalize_identifier(source.values.get("Codigo Producto")).upper()
-        if code:
-            master[code].append(source.values)
+    """Build immutable next-MP, historically selected product and demand data."""
+    catalog = catalog or {}
+    technical_profiles = technical_profiles or {}
+    by_vehicle, by_fleet = _selection_indexes(movements, catalog, cutoff)
+    policies = _policy_index(compatibility_policies)
+    masters = _master_index(master_rows)
+    compatibility_cache = {}
     vehicles: list[dict[str, Any]] = []
-    demand: dict[tuple[str, str], dict[str, Any]] = {}
+    needs: list[dict[str, Any]] = []
     for status in statuses:
         issues: list[str] = []
         projected_date: date | None = None
@@ -117,32 +371,63 @@ def build_preventive_projection(
         lines: list[dict[str, Any]] = []
         if within_horizon and not issues:
             for item in package.get("changes", []):
-                original = normalize_identifier(item.get("code")).upper()
-                code, code_issue = _new_code(original, master)
-                quantity = item.get("quantity")
-                row_issues = list(item.get("warnings", []))
-                if code_issue:
-                    row_issues.append(code_issue)
-                if quantity is None or quantity <= 0:
-                    row_issues.append("CANTIDAD_NO_VALIDA")
-                price = None
-                if code:
-                    prices = [
-                        float(value)
-                        for row in master[code]
-                        if (value := parse_decimal(row.get("Precio Referencial"))) is not None
-                        and value > 0
-                    ]
-                    if prices:
-                        price = prices[0]
-                    else:
-                        row_issues.append("CODIGO_NUEVO_SIN_PRECIO")
-                cost = (
-                    round(quantity * price, 2)
-                    if price is not None and quantity and quantity > 0
-                    else None
+                component = normalized(item.get("component"))
+                system = normalized(item.get("system"))
+                selected, origin = select_compatible_replacement(
+                    status.padron,
+                    component,
+                    system,
+                    by_vehicle,
+                    by_fleet,
+                    technical_profiles,
+                    catalog,
+                    policies,
+                    compatibility_cache,
+                    resolve_candidate,
                 )
+                original = normalize_identifier(item.get("code")).upper()
+                row_issues = list(item.get("warnings", []))
+                code = selected.code if selected else ""
+                if not component:
+                    row_issues.append("COMPONENTE_AMBIGUO")
+                if selected is None:
+                    row_issues.append("CODIGO_COMPATIBLE_NO_RESUELTO")
+                selected_master = masters.get(normalized(code), [])
+                description = _selected_description(selected, selected_master) if selected else ""
+                source_quantity = item.get("quantity")
+                source_unit = item.get("unit") or ""
+                target_unit = selected.unit if selected and selected.unit else source_unit
+                resolved_quantity, resolved_unit, conversion, conversion_issue = _convert_quantity(
+                    source_quantity, source_unit, target_unit
+                )
+                if conversion_issue:
+                    row_issues.append(conversion_issue)
+                price, price_unit = _selected_price(selected_master) if selected else (None, "")
+                cost = None
+                if resolved_quantity is not None and price is not None:
+                    priced_quantity, _, _, price_issue = _convert_quantity(
+                        resolved_quantity, resolved_unit, price_unit
+                    )
+                    if price_issue is None:
+                        cost = round(float(priced_quantity * Decimal(str(price))), 2)
+                    else:
+                        row_issues.append("PRECIO_UNIDAD_NO_VERIFICABLE")
+                if selected and cost is None and price is None:
+                    row_issues.append("CODIGO_NUEVO_SIN_PRECIO")
+                evidence = {
+                    "date": selected.movement_date.isoformat() if selected else None,
+                    "work_order": selected.work_order if selected else "",
+                    "padron": selected.padron if selected else "",
+                    "code": selected.code if selected else "",
+                    "unit": selected.unit if selected else "",
+                    "description": selected.description if selected else "",
+                }
                 line = {
+                    "need_id": (
+                        f"{status.padron}|{status.next_maintenance_type}|"
+                        f"{item.get('source_row', '')}"
+                    ),
+                    "source_row": item.get("source_row"),
                     "padron": status.padron,
                     "family": status.family,
                     "maintenance_type": status.next_maintenance_type,
@@ -151,43 +436,27 @@ def build_preventive_projection(
                     "code": code,
                     "component": item.get("component", ""),
                     "system": item.get("system", ""),
-                    "description": item.get("description", ""),
-                    "quantity": quantity,
-                    "unit": item.get("unit", ""),
+                    "description": description,
+                    "quantity": float(resolved_quantity) if resolved_quantity is not None else None,
+                    "unit": resolved_unit or normalize_identifier(target_unit),
+                    "planned_quantity": source_quantity,
+                    "planned_unit": source_unit,
+                    "selection_origin": origin,
+                    "selection_evidence": evidence,
+                    "conversion": conversion,
                     "reference_price": price,
-                    "currency": "PEN" if price is not None else "",
+                    "price_unit": price_unit,
+                    "currency": "PEN" if cost is not None else "",
                     "estimated_cost": cost,
-                    "issues": row_issues,
+                    "issues": list(dict.fromkeys(row_issues)),
                 }
                 lines.append(line)
-                if original and quantity is not None and quantity > 0:
-                    demand_code = code or original
-                    key = (demand_code, line["unit"])
-                    group = demand.setdefault(
-                        key,
-                        {
-                            "code": demand_code,
-                            "component": line["component"],
-                            "unit": line["unit"],
-                            "quantity": 0.0,
-                            "events": 0,
-                            "known_cost": 0.0,
-                            "missing_price_events": 0,
-                            "unresolved_code_events": 0,
-                        },
-                    )
-                    group["quantity"] += quantity
-                    group["events"] += 1
-                    if not code:
-                        group["unresolved_code_events"] += 1
-                    if cost is None:
-                        group["missing_price_events"] += 1
-                    else:
-                        group["known_cost"] += cost
+                needs.append(line)
         vehicles.append(
             {
                 "padron": status.padron,
                 "family": status.family,
+                "preventive_state": status.display_state,
                 "maintenance_type": status.next_maintenance_type,
                 "target_odometer_km": status.target_odometer_km,
                 "remaining_km": status.remaining_km,
@@ -201,10 +470,21 @@ def build_preventive_projection(
                 "lines": lines,
             }
         )
+    demand, unresolved = aggregate_projection_needs(needs, cutoff, horizon_days)
     return {
         "rules_version": PROJECTION_RULES_VERSION,
         "cutoff_date": cutoff.isoformat(),
         "horizon_days": horizon_days,
         "vehicles": vehicles,
-        "demand": sorted(demand.values(), key=lambda item: (-item["events"], item["code"])),
+        "demand": demand,
+        "needs": needs,
+        "unresolved": unresolved,
+        "demand_periods": {
+            str(period): aggregate_projection_needs(needs, cutoff, period)[0]
+            for period in (30, 60, 90)
+        },
+        "unresolved_periods": {
+            str(period): aggregate_projection_needs(needs, cutoff, period)[1]
+            for period in (30, 60, 90)
+        },
     }

@@ -40,6 +40,16 @@ async function fixture(page: Page) {
       return route.abort();
     }
     const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/publicaciones/estado'))
+      return route.fulfill({
+        json: {
+          batch_key: 'QA',
+          revisions: {},
+          active: false,
+          import: null,
+          publications: { preventive_status: { calculation_id: 'qa', status: 'updated' } },
+        },
+      });
     requests.push(url);
     const p = url.searchParams;
     const states = p.getAll('states'),
@@ -79,6 +89,7 @@ async function fixture(page: Page) {
         total: filtered.length,
         fleet_total: 64,
         alert_total: 0,
+        attention_total: 24,
         offset,
         limit: 25,
         families: ['Familia A', 'Familia B'],
@@ -101,9 +112,10 @@ async function fixture(page: Page) {
       },
     });
   });
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Preventivos', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Ver padrón QA-000' })).toBeVisible();
+  await page.goto('/app/preventivos/vehiculos');
+  await expect(
+    page.getByRole('button', { name: 'Abrir próximo MP del padrón QA-000' }),
+  ).toBeVisible();
   return { requests, writes };
 }
 
@@ -114,14 +126,16 @@ test('two multi-select filters combine, clear separately and reset pagination', 
   const state = page.getByRole('button', { name: 'Estado', exact: true });
   const mp = page.getByRole('button', { name: 'Próximo MP', exact: true });
   await page.getByRole('button', { name: 'Siguiente', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Ver padrón QA-025' })).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Abrir próximo MP del padrón QA-025' }),
+  ).toBeVisible();
   await state.click();
   const group = page.getByRole('group', { name: 'Opciones de Estado' });
   await expect(group.getByRole('checkbox')).toHaveCount(6);
   await expect(group).not.toContainText('MP1');
   await group.getByLabel('Vencido', { exact: true }).check();
   await group.getByLabel('Próximo', { exact: true }).check();
-  await expect(page.getByRole('status')).toHaveText('24 vehículos');
+  await expect(page.getByRole('status')).toHaveText('24 buses');
   await expect(page.getByRole('button', { name: 'Anterior', exact: true })).toBeDisabled();
   await expect(state).toContainText('Próximo, Vencido');
   await mp.click();
@@ -129,20 +143,20 @@ test('two multi-select filters combine, clear separately and reset pagination', 
   const mpGroup = page.getByRole('group', { name: 'Opciones de Próximo MP' });
   await mpGroup.getByLabel('MP1', { exact: true }).check();
   await mpGroup.getByLabel('MP2', { exact: true }).check();
-  await expect(page.getByRole('status')).toHaveText('16 vehículos');
+  await expect(page.getByRole('status')).toHaveText('16 buses');
   expect(requests.at(-1)?.searchParams.getAll('states')).toEqual(['proximo', 'vencido']);
   expect(requests.at(-1)?.searchParams.getAll('next_mp')).toEqual(['MP1', 'MP2']);
   await page.keyboard.press('Escape');
   await expect(mp).toBeFocused();
   await expect(mpGroup).toHaveCount(0);
-  await page.getByRole('button', { name: 'Actualizar vista' }).click();
-  await expect(page.getByRole('status')).toHaveText('16 vehículos');
+  await page.getByRole('button', { name: 'Actualizar datos' }).click();
+  await expect(page.getByRole('status')).toHaveText('16 buses');
   await state.click();
   await group.getByRole('button', { name: 'Quitar selección' }).click();
-  await expect(page.getByRole('status')).toHaveText('24 vehículos'); // MP2 includes Inoperativo
+  await expect(page.getByRole('status')).toHaveText('24 buses'); // MP2 includes Inoperativo
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Limpiar', exact: true }).click();
-  await expect(page.getByRole('status')).toHaveText('64 vehículos');
+  await expect(page.getByRole('status')).toHaveText('64 buses');
   await expect(state).toContainText('Todos los estados');
   await expect(mp).toContainText('Todos los MP');
   expect(requests.at(-1)?.searchParams.getAll('states')).toEqual([]);
@@ -165,7 +179,7 @@ test('option rows toggle from text or padding, stay open and search all filters 
   await group.getByText('Próximo', { exact: true }).click();
   await expect(group.getByRole('checkbox', { name: 'Próximo', exact: true })).toBeChecked();
   await expect(group).toBeVisible();
-  await expect(page.getByRole('status')).toHaveText('24 vehículos');
+  await expect(page.getByRole('status')).toHaveText('24 buses');
   const search = group.getByRole('searchbox', { name: 'Buscar opciones de Estado' });
   await search.fill('PROXIMO');
   await expect(group.getByRole('checkbox')).toHaveCount(1);
@@ -173,6 +187,13 @@ test('option rows toggle from text or padding, stay open and search all filters 
   await search.fill('registro sin');
   await expect(group.getByRole('checkbox')).toHaveCount(1);
   await expect(group.getByRole('checkbox', { name: 'Sin registro', exact: true })).toBeVisible();
+  await search.fill('no existe');
+  await search.fill('*reg*');
+  await expect(group.getByRole('checkbox')).toHaveCount(1);
+  await search.fill('reg*');
+  await expect(group.getByText('Sin coincidencias')).toBeVisible();
+  await search.fill('*registro*sin*');
+  await expect(group.getByText('Sin coincidencias')).toBeVisible();
   await search.fill('no existe');
   await expect(group.getByText('Sin coincidencias')).toBeVisible();
   await search.fill('');
@@ -209,16 +230,20 @@ test('sorting applies to the complete result and resets pagination', async ({ pa
   const { requests, writes } = await fixture(page);
   const sort = page.getByLabel('Ordenar por', { exact: true });
   await page.getByRole('button', { name: 'Siguiente', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Ver padrón QA-025' })).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Abrir próximo MP del padrón QA-025' }),
+  ).toBeVisible();
   await sort.selectOption('padron_desc');
-  await expect(page.getByRole('button', { name: 'Ver padrón QA-063' })).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Abrir próximo MP del padrón QA-063' }),
+  ).toBeVisible();
   await expect(page.getByRole('button', { name: 'Anterior', exact: true })).toBeDisabled();
   expect(requests.at(-1)?.searchParams.get('sort')).toBe('padron_desc');
   await sort.selectOption('priority');
   await expect(sort).toHaveValue('priority');
   expect(requests.at(-1)?.searchParams.get('sort')).toBe('priority');
   await page.getByRole('button', { name: 'Limpiar', exact: true }).click();
-  await expect(sort).toHaveValue('padron_asc');
+  await expect(sort).toHaveValue('priority');
   expect(writes).toEqual([]);
 });
 
@@ -230,15 +255,15 @@ test('families combine with state, retain selection and clear only their own fil
   await page.getByRole('button', { name: 'Familia', exact: true }).click();
   const families = page.getByRole('group', { name: 'Opciones de Familia' });
   await families.getByRole('checkbox', { name: 'Familia A', exact: true }).check();
-  await expect(page.getByRole('status')).toHaveText('32 vehículos');
+  await expect(page.getByRole('status')).toHaveText('32 buses');
   await families.getByRole('checkbox', { name: 'Familia B', exact: true }).check();
-  await expect(page.getByRole('status')).toHaveText('64 vehículos');
+  await expect(page.getByRole('status')).toHaveText('64 buses');
   expect(requests.at(-1)!.searchParams.getAll('family')).toEqual(['Familia A', 'Familia B']);
   expect(requests.at(-1)!.searchParams.get('offset')).toBe('0');
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Estado', exact: true }).click();
   await page.getByRole('checkbox', { name: 'Vencido', exact: true }).check();
-  await expect(page.getByRole('status')).toHaveText('16 vehículos');
+  await expect(page.getByRole('status')).toHaveText('16 buses');
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Familia', exact: true }).click();
   await expect(families.locator('input:checked')).toHaveCount(2);
@@ -266,7 +291,7 @@ test('keyboard, no results, search/family combination and mobile dropdown geomet
   await mp.click();
   await page.getByRole('checkbox', { name: 'MP3', exact: true }).check();
   await page.keyboard.press('Escape');
-  await expect(page.getByText('No encontramos vehículos')).toBeVisible();
+  await expect(page.getByText('No hay buses para estos filtros.')).toBeVisible();
   await page.getByRole('button', { name: 'Limpiar', exact: true }).click();
   await page.getByRole('button', { name: 'Familia', exact: true }).click();
   await page.getByRole('checkbox', { name: 'Familia B', exact: true }).check();
@@ -274,7 +299,7 @@ test('keyboard, no results, search/family combination and mobile dropdown geomet
   await page.getByLabel('Buscar por padrón o placa').fill('QA-032');
   await state.click();
   await page.getByRole('checkbox', { name: 'Vencido', exact: true }).check();
-  await expect(page.getByRole('status')).toHaveText('1 vehículos');
+  await expect(page.getByRole('status')).toHaveText('1 buses');
   await page.screenshot({ path: 'test-results/filters-desktop.png' });
   await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 390, height: 844 });

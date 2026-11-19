@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from allin_imports.capture_policy import automatic_sources
 from allin_imports.captures import stage_capture
 
 LIMA = ZoneInfo("America/Lima")
@@ -52,7 +53,11 @@ def collect(config: dict, now: datetime | None = None):
     shared.mkdir(parents=True, exist_ok=True)
     root = Path(config["automation_root"])
     results = {}
+    enabled = automatic_sources(shared.parent)
     for source in ("kilometraje", "salidas", "stock"):
+        if source not in enabled:
+            results[source] = {"status": "disabled", "checked_at": now.isoformat()}
+            continue
         try:
             spec = config[source]
             if source == "kilometraje":
@@ -175,7 +180,7 @@ def main():
     args = parser.parse_args()
     result = collect(read(args.config))
     print(json.dumps(result, indent=2))
-    if any(item["status"] != "verified" for item in result.values()):
+    if any(item["status"] not in {"verified", "disabled"} for item in result.values()):
         raise SystemExit(2)
 
 

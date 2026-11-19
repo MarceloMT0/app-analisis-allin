@@ -28,6 +28,8 @@ class VehicleSummary(BaseModel):
     preventive_state: str | None = None
     next_maintenance_type: str | None = None
     remaining_km: int | None = None
+    projected_date: date | None = None
+    projection_issues: list[str] = Field(default_factory=list)
 
 
 class PreventiveIssueRead(BaseModel):

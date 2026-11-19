@@ -4,7 +4,7 @@ import hashlib
 import json
 from datetime import date
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from allin_contracts.interventions import (
@@ -13,13 +13,16 @@ from allin_contracts.interventions import (
     InterventionItem,
     InterventionWrite,
 )
+from allin_core.campaigns import campaign_bus_coverage
 from allin_core.interventions import odometer_reference, renewal_life
 from allin_persistence import DerivedPreventiveStatus, ImportedOdometerReading, ImportedVehicle
 from allin_persistence.compatibility import audit
+from allin_persistence.erp_summary import preferred_descriptions
 from allin_persistence.interventions import ComponentCampaign, ComponentIntervention
 from allin_persistence.job_queue import enqueue_job
+from allin_persistence.text_search import search_condition
 from fastapi import APIRouter, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import case, func, or_, select
 
 from allin_api.routes.compatibility import _writer
 from allin_api.routes.components import _cached_component_snapshot
@@ -44,6 +47,10 @@ def targets(session, batch, items):
             raise HTTPException(
                 422, "El componente, sistema o código ya no corresponde al catálogo."
             )
+        if item.code and not any(
+            r.code == item.code.strip().upper() and r.is_active for r in catalog
+        ):
+            raise HTTPException(422, "El producto instalado está retirado. Selecciona uno activo.")
         selected[key] = {
             **item.model_dump(),
             "component": key[0],
@@ -66,13 +73,24 @@ def options(session: DatabaseSession):
     pairs = sorted(
         {(r.effective_component, r.effective_system) for r in items if r.effective_component}
     )
+    active_by_scope = {}
+    for row in items:
+        if row.is_active:
+            active_by_scope.setdefault((row.effective_component, row.effective_system), []).append(
+                row.code
+            )
+    descriptions = preferred_descriptions(
+        session, batch.id, sorted({code for codes in active_by_scope.values() for code in codes})
+    )
     return {
         "components": [
             {
                 "component": c,
                 "system": s,
-                "codes": [
-                    r.code for r in items if (r.effective_component, r.effective_system) == (c, s)
+                "codes": sorted(set(active_by_scope.get((c, s), []))),
+                "products": [
+                    {"code": code, "description": descriptions.get(code, "")}
+                    for code in sorted(set(active_by_scope.get((c, s), [])))
                 ],
             }
             for c, s in pairs
@@ -164,6 +182,141 @@ def create_campaign(payload: CampaignWrite, session: DatabaseSession):
     return read(row)
 
 
+def _campaign(session, identity):
+    row = session.get(ComponentCampaign, identity)
+    if row is None:
+        raise HTTPException(404, "Campaña no encontrada.")
+    return row
+
+
+@router.get("/campanas/lista")
+def campaign_list(
+    session: DatabaseSession,
+    query: str = Query("", max_length=200),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(25, ge=1, le=100),
+):
+    statement = select(ComponentCampaign)
+    if query.strip():
+        statement = statement.where(
+            or_(
+                search_condition(ComponentCampaign.name, query),
+                search_condition(ComponentCampaign.notes, query),
+            )
+        )
+    total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
+    rows = session.scalars(
+        statement.order_by(ComponentCampaign.name, ComponentCampaign.id).offset(offset).limit(limit)
+    ).all()
+    ids = [row.id for row in rows]
+    counts = (
+        {
+            identity: (buses, active, last)
+            for identity, buses, active, last in session.execute(
+                select(
+                    ComponentIntervention.campaign_id,
+                    func.count(func.distinct(ComponentIntervention.padron)),
+                    func.sum(case((ComponentIntervention.is_active.is_(True), 1), else_=0)),
+                    func.max(ComponentIntervention.performed_on),
+                )
+                .where(ComponentIntervention.campaign_id.in_(ids))
+                .group_by(ComponentIntervention.campaign_id)
+            )
+        }
+        if ids
+        else {}
+    )
+    return {
+        "items": [
+            {
+                "id": row.id,
+                "name": row.name,
+                "component_total": len(row.items),
+                "bus_total": counts.get(row.id, (0, 0, None))[0],
+                "active_records": counts.get(row.id, (0, 0, None))[1],
+                "last_performed_on": counts.get(row.id, (0, 0, None))[2],
+            }
+            for row in rows
+        ],
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+    }
+
+
+@router.get("/campanas/{identity}")
+def campaign_detail(identity: UUID, session: DatabaseSession):
+    row = _campaign(session, identity)
+    buses, active = session.execute(
+        select(
+            func.count(func.distinct(ComponentIntervention.padron)),
+            func.sum(case((ComponentIntervention.is_active.is_(True), 1), else_=0)),
+        ).where(ComponentIntervention.campaign_id == identity)
+    ).one()
+    batch = _latest_batch(session)
+    codes = sorted({item["code"] for item in row.items if item.get("code")})
+    return {
+        "campaign": read(row),
+        "bus_total": buses,
+        "active_records": active or 0,
+        "code_descriptions": preferred_descriptions(session, batch.id, codes) if codes else {},
+    }
+
+
+@router.get("/campanas/{identity}/buses")
+def campaign_buses(
+    identity: UUID,
+    session: DatabaseSession,
+    query: str = Query("", max_length=100),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(25, ge=1, le=100),
+):
+    campaign = _campaign(session, identity)
+    statement = select(ComponentIntervention.padron).where(
+        ComponentIntervention.campaign_id == identity
+    )
+    if query.strip():
+        statement = statement.where(search_condition(ComponentIntervention.padron, query))
+    statement = statement.distinct()
+    total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
+    padrones = session.scalars(
+        statement.order_by(ComponentIntervention.padron).offset(offset).limit(limit)
+    ).all()
+    # Fetch only the page's records, then evaluate the same rule as the bus detail.
+    rows = (
+        session.scalars(
+            select(ComponentIntervention).where(
+                ComponentIntervention.campaign_id == identity,
+                ComponentIntervention.padron.in_(padrones),
+            )
+        ).all()
+        if padrones
+        else []
+    )
+    by_bus = {}
+    for row in rows:
+        by_bus.setdefault(row.padron, []).append(read(row))
+    items = []
+    for padron in padrones:
+        coverage = campaign_bus_coverage(campaign.items, by_bus.get(padron, []))
+        coverage.pop("coverage")
+        items.append({"padron": padron, **coverage})
+    return {"items": items, "total": total, "offset": offset, "limit": limit}
+
+
+@router.get("/campanas/{identity}/buses/{padron}")
+def campaign_bus_detail(identity: UUID, padron: str, session: DatabaseSession):
+    campaign = _campaign(session, identity)
+    rows = session.scalars(
+        select(ComponentIntervention).where(
+            ComponentIntervention.campaign_id == identity, ComponentIntervention.padron == padron
+        )
+    ).all()
+    if not rows:
+        raise HTTPException(404, "Este padrón no tiene registros en la campaña.")
+    return {"padron": padron, **campaign_bus_coverage(campaign.items, [read(row) for row in rows])}
+
+
 @router.put("/campanas/{identity}")
 def update_campaign(identity: UUID, payload: CampaignWrite, session: DatabaseSession):
     actor, batch = _writer(session), _latest_batch(session)
@@ -186,14 +339,58 @@ def update_campaign(identity: UUID, payload: CampaignWrite, session: DatabaseSes
 def history(
     session: DatabaseSession,
     padron: str = "",
+    campaign_id: UUID | None = None,
+    query: str = Query("", max_length=200),
+    component: str | None = Query(None, max_length=300),
+    system: str | None = Query(None, max_length=300),
+    condition: Literal["new", "repair"] | None = None,
+    status: Literal["active", "voided", "all"] = "all",
+    date_from: date | None = None,
+    date_to: date | None = None,
     offset: int = Query(0, ge=0),
     limit: int = Query(25, ge=1, le=100),
 ):
-    query = select(ComponentIntervention)
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(422, "La fecha inicial debe ser anterior a la final.")
+    statement = select(ComponentIntervention)
+    if campaign_id is not None:
+        _campaign(session, campaign_id)
+        statement = statement.where(ComponentIntervention.campaign_id == campaign_id)
     if padron:
-        query = query.where(ComponentIntervention.padron == padron.strip().upper())
+        statement = statement.where(
+            search_condition(ComponentIntervention.padron, padron, exact=True)
+        )
+    if query.strip():
+        statement = statement.where(
+            or_(
+                *[
+                    search_condition(column, query)
+                    for column in (
+                        ComponentIntervention.padron,
+                        ComponentIntervention.component,
+                        ComponentIntervention.system,
+                        ComponentIntervention.code,
+                        ComponentIntervention.notes,
+                        ComponentIntervention.campaign_name,
+                    )
+                ]
+            )
+        )
+    if component is not None:
+        statement = statement.where(ComponentIntervention.component == component)
+    if system is not None:
+        statement = statement.where(ComponentIntervention.system == system)
+    if condition:
+        statement = statement.where(ComponentIntervention.condition == condition)
+    if status != "all":
+        statement = statement.where(ComponentIntervention.is_active.is_(status == "active"))
+    if date_from:
+        statement = statement.where(ComponentIntervention.performed_on >= date_from)
+    if date_to:
+        statement = statement.where(ComponentIntervention.performed_on <= date_to)
+    total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
     rows = session.scalars(
-        query.order_by(
+        statement.order_by(
             ComponentIntervention.performed_on.desc(),
             ComponentIntervention.updated_at.desc(),
             ComponentIntervention.id,
@@ -201,7 +398,27 @@ def history(
         .offset(offset)
         .limit(limit + 1)
     ).all()
-    return {"items": [read(r) for r in rows[:limit]], "has_more": len(rows) > limit}
+    scopes = session.execute(
+        select(ComponentIntervention.component, ComponentIntervention.system)
+        .distinct()
+        .order_by(ComponentIntervention.component, ComponentIntervention.system)
+    )
+    return {
+        "items": [read(r) for r in rows[:limit]],
+        "has_more": len(rows) > limit,
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "components": [{"component": c, "system": s} for c, s in scopes],
+    }
+
+
+@router.get("/registros/{identity}")
+def intervention_detail(identity: UUID, session: DatabaseSession):
+    row = session.get(ComponentIntervention, identity)
+    if row is None:
+        raise HTTPException(404, "Trabajo no encontrado.")
+    return read(row)
 
 
 def _frequency_context(session, batch, selected, padrones):

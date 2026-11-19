@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Annotated
 from uuid import UUID
 
 from allin_contracts.component_workspace import (
@@ -21,6 +22,7 @@ from allin_core.component_workspace import (
     uniform_frequency,
     validate_frequency_exceptions,
 )
+from allin_core.text_search import text_search
 from allin_core.variant_keywords import normalize_patterns
 from allin_persistence import (
     CompatibilityPolicy,
@@ -42,7 +44,12 @@ from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import select
 
 from allin_api.compiled_read_cache import CompiledReadCache
-from allin_api.routes.compatibility import _error, _publication, _writer
+from allin_api.routes.compatibility import (
+    _enqueue_preventive_projection,
+    _error,
+    _publication,
+    _writer,
+)
 from allin_api.routes.components import (
     DatabaseSession,
     _cached_component_snapshot,
@@ -62,10 +69,15 @@ def _minimum_scope(session, batch, component, system):
     group = next((g for g in groups if g.component == normalized(component)), None)
     if group is None:
         raise HTTPException(404, "Componente no encontrado.")
-    system = normalized(system) or group.system
-    if not system:
+    if system is None and len(group.systems) > 1:
         raise HTTPException(422, "Selecciona el sistema del componente.")
-    if system not in group.systems:
+    system = normalized(system) if system is not None else group.system
+    valid_systems = {
+        normalized(item.effective_system)
+        for item in items
+        if normalized(item.effective_component) == group.component
+    } or set(group.systems)
+    if system not in valid_systems:
         raise HTTPException(409, "El sistema cambió. Actualiza el componente.")
     return {
         item.code: item
@@ -79,66 +91,42 @@ _minimum_import_cache = CompiledReadCache()
 
 
 def _imported_minimum_map(session, batch_id):
-    from allin_core.component_management import normalized_code
-    from allin_core.minimum_change import imported_minimum_quantities
+    from allin_core.component_management import apply_component_overrides
+    from allin_core.minimum_change import imported_component_minimums
+    from allin_persistence.revisions import revision_key
 
-    from allin_api.routes.components import _rows
+    from allin_api.routes.components import _active_rules, _rows
 
     def build():
-        rows = _rows(session, batch_id, "Maestro")
-        codes = {normalized_code(row.values.get("Codigo Producto")) for row in rows}
-        return {
-            code: tuple(values) for code, values in imported_minimum_quantities(rows, codes).items()
-        }
+        _, masters = apply_component_overrides(
+            [], _rows(session, batch_id, "Maestro"), _active_rules(session)[0]
+        )
+        return imported_component_minimums(masters)
 
-    return _minimum_import_cache.get((session.get_bind(), batch_id), build)
+    return _minimum_import_cache.get(
+        (session.get_bind(), batch_id, revision_key(session, ("classification",))), build
+    )
 
 
 def _minimum_read(session, batch, component, system):
-    from allin_core.minimum_change import (
-        resolve_minimum_level,
-        resolve_minimum_quantity,
-    )
-    from allin_persistence import ComponentMinimumQuantity, DerivedAnalysisMovement
+    from allin_core.minimum_change import resolve_component_minimum
+    from allin_persistence import DerivedAnalysisMovement
     from allin_persistence.minimum_change import ComponentMinimumSettings
 
     from allin_api.routes.preventivos import _latest_calculation_run
 
     codes = _minimum_scope(session, batch, component, system)
-    system = normalized(system) or next((i.effective_system for i in codes.values()), "")
-    source_minima = _imported_minimum_map(session, batch.id)
-    imported = {code: source_minima.get(code, ()) for code in codes}
+    component = normalized(component)
+    system = (
+        normalized(system)
+        if system is not None
+        else next((item.effective_system for item in codes.values()), "")
+    )
+    imported = _imported_minimum_map(session, batch.id).get((component, system), ())
     subject = _subject(session, component, system)
     config = session.get(ComponentMinimumSettings, subject.id) if subject else None
-    variants = (
-        list(
-            session.scalars(
-                select(ComponentVariant)
-                .where(ComponentVariant.subject_id == subject.id)
-                .order_by(ComponentVariant.name, ComponentVariant.id)
-            )
-        )
-        if subject
-        else []
-    )
-    variant_ids = {v.id for v in variants}
-    assignments = {
-        p.code: str(p.variant_id)
-        for p in session.scalars(
-            select(CompatibilityPolicy).where(CompatibilityPolicy.code.in_(codes))
-        )
-        if subject and p.subject_id == subject.id and p.variant_id in variant_ids
-    }
-    general = (
-        float(config.default_quantity) if config and config.default_quantity is not None else None
-    )
-    variant_values = config.variant_quantities if config else {}
-    overrides = {
-        r.code: r
-        for r in session.scalars(
-            select(ComponentMinimumQuantity).where(ComponentMinimumQuantity.code.in_(codes))
-        )
-    }
+    configured = config.default_quantity if config else None
+    quantity, source = resolve_component_minimum(configured, imported)
     units = {code: set() for code in codes}
     run = _latest_calculation_run(session, batch.id)
     if run and codes:
@@ -147,195 +135,72 @@ def _minimum_read(session, batch, component, system):
             .where(
                 DerivedAnalysisMovement.calculation_run_id
                 == product_run_id(session, run.id, "analysis"),
-                DerivedAnalysisMovement.component == normalized(component),
+                DerivedAnalysisMovement.component == component,
+                DerivedAnalysisMovement.system == system,
                 DerivedAnalysisMovement.code.in_(codes),
             )
             .distinct()
         ):
             if unit:
                 units[code].add(unit)
-    result = []
     for code, item in codes.items():
         if not units[code]:
             units[code].update(u.unit for u in item.plan_usages if u.unit)
-        row = overrides.get(code)
-        values = imported[code]
-        active = row is not None and row.is_active
-        variant_id = assignments.get(code)
-        inherited, inherited_source = resolve_minimum_quantity(
-            general, variant_values.get(variant_id), imported=values
-        )
-        quantity, source = resolve_minimum_quantity(
-            general, variant_values.get(variant_id), float(row.quantity) if active else None, values
-        )
-        result.append(
-            {
-                "code": code,
-                "description": item.erp_name,
-                "quantity": quantity,
-                "imported_quantities": values,
-                "units": sorted(units[code]),
-                "source": source,
-                "version": row.version if row else None,
-                "variant_id": variant_id,
-                "is_active": item.is_active,
-                "inherited_quantity": inherited,
-                "inherited_source": inherited_source,
-            }
-        )
-
-    def level(selected, own_value):
-        quantity, source = resolve_minimum_level(
-            general, own_value, (imported[code] for code in selected)
-        )
-        return {
-            "quantity": quantity,
-            "source": source,
-            "own": own_value is not None,
-            "units": sorted({u for code in selected for u in units[code]}),
-        }
-
-    general_read = {**level(codes, None), "own": general is not None}
     return {
         "batch_key": batch.batch_key,
-        "items": sorted(result, key=lambda r: r["code"]),
-        "general": general_read,
+        "code_count": len(codes),
+        "general": {
+            "quantity": quantity,
+            "source": source,
+            "own": configured is not None,
+            "units": sorted(set().union(*units.values())),
+        },
+        "imported_quantities": imported,
         "settings_version": config.version if config else None,
-        "variants": [
-            {
-                "id": str(v.id),
-                "name": v.name,
-                "version": v.version,
-                **level(
-                    [c for c in codes if assignments.get(c) == str(v.id)],
-                    variant_values.get(str(v.id)),
-                ),
-            }
-            for v in variants
-        ],
     }
 
 
 @router.get("/cantidades-minimas", response_model=MinimumChangeRead)
-def minimum_quantities(component: str, session: DatabaseSession, system: str = ""):
+def minimum_quantities(component: str, session: DatabaseSession, system: str | None = None):
     return _minimum_read(session, _latest_batch(session), component, system)
 
 
 @router.put("/cantidades-minimas", response_model=MinimumChangeRead)
 def save_minimum_quantity(payload: MinimumChangeWrite, session: DatabaseSession):
-    from allin_persistence import ComponentMinimumQuantity
+    from allin_persistence.minimum_change import ComponentMinimumSettings
 
     actor, batch = _writer(session), _latest_batch(session)
     if payload.expected_batch_key != batch.batch_key:
         raise HTTPException(409, "El lote cambió. Actualiza antes de guardar.")
-    codes = _minimum_scope(session, batch, payload.component, payload.system)
-    if payload.scope != "code":
-        return _save_inherited_minimum(session, actor, batch, payload)
-    code = normalized(payload.code)
-    if code not in codes:
-        raise HTTPException(409, "El código cambió de componente o sistema. Actualiza la vista.")
-    row = session.scalar(
-        select(ComponentMinimumQuantity)
-        .where(ComponentMinimumQuantity.code == code)
-        .with_for_update()
-    )
-    try:
-        check_version(row, payload.expected_version)
-    except ValueError as exc:
-        _error(exc)
-    before = (
-        {"quantity": float(row.quantity), "active": row.is_active, "version": row.version}
-        if row
-        else None
-    )
-    if row is None and payload.quantity is None:
+    _minimum_scope(session, batch, payload.component, payload.system)
+    if payload.quantity is None and _subject(session, payload.component, payload.system) is None:
+        try:
+            check_version(None, payload.expected_version)
+        except ValueError as exc:
+            _error(exc)
         return _minimum_read(session, batch, payload.component, payload.system)
-    if row is None:
-        row = ComponentMinimumQuantity(code=code, quantity=payload.quantity, updated_by=actor.id)
-        session.add(row)
-    else:
-        row.version += 1
-        if payload.quantity is not None:
-            row.quantity = payload.quantity
-    row.is_active = payload.quantity is not None
-    row.reason, row.updated_by, row.updated_at = payload.reason, actor.id, datetime.now(UTC)
-    session.flush()
-    audit(
-        session,
-        actor.id,
-        "component_minimum_quantity",
-        code,
-        "minimum_quantity_updated" if row.is_active else "minimum_quantity_restored",
-        before,
-        {
-            "code": code,
-            "component": payload.component,
-            "system": payload.system,
-            "quantity": float(row.quantity),
-            "active": row.is_active,
-            "version": row.version,
-        },
-    )
-    _enqueue(session, batch, actor, code, "component_minimum_quantity")
-    session.commit()
-    return _minimum_read(session, batch, payload.component, payload.system)
-
-
-def _save_inherited_minimum(session, actor, batch, payload):
-    from allin_persistence.minimum_change import ComponentMinimumSettings
 
     subject = _subject(session, payload.component, payload.system, True)
-    config = session.scalar(
-        select(ComponentMinimumSettings)
-        .where(ComponentMinimumSettings.subject_id == subject.id)
-        .with_for_update()
-    )
+    config = session.get(ComponentMinimumSettings, subject.id)
     try:
         check_version(config, payload.expected_version)
-        variant = None
-        if payload.scope == "variant":
-            variant = session.scalar(
-                select(ComponentVariant)
-                .where(
-                    ComponentVariant.id == payload.variant_id,
-                    ComponentVariant.subject_id == subject.id,
-                )
-                .with_for_update()
-            )
-            if not variant:
-                raise HTTPException(
-                    409, "La variante ya no pertenece al componente. Actualiza la vista."
-                )
-            check_version(variant, payload.variant_expected_version)
     except ValueError as exc:
         _error(exc)
+    previous = config.default_quantity if config else None
+    if previous == payload.quantity:
+        return _minimum_read(session, batch, payload.component, payload.system)
+
     before = (
-        {
-            "default_quantity": float(config.default_quantity)
-            if config.default_quantity is not None
-            else None,
-            "variant_quantities": config.variant_quantities,
-            "version": config.version,
-        }
+        {"quantity": float(previous) if previous is not None else None, "version": config.version}
         if config
         else None
     )
-    if config is None and payload.quantity is None:
-        return _minimum_read(session, batch, payload.component, payload.system)
     if config is None:
         config = ComponentMinimumSettings(subject_id=subject.id, updated_by=actor.id)
         session.add(config)
     else:
         config.version += 1
-    if payload.scope == "component":
-        config.default_quantity = payload.quantity
-    else:
-        values = dict(config.variant_quantities or {})
-        if payload.quantity is None:
-            values.pop(str(variant.id), None)
-        else:
-            values[str(variant.id)] = float(payload.quantity)
-        config.variant_quantities = values
+    config.default_quantity = payload.quantity
     config.updated_by, config.updated_at = actor.id, datetime.now(UTC)
     session.flush()
     audit(
@@ -348,8 +213,7 @@ def _save_inherited_minimum(session, actor, batch, payload):
         {
             "component": subject.component,
             "system": subject.system,
-            "scope": payload.scope,
-            "variant_id": str(variant.id) if variant else None,
+            "scope": "component",
             "quantity": float(payload.quantity) if payload.quantity is not None else None,
             "version": config.version,
             "reason": payload.reason,
@@ -361,13 +225,25 @@ def _save_inherited_minimum(session, actor, batch, payload):
 
 
 @router.get("/salidas")
-def recent_outputs(component: str, session: DatabaseSession):
-    from allin_persistence import DerivedAnalysisMovement
+def recent_outputs(
+    component: str,
+    session: DatabaseSession,
+    calculation_id: UUID | None = None,
+    site: Annotated[list[str] | None, Query()] = None,
+):
+    from allin_persistence.sites import movement_model, output_sites
 
+    from allin_api.published_context import preventive_publication
     from allin_api.routes.preventivos import _latest_calculation_run
 
-    batch = _latest_batch(session)
-    run = _latest_calculation_run(session, batch.id)
+    if calculation_id is not None:
+        batch, run = preventive_publication(session, calculation_id)
+    else:
+        batch = _latest_batch(session)
+        run = _latest_calculation_run(session, batch.id)
+    if run is None:
+        raise HTTPException(503, "No hay cálculo publicado.")
+    DerivedAnalysisMovement = movement_model(session, run.id, site)
     rows = session.scalars(
         select(DerivedAnalysisMovement)
         .where(
@@ -378,9 +254,12 @@ def recent_outputs(component: str, session: DatabaseSession):
         .order_by(DerivedAnalysisMovement.movement_date.desc(), DerivedAnalysisMovement.id.desc())
         .limit(15)
     )
+    rows = list(rows)
+    sites = output_sites(session, [r.id for r in rows])
     return {
         "items": [
             {
+                "sites": sites[row.id],
                 "date": row.movement_date,
                 "code": row.code,
                 "padron": row.padron,
@@ -397,6 +276,7 @@ def recent_outputs(component: str, session: DatabaseSession):
 
 def settings_read(row):
     return {
+        "ficha_tracking": row.ficha_tracking if row else None,
         "version": row.version if row else None,
         "keywords": row.keywords if row else [],
         "dismissed_codes": row.dismissed_codes if row else [],
@@ -408,7 +288,7 @@ def settings_read(row):
         "variant_frequencies": row.variant_frequencies if row else {},
         "code_frequencies": row.code_frequencies if row else {},
         "frequency_exceptions": row.frequency_exceptions if row else {},
-        "family_frequencies": row.family_frequencies if row else {},
+        "family_frequencies": {},
     }
 
 
@@ -435,20 +315,44 @@ def _subject(session, component, system, create=False):
     return row
 
 
-def _configuration(session, subject, actor, expected):
+def _configuration(session, subject, actor, expected, initial=None):
     row = session.get(ComponentWorkspaceSettings, subject.id)
     check_version(row, expected)
     if row is None:
-        row = ComponentWorkspaceSettings(subject_id=subject.id, updated_by=actor.id)
+        row = ComponentWorkspaceSettings(
+            subject_id=subject.id, updated_by=actor.id, **(initial or {})
+        )
         session.add(row)
         session.flush()
     return row
 
 
+_tracking_import_cache = CompiledReadCache(capacity=2)
+
+
+def _imported_tracking_scopes(session, batch):
+    from allin_core.component_management import apply_component_overrides
+    from allin_core.component_tracking import tracked_scopes
+    from allin_persistence.revisions import revision_key
+
+    from allin_api.routes.components import _active_rules, _rows
+
+    def build():
+        classifications, _, _ = _active_rules(session)
+        _, masters = apply_component_overrides(
+            [], _rows(session, batch.id, "Maestro"), classifications
+        )
+        return frozenset(tracked_scopes(row.values for row in masters))
+
+    return _tracking_import_cache.get(
+        (session.get_bind(), batch.id, revision_key(session, ("classification",))), build
+    )
+
+
 def _workspace_read(
     component: str,
     session: DatabaseSession,
-    system: str = "",
+    system: str | None = None,
     query: str = "",
     view: str = "suggested",
     offset: int = Query(default=0, ge=0),
@@ -461,7 +365,11 @@ def _workspace_read(
     if group is None:
         raise HTTPException(404, "Componente controlado no encontrado.")
     detail = _controlled_detail(session, batch, component) if section != "inbox" else None
-    system = system or group.system or (group.systems[0] if len(group.systems) == 1 else "")
+    system = (
+        normalized(system)
+        if system is not None
+        else group.system or (group.systems[0] if len(group.systems) == 1 else "")
+    )
     subject = _subject(session, component, system)
     row = session.get(ComponentWorkspaceSettings, subject.id) if subject else None
     settings = settings_read(row)
@@ -496,7 +404,7 @@ def _workspace_read(
         evidence = _erp_descriptions_for_codes(session, batch, {item.code for item in candidates})
         policies = {p.code: p.version for p in session.scalars(select(CompatibilityPolicy))}
         thin = []
-        term = query.strip().casefold()
+        matcher = text_search(query)
         for item in candidates:
             descriptions = [
                 {"description": value.description, "source": "Salidas ERP"}
@@ -504,12 +412,8 @@ def _workspace_read(
             ]
             if item.erp_name:
                 descriptions.append({"description": item.erp_name, "source": "Maestro/Plan"})
-            if (
-                term
-                and term
-                not in (
-                    item.code + " " + " ".join(d["description"] for d in descriptions)
-                ).casefold()
+            if not matcher.matches_fields(
+                [item.code, *(d["description"] for d in descriptions)], joined=True
             ):
                 continue
             thin.append(
@@ -598,8 +502,16 @@ def _workspace_read(
             else None
         )
         frequency_result(item.item.code, item.item.code, variant_id, legacy_codes[item.item.code])
+    imported_tracking = (normalized(component), system) in _imported_tracking_scopes(session, batch)
     return {
         "settings": settings,
+        "tracking": {
+            "enabled": row.ficha_tracking
+            if row and row.ficha_tracking is not None
+            else imported_tracking,
+            "imported_enabled": imported_tracking,
+            "source": "configuration" if row and row.ficha_tracking is not None else "imported",
+        },
         "frequency_results": frequency_results,
         "legacy_frequency_km": legacy,
         "legacy_code_frequencies": legacy_codes,
@@ -618,7 +530,7 @@ def _workspace_read(
 def workspace(
     component: str,
     session: DatabaseSession,
-    system: str = "",
+    system: str | None = None,
     query: str = "",
     view: str = "suggested",
     offset: int = Query(0, ge=0),
@@ -628,7 +540,7 @@ def workspace(
 
 
 @router.get("/configuracion", response_model=WorkspaceConfigurationRead)
-def workspace_configuration(component: str, session: DatabaseSession, system: str = ""):
+def workspace_configuration(component: str, session: DatabaseSession, system: str | None = None):
     return _workspace_read(component, session, system, offset=0, section="configuration")
 
 
@@ -636,7 +548,7 @@ def workspace_configuration(component: str, session: DatabaseSession, system: st
 def workspace_inbox(
     component: str,
     session: DatabaseSession,
-    system: str = "",
+    system: str | None = None,
     query: str = "",
     view: str = Query("suggested", pattern="^(suggested|all|discarded)$"),
     offset: int = Query(0, ge=0),
@@ -707,13 +619,35 @@ def preview_frequency(payload: FrequencyPreview, session: DatabaseSession):
 def configure(payload: WorkspaceChange, session: DatabaseSession):
     actor, batch = _writer(session), _latest_batch(session)
     detail = _controlled_detail(session, batch, payload.component)
-    if payload.system not in detail.group.systems:
+    valid_systems = {normalized(code.item.effective_system) for code in detail.codes}
+    if not detail.codes:
+        valid_systems = set(detail.group.systems)
+    if normalized(payload.system) not in valid_systems:
         raise HTTPException(422, "Selecciona un sistema del componente.")
     try:
+        if payload.action == "tracking":
+            subject = _subject(session, payload.component, payload.system)
+            if subject is None and payload.ficha_tracking is None:
+                check_version(None, payload.expected_version)
+                return settings_read(None)
         subject = _subject(session, payload.component, payload.system, True)
-        row = _configuration(session, subject, actor, payload.expected_version)
+        if payload.action == "tracking":
+            current = session.get(ComponentWorkspaceSettings, subject.id)
+            check_version(current, payload.expected_version)
+            if (current.ficha_tracking if current else None) == payload.ficha_tracking:
+                return settings_read(current)
+        row = _configuration(
+            session,
+            subject,
+            actor,
+            payload.expected_version,
+            {"ficha_tracking": payload.ficha_tracking} if payload.action == "tracking" else None,
+        )
         before = settings_read(row) if payload.expected_version is not None else None
-        if payload.action == "keywords":
+        if payload.action == "tracking":
+            row.ficha_tracking = payload.ficha_tracking
+            _enqueue(session, batch, actor, str(subject.id), "component_tracking")
+        elif payload.action == "keywords":
             row.keywords = normalize_patterns(payload.patterns)
         elif payload.action == "dismiss":
             code = normalized(payload.code)
@@ -726,6 +660,7 @@ def configure(payload: WorkspaceChange, session: DatabaseSession):
             row.default_alternatives = alternatives
             subject.version += 1
             enqueue(session, batch.id, actor.id, "component_workspace", subject.id)
+            _enqueue_preventive_projection(session, batch, actor, "component_workspace", subject.id)
         elif payload.action == "frequency_exceptions":
             variant = session.get(ComponentVariant, payload.variant_id)
             if not variant or variant.subject_id != subject.id or not variant.is_active:
@@ -738,23 +673,6 @@ def configure(payload: WorkspaceChange, session: DatabaseSession):
             else:
                 values.pop(str(variant.id), None)
             row.frequency_exceptions = values
-            _enqueue(session, batch, actor, str(subject.id), "component_frequency")
-        elif payload.action == "family_frequency":
-            from allin_core.preventive_status import normalize_family
-
-            families = {family: dict(values) for family, values in row.family_frequencies.items()}
-            family = normalize_family(payload.family)
-            codes = list(dict.fromkeys(payload.codes or [payload.code]))
-            if family not in families or any(code not in families[family] for code in codes):
-                raise ValueError("La excepción ya no existe. Actualiza la vista.")
-            for code in codes:
-                if payload.inherit:
-                    families[family].pop(code)
-                else:
-                    families[family][code] = payload.frequency_km
-            if not families[family]:
-                families.pop(family)
-            row.family_frequencies = families
             _enqueue(session, batch, actor, str(subject.id), "component_frequency")
         elif payload.action == "frequency":
             value = payload.frequency_km
@@ -834,6 +752,7 @@ def move(payload: WorkspaceMove, session: DatabaseSession):
     except ValueError as exc:
         _error(exc)
     enqueue(session, batch.id, actor.id, "compatibility", value["id"])
+    _enqueue_preventive_projection(session, batch, actor, "compatibility", value["id"])
     session.commit()
     return value
 
@@ -903,20 +822,6 @@ def remove_variant(identity: UUID, payload: VariantDelete, session: DatabaseSess
         config.frequency_exceptions = exceptions
         config.version += 1
         config.updated_by = actor.id
-    from allin_persistence.minimum_change import ComponentMinimumSettings
-
-    minimums = session.scalar(
-        select(ComponentMinimumSettings)
-        .where(ComponentMinimumSettings.subject_id == subject.id)
-        .with_for_update()
-    )
-    if minimums and str(identity) in minimums.variant_quantities:
-        values = dict(minimums.variant_quantities)
-        removed_minimum = values.pop(str(identity))
-        before["minimum_quantity"] = removed_minimum
-        minimums.variant_quantities = values
-        minimums.version += 1
-        minimums.updated_by, minimums.updated_at = actor.id, datetime.now(UTC)
     session.flush()
     session.delete(variant)
     audit(

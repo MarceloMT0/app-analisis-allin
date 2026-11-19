@@ -160,3 +160,28 @@ def test_critical_comparison_can_include_upcoming_and_sort_by_percentage():
 
     assert [item["padron"] for item in result["items"]] == ["20", "10", "30"]
     assert result["items"][2]["upcoming_count"] == 1
+
+
+def test_fleet_search_includes_codes_and_respects_wildcards_and_exact_systems():
+    from allin_core.component_fleet_sheet import search_component_fleet_index
+
+    index = [
+        {"component": "FILTRO", "system": "MOTOR"},
+        {"component": "FILTRO", "system": "CABINA"},
+        {"component": "GRASA", "system": ""},
+    ]
+    codes = {("FILTRO", "MOTOR"): ["0108.1.N", "0108.2.R"], ("FILTRO", "CABINA"): ["0108.3.N"]}
+    assert len(search_component_fleet_index(index, "*FILTRO*")) == 2
+    assert [
+        v["matched_codes"] for v in search_component_fleet_index(index, "*.R", code_options=codes)
+    ] == [["0108.2.R"]]
+    assert [
+        v["system"] for v in search_component_fleet_index(index, "0108*", ["MOTOR"], codes)
+    ] == ["MOTOR"]
+    assert search_component_fleet_index(index, "%", code_options=codes) == []
+    assert len(search_component_fleet_index(index, "*", code_options=codes)) == 3
+    assert index == [
+        {"component": "FILTRO", "system": "MOTOR"},
+        {"component": "FILTRO", "system": "CABINA"},
+        {"component": "GRASA", "system": ""},
+    ]

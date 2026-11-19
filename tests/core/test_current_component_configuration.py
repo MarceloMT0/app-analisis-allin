@@ -70,12 +70,11 @@ def test_current_general_replaces_old_plan_missing_and_keeps_compatibility_expli
     assert config["families"][0]["compatibility"] == {"compatible": 1, "incompatible": 1}
 
 
-def test_explicit_missing_family_exception_is_not_replaced_by_general():
+def test_retired_family_exception_cannot_hide_a_valid_general_frequency():
     result = review({"default_frequency_km": 15000, "family_frequencies": {"A": {"OIL": None}}})
-    assert result["status"] == "pending"
-    assert result["frequency_km"] is None
-    assert result["frequency_state"] == "missing"
-    assert "actuales" in result["issues"][0]
+    assert result["status"] == "correct"
+    assert result["frequency_km"] == 15000
+    assert result["observations"] == []
 
 
 def test_variant_override_resolves_family_exception_using_shared_precedence():
@@ -131,15 +130,17 @@ def test_no_control_does_not_require_frequency_for_inventory_only():
 
 
 def test_real_classification_warning_is_preserved():
-    warning = "La actividad del plan no coincide claramente con la clasificación del maestro."
+    warning = "El maestro contiene clasificaciones diferentes para el mismo código."
     result = review(target=item(issues=[warning]))
-    assert result["status"] == "pending"
+    assert result["status"] == "conflict"
     assert result["issues"] == [warning]
 
 
-def test_missing_fleet_preserves_unresolved_fallback_without_inventing_buses():
+def test_missing_fleet_does_not_require_a_frequency_from_mp_membership():
     unresolved = review({}, vehicles={})
-    assert unresolved["status"] == "pending"
+    assert unresolved["status"] == "correct"
+    assert unresolved["frequency_state"] == "undefined"
+    assert unresolved["issues"] == unresolved["observations"] == []
     assert unresolved["configuration"]["families"] == []
     assert review(vehicles={})["status"] == "correct"
 
@@ -172,3 +173,141 @@ def test_inactive_compatibility_declaration_does_not_approve_old_plan_use():
     assert result["status"] == "correct"
     assert not result["configuration"]["compatibility_defined"]
     assert result["configuration"]["families"][0]["compatibility"] == {"undefined": 2}
+
+
+def test_current_observations_target_the_actual_rule_or_affected_vehicles():
+    technical = review(rule=policy(), vehicles=fleet(None, "FPT"))
+    observation = next(
+        value
+        for value in technical["observations"]
+        if value["kind"] == "compatibility_missing_data"
+    )
+    assert observation["padrons"] == ("0",)
+    assert all(
+        value["kind"] not in {"frequency_missing", "frequency_conflict"}
+        for value in technical["observations"]
+    )
+    stale = review(rule=policy(component="ACEITE CAJA"))
+    assert stale["observations"][0]["kind"] == "association_conflict"
+    missing = review({"family_frequencies": {"A": {"OIL": None}}}, policy())
+    assert missing["observations"] == []
+    assert missing["status"] == "correct"
+    assert missing["frequency_state"] == "undefined"
+    resolved = review({"default_frequency_km": 15000}, policy())
+    assert resolved["observations"] == []
+
+
+def test_frequency_technical_observation_identifies_only_vehicles_missing_required_data():
+    settings = {
+        "default_frequency_km": 15000,
+        "frequency_exceptions": {
+            "15w40": [
+                {
+                    "id": "zf",
+                    "frequency_km": 12000,
+                    "conditions": [{"attribute": "gearbox_make", "values": ["ZF"]}],
+                }
+            ]
+        },
+    }
+    vehicles = fleet("FPT", "FPT")
+    vehicles["1"]["fields"]["gearbox_make"]["state"] = "unknown"
+    result = review(settings, policy(), vehicles)
+    observation = next(
+        value for value in result["observations"] if value["kind"] == "frequency_technical_missing"
+    )
+    assert observation["padrons"] == ("1",)
+
+
+def test_retired_family_values_never_override_component_variant_or_code_frequency():
+    from allin_core.component_workspace import resolve_vehicle_frequency
+
+    settings = {
+        "default_frequency_km": 10000,
+        "family_frequencies": {"A": {"X": None}, "B": {"X": 500}},
+    }
+    for family in ("A", "B"):
+        profile = {"family": {"value": family}}
+        assert resolve_vehicle_frequency(settings, "X", None, profile)["km"] == 10000
+        settings["variant_frequencies"] = {"V": 20000}
+        assert resolve_vehicle_frequency(settings, "X", "V", profile)["km"] == 20000
+        settings["code_frequencies"] = {"X": 30000}
+        assert resolve_vehicle_frequency(settings, "X", "V", profile)["km"] == 30000
+        settings.pop("code_frequencies")
+
+
+def test_new_technical_frequency_exception_cannot_use_a_family_condition():
+    import pytest
+    from allin_core.component_workspace import validate_frequency_exceptions
+
+    with pytest.raises(ValueError, match="familia"):
+        validate_frequency_exceptions(
+            [
+                {
+                    "id": "old",
+                    "frequency_km": 10000,
+                    "conditions": [{"attribute": "family", "values": ["A"]}],
+                }
+            ]
+        )
+
+
+def test_mp_membership_without_frequency_is_neutral_with_or_without_compatibility():
+    for vehicles in (fleet("FPT", "FPT"), {}):
+        for rule in (None, policy(), policy(active=False)):
+            result = review({}, rule=rule, vehicles=vehicles, target=item(frequency_km=None))
+            assert result["status"] == "correct"
+            assert result["frequency_state"] == "undefined"
+            assert result["frequency_km"] is None
+            assert result["issues"] == result["observations"] == []
+
+
+def test_incomplete_mp_fallback_does_not_become_a_configuration_conflict():
+    target = item(
+        frequency_km=None,
+        plan_usages=[
+            SimpleNamespace(family="A", activity_types=["CAMBIO"], frequency_km=value)
+            for value in (10000, 20000, None)
+        ],
+        issues=["El plan contiene frecuencias diferentes para la misma familia."],
+    )
+    for vehicles in (fleet("FPT"), {}):
+        result = review({}, vehicles=vehicles, target=target)
+        assert result["status"] == "correct"
+        assert result["frequency_state"] == "undefined"
+        assert result["issues"] == result["observations"] == []
+
+
+def test_defined_mp_fallback_remains_readable_without_requiring_a_frequency():
+    target = item(
+        frequency_km=12000,
+        issues=[],
+        plan_usages=[SimpleNamespace(family="A", activity_types=["CAMBIO"], frequency_km=12000)],
+    )
+    for vehicles in (fleet("FPT"), {}):
+        result = review({}, vehicles=vehicles, target=target)
+        assert result["status"] == "correct"
+        assert result["frequency_km"] == 12000
+        assert result["frequency_state"] == "uniform"
+
+
+def test_current_conditional_frequency_still_requires_a_base_outside_its_match_without_mp():
+    settings = {
+        "frequency_exceptions": {
+            "15w40": [
+                {
+                    "id": "fpt",
+                    "frequency_km": 12000,
+                    "conditions": [{"attribute": "engine_make", "values": ["FPT"]}],
+                }
+            ]
+        }
+    }
+    target = item(plan_usages=[], frequency_km=None, issues=[])
+    result = review(settings, policy(alternatives=[]), target=target)
+    assert result["status"] == "pending"
+    assert result["observations"][0]["kind"] == "frequency_current_missing"
+    assert result["frequency_state"] == "missing"
+    technical = review(settings, policy(alternatives=[]), fleet(None), target)
+    assert technical["status"] == "pending"
+    assert technical["observations"][0]["kind"] == "frequency_technical_missing"

@@ -1,6 +1,7 @@
 import json
 from uuid import UUID
 
+from allin_imports.capture_policy import automatic_sources
 from allin_persistence import AuditEvent, ExcelImportJob
 from allin_persistence.office_models import SourceCapture
 from fastapi import APIRouter, HTTPException, Request
@@ -42,7 +43,7 @@ def sources(request: Request):
     except (OSError, ValueError):
         bridge_status = {}
     with get_session_factory()() as db:
-        for source in ("kilometraje", "salidas", "stock"):
+        for source in automatic_sources(get_settings().allin_shared_root):
             latest = db.scalar(
                 select(SourceCapture)
                 .where(SourceCapture.source == source)

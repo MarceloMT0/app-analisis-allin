@@ -14,6 +14,7 @@ from allin_contracts.alerts import (
     SevereAlertPanelRead,
 )
 from allin_core.operational_alerts import KINDS
+from allin_core.text_search import text_search
 from allin_persistence import (
     Actor,
     AlertAction,
@@ -34,6 +35,11 @@ from allin_persistence.operational_alerts import (
     source_revisions,
 )
 from allin_persistence.published_queries import get_payload
+from allin_persistence.text_search import (
+    search_array_condition,
+    search_condition,
+    search_fields_condition,
+)
 from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
@@ -74,7 +80,7 @@ def base_query(calculation_id):
     return query, status
 
 
-def filtered(query, status, view, kind, subject_id, search, target):
+def filtered(query, status, view, kind, subject_id, search, target, session=None):
     if view == "active":
         query = query.where(
             DerivedAlertOccurrence.condition_state == "detected",
@@ -86,10 +92,38 @@ def filtered(query, status, view, kind, subject_id, search, target):
         query = query.where(AlertCase.kind == kind)
     if subject_id:
         query = query.where(AlertCase.subject_id == subject_id)
-    if search:
-        query = query.where(
-            DerivedAlertOccurrence.search_text.contains(search.strip().upper(), autoescape=True)
-        )
+    if search and not text_search(search).unrestricted:
+        if text_search(search).wildcard:
+            fields = [
+                AlertCase.padron,
+                DerivedAlertOccurrence.payload["component"].as_string(),
+                DerivedAlertOccurrence.payload["system"].as_string(),
+            ]
+            condition = search_fields_condition(fields, search) | search_condition(
+                DerivedAlertOccurrence.search_text, search
+            )
+            condition = condition | search_array_condition(
+                DerivedAlertOccurrence.payload["codes"], search, session
+            )
+            evidence = search_fields_condition(
+                (
+                    AlertEvidence.payload["work_order"].as_string(),
+                    AlertEvidence.payload["description"].as_string(),
+                ),
+                search,
+            )
+            evidence = evidence | search_array_condition(
+                AlertEvidence.payload["descriptions"], search, session
+            )
+            condition = (
+                condition
+                | select(1)
+                .where(AlertEvidence.occurrence_id == DerivedAlertOccurrence.id, evidence)
+                .exists()
+            )
+        else:
+            condition = search_condition(DerivedAlertOccurrence.search_text, search)
+        query = query.where(condition)
     if target:
         query = query.where(
             DerivedAlertOccurrence.payload["metrics"]["target"].as_string() == target
@@ -122,9 +156,15 @@ def item_read(row):
 
 
 @router.get("/resumen")
-def summary(session: DatabaseSession):
-    batch = _latest_batch(session)
-    run = latest_run(session, "operational_alerts", batch.id)
+def summary(session: DatabaseSession, calculation_id: UUID | None = None):
+    run = publication(session, calculation_id) if calculation_id else None
+    if run:
+        from allin_persistence import ImportBatch
+
+        batch = session.get(ImportBatch, run.batch_id)
+    else:
+        batch = _latest_batch(session)
+        run = latest_run(session, "operational_alerts", batch.id)
     general, _ = configuration(session)
     jobs = list(
         session.scalars(
@@ -205,7 +245,7 @@ def listing(
 ):
     publication(session, calculation_id)
     rows, status = base_query(calculation_id)
-    rows = filtered(rows, status, view, kind, subject_id, query, target)
+    rows = filtered(rows, status, view, kind, subject_id, query, target, session)
     if attention:
         rows = rows.where(status == attention)
     total = session.scalar(select(func.count()).select_from(rows.subquery()))

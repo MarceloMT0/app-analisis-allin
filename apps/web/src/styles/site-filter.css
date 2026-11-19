@@ -1,0 +1,9 @@
+.site-filter {
+  min-width: 0;
+}
+.site-filter > small {
+  display: block;
+  margin-top: 0.35rem;
+  color: var(--text-muted, #63756d);
+  font-size: 0.8rem;
+}

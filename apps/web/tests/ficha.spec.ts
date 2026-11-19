@@ -1,4 +1,3 @@
-import { openNavigation, openView } from './navigationHelpers';
 import { expect, test, type Page } from './officeFixture';
 
 const vehicle = {
@@ -403,495 +402,1265 @@ async function fixture(page: Page, withoutChange = false) {
   return writes;
 }
 
-test('entra directamente a la ficha y conserva el ultimo bus consultado', async ({ page }) => {
-  await fixture(page);
-  await page.goto('/app/ficha/vehiculos');
-  await expect(page.getByRole('heading', { name: 'Padrón QA-001', level: 1 })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Vehículos', exact: true })).toBeHidden();
-  await expect(page.getByLabel('Padrón', { exact: true })).toHaveValue('QA-001');
-  await page.getByLabel('Padrón', { exact: true }).fill(' QA-001 ');
-  await page.getByRole('button', { name: 'Abrir ficha', exact: true }).click();
-  await expect(page).toHaveURL(/\/vehiculos\/QA-001$/);
-  await page.goto('/app');
-  await page.getByRole('link', { name: 'Ficha', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Padrón QA-001', level: 1 })).toBeVisible();
-});
-
-test('abre la ficha completa desde cualquier parte de la fila y consulta el componente', async ({
+// The former system-card/modal presentation has been retired. The canonical
+// evidence, bus, history, critical and liquid journeys are tested below.
+test('fleet list remains keyboard accessible and its sidebar stays collapsed across reload', async ({
   page,
 }) => {
   const writes = await fixture(page);
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Ficha', exact: true }).click();
-  await page.getByRole('button', { name: 'Ver lista de vehículos' }).click();
-
-  await expect(
-    page.getByRole('heading', { name: 'Vehículos', exact: true, level: 1 }),
-  ).toBeVisible();
-  await expect(page.getByText('QA-001', { exact: true })).toBeVisible();
-  await page.getByRole('row').filter({ hasText: 'QA-001' }).click();
-
-  await expect(page.getByRole('heading', { name: 'Padrón QA-001' })).toBeVisible();
-  await expect(page.getByText('13,800 km')).toBeVisible();
-  const motor = page.getByRole('button', { name: 'Abrir sistema MOTOR' });
-  await expect(motor.getByText('2 componentes', { exact: true })).toBeVisible();
-  await expect(page.getByText('ACEITE MOTOR', { exact: true })).toBeVisible();
-  await expect(page.getByText('FILTRO DE AIRE', { exact: true })).toBeHidden();
-  await motor.click();
-  await expect(page.getByText('FILTRO DE AIRE', { exact: true })).toBeVisible();
-  await expect(page).toHaveURL(/focusedSystem=MOTOR/);
+  await page.goto('/app/ficha/vehiculos?lista=1&layout=classic');
+  await expect(page).toHaveURL(/\/app\/flota\/vehiculos/);
+  await expect(page.getByRole('heading', { name: 'Vehículos', level: 1 })).toBeVisible();
+  const sidebar = page.getByRole('navigation', { name: 'Áreas de Allin' });
+  await expect(sidebar).toBeVisible();
+  await page.getByRole('button', { name: 'Ocultar navegación', exact: true }).press('Enter');
+  await expect(sidebar).toBeHidden();
   await page.reload();
-  await expect(page.getByRole('heading', { name: 'MOTOR', exact: true })).toBeVisible();
-  await page.getByText('ACEITE MOTOR', { exact: true }).click();
-
-  await expect(page.getByRole('dialog')).toContainText('OT-QA-15');
-  await expect(page.getByRole('dialog')).toContainText('95 %');
-  await page.getByRole('dialog').getByRole('button', { name: 'Cerrar', exact: true }).click();
-  await page.getByRole('button', { name: 'Todos los sistemas', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Abrir sistema MOTOR' })).toBeVisible();
-  await expect(page.getByText('FILTRO DE AIRE', { exact: true })).toBeHidden();
+  await expect(sidebar).toBeHidden();
+  await page.getByRole('button', { name: 'Abrir navegación', exact: true }).press('Enter');
+  await expect(sidebar).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Cambiar módulo' })).toHaveCount(0);
   expect(writes).toEqual([]);
 });
 
-test('filtra los componentes de la ficha y se adapta a una pantalla móvil', async ({ page }) => {
+test('unknown location retains the new navigation and returns home', async ({ page }) => {
   await fixture(page);
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Ficha', exact: true }).click();
-  await page.getByRole('button', { name: 'Ver lista de vehículos' }).click();
-  await page.getByRole('row').filter({ hasText: 'QA-001' }).click();
-
-  await page.getByLabel('Buscar componente en la ficha').fill('filtro');
-  await expect(page.getByText('FILTRO DE AIRE', { exact: true })).toBeVisible();
-  await expect(page.getByText('ACEITE MOTOR', { exact: true })).toBeHidden();
-  expect(
-    await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
-  ).toBeTruthy();
-});
-
-test('consulta un componente en toda la flota y abre el último registro del padrón', async ({
-  page,
-}) => {
-  const writes = await fixture(page);
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Ficha', exact: true }).click();
-  await page.getByRole('button', { name: 'Ver lista de vehículos' }).click();
-  await openView(page, 'Componentes en flota');
-
-  await expect(page.getByText('Estado de un componente en toda la flota')).toBeVisible();
-  await expect(page.getByText('ACEITE MOTOR', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: /ACEITE MOTOR/ }).click();
-
-  await expect(page.getByRole('heading', { name: 'ACEITE MOTOR', level: 1 })).toBeVisible();
-  await expect(page.getByText('Padrón QA-001')).toBeVisible();
-  await page.getByRole('button', { name: /Padrón QA-001/ }).click();
-  await expect(page.getByRole('dialog')).toContainText('OT-QA-15');
-  await expect(page.getByRole('dialog')).toContainText('95 %');
-  expect(writes).toEqual([]);
-});
-
-test('filtra por código conservando tarjetas, último uso y regreso a Todos', async ({ page }) => {
-  const writes = await fixture(page);
-  await page.goto(
-    '/app/ficha/componentes/detalle?entity_component=ACEITE+MOTOR&entity_system=MOTOR',
-  );
-  const code = page.getByLabel('Código de la ficha del componente');
-  const card = page.locator('.ficha-component-vehicle-card').first();
-  await expect(code).toHaveValue('');
-  await expect(code.locator('option[value="OLD.N"]')).toHaveText('OLD.N · Aceite ERP anterior');
-  await expect(card).toContainText('Próximo');
-  await code.selectOption('OLD.N');
-  await expect(card).toContainText('Duración final');
-  await expect(card).toContainText('4,000 km');
-  await expect(card).toContainText('Reemplazado');
-  await expect(page.getByText('Aceite ERP anterior', { exact: true })).toBeVisible();
-  await expect(page).toHaveURL(/code=OLD.N/);
-  await card.click();
-  await expect(page.getByRole('dialog')).toContainText('OT-REPLACEMENT');
-  await expect(page.getByRole('dialog')).toContainText('Aceite ERP anterior');
-  await expect(page.getByRole('dialog')).toContainText('QA-ACEITE.N');
-  await page.getByRole('dialog').getByRole('button', { name: 'Cerrar' }).click();
-  await page.reload();
-  await expect(code).toHaveValue('OLD.N');
-  await expect(card).toContainText('4,000 km');
-  await code.selectOption('QA-ACEITE.N');
-  await expect(card).toContainText('Km acumulados');
-  await expect(card).toContainText('9,500 km');
-  await expect(card).toContainText('En uso');
-  await code.selectOption('NEVER.N');
-  await expect(card).toContainText('Sin cambio registrado');
-  await expect(card).not.toContainText('9,500');
-  await page.getByRole('button', { name: 'Limpiar', exact: true }).click();
-  await expect(code).toHaveValue('');
-  await expect(card).toContainText('Último registro');
-  await expect(card).not.toContainText('Duración final');
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole('button', { name: /^Filtros/ }).click();
-  await expect(code).toBeVisible();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  expect(writes).toEqual([]);
-});
-
-test('compara varios componentes críticos y desglosa el desfase por padrón', async ({ page }) => {
-  const writes = await fixture(page);
-  await page.goto('/');
-  await page.getByRole('link', { name: 'Ficha', exact: true }).click();
-  await page.getByRole('button', { name: 'Ver lista de vehículos' }).click();
-  await openView(page, 'Componentes en flota');
-  await openView(page, 'Componentes críticos');
-
-  await page.getByRole('checkbox', { name: /ACEITE MOTOR/ }).click();
-  await page.getByRole('checkbox', { name: /FILTRO DE AIRE/ }).click();
-  await expect(page.getByText('2 seleccionados')).toBeVisible();
-
-  const vehicleRow = page.getByRole('button', { name: /Padrón QA-001/ });
-  await expect(vehicleRow).toContainText('componentes vencidos');
-  await expect(vehicleRow).toContainText('+50 %');
-  await vehicleRow.click();
-  const ranking = page.getByLabel('Ranking de padrones');
-  await expect(ranking.getByText('ACEITE MOTOR', { exact: true })).toBeVisible();
-  await expect(ranking.getByText('FILTRO DE AIRE', { exact: true })).toBeVisible();
-  expect(writes).toEqual([]);
-});
-
-test('conserva la consulta al recargar y recorrer lista y detalle con el navegador', async ({
-  page,
-}) => {
-  const writes = await fixture(page);
-  await page.goto('/app/ficha/vehiculos?lista=1&query=QA&family=FAMILIA%20QA');
-  await expect(page.getByPlaceholder('Padrón exacto…')).toHaveValue('QA');
-  await page.getByRole('row').filter({ hasText: 'QA-001' }).click();
-  await expect(page).toHaveURL(/\/app\/ficha\/vehiculos\/QA-001\?/);
-  await expect(page.getByRole('navigation', { name: 'Ubicación' })).toContainText('QA-001');
-  await expect(page).toHaveTitle('Allin · Ficha · QA-001');
-  await page.goBack();
-  await expect(page.getByPlaceholder('Padrón exacto…')).toHaveValue('QA');
-  await page.goForward();
-  await expect(page.getByRole('heading', { name: 'Padrón QA-001' })).toBeVisible();
-  await page.reload();
-  await expect(page.getByRole('heading', { name: 'Padrón QA-001' })).toBeVisible();
-  await page
-    .getByRole('navigation', { name: 'Ubicación' })
-    .getByRole('link', { name: 'Vehículos', exact: true })
-    .click();
-  await expect(page.getByPlaceholder('Padrón exacto…')).toHaveValue('QA');
-  await expect(page).toHaveURL(/family=FAMILIA/);
-  expect(writes).toEqual([]);
-});
-
-test('el selector de módulos funciona con teclado y las vistas recuperan sus filtros', async ({
-  page,
-}) => {
-  await fixture(page);
-  await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Tu espacio de trabajo' })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Ficha', exact: true })).toBeInViewport();
-  await page.getByRole('link', { name: 'Ficha', exact: true }).click();
-  await page.getByRole('button', { name: 'Ver lista de vehículos' }).click();
-  await page.getByPlaceholder('Padrón exacto…').fill('QA');
-  await openView(page, 'Componentes en flota');
-  await openView(page, 'Vehículos');
-  await page.getByRole('button', { name: 'Ver lista de vehículos' }).click();
-  await expect(page.getByPlaceholder('Padrón exacto…')).toHaveValue('QA');
-  const change = page.getByRole('button', { name: 'Cambiar módulo' });
-  await openNavigation(page);
-  await change.click();
-  await expect(page.getByRole('dialog', { name: 'Cambiar módulo' })).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog')).toBeHidden();
-  await expect(change).toBeFocused();
-  await change.click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Ir a Inicio' }).click();
-  await page.getByRole('link', { name: 'Ficha', exact: true }).click();
-  await page.getByRole('button', { name: 'Ver lista de vehículos' }).click();
-  await expect(page.getByPlaceholder('Padrón exacto…')).toHaveValue('QA');
-});
-
-test('el detalle por componente conserva la identidad y permite abrir el análisis contextual', async ({
-  page,
-}) => {
-  await fixture(page);
-  await page.route('**/analisis/por-componente?**', (route) =>
-    route.fulfill({ status: 404, json: { detail: 'Informe de prueba no disponible' } }),
-  );
-  await page.goto(
-    '/app/ficha/componentes/detalle?entity_component=ACEITE%20MOTOR&entity_system=MOTOR',
-  );
-  await expect(page.getByRole('heading', { name: 'ACEITE MOTOR', level: 1 })).toBeVisible();
-  await page.getByRole('button', { name: 'Consultar salidas' }).click();
-  await expect(page).toHaveURL(
-    /\/app\/analisis\/por-componente\?component=ACEITE\+MOTOR&system=MOTOR/,
-  );
-  await openNavigation(page);
-  await expect(
-    page.getByRole('link', { name: 'Salidas por componente', exact: true }),
-  ).toHaveAttribute('aria-current', 'page');
-});
-
-test('la barra queda abierta y se pliega solo con su botón, también con teclado', async ({
-  page,
-}) => {
-  await fixture(page);
-  await page.goto('/app/ficha/vehiculos?lista=1');
-  const reveal = page.getByRole('button', { name: 'Abrir navegación', exact: true });
-  const navigation = page.getByRole('navigation', { name: 'Vistas de Ficha', exact: true });
-  const hide = page.getByRole('button', { name: 'Ocultar navegación', exact: true });
-  await expect(navigation).toBeVisible();
-  await expect(hide).toHaveAttribute('aria-expanded', 'true');
-  const width = await page
-    .locator('.workspace')
-    .evaluate((element) => element.getBoundingClientRect().width);
-  await page.mouse.move(1000, 300);
-  await page.locator('#main').click({ position: { x: 4, y: 4 } });
-  await expect(navigation).toBeVisible();
-  await hide.click();
-  await expect(navigation).toBeHidden();
-  await expect(reveal).toBeFocused();
-  await expect(reveal).toHaveAttribute('aria-expanded', 'false');
-  expect(
-    await page.locator('.workspace').evaluate((element) => element.getBoundingClientRect().width),
-  ).toBeGreaterThan(width + 200);
-  await page.mouse.move(2, 300);
-  await expect(navigation).toBeHidden();
-  await reveal.focus();
-  await page.keyboard.press('Enter');
-  await expect(navigation).toBeVisible();
-  await expect(hide).toBeFocused();
-  await page.keyboard.press('Enter');
-  await expect(navigation).toBeHidden();
-  await expect(reveal).toBeFocused();
-  await page.keyboard.press('Enter');
-  await page.getByRole('link', { name: 'AllinGroup · Ir a Inicio', exact: true }).click();
-  await expect(page).toHaveURL('/app');
-  await expect(page.getByRole('heading', { name: 'Tu espacio de trabajo' })).toBeVisible();
-});
-
-test('recuerda la barra plegada al navegar y recargar sin alterar la navegación móvil', async ({
-  page,
-}) => {
-  await fixture(page);
-  await page.goto('/app/ficha/vehiculos?lista=1');
-  const hide = page.getByRole('button', { name: 'Ocultar navegación', exact: true });
-  const reveal = page.getByRole('button', { name: 'Abrir navegación', exact: true });
-  const navigation = page.getByRole('navigation', { name: 'Vistas de Ficha', exact: true });
-  await hide.click();
-  await page.reload();
-  await expect(reveal).toBeVisible();
-  await expect(navigation).toBeHidden();
-  await page.goto('/app/ficha/componentes');
-  await expect(reveal).toBeVisible();
-  await expect(navigation).toBeHidden();
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect(reveal).toHaveCount(0);
-  await openView(page, 'Vehículos');
-  await expect(page).toHaveURL(/\/app\/ficha\/vehiculos/);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.setViewportSize({ width: 1440, height: 1000 });
-  await expect(reveal).toBeVisible();
-  await expect(navigation).toBeHidden();
-  await reveal.click();
-  await page.reload();
-  await expect(hide).toBeVisible();
-  await expect(navigation).toBeVisible();
-});
-
-test('la barra funciona aunque el navegador bloquee el almacenamiento local', async ({ page }) => {
-  await fixture(page);
-  await page.addInitScript(() => {
-    Object.defineProperty(window, 'localStorage', {
-      get: () => {
-        throw new Error('Storage blocked');
-      },
-    });
-  });
-  await page.goto('/app/ficha/vehiculos?lista=1');
-  const navigation = page.getByRole('navigation', { name: 'Vistas de Ficha', exact: true });
-  await expect(navigation).toBeVisible();
-  await page.getByRole('button', { name: 'Ocultar navegación', exact: true }).click();
-  await expect(navigation).toBeHidden();
-  await page.getByRole('button', { name: 'Abrir navegación', exact: true }).click();
-  await expect(navigation).toBeVisible();
-});
-
-test('el logo vuelve a Inicio en móvil y las vistas siguen disponibles por toque', async ({
-  page,
-}) => {
-  await fixture(page);
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/app/ficha/vehiculos?lista=1');
-  await expect(page.getByRole('button', { name: 'Abrir navegación' })).toHaveCount(0);
-  await openView(page, 'Componentes en flota');
-  await expect(page).toHaveURL(/\/app\/ficha\/componentes/);
-  await page.getByRole('link', { name: 'AllinGroup · Ir a Inicio', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Tu espacio de trabajo' })).toBeVisible();
-});
-
-test('muestra un error de ubicación y permite volver a Inicio', async ({ page }) => {
   await page.goto('/app/ficha/no-existe');
   await expect(page.getByText('Página no encontrada')).toBeVisible();
   await page.getByRole('link', { name: 'Volver a Inicio' }).click();
   await expect(page.getByRole('heading', { name: 'Tu espacio de trabajo' })).toBeVisible();
 });
 
-test('distingue sin cambio de las salidas pequeñas y pagina solo al abrir el detalle', async ({
-  page,
-}) => {
-  await fixture(page, true);
-  const calls: URL[] = [];
-  await page.route('**/salidas-bajo-minimo?**', async (route) => {
-    const url = new URL(route.request().url());
-    calls.push(url);
-    const offset = Number(url.searchParams.get('offset'));
+const partsRun = '00000000-0000-0000-0000-000000000001';
+const partsNextRun = '00000000-0000-0000-0000-000000000002';
+async function partsFixture(
+  page: Page,
+  options: {
+    noFrequency?: boolean;
+    evidenceMode?: 'overdue' | 'missing' | 'multiple' | 'manual';
+  } = {},
+) {
+  const writes = await fixture(page);
+  const calls: string[] = [];
+  let latest = partsRun;
+  await page.route('**/preventivos/publicaciones/estado', (route) =>
+    route.fulfill({
+      json: {
+        batch_key: 'QA',
+        publications: {
+          preventive_status: { status: 'updated', calculation_id: latest },
+          component_compatibility: { status: 'updated', calculation_id: 'qa-compatibility' },
+          operational_alerts: { status: 'updated', calculation_id: 'qa-alerts' },
+        },
+        revisions: {},
+        import: null,
+        active: false,
+      },
+    }),
+  );
+  await page.route('**/ficha/componentes?*', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    calls.push(route.request().url());
+    expect(params.get('search_codes')).toBe('true');
+    const needle = params.get('query') ?? '';
+    const offset = Number(params.get('offset') ?? 0);
+    const rows = Array.from({ length: 52 }, (_, index) => ({
+      component: index === 0 ? 'ACEITE MOTOR' : `COMPONENTE QA ${String(index).padStart(2, '0')}`,
+      system: index === 51 ? '' : 'MOTOR',
+      vehicle_count: 26,
+      attention_count: 1,
+      planned_vehicle_count: 26,
+      state_counts: { Proximo: 1, Vigente: 25 },
+      families: ['FAMILIA QA', 'OTRA FAMILIA'],
+      frequency_min_km: options.noFrequency ? null : 10000,
+      frequency_max_km: options.noFrequency ? null : 10000,
+      matched_codes: needle === 'QA-*' ? ['QA-ACEITE.N'] : [],
+    }));
+    const filtered = needle === 'QA-*' ? rows.slice(0, 1) : needle === 'missing' ? [] : rows;
     return route.fulfill({
       json: {
-        items: Array.from({ length: offset === 0 ? 10 : 1 }, (_, i) => ({
-          date: '2026-09-02',
-          work_order: `SMALL-${offset + i}`,
-          code: 'QA-ACEITE.N',
-          description: 'Aceite de motor',
-          quantity: 0.5,
-          minimum_quantity: 2,
-          units: ['GLN'],
-          movement_count: 1,
-          source_rows: [offset + i + 2],
-        })),
-        total: 11,
+        items: filtered.slice(offset, offset + 25),
+        total: filtered.length,
         offset,
-        limit: 10,
-        available: true,
+        limit: 25,
+        systems: ['MOTOR'],
         batch_key: 'QA',
-        calculation_id: url.searchParams.get('calculation_id'),
+        calculation_id: params.get('calculation_id') || partsRun,
+        calculated_at: '2026-09-03T15:00:00Z',
+        code_search_available: true,
+      },
+    });
+  });
+  await page.route('**/ficha/componentes/detalle?*', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    calls.push(route.request().url());
+    const run = params.get('calculation_id') || partsRun,
+      code = params.get('code');
+    const rows = Array.from({ length: 26 }, (_, index) => ({
+      padron: `QA-${String(index + 1).padStart(3, '0')}`,
+      plate: `TEST-${index + 1}`,
+      family: index === 25 ? 'OTRA FAMILIA' : 'FAMILIA QA',
+      operational_status: 'OPERATIVO',
+      current_odometer_km: 13800,
+      last_reading_date: '2026-09-02',
+      cutoff_date: '2026-09-03',
+      state: options.evidenceMode === 'overdue' ? 'Vencido' : index === 0 ? 'Proximo' : 'Vigente',
+      planned: true,
+      catalog_codes: ['QA-ACEITE.N', 'OLD.N'],
+      plan_codes: [],
+      last_codes: ['QA-ACEITE.N'],
+      progress: {
+        frequency_km: options.noFrequency ? null : 10000,
+        frequency_source: 'General del componente',
+        frequency_source_rows: [],
+        distance_km:
+          options.evidenceMode === 'missing'
+            ? null
+            : options.evidenceMode === 'overdue'
+              ? 13500
+              : 9500,
+        percent: options.noFrequency ? null : run === partsNextRun ? 60 : 95,
+        bar_percent: options.noFrequency ? null : run === partsNextRun ? 60 : 95,
+        remaining_km:
+          options.noFrequency || options.evidenceMode === 'missing'
+            ? null
+            : options.evidenceMode === 'overdue'
+              ? -3500
+              : 500,
+        over_plan: options.evidenceMode === 'overdue',
+        distance_label: 'Km desde el último cambio',
+        reason: options.noFrequency ? 'Sin frecuencia definida' : '',
+        evidence:
+          options.evidenceMode === 'missing'
+            ? null
+            : {
+                date: '2026-08-15',
+                work_order: 'OT-QA-15',
+                odometer_km: 4300,
+                quantity: 1,
+                unit: 'UN',
+                codes:
+                  options.evidenceMode === 'multiple'
+                    ? ['QA-ACEITE.N', 'NO-DESCRIPTION.N']
+                    : ['QA-ACEITE.N'],
+                condition: 'NUEVO',
+                resolution: 'direct',
+                kind: options.evidenceMode === 'manual' ? 'manual_intervention' : 'erp_evidence',
+              },
+      },
+      code_usage: code
+        ? {
+            code,
+            status: code === 'OLD.N' ? 'reemplazado' : 'en_uso',
+            distance_km: code === 'OLD.N' ? 4000 : 9500,
+            start: {
+              date: '2026-08-01',
+              work_order: 'OT-OLD',
+              odometer_km: 300,
+              codes: [code],
+              kind: 'erp_evidence',
+              source_rows: [1],
+              maintenance_record_ids: [],
+            },
+            end:
+              code === 'OLD.N'
+                ? {
+                    date: '2026-08-15',
+                    work_order: 'OT-NEW',
+                    odometer_km: 4300,
+                    codes: ['QA-ACEITE.N'],
+                    kind: 'erp_evidence',
+                    source_rows: [2],
+                    maintenance_record_ids: [],
+                  }
+                : null,
+            issues: [],
+          }
+        : null,
+    }));
+    const families = params.getAll('family'),
+      states = params.getAll('state');
+    const filtered = rows.filter(
+      (row) =>
+        (!families.length || families.includes(row.family)) &&
+        (!states.length || states.includes(row.state)),
+    );
+    const offset = Number(params.get('offset') ?? 0);
+    return route.fulfill({
+      json: {
+        component: params.get('component'),
+        system: params.get('system'),
+        rules_version: 'qa',
+        vehicle_count: 26,
+        attention_count: 1,
+        state_counts: { Proximo: 1, Vigente: 25 },
+        families: ['FAMILIA QA', 'OTRA FAMILIA'],
+        code_options: ['QA-ACEITE.N', 'OLD.N'],
+        code_descriptions: { 'QA-ACEITE.N': 'ACEITE ERP', 'OLD.N': 'ACEITE ANTERIOR' },
+        code_usage_available: true,
+        selected_code: code,
+        items: filtered.slice(offset, offset + 25),
+        total: filtered.length,
+        offset,
+        limit: 25,
+        batch_key: 'QA',
+        calculation_id: run,
         calculated_at: '2026-09-03T15:00:00Z',
       },
     });
   });
-  await page.goto('/app/ficha/vehiculos/QA-001');
-  await expect(page.getByRole('heading', { name: 'Padrón QA-001' })).toBeVisible();
-  expect(calls).toHaveLength(0);
-  await expect(page.getByRole('button', { name: 'Abrir sistema MOTOR' })).toContainText(
-    'Sin cambio registrado',
-  );
-  await page.getByRole('button', { name: 'Abrir sistema MOTOR' }).click();
-  await page.getByText('ACEITE MOTOR', { exact: true }).click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog.locator('.badge')).toHaveText('Sin cambio registrado');
-  const section = dialog.getByRole('region', { name: 'Salidas por debajo del mínimo' });
-  await expect(section.getByRole('heading')).toHaveText('Salidas por debajo del mínimo (11)');
-  await expect(section.getByText('OT SMALL-0', { exact: true })).toBeVisible();
-  await expect(section.getByRole('cell', { name: '0.5 GLN', exact: true }).first()).toBeVisible();
-  await expect(section.getByRole('cell', { name: '2 GLN', exact: true }).first()).toBeVisible();
-  await expect(section).toContainText('no cuentan como cambio ni reinician el recorrido');
-  await section.getByRole('button', { name: 'Siguiente' }).click();
-  await expect(section).toContainText('OT SMALL-10');
-  expect(
-    calls.every(
-      (url) => url.searchParams.get('calculation_id') === '00000000-0000-0000-0000-000000000001',
-    ),
-  ).toBe(true);
-  expect(calls.every((url) => url.searchParams.get('component') === 'ACEITE MOTOR')).toBe(true);
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect(section.getByRole('button', { name: 'Anterior' })).toBeVisible();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
-    true,
-  );
-});
-
-test('no confunde evidencia no disponible con ausencia de salidas', async ({ page }) => {
-  await fixture(page);
-  await page.route('**/salidas-bajo-minimo?**', (route) =>
+  await page.route('**/ficha/padrones/*/salidas-bajo-minimo?*', (route) =>
     route.fulfill({
       json: {
         items: [],
         total: 0,
         offset: 0,
         limit: 10,
-        available: false,
+        available: true,
         batch_key: 'QA',
-        calculation_id: '00000000-0000-0000-0000-000000000001',
+        calculation_id: partsRun,
         calculated_at: null,
       },
     }),
   );
-  await page.goto('/app/ficha/vehiculos/QA-001');
-  await page.getByText('ACEITE MOTOR', { exact: true }).click();
-  await expect(page.getByRole('dialog')).toContainText(
-    'El detalle de salidas no está disponible para esta publicación.',
+  await page.route('**/ficha/padrones/*/ultimas-salidas?*', (route) =>
+    route.fulfill({
+      json: {
+        items: [],
+        batch_key: 'QA',
+        calculation_id: partsRun,
+        source_calculation_id: partsRun,
+        calculated_at: null,
+      },
+    }),
+  );
+  return {
+    writes,
+    calls,
+    newPublication: () => {
+      latest = partsNextRun;
+    },
+  };
+}
+
+test('Estado de piezas preserves both pages and filters across evidence, bus, catalog and reload', async ({
+  page,
+}) => {
+  const { writes, calls } = await partsFixture(page);
+  await page.goto('/app/flota/estado-piezas?query=all&system=MOTOR&offset=25');
+  const pager = page.getByRole('navigation', { name: 'Paginación de Estado de piezas' });
+  await expect(pager).toContainText('26–50 de 52');
+  await page.getByRole('button', { name: 'COMPONENTE QA 25', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'COMPONENTE QA 25', exact: true })).toBeVisible();
+  expect(new URL(page.url()).searchParams.get('listOffset')).toBe('25');
+  const detailPager = page.getByRole('navigation', { name: 'Paginación de Estado de piezas' });
+  await detailPager.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await expect(detailPager).toContainText('26–26 de 26');
+  await expect(page.getByRole('table', { name: 'Estado del componente por bus' })).toContainText(
+    'QA-026',
+  );
+  await page.reload();
+  await expect(detailPager).toContainText('26–26 de 26');
+  await page.getByRole('button', { name: 'Abrir detalle del padrón QA-026', exact: true }).click();
+  const modal = page.getByRole('dialog', { name: 'COMPONENTE QA 25', exact: true });
+  await expect(modal).toContainText('OT-QA-15');
+  await expect(
+    modal.getByRole('button', { name: 'Registrar reparación o reemplazo', exact: true }),
+  ).toHaveCount(0);
+  await modal.getByRole('button', { name: 'Cerrar', exact: true }).click();
+  const origin = new URL(page.url()).pathname + new URL(page.url()).search;
+  await page.getByRole('link', { name: 'Configurar componente', exact: true }).first().click();
+  await expect(page).toHaveURL(/catalogo\/componentes\/detalle/);
+  await page.getByRole('link', { name: 'Volver a Estado de piezas', exact: true }).click();
+  expect(new URL(page.url()).pathname + new URL(page.url()).search).toBe(origin);
+  await page.getByRole('link', { name: 'Volver a Estado de piezas', exact: true }).click();
+  await expect(pager).toContainText('26–50 de 52');
+  expect(writes).toHaveLength(0);
+  expect(calls.some((value) => value.includes('calculation_id=' + partsRun))).toBe(true);
+});
+
+test('Estado de piezas searches code patterns and separates replaced code use from component life', async ({
+  page,
+}) => {
+  await partsFixture(page);
+  await page.goto('/app/flota/estado-piezas');
+  await page.getByRole('textbox', { name: 'Buscar componente o código', exact: true }).fill('QA-*');
+  await expect(page.getByRole('list', { name: 'Componentes de Estado de piezas' })).toContainText(
+    'Códigos coincidentes: QA-ACEITE.N',
+  );
+  await page.getByRole('button', { name: 'ACEITE MOTOR', exact: true }).click();
+  await expect(page).toHaveURL(/code=QA-ACEITE.N/);
+  await page.getByRole('button', { name: 'Código consultado', exact: true }).click();
+  await page
+    .getByRole('searchbox', { name: 'Buscar opciones de Código consultado', exact: true })
+    .fill('OLD*');
+  await page.getByRole('checkbox', { name: 'OLD.N · ACEITE ANTERIOR', exact: true }).check();
+  await page.getByRole('button', { name: 'Código consultado', exact: true }).click();
+  const row = page.getByRole('row').filter({
+    has: page.getByRole('button', { name: 'Abrir detalle del padrón QA-001', exact: true }),
+  });
+  await expect(row).toContainText('ACEITE ANTERIOR');
+  await expect(row).toContainText('Reemplazado');
+  await expect(row).not.toContainText('OLD.N');
+  await expect(row).toContainText('4,000 km de duración final');
+  await expect(row).toContainText('95 %');
+  await row.getByRole('cell').nth(4).click();
+  await expect(page.getByRole('dialog', { name: 'ACEITE ANTERIOR', exact: true })).toContainText(
+    'OT-NEW',
+  );
+});
+
+test('Estado de piezas retains its publication until the user updates and handles missing frequencies', async ({
+  page,
+}) => {
+  const { newPublication } = await partsFixture(page, { noFrequency: true });
+  await page.goto(
+    '/app/flota/estado-piezas/detalle?entity_component=ACEITE%20MOTOR&entity_system=MOTOR&partsCalculation=' +
+      partsRun,
+  );
+  const table = page.getByRole('table', { name: 'Estado del componente por bus' });
+  await expect(table.getByText('Sin frecuencia definida', { exact: true }).first()).toBeVisible();
+  await expect(table).not.toContainText('0 %');
+  newPublication();
+  await page.getByRole('button', { name: 'Actualizar datos', exact: true }).click();
+  await expect(page).toHaveURL(new RegExp('partsCalculation=' + partsNextRun));
+});
+
+test('Estado de piezas supports mobile filters, empty results and safe contextual returns', async ({
+  page,
+}) => {
+  await partsFixture(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/app/flota/estado-piezas');
+  await page.getByRole('button', { name: 'Filtros', exact: true }).click();
+  await page.getByRole('button', { name: 'Sistema', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'MOTOR', exact: true }).check();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await page
+    .getByRole('textbox', { name: 'Buscar componente o código', exact: true })
+    .fill('missing');
+  await expect(page.getByText('No encontramos componentes', { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.goto(
+    '/app/flota/vehiculos/QA-001?partsReturn=' + encodeURIComponent('https://example.com/'),
   );
   await expect(
-    page.getByText('No hay salidas por debajo del mínimo en esta publicación.'),
+    page.getByRole('link', { name: 'Volver a Estado de piezas', exact: true }),
   ).toHaveCount(0);
 });
 
-test('idle Ficha polls only small publication state and refreshes on a new calculation', async ({
+test('Estado de piezas keeps the visible snapshot when a new publication arrives', async ({
   page,
 }) => {
-  await fixture(page);
-  await page.clock.install();
-  let calculation = 'first';
-  let statusCalls = 0;
-  let fichaCalls = 0;
-  page.on('request', (request) => {
-    if (new URL(request.url()).pathname === '/ficha/componentes') fichaCalls++;
+  const { newPublication } = await partsFixture(page);
+  await page.goto(
+    '/app/flota/estado-piezas/detalle?entity_component=ACEITE%20MOTOR&entity_system=MOTOR&partsCalculation=' +
+      partsRun,
+  );
+  const table = page.getByRole('table', { name: 'Estado del componente por bus' });
+  await expect(table.getByText('95 %', { exact: true }).first()).toBeVisible();
+  newPublication();
+  await page.evaluate(() => window.dispatchEvent(new Event('allin:operation')));
+  await expect(
+    page.getByText('Hay nuevos resultados publicados. Actualiza para consultarlos.', {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Familia', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'OTRA FAMILIA', exact: true }).check();
+  await page.getByRole('button', { name: 'Familia', exact: true }).click();
+  await expect(table).toContainText('QA-026');
+  await expect(table.getByText('95 %', { exact: true })).toBeVisible();
+  expect(new URL(page.url()).searchParams.get('partsCalculation')).toBe(partsRun);
+  await page.getByRole('button', { name: 'Actualizar resultados', exact: true }).click();
+  await expect(table.getByText('60 %', { exact: true })).toBeVisible();
+});
+
+test('Estado de piezas links the canonical bus and restores its exact component context after reload', async ({
+  page,
+}) => {
+  await partsFixture(page);
+  await page.goto(
+    '/app/flota/estado-piezas/detalle?entity_component=ACEITE%20MOTOR&entity_system=MOTOR&family=FAMILIA+QA&state=Proximo&partsCalculation=' +
+      partsRun,
+  );
+  await page.getByRole('button', { name: 'Abrir detalle del padrón QA-001', exact: true }).click();
+  await page
+    .getByRole('dialog')
+    .getByRole('link', { name: 'Abrir ficha del bus', exact: true })
+    .click();
+  await expect(page.getByRole('heading', { name: 'Padrón QA-001', exact: true })).toBeVisible();
+  await page.reload();
+  await page.getByRole('link', { name: 'Volver a Estado de piezas', exact: true }).click();
+  const url = new URL(page.url());
+  expect(url.searchParams.getAll('family')).toEqual(['FAMILIA QA']);
+  expect(url.searchParams.getAll('state')).toEqual(['Proximo']);
+  await expect(page.getByRole('dialog', { name: 'ACEITE MOTOR', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('table', { name: 'Estado del componente por bus' })).toContainText(
+    'QA-001',
+  );
+});
+
+test('Estado de piezas recovers a failed read without sending writes', async ({ page }) => {
+  const { writes } = await partsFixture(page);
+  let fail = true;
+  await page.route('**/ficha/componentes?*', (route) =>
+    fail
+      ? route.fulfill({ status: 503, json: { detail: 'Publicación temporalmente no disponible' } })
+      : route.fallback(),
+  );
+  await page.goto('/app/flota/estado-piezas');
+  await expect(
+    page.getByText('Publicación temporalmente no disponible', { exact: true }),
+  ).toBeVisible();
+  fail = false;
+  await page.getByRole('button', { name: 'Reintentar', exact: true }).click();
+  await expect(page.getByRole('list', { name: 'Componentes de Estado de piezas' })).toContainText(
+    'ACEITE MOTOR',
+  );
+  expect(writes).toHaveLength(0);
+});
+
+test('Estado de piezas can recover an out-of-range direct page', async ({ page }) => {
+  await partsFixture(page);
+  await page.goto('/app/flota/estado-piezas?offset=999&partsCalculation=' + partsRun);
+  await expect(page.getByText('Esta página no tiene resultados', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Volver a la primera página', exact: true }).click();
+  await expect(
+    page.getByRole('navigation', { name: 'Paginación de Estado de piezas' }),
+  ).toContainText('1–25 de 52');
+});
+
+test('Estado de piezas evidence prioritizes the description and excess without duplicate metrics', async ({
+  page,
+}) => {
+  const { writes } = await partsFixture(page, { evidenceMode: 'overdue' });
+  await page.goto(
+    '/app/flota/estado-piezas/detalle?entity_component=ACEITE%20MOTOR&entity_system=MOTOR&partsCalculation=' +
+      partsRun,
+  );
+  const row = page
+    .getByRole('table', { name: 'Estado del componente por bus' })
+    .locator('tbody tr')
+    .first();
+  await expect(row.getByRole('cell').last()).toContainText('3,500 km');
+  await expect(row.getByRole('cell').last()).toContainText('de exceso');
+  await expect(row.getByRole('cell').last()).not.toContainText('-3,500');
+  await row.click();
+  const modal = page.getByRole('dialog', { name: 'ACEITE MOTOR', exact: true });
+  await expect(modal.getByText('Exceso de recorrido', { exact: true })).toBeVisible();
+  await expect(modal.getByText('3,500 km', { exact: true })).toBeVisible();
+  await expect(modal.getByText('ACEITE ERP', { exact: true })).toBeVisible();
+  await expect(modal.getByText('Código ERP · QA-ACEITE.N', { exact: true })).toHaveCount(1);
+  await expect(modal).not.toContainText('%');
+  await expect(modal.getByText(/Salidas por debajo del mínimo/)).toHaveCount(0);
+  const hierarchy = await modal.locator('.part-record-products').evaluate((node) => {
+    const description = node.querySelector('strong')!,
+      code = node.querySelector('small')!;
+    return (
+      parseFloat(getComputedStyle(description).fontSize) >
+      parseFloat(getComputedStyle(code).fontSize)
+    );
   });
-  await page.route('**/preventivos/publicaciones/estado', (route) => {
-    statusCalls++;
+  expect(hierarchy).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(modal).toBeHidden();
+  expect(writes).toEqual([]);
+});
+
+test('Estado de piezas opens every cell in the row, shows product descriptions and restores keyboard focus', async ({
+  page,
+}) => {
+  const { writes } = await partsFixture(page);
+  await page.goto(
+    '/app/flota/estado-piezas/detalle?entity_component=ACEITE%20MOTOR&entity_system=MOTOR&partsCalculation=' +
+      partsRun,
+  );
+  const table = page.getByRole('table', { name: 'Estado del componente por bus' });
+  const row = table.locator('tbody tr').first();
+  const trigger = row.getByRole('button', { name: 'Abrir detalle del padrón QA-001', exact: true });
+  await expect(row.getByText('ACEITE ERP', { exact: true })).toBeVisible();
+  await expect(row).not.toContainText('QA-ACEITE.N');
+  await expect(row).not.toContainText('TEST-1');
+  await expect(row).toContainText('Frecuencia: 10,000 km');
+  await expect(row.getByRole('cell').last()).toContainText('500 km');
+  await expect(row.getByRole('cell').last()).toContainText('restantes');
+  await expect(table.getByText('Ver evidencia', { exact: true })).toHaveCount(0);
+  await expect(row.getByRole('cell')).toHaveCount(5);
+  const modal = page.getByRole('dialog', { name: 'ACEITE MOTOR', exact: true });
+  for (let cell = 0; cell < 5; cell++) {
+    await row.getByRole('cell').nth(cell).click();
+    await expect(modal).toBeVisible();
+    expect(new URL(page.url()).searchParams.get('pieceVehicle')).toBe('QA-001');
+    await page.keyboard.press('Escape');
+    await expect(modal).toBeHidden();
+    await expect(trigger).toBeFocused();
+  }
+  await trigger.press('Enter');
+  await expect(modal).toBeVisible();
+  await page.keyboard.press('Escape');
+  await trigger.press('Space');
+  await expect(modal).toBeVisible();
+  await page.reload();
+  await expect(modal).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+for (const mode of ['missing', 'multiple', 'manual'] as const) {
+  test(`Estado de piezas evidence preserves ${mode} records and missing descriptions on mobile`, async ({
+    page,
+  }) => {
+    await partsFixture(page, { evidenceMode: mode, noFrequency: mode === 'multiple' });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(
+      '/app/flota/estado-piezas/detalle?entity_component=ACEITE%20MOTOR&entity_system=MOTOR&pieceVehicle=QA-001&partsCalculation=' +
+        partsRun,
+    );
+    const modal = page.getByRole('dialog', { name: 'ACEITE MOTOR', exact: true });
+    await expect(modal).toBeVisible();
+    if (mode === 'missing') {
+      await expect(modal.getByText('Sin cambio registrado', { exact: true })).toBeVisible();
+      await expect(modal.getByText('Sin recorrido calculado', { exact: true })).toBeVisible();
+      await expect(modal.getByText('Producto registrado', { exact: true })).toHaveCount(0);
+    } else if (mode === 'multiple') {
+      await expect(modal.getByText('Sin frecuencia definida', { exact: true })).toHaveCount(1);
+      await expect(modal.getByText('ACEITE ERP', { exact: true })).toBeVisible();
+      await expect(modal.getByText('Descripción no disponible', { exact: true })).toBeVisible();
+      await expect(modal.getByText('Código ERP · NO-DESCRIPTION.N', { exact: true })).toBeVisible();
+    } else {
+      await expect(
+        modal.getByRole('heading', { name: 'Intervención registrada', exact: true }),
+      ).toBeVisible();
+    }
+    expect(await modal.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await modal.getByRole('link', { name: 'Abrir ficha del bus', exact: true }).focus();
+    await expect(
+      modal.getByRole('link', { name: 'Abrir ficha del bus', exact: true }),
+    ).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(modal).toBeHidden();
+  });
+}
+
+test('Estado de piezas shows the latest five component outputs including other codes when a code is selected', async ({
+  page,
+}) => {
+  const { writes } = await partsFixture(page);
+  await page.route('**/ficha/padrones/*/ultimas-salidas?*', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get('component')).toBe('ACEITE MOTOR');
+    expect(params.get('system')).toBe('MOTOR');
+    expect(params.get('calculation_id')).toBe(partsRun);
+    expect(params.has('code')).toBe(false);
     return route.fulfill({
+      json: {
+        items: Array.from({ length: 5 }, (_, index) => ({
+          id: index,
+          date: `2026-09-0${5 - index}`,
+          work_order: 'OT-' + index,
+          code: index ? 'OTHER.N' : 'QA-ACEITE.N',
+          description: index ? 'OTRO PRODUCTO ' + index : 'PRODUCTO ACTUAL',
+          quantity: 1.25,
+          unit: 'GL',
+        })),
+        batch_key: 'QA',
+        calculation_id: partsRun,
+        source_calculation_id: partsRun,
+        calculated_at: null,
+      },
+    });
+  });
+  await page.goto(
+    '/app/flota/estado-piezas/detalle?entity_component=ACEITE%20MOTOR&entity_system=MOTOR&code=QA-ACEITE.N&pieceVehicle=QA-001&partsCalculation=' +
+      partsRun,
+  );
+  const recent = page.getByRole('region', { name: 'Últimas salidas del componente' });
+  await expect(recent.getByRole('listitem')).toHaveCount(5);
+  await expect(recent.getByRole('listitem').first()).toContainText('PRODUCTO ACTUAL');
+  await expect(recent.getByRole('listitem').last()).toContainText('OTRO PRODUCTO 4');
+  await expect(recent).toContainText('1.25 GL');
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(
+    await page.getByRole('dialog').evaluate((node) => node.scrollWidth <= node.clientWidth),
+  ).toBe(true);
+  expect(writes).toEqual([]);
+});
+
+test('Estado de piezas recent outputs can retry failed reads and hide a successful empty list', async ({
+  page,
+}) => {
+  await partsFixture(page);
+  let fail = true;
+  await page.route('**/ficha/padrones/*/ultimas-salidas?*', (route) =>
+    fail
+      ? route.fulfill({
+          status: 503,
+          json: { detail: 'No se pudieron consultar las últimas salidas' },
+        })
+      : route.fulfill({
+          json: {
+            items: [],
+            batch_key: 'QA',
+            calculation_id: partsRun,
+            source_calculation_id: partsRun,
+            calculated_at: null,
+          },
+        }),
+  );
+  await page.goto(
+    '/app/flota/estado-piezas/detalle?entity_component=ACEITE%20MOTOR&entity_system=MOTOR&pieceVehicle=QA-001&partsCalculation=' +
+      partsRun,
+  );
+  const recent = page.getByRole('region', { name: 'Últimas salidas del componente' });
+  await expect(recent).toContainText('No se pudieron consultar las últimas salidas');
+  fail = false;
+  await recent.getByRole('button', { name: 'Reintentar', exact: true }).click();
+  await expect(recent).toHaveCount(0);
+});
+
+async function fleetBusFixture(page: Page) {
+  const base = await partsFixture(page);
+  await page.route(
+    (url) => ['/ficha/padrones/QA-001', '/ficha/padrones/QA-002'].includes(url.pathname),
+    (route) => {
+      const url = new URL(route.request().url()),
+        run = url.searchParams.get('calculation_id') || partsRun;
+      const updated = run === partsNextRun;
+      const components = Array.from({ length: 52 }, (_, i) => ({
+        component: `PIEZA QA ${i + 1}`,
+        system: i === 51 ? '' : 'MOTOR',
+        state: updated ? 'Vigente' : i < 26 ? 'Vencido' : 'Vigente',
+        planned: false,
+        catalog_codes: [`QA-${i + 1}.N`],
+        plan_codes: [],
+        last_codes: [`QA-${i + 1}.N`],
+        progress: {
+          frequency_km: 10000,
+          frequency_source: 'Frecuencia del componente',
+          frequency_source_rows: [],
+          distance_km: updated ? 6000 : i < 26 ? 11000 : 9500,
+          percent: updated ? 60 : i < 26 ? 110 : 95,
+          bar_percent: 100,
+          remaining_km: updated ? 4000 : i < 26 ? -1000 : 500,
+          over_plan: !updated && i < 26,
+          distance_label: 'Km desde cambio',
+          reason: '',
+          evidence: {
+            date: '2026-08-15',
+            work_order: 'OT-BUS',
+            odometer_km: 4300,
+            quantity: 1,
+            unit: 'UN',
+            codes: [`QA-${i + 1}.N`],
+            condition: 'NUEVO',
+            resolution: 'direct',
+            kind: 'erp_evidence',
+          },
+        },
+      }));
+      return route.fulfill({
+        json: {
+          vehicle: {
+            ...vehicle,
+            padron: url.pathname.split('/').at(-1),
+            component_attention_count: updated ? 0 : 26,
+          },
+          preventive_status: null,
+          component_sheet: {
+            rules_version: 'QA',
+            cutoff_date: '2026-09-03',
+            current_odometer_km: 15300,
+            last_reading_date: '2026-09-02',
+            upcoming_threshold: 0.1,
+            state_counts: updated ? { Vigente: 52 } : { Vencido: 26, Vigente: 26 },
+            components,
+          },
+          code_descriptions: Object.fromEntries(
+            components.map((item, i) => [item.catalog_codes[0], `PRODUCTO QA ${i + 1}`]),
+          ),
+          batch_key: 'QA',
+          calculation_id: run,
+          calculated_at: '2026-09-03T15:00:00Z',
+        },
+      });
+    },
+  );
+  await page.route('**/ficha/padrones/*/salidas?*', (route) => {
+    const params = new URL(route.request().url()).searchParams,
+      offset = Number(params.get('offset') || 0);
+    expect(params.get('calculation_id')).toBeTruthy();
+    const rows = Array.from({ length: 26 }, (_, i) => ({
+      id: i + 1,
+      date: '2026-09-01',
+      work_order: `OT-HIST-${i}`,
+      code: 'OTHER.N',
+      description: `PRODUCTO HISTÓRICO ${i + 1}`,
+      component: 'PIEZA QA 1',
+      system: 'MOTOR',
+      quantity: 1.25,
+      unit: 'GL',
+      odometer_km: 9000,
+    }));
+    const filtered =
+      params.get('query') === 'missing'
+        ? []
+        : params.get('query') === 'HIST*26'
+          ? [rows[25]]
+          : rows;
+    return route.fulfill({
+      json: {
+        items: filtered.slice(offset, offset + 25),
+        total: filtered.length,
+        offset,
+        limit: 25,
+        calculation_id: params.get('calculation_id'),
+        source_calculation_id: partsRun,
+        batch_key: 'QA',
+        calculated_at: null,
+      },
+    });
+  });
+  await page.route(
+    (url) => url.pathname === '/ficha/intervenciones',
+    (route) => {
+      expect(new URL(route.request().url()).searchParams.get('padron')).toBe('QA-001');
+      return route.fulfill({
+        json: {
+          items: [true, false].map((active, i) => ({
+            id: `work-${i}`,
+            component: `TRABAJO QA ${i}`,
+            system: 'MOTOR',
+            code: '',
+            condition: 'repair',
+            quantity: 2,
+            life_km: 5000,
+            notes: 'OBSERVACIÓN QA',
+            campaign_name: 'CAMPAÑA QA',
+            padron: 'QA-001',
+            performed_on: '2026-09-02',
+            odometer_km: 14000,
+            is_active: active,
+            version: 1,
+          })),
+          has_more: false,
+        },
+      });
+    },
+  );
+  return base;
+}
+
+test('Flota vehicle summary filters and paginates descriptions and restores its evidence after reload', async ({
+  page,
+}) => {
+  const { writes } = await fleetBusFixture(page);
+  await page.goto('/app/flota/vehiculos/QA-001');
+  await expect(page.getByRole('heading', { name: 'Padrón QA-001', exact: true })).toBeVisible();
+  await expect(page.getByRole('group', { name: 'Resumen del padrón', exact: true })).toContainText(
+    'MP2',
+  );
+  await expect(page.getByRole('group', { name: 'Resumen del padrón', exact: true })).toContainText(
+    'Datos al',
+  );
+  await expect(page.locator('.fleet-bus-heading')).toContainText('ALLIN TEST · 2024 · DIESEL');
+  await expect(page.getByRole('tab', { name: 'Resumen', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  const pager = page.getByRole('navigation', { name: 'Paginación de la ficha del bus' });
+  await expect(
+    page.getByRole('button', { name: 'Abrir sistema MOTOR', exact: true }),
+  ).toContainText('51 componentes');
+  const noSystem = page.getByRole('button', { name: 'Abrir sistema Sin sistema', exact: true });
+  await expect(noSystem).toContainText('1 componente');
+  await noSystem.focus();
+  await page.keyboard.press('Enter');
+  await expect(pager).toContainText('1–1 de 1');
+  await expect(page.getByRole('table', { name: 'Componentes del bus' })).toContainText(
+    'PIEZA QA 52',
+  );
+  await expect(page.getByRole('table', { name: 'Componentes del bus' })).toContainText('Vigente');
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Sin sistema', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Todos los sistemas', exact: true }).click();
+  await expect(
+    page.getByRole('heading', { name: 'Por atender en toda la ficha', exact: true }),
+  ).toBeVisible();
+  await expect(pager).toContainText('1–25 de 26');
+  await pager.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await expect(pager).toContainText('26–26 de 26');
+  await page.reload();
+  await expect(pager).toContainText('26–26 de 26');
+  await page.getByRole('checkbox', { name: 'Mostrar todos los componentes' }).check();
+  await page
+    .getByRole('textbox', { name: 'Buscar componente o producto del bus' })
+    .fill('PRODUCTO*52');
+  await expect(pager).toContainText('1–1 de 1');
+  const row = page.getByRole('table', { name: 'Componentes del bus' }).locator('tbody tr').first();
+  await expect(row).toContainText('PIEZA QA 52');
+  await expect(row).not.toContainText('PRODUCTO QA 52');
+  await row.getByRole('cell').last().click();
+  const modal = page.getByRole('dialog', { name: 'PIEZA QA 52', exact: true });
+  await expect(modal).toContainText('PRODUCTO QA 52');
+  await page.reload();
+  await expect(modal).toBeVisible();
+  await page.keyboard.press('Escape');
+  expect(new URL(page.url()).searchParams.get('busQuery')).toBe('PRODUCTO*52');
+  expect(writes).toEqual([]);
+});
+
+test('Flota component opens the shared work form with its bus and exact component and keeps the evidence after closing', async ({
+  page,
+}) => {
+  const { writes } = await fleetBusFixture(page);
+  await page.route('**/ficha/intervenciones/opciones', (route) =>
+    route.fulfill({
+      json: {
+        vehicles: [
+          { padron: 'QA-001', family: 'FAMILIA QA' },
+          { padron: 'QA-002', family: 'FAMILIA QA' },
+        ],
+        components: [
+          { component: 'PIEZA QA 1', system: 'MOTOR', codes: [] },
+          {
+            component: 'PIEZA QA 52',
+            system: '',
+            codes: ['QA-52.N'],
+            products: [{ code: 'QA-52.N', description: 'PRODUCTO QA 52' }],
+          },
+        ],
+      },
+    }),
+  );
+  await page.route('**/ficha/intervenciones/kilometraje?**', (route) => {
+    expect(new URL(route.request().url()).searchParams.get('padron')).toBe('QA-002');
+    return route.fulfill({ json: { odometer_km: 15300, reading_date: '2026-09-02' } });
+  });
+  await page.route('**/ficha/intervenciones/frecuencias?**', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.getAll('padron')).toEqual(['QA-002']);
+    expect(params.get('component')).toBe('PIEZA QA 52');
+    expect(params.get('system')).toBe('');
+    expect(params.get('code')).toBe('');
+    return route.fulfill({
+      json: { items: [{ padron: 'QA-002', new_km: 10000, repair_km: 5000 }] },
+    });
+  });
+  await page.goto('/app/flota/vehiculos/QA-002?busAll=1&busQuery=PRODUCTO*52');
+  await page
+    .getByRole('table', { name: 'Componentes del bus' })
+    .locator('tbody tr')
+    .first()
+    .click();
+  const evidence = page.getByRole('dialog', { name: 'PIEZA QA 52', exact: true });
+  await evidence.getByRole('button', { name: 'Registrar trabajo', exact: true }).click();
+  const form = page.getByRole('dialog', { name: 'Registrar trabajo', exact: true });
+  await expect(form.getByRole('combobox', { name: 'Padrón', exact: true })).toContainText('QA-002');
+  await expect(
+    form.getByRole('combobox', { name: 'Componente controlado', exact: true }),
+  ).toContainText('PIEZA QA 52');
+  await expect(
+    form.getByRole('combobox', { name: 'Componente controlado', exact: true }),
+  ).toContainText('Sistema por definir');
+  await expect(form.getByLabel('Kilometraje al intervenir')).toHaveValue('15300');
+  await expect(form.getByText('5,000 km', { exact: true })).toBeVisible();
+  await form.getByRole('button', { name: 'Cancelar', exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await expect(evidence).toBeVisible();
+  await expect(
+    evidence.getByRole('button', { name: 'Registrar trabajo', exact: true }),
+  ).toBeFocused();
+  expect(new URL(page.url()).searchParams.get('busQuery')).toBe('PRODUCTO*52');
+  expect(new URL(page.url()).searchParams.get('busPiece')).toBe('PIEZA QA 52');
+  expect(writes).toEqual([]);
+});
+
+test('Flota vehicle history separates published outputs and current interventions with paging and evidence', async ({
+  page,
+}) => {
+  const { writes } = await fleetBusFixture(page);
+  await page.goto('/app/flota/vehiculos/QA-001?vehicleSection=history');
+  const pager = page.getByRole('navigation', { name: 'Paginación de la ficha del bus' });
+  await expect(pager).toContainText('1–25 de 26');
+  await pager.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await expect(pager).toContainText('26–26 de 26');
+  await page.getByRole('button', { name: 'PRODUCTO HISTÓRICO 26', exact: true }).click();
+  const modal = page.getByRole('dialog', { name: 'PRODUCTO HISTÓRICO 26', exact: true });
+  await expect(modal).toContainText('OT-HIST-25');
+  await page.reload();
+  await expect(modal).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('textbox', { name: 'Buscar en las salidas del bus' }).fill('HIST*26');
+  await expect(pager).toContainText('1–1 de 1');
+  await page.getByRole('tab', { name: 'Trabajos', exact: true }).click();
+  await expect(page.getByRole('table', { name: 'Historial del bus' })).toContainText('Anulada');
+  await page.getByRole('button', { name: 'TRABAJO QA 0', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'TRABAJO QA 0', exact: true })).toContainText(
+    'OBSERVACIÓN QA',
+  );
+  await page.keyboard.press('Escape');
+  expect(writes).toEqual([]);
+});
+
+test('Flota vehicle keeps its snapshot until refresh and preserves the bus return from Catalog', async ({
+  page,
+}) => {
+  const { newPublication, writes } = await fleetBusFixture(page);
+  await page.goto('/app/flota/vehiculos/QA-001');
+  await page.getByRole('button', { name: 'Abrir PIEZA QA 1 · MOTOR', exact: true }).click();
+  await page
+    .getByRole('dialog')
+    .getByRole('link', { name: 'Configurar componente', exact: true })
+    .click();
+  await page.reload();
+  await page.getByRole('link', { name: 'Volver a la ficha del bus', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'PIEZA QA 1', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  newPublication();
+  await page.evaluate(() => window.dispatchEvent(new Event('allin:operation')));
+  await expect(page.getByText('Hay nuevos resultados publicados.', { exact: true })).toBeVisible();
+  expect(new URL(page.url()).searchParams.get('vehicleCalculation')).toBe(partsRun);
+  await page.getByRole('button', { name: 'Actualizar resultados', exact: true }).click();
+  await expect(page).toHaveURL(new RegExp('vehicleCalculation=' + partsNextRun));
+  await expect(page.getByText('Sin componentes por atender', { exact: true })).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+test('Flota vehicle handles mobile, empty history, exact vehicle switching and unsafe returns', async ({
+  page,
+}) => {
+  await fleetBusFixture(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/app/flota/vehiculos/QA-001?vehicleSection=history&busHistoryQuery=missing');
+  await expect(
+    page.getByText('No hay registros con esta selección', { exact: true }),
+  ).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await expect(page.getByRole('textbox', { name: 'Padrón', exact: true })).toHaveCount(0);
+  await page.getByText('Cambiar padrón', { exact: true }).click();
+  await page.getByRole('textbox', { name: 'Padrón', exact: true }).fill('QA-002');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('textbox', { name: 'Padrón', exact: true })).toHaveCount(0);
+  await page.getByText('Cambiar padrón', { exact: true }).click();
+  await page.getByRole('button', { name: 'Abrir ficha', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Padrón QA-002', exact: true })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Cambios sin guardar', exact: true })).toHaveCount(
+    0,
+  );
+  expect(new URL(page.url()).searchParams.has('busHistoryQuery')).toBe(false);
+  await page.goto(
+    '/app/catalogo/componentes?vehicleReturn=' + encodeURIComponent('https://example.com'),
+  );
+  await expect(
+    page.getByRole('link', { name: 'Volver a la ficha del bus', exact: true }),
+  ).toHaveCount(0);
+});
+
+async function criticalFixture(page: Page) {
+  const writes = await fixture(page);
+  let latest = partsRun,
+    fail = false;
+  await page.route('**/preventivos/publicaciones/estado', (route) =>
+    route.fulfill({
       json: {
         batch_key: 'QA',
         active: false,
         revisions: {},
         import: null,
         publications: {
-          preventive_status: { status: 'updated', calculation_id: calculation },
-          component_compatibility: { status: 'updated', calculation_id: 'compatibility' },
+          preventive_status: { status: 'updated', calculation_id: latest },
+          component_compatibility: { status: 'updated', calculation_id: 'qa-compatibility' },
+          operational_alerts: { status: 'updated', calculation_id: 'qa-alerts' },
         },
+      },
+    }),
+  );
+  await page.route('**/ficha/componentes?*', (route) => {
+    const params = new URL(route.request().url()).searchParams,
+      offset = Number(params.get('offset') || 0);
+    const rows = Array.from({ length: 52 }, (_, i) => ({
+      component: i < 2 ? 'FILTRO' : `COMPONENTE ${i}`,
+      system: i === 1 ? 'CABINA' : i === 51 ? '' : 'MOTOR',
+      vehicle_count: 26,
+      attention_count: 26,
+      planned_vehicle_count: 26,
+      state_counts: { Vencido: 26 },
+      families: ['A', 'B'],
+      frequency_min_km: 10000,
+      frequency_max_km: 10000,
+    }));
+    const filtered = params.get('query') === 'COMP*51' ? rows.slice(51) : rows;
+    return route.fulfill({
+      json: {
+        items: filtered.slice(offset, offset + 25),
+        total: filtered.length,
+        offset,
+        limit: 25,
+        systems: ['MOTOR', 'CABINA'],
+        batch_key: 'QA',
+        calculated_at: null,
+        calculation_id: params.get('calculation_id') || partsRun,
       },
     });
   });
-  await page.goto('/app/ficha/componentes');
-  await expect(page.locator('.ficha-component-card').first()).toBeVisible();
-  await page.waitForLoadState('networkidle');
-  const initialStatusCalls = statusCalls;
-  expect(initialStatusCalls).toBeGreaterThan(0);
-  const initialCalls = fichaCalls;
-  await page.clock.fastForward(35000);
-  await expect.poll(() => statusCalls).toBe(initialStatusCalls + 1);
-  expect(fichaCalls).toBe(initialCalls);
-  calculation = 'second';
-  await page.clock.fastForward(30000);
-  await expect.poll(() => fichaCalls).toBe(initialCalls + 1);
-});
+  await page.route('**/ficha/componentes/comparacion?*', (route) => {
+    if (fail) return route.fulfill({ status: 503, json: { detail: 'Comparación no disponible' } });
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get('calculation_id')).toBeTruthy();
+    const components =
+      params.get('scope') === 'preventive_plan' ? ['FILTRO', 'FILTRO'] : params.getAll('component');
+    const systems =
+      params.get('scope') === 'preventive_plan' ? ['MOTOR', 'CABINA'] : params.getAll('system');
+    expect(components.length).toBeLessThanOrEqual(20);
+    expect(systems).toHaveLength(components.length);
+    const rows = Array.from({ length: 26 }, (_, i) => ({
+      padron: `QA-${String(i + 1).padStart(3, '0')}`,
+      plate: 'PLACA NO VISIBLE',
+      family: i === 25 ? 'B' : 'A',
+      operational_status: 'OPERATIVO',
+      current_odometer_km: 20000,
+      last_reading_date: '2026-11-01',
+      cutoff_date: '2026-11-01',
+      matched_count: components.length,
+      overdue_count: components.length,
+      upcoming_count: 0,
+      review_count: 0,
+      worst_percent: 150,
+      worst_excess_percent: 50,
+      worst_overdue_km: 5000,
+      components: components.map((component, index) => ({
+        component,
+        system: systems[index],
+        state: 'Vencido',
+        planned: true,
+        catalog_codes: ['PRODUCT.N'],
+        plan_codes: [],
+        last_codes: ['PRODUCT.N'],
+        excess_percent: 50,
+        overdue_km: 5000,
+        progress: {
+          frequency_km: 10000,
+          frequency_source: 'Frecuencia del componente',
+          frequency_source_rows: [],
+          distance_km: 15000,
+          percent: 150,
+          bar_percent: 100,
+          remaining_km: -5000,
+          over_plan: true,
+          distance_label: 'Km desde cambio',
+          reason: '',
+          evidence: {
+            date: '2026-10-01',
+            work_order: 'QA-OT',
+            odometer_km: 5000,
+            quantity: 1,
+            unit: 'UN',
+            codes: ['PRODUCT.N'],
+            condition: 'NUEVO',
+            resolution: 'direct',
+            kind: 'erp_evidence',
+          },
+        },
+      })),
+    }));
+    const filtered = params.getAll('states').every((state) => state === 'revisar')
+      ? []
+      : params.getAll('family').includes('B')
+        ? rows.slice(25)
+        : rows;
+    const offset = Number(params.get('offset') || 0);
+    return route.fulfill({
+      json: {
+        rules_version: 'QA',
+        selection_count: components.length,
+        included_states: params.getAll('states'),
+        sort: params.get('sort'),
+        items: filtered.slice(offset, offset + 25),
+        total: filtered.length,
+        offset,
+        limit: 25,
+        families: ['A', 'B'],
+        operational_statuses: ['OPERATIVO'],
+        state_options: [],
+        sort_options: [
+          { value: 'priority', label: 'Más componentes vencidos' },
+          { value: 'percent_desc', label: 'Mayor desfase porcentual' },
+        ],
+        batch_key: 'QA',
+        calculated_at: null,
+        calculation_id: params.get('calculation_id'),
+        code_descriptions: { 'PRODUCT.N': 'PRODUCTO RECONOCIBLE' },
+      },
+    });
+  });
+  await page.route('**/ficha/padrones/*/ultimas-salidas?*', (route) =>
+    route.fulfill({
+      json: {
+        items: [],
+        batch_key: 'QA',
+        calculation_id: partsRun,
+        source_calculation_id: partsRun,
+        calculated_at: null,
+      },
+    }),
+  );
+  return {
+    writes,
+    newPublication: () => {
+      latest = partsNextRun;
+    },
+    fail: () => {
+      fail = true;
+    },
+    recover: () => {
+      fail = false;
+    },
+  };
+}
 
-test('selecciona todos los componentes de planes preventivos y conserva la selección manual', async ({
+test('Flota critical picker paginates all components, preserves identities and searches with wildcard', async ({
   page,
 }) => {
-  const writes = await fixture(page);
-  await page.goto('/app/ficha/componentes-criticos');
-  await page.getByRole('checkbox', { name: /ACEITE MOTOR/ }).click();
-  await expect(page.getByText('1 seleccionados', { exact: true })).toBeVisible();
-  const allPlans = page.getByRole('checkbox', {
-    name: 'Todos los componentes de planes preventivos',
+  const { writes } = await criticalFixture(page);
+  await page.goto('/app/flota/estado-piezas/criticos');
+  await expect(page.getByRole('dialog', { name: 'Seleccionar componentes críticos' })).toHaveCount(
+    0,
+  );
+  await page.getByRole('button', { name: 'Elegir componentes', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Buscar componente crítico' })).toBeFocused();
+  const options = page.getByRole('group', { name: 'Elegir componentes críticos', exact: true });
+  await options.getByRole('checkbox', { name: 'FILTRO · MOTOR', exact: true }).check();
+  await options.getByRole('checkbox', { name: 'FILTRO · CABINA', exact: true }).check();
+  const pickerPager = page.getByRole('navigation', { name: 'Paginación de componentes críticos' });
+  await expect(pickerPager).toContainText('1–25 de 52');
+  await pickerPager.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await expect(pickerPager).toContainText('26–50 de 52');
+  await pickerPager.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await options.getByRole('checkbox', { name: 'COMPONENTE 51 · Sin sistema', exact: true }).check();
+  await page.getByRole('textbox', { name: 'Buscar componente crítico' }).fill('COMP*51');
+  await expect(pickerPager).toContainText('1–1 de 1');
+  await expect(
+    options.getByRole('checkbox', { name: 'COMPONENTE 51 · Sin sistema', exact: true }),
+  ).toBeChecked();
+  await page.getByRole('button', { name: 'Listo', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Elegir componentes', exact: true })).toBeFocused();
+  const pager = page.getByRole('navigation', { name: 'Paginación de la comparación' });
+  await expect(pager).toContainText('1–25 de 26');
+  await pager.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await expect(pager).toContainText('26–26 de 26');
+  await page.reload();
+  await expect(pager).toContainText('26–26 de 26');
+  await page.getByRole('button', { name: 'Padrón QA-026', exact: true }).click();
+  const pieces = page.getByRole('table', { name: 'Componentes del padrón QA-026' });
+  await expect(pieces).toContainText('PRODUCTO RECONOCIBLE');
+  await expect(pieces).not.toContainText('PRODUCT.N');
+  await expect(page.getByRole('table', { name: 'Comparación de buses' })).not.toContainText(
+    'PLACA NO VISIBLE',
+  );
+  const piece = pieces.getByRole('row').filter({
+    has: page.getByRole('button', {
+      name: 'Abrir FILTRO · CABINA del padrón QA-026',
+      exact: true,
+    }),
+  });
+  await piece.getByRole('cell').last().click();
+  await expect(page.getByRole('dialog', { name: 'FILTRO', exact: true })).toContainText(
+    'PRODUCTO RECONOCIBLE',
+  );
+  await page.reload();
+  await expect(page.getByRole('dialog', { name: 'FILTRO', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(writes).toEqual([]);
+});
+
+test('Flota critical comparison preserves snapshot and contextual return, retries and retains manual selection with plans', async ({
+  page,
+}) => {
+  const fixture = await criticalFixture(page);
+  await page.goto('/app/flota/estado-piezas/criticos');
+  await page.getByRole('button', { name: 'Elegir componentes', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'FILTRO · MOTOR', exact: true }).check();
+  await page.getByRole('button', { name: 'Listo', exact: true }).click();
+  await page.getByRole('button', { name: 'Padrón QA-001', exact: true }).click();
+  await page
+    .getByRole('button', { name: 'Abrir FILTRO · MOTOR del padrón QA-001', exact: true })
+    .focus();
+  await page.keyboard.press('Enter');
+  await page
+    .getByRole('dialog')
+    .getByRole('link', { name: 'Configurar componente', exact: true })
+    .click();
+  await page.reload();
+  await page.getByRole('link', { name: 'Volver a Estado de piezas', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'FILTRO', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  fixture.newPublication();
+  await page.evaluate(() => window.dispatchEvent(new Event('allin:operation')));
+  await expect(page.getByText('Hay nuevos resultados publicados.', { exact: true })).toBeVisible();
+  expect(new URL(page.url()).searchParams.get('criticalCalculation')).toBe(partsRun);
+  await page.getByRole('button', { name: 'Actualizar resultados', exact: true }).click();
+  await expect(page).toHaveURL(new RegExp('criticalCalculation=' + partsNextRun));
+  fixture.fail();
+  await page.getByRole('button', { name: 'Próximos', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('Comparación no disponible');
+  fixture.recover();
+  await page.getByRole('button', { name: 'Reintentar', exact: true }).click();
+  await expect(page.getByRole('table', { name: 'Comparación de buses' })).toBeVisible();
+  const planned = page.getByRole('combobox', {
+    name: 'Origen de componentes',
     exact: true,
   });
-  const response = page.waitForResponse(
-    (r) => new URL(r.url()).searchParams.get('scope') === 'preventive_plan',
-  );
-  await allPlans.check();
-  const requestUrl = new URL((await response).url());
-  expect(requestUrl.searchParams.getAll('component')).toEqual([]);
-  await expect(page.getByText('2 seleccionados', { exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: /Padrón QA-001/ })).toBeVisible();
-  await expect(page.locator('.ficha-critical-plan-toggle')).toHaveCSS('flex-direction', 'row');
-  await page.setViewportSize({ width: 390, height: 844 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
+  await planned.selectOption('preventive_plan');
   await page.reload();
-  await expect(allPlans).toBeChecked();
-  await expect(page.getByText('2 seleccionados', { exact: true })).toBeVisible();
-  await allPlans.uncheck();
-  await expect(page.getByRole('checkbox', { name: /ACEITE MOTOR/ })).toHaveAttribute(
-    'aria-checked',
+  await expect(planned).toHaveValue('preventive_plan');
+  await expect(
+    page.getByRole('button', { name: 'Elegir componentes', exact: true }),
+  ).toBeDisabled();
+  await planned.selectOption('manual');
+  await page.getByRole('button', { name: 'Elegir componentes', exact: true }).click();
+  await expect(page.getByRole('checkbox', { name: 'FILTRO · MOTOR', exact: true })).toBeChecked();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Seleccionar componentes críticos' })).toHaveCount(
+    0,
+  );
+  await expect(page.getByRole('button', { name: 'Elegir componentes', exact: true })).toBeFocused();
+  expect(fixture.writes).toEqual([]);
+});
+
+test('Flota critical manual limit, empty filters and multi-family reset remain usable', async ({
+  page,
+}) => {
+  await criticalFixture(page);
+  await page.goto('/app/flota/estado-piezas/criticos');
+  await page.getByRole('button', { name: 'Elegir componentes', exact: true }).click();
+  const options = page.getByRole('group', { name: 'Elegir componentes críticos', exact: true });
+  await expect(options.getByRole('checkbox')).toHaveCount(25);
+  for (let i = 0; i < 20; i++) await options.getByRole('checkbox').nth(i).check();
+  await expect(options.getByRole('checkbox').nth(20)).toBeDisabled();
+  await page.getByRole('button', { name: 'Listo', exact: true }).click();
+  await page.getByRole('button', { name: 'Familia de la comparación', exact: true }).click();
+  await page
+    .getByRole('group', { name: 'Opciones de Familia' })
+    .getByRole('checkbox', { name: 'B', exact: true })
+    .check();
+  await page.keyboard.press('Escape');
+  await expect(
+    page.getByRole('navigation', { name: 'Paginación de la comparación' }),
+  ).toContainText('1–1 de 1');
+  await page.getByRole('button', { name: 'Por revisar', exact: true }).click();
+  await page.getByRole('button', { name: 'Vencidos', exact: true }).click();
+  await expect(page.getByText('No hay buses con esta selección', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Por revisar', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Por revisar', exact: true })).toHaveAttribute(
+    'aria-pressed',
     'true',
   );
-  await expect(page.getByText('1 seleccionados', { exact: true })).toBeVisible();
-  expect(writes).toEqual([]);
+  await page.getByRole('button', { name: 'Limpiar filtros', exact: true }).click();
+  await expect(
+    page.getByRole('navigation', { name: 'Paginación de la comparación' }),
+  ).toContainText('1–25 de 26');
 });

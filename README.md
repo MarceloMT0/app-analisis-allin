@@ -28,9 +28,15 @@ Desde la raiz del proyecto:
 
 El script inicia PostgreSQL, sincroniza dependencias bloqueadas, aplica migraciones, compila la web y ejecuta API y worker. Abre `http://127.0.0.1:8002`. La documentacion interactiva de la API esta en `http://127.0.0.1:8002/docs`.
 
-Inicio permite elegir modulo; **Cambiar modulo** abre el selector desde cualquier espacio.
-El menu lateral muestra solo sus vistas. Las consultas admiten enlaces directos bajo `/app`,
+Inicio abre Flota, Mantenimiento, Catálogo, Datos y Alertas. La barra lateral permite
+cambiar de área y consultar sus vistas. La presentación reorganizada es definitiva;
+los enlaces anteriores se adaptan a ella (DEC-083). Las consultas admiten enlaces directos bajo `/app`,
 recarga y regreso con filtros. Ver [navegacion](docs/reference/navigation.md).
+
+Datos incluye [Stock y cobertura](docs/modules/stock.md) en `/app/datos/stock`.
+La primera captura se carga explícitamente desde Importaciones → Stock, con fecha
+y alcance reales; no reemplaza Salidas ni Kilometraje. Alternativas reparadas se
+consultan sin asignarse automáticamente ni reducir el faltante del código previsto.
 
 Para cerrar solo web, API y worker:
 

@@ -1,10 +1,13 @@
 """Persistence adapter for worker-prepared calendar liquid facts."""
 
 from decimal import Decimal
+from functools import cache
 from hashlib import sha256
+from itertools import batched
 
 from sqlalchemy import insert
 
+from allin_persistence.bulk_publication import copy_table_rows
 from allin_persistence.liquid_models import (
     LiquidDailyDistance,
     LiquidDailyQuantity,
@@ -17,30 +20,41 @@ def liquid_id(key):
     return sha256(key.encode()).hexdigest()
 
 
+def _fact_rows(run_id, facts, identifier):
+    for raw in facts:
+        row = {**raw, "calculation_run_id": run_id}
+        if "liquid_key" in row:
+            row["liquid_id"] = identifier(row.pop("liquid_key"))
+        for key in ("quantity", "distance_km"):
+            if key in row:
+                row[key] = Decimal(str(row[key]))
+        yield row
+
+
 def publish_facts(session, run_id, facts):
     """Caller owns the publication transaction. No independent commit is allowed."""
+    postgres = session.get_bind().dialect.name == "postgresql"
+    identifier = cache(liquid_id)
     for model, name in (
         (LiquidDailyQuantity, "quantities"),
         (LiquidDailyDistance, "distances"),
         (LiquidOutputEvidence, "evidence"),
     ):
-        for start in range(0, len(facts[name]), 1000):
-            rows = []
-            for raw in facts[name][start : start + 1000]:
-                row = {**raw, "calculation_run_id": run_id}
-                if "liquid_key" in row:
-                    row["liquid_id"] = liquid_id(row.pop("liquid_key"))
-                for key in ("quantity", "distance_km"):
-                    if key in row:
-                        row[key] = Decimal(str(row[key]))
-                rows.append(row)
-            session.execute(insert(model), rows)
+        if not facts[name]:
+            continue
+        rows = _fact_rows(run_id, facts[name], identifier)
+        if postgres:
+            table = model.__table__
+            copy_table_rows(session, table, tuple(table.columns.keys()), rows)
+        else:
+            for batch in batched(rows, 1000):
+                session.execute(insert(model), list(batch))
     metadata = {
         "coverage_start": facts["coverage_start"].isoformat() if facts["coverage_start"] else None,
         "coverage_end": facts["coverage_end"].isoformat() if facts["coverage_end"] else None,
         "liquids": [
             {
-                "id": liquid_id(key),
+                "id": identifier(key),
                 **value,
                 "vehicles": list(value["vehicles"].values()),
                 "units": sorted(

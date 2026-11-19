@@ -1,0 +1,822 @@
+import { test, expect, type Page } from './officeFixture';
+import { kinds, catalog, cardVisualType } from '../src/analysisCardCatalog';
+const countType = (group: string, type: string) =>
+  kinds.filter((id) => catalog[id].group === group && cardVisualType(id) === type).length;
+
+const A = '00000000-0000-4000-8000-000000000001';
+const B = '00000000-0000-4000-8000-000000000002';
+const root = '/app/datos/panel';
+const storage = 'allin.analysis.layout.v1';
+async function fixture(page: Page) {
+  const reads: URL[] = [],
+    writes: string[] = [];
+  const state = { latest: A, failRank: false, invalid: false };
+  await page.route('**/*', async (route) => {
+    const req = route.request(),
+      url = new URL(req.url()),
+      path = url.pathname;
+    if (!['GET', 'HEAD'].includes(req.method())) {
+      writes.push(req.method());
+      return route.abort();
+    }
+    if (path === '/preventivos/publicaciones/estado')
+      return route.fulfill({
+        json: {
+          active: false,
+          revisions: {},
+          publications: { preventive_status: { calculation_id: state.latest, status: 'updated' } },
+        },
+      });
+    if (path.startsWith('/analisis/panel')) {
+      reads.push(url);
+      const id = url.searchParams.get('calculation_id') || state.latest;
+      if (state.invalid)
+        return route.fulfill({ status: 404, json: { detail: 'Publicación no disponible' } });
+      if (path.endsWith('opciones'))
+        return route.fulfill({
+          json: {
+            calculation_id: id,
+            batch_key: 'QA',
+            min_date: '2024-01-05',
+            max_date: id === B ? '2026-11-02' : '2026-10-28',
+            families: ['VW', 'AG'],
+            padrones: [
+              { padron: '805', family: 'VW' },
+              { padron: '2001', family: 'AG' },
+            ],
+            systems: ['', 'MOTOR'],
+            conditions: ['NUEVO', 'REPARADO'],
+            components: [
+              { component: 'ACEITE MOTOR', system: 'MOTOR' },
+              { component: 'FILTRO', system: '' },
+              { component: 'FILTRO', system: 'MOTOR' },
+            ],
+          },
+        });
+      if (path.endsWith('tarjeta'))
+        return route.fulfill({
+          json: {
+            calculation_id: id,
+            value: 42,
+            attention: 12,
+            excluded: 3,
+            unresolved: 2,
+            cost: 0,
+            unpriced: 1,
+            context: 'Al corte de la publicación',
+            rows: [
+              { label: 'Vencido', value: 12 },
+              { label: 'Vigente', value: 30 },
+            ],
+          },
+        });
+      if (path.endsWith('resumen'))
+        return route.fulfill({
+          json: {
+            calculation_id: id,
+            batch_key: 'QA',
+            kpis: {
+              outputs: id === B ? 200 : 125,
+              estimated_cost: 0,
+              priced_outputs: 10,
+              unpriced_outputs: 115,
+            },
+            details: { buses: 2, codes: 12, orders: 15, components: 3, latest: '2026-10-28' },
+            evolution: [
+              {
+                month: '2026-09',
+                outputs: 40,
+                estimated_cost: null,
+                priced_outputs: 0,
+                unpriced_outputs: 40,
+              },
+              {
+                month: '2026-10',
+                outputs: 85,
+                estimated_cost: 0,
+                priced_outputs: 10,
+                unpriced_outputs: 75,
+              },
+            ],
+          },
+        });
+      if (state.failRank && url.searchParams.get('dimension') === 'component')
+        return route.fulfill({
+          status: 503,
+          json: { detail: 'Ranking temporalmente no disponible' },
+        });
+      return route.fulfill({
+        json: {
+          calculation_id: id,
+          batch_key: 'QA',
+          unpriced_groups: 2,
+          items: Array.from({ length: 10 }, (_, i) => ({
+            component: url.searchParams.get('dimension') === 'component' ? 'FILTRO ' + i : null,
+            system: 'MOTOR',
+            padron: String(805 + i),
+            family: 'VW',
+            outputs: 15 - i,
+            estimated_cost: 10 - i,
+            priced_outputs: 5,
+            unpriced_outputs: 1,
+          })),
+        },
+      });
+    }
+    if (path === '/analisis/salidas-repetidas') {
+      reads.push(url);
+      return route.fulfill({
+        json: {
+          total: 23,
+          items: [{ id: 7, component: 'ACEITE MOTOR', padron: '805', severity: 'high' }],
+        },
+      });
+    }
+    if (path === '/analisis/movimientos') {
+      reads.push(url);
+      return route.fulfill({
+        json: {
+          calculation_id: url.searchParams.get('calculation_id'),
+          items: [],
+          total: 0,
+          offset: 0,
+          limit: 25,
+          options: { families: [], components: [], systems: [], padrones: [] },
+        },
+      });
+    }
+    if (path === '/preventivos/publicaciones/cobertura') {
+      reads.push(url);
+      return route.fulfill({
+        json: {
+          calculation_id: A,
+          salidas_through: '2026-10-28',
+          kilometraje_through: '2026-10-27',
+        },
+      });
+    }
+    return route.fallback();
+  });
+  return { reads, writes, state };
+}
+
+test('pinned shared reads, anchored period, independent metrics, exact scope, drills and safe return', async ({
+  page,
+}) => {
+  const { reads, writes } = await fixture(page);
+  await page.goto(root);
+  await expect(page).toHaveURL(new RegExp('analysisCalculation=' + A));
+  await expect(page.locator('[data-widget=outputs]')).toContainText('125');
+  expect(
+    reads.filter((u) => u.pathname.endsWith('/opciones') && u.searchParams.has('calculation_id')),
+  ).toHaveLength(0);
+  await expect(page.locator('[data-widget=cost]')).toContainText('Parcial');
+  await expect(page.locator('[data-widget=cost]')).toContainText('0');
+  expect(reads.filter((u) => u.pathname.endsWith('/resumen')).length).toBe(1);
+  const summary = reads.find((u) => u.pathname.endsWith('/resumen'))!;
+  expect(summary.searchParams.get('date_from')).toBe('2025-11-01');
+  expect(summary.searchParams.get('date_to')).toBe('2026-10-28');
+  await page
+    .getByRole('radiogroup', { name: 'Métrica de Evolución mensual', exact: true })
+    .getByRole('radio', { name: 'Costo', exact: true })
+    .check();
+  await page
+    .getByRole('radiogroup', { name: 'Tipo de gráfico de Evolución mensual', exact: true })
+    .getByRole('radio', { name: 'Líneas', exact: true })
+    .check();
+  expect(reads.filter((u) => u.pathname.endsWith('/resumen')).length).toBe(1);
+  await expect(page.locator('.dashboard-point')).toContainText('Sin precios disponibles');
+  await page.getByRole('button', { name: 'Aplicar componente', exact: true }).click();
+  await page.getByRole('button', { name: 'Componente controlado', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Buscar componente' }).fill('*filt*');
+  await expect(
+    page.getByRole('listbox', { name: 'Buscar componente' }).getByRole('option'),
+  ).toHaveCount(2);
+  await page.getByRole('combobox', { name: 'Buscar componente' }).press('Enter');
+  await page.getByRole('button', { name: 'Aplicar a estas tarjetas', exact: true }).click();
+  await expect(page).toHaveURL(/cardFilters=/);
+  await expect
+    .poll(() =>
+      reads
+        .filter((u) => u.pathname.endsWith('/resumen'))
+        .at(-1)
+        ?.searchParams.get('component_scope'),
+    )
+    .toBe('["FILTRO",""]');
+  const origin = page.url();
+  await page.locator('[data-widget=outputs] .dashboard-kpi').click();
+  await expect(page).toHaveURL(/outputsCalculation=/);
+  await expect
+    .poll(() =>
+      reads
+        .find((u) => u.pathname === '/analisis/movimientos')
+        ?.searchParams.get('component_scope'),
+    )
+    .toBe('["FILTRO",""]');
+  expect(
+    reads.find((u) => u.pathname === '/analisis/movimientos')?.searchParams.get('date_from'),
+  ).toBe('2025-11-01');
+  await page.getByRole('link', { name: 'Volver al Panel de análisis' }).click();
+  await expect(page).toHaveURL(origin);
+  await page.getByRole('button', { name: 'Actualización de Salidas y Kilometraje' }).hover();
+  await expect(page.getByRole('tooltip')).toContainText('28 oct. 2026');
+  expect(
+    reads.find((u) => u.pathname.endsWith('/cobertura'))?.searchParams.get('calculation_id'),
+  ).toBe(A);
+  expect(writes).toEqual([]);
+});
+
+test('keyboard layout, guard, save, reload, cancel, empty layout and corruption recovery', async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.goto(root);
+  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  const handle = page.getByRole('button', { name: 'Mover Movimientos', exact: true });
+  await handle.focus();
+  await handle.press('ArrowDown');
+  await page
+    .getByRole('button', { name: 'Cambiar tamaño de Movimientos', exact: true })
+    .press('ArrowRight');
+  await page.getByRole('button', { name: 'Quitar Salidas repetidas', exact: true }).click();
+  await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Cambios sin guardar' })).toBeVisible();
+  await page.getByRole('button', { name: 'Seguir editando' }).click();
+  await page.getByRole('button', { name: 'Guardar distribución' }).click();
+  const saved = await page.evaluate((k) => localStorage.getItem(k), storage);
+  expect(JSON.parse(saved!).widgets).toHaveLength(5);
+  await page.reload();
+  await expect(page.locator('[data-widget]')).toHaveCount(5);
+  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  await page.getByRole('button', { name: 'Restaurar diseño inicial' }).click();
+  await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
+  await page.getByRole('button', { name: 'Descartar y salir' }).click();
+  await expect(page.locator('[data-widget]')).toHaveCount(5);
+  await page.evaluate((k) => localStorage.setItem(k, '{"version":1,"widgets":[]}'), storage);
+  await page.reload();
+  await expect(page.locator('[data-widget]')).toHaveCount(0);
+  await page.evaluate((k) => localStorage.setItem(k, '{bad'), storage);
+  await page.reload();
+  await expect(page.locator('[data-widget]')).toHaveCount(6);
+  await expect(page.getByRole('status').filter({ hasText: 'No se pudo recuperar' })).toBeVisible();
+});
+
+test('isolated retry, pinned until explicit refresh, selected missing options and storage failure', async ({
+  page,
+}) => {
+  const { state, reads } = await fixture(page);
+  state.failRank = true;
+  await page.goto(
+    root +
+      '?analysisCalculation=' +
+      A +
+      '&componentScope=' +
+      encodeURIComponent('["DESAPARECIDO",""]'),
+  );
+  await expect(page.locator('[data-widget=components]')).toContainText('Ranking temporalmente');
+  await expect(page.locator('[data-widget=outputs]')).toContainText('125');
+  state.failRank = false;
+  await page
+    .locator('[data-widget=components]')
+    .getByRole('button', { name: 'Reintentar' })
+    .click();
+  await expect(page.locator('[data-widget=components]')).toContainText('FILTRO 0');
+  state.latest = B;
+  await page.reload();
+  await expect(page.getByText('Hay una publicación más reciente.', { exact: false })).toBeVisible();
+  await expect(page.locator('[data-widget=outputs]')).toContainText('125');
+  await page.getByRole('button', { name: 'Actualizar datos', exact: true }).click();
+  await expect(page.locator('[data-widget=outputs]')).toContainText('200');
+  await expect
+    .poll(() =>
+      reads
+        .filter((u) => u.pathname.endsWith('/resumen'))
+        .at(-1)
+        ?.searchParams.get('date_from'),
+    )
+    .toBe('2025-12-01');
+  await expect(page).toHaveURL(/DESAPARECIDO/);
+  await page.evaluate(() => {
+    Storage.prototype.setItem = () => {
+      throw new Error('blocked');
+    };
+  });
+  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  await page.getByRole('button', { name: 'Quitar Movimientos', exact: true }).click();
+  await page.getByRole('button', { name: 'Guardar distribución' }).click();
+  await expect(page.getByRole('alert')).toContainText('No se pudo guardar');
+  await page.getByRole('button', { name: 'Aplicar esta sesión' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'durante esta sesión' })).toBeVisible();
+});
+
+test('pointer gesture outside and Escape cancel only the gesture; small layouts preserve canonical geometry', async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.goto(root);
+  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  const handle = page.getByRole('button', { name: 'Mover Movimientos', exact: true });
+  await handle.scrollIntoViewIfNeeded();
+  const cancelledPosition = async () =>
+    page.locator('[data-widget=outputs]').evaluate((el) => {
+      const box = el.getBoundingClientRect(),
+        parent = el.parentElement!.getBoundingClientRect();
+      return [Math.round(box.x - parent.x), Math.round(box.y - parent.y)];
+    });
+  const box = (await handle.boundingBox())!;
+  await page.mouse.move(box.x + 8, box.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(box.x - 120, box.y + 160);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await expect.poll(cancelledPosition).toEqual([1, 1]);
+  const nextBox = (await handle.boundingBox())!;
+  await page.mouse.move(nextBox.x + 8, nextBox.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(0, 0);
+  await page.mouse.up();
+  await expect.poll(cancelledPosition).toEqual([1, 1]);
+  await page.getByRole('button', { name: 'Guardar distribución' }).click();
+  const desktop = await page.evaluate((k) => localStorage.getItem(k), storage);
+  for (const width of [1024, 390, 320]) {
+    await page.setViewportSize({ width, height: 950 });
+    await expect(page.locator('[data-widget]')).toHaveCount(6);
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+      .toBeLessThanOrEqual(width);
+    expect(await page.evaluate((k) => localStorage.getItem(k), storage)).toBe(desktop);
+  }
+});
+
+test('successful drag and resize, palette, month drill and readonly local customization', async ({
+  page,
+}) => {
+  const { reads, writes } = await fixture(page);
+  await page.route('**/auth/me', (route) =>
+    route.fulfill({ json: { enabled: true, role: 'viewer', username: 'consulta' } }),
+  );
+  await page.goto(root);
+  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  const handle = page.getByRole('button', { name: 'Mover Movimientos', exact: true });
+  const start = (await handle.boundingBox())!;
+  await page.mouse.move(start.x + 8, start.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 8, start.y + 80, { steps: 4 });
+  await page.mouse.up();
+  await page
+    .getByRole('button', { name: 'Cambiar tamaño de Movimientos', exact: true })
+    .press('ArrowRight');
+  await page.getByRole('button', { name: 'Quitar Salidas repetidas', exact: true }).click();
+  await page
+    .locator('.dashboard-palette-group summary')
+    .filter({ hasText: 'Repeticiones y casos' })
+    .click();
+  await page.getByRole('checkbox', { name: 'Mostrar Salidas repetidas', exact: true }).check();
+  await expect(page.locator('[data-widget=repeated]')).toBeVisible();
+  await page.getByRole('button', { name: 'Guardar distribución' }).click();
+  const layout = JSON.parse((await page.evaluate((k) => localStorage.getItem(k), storage)) || '{}');
+  expect(layout.widgets.find((t: { id: string }) => t.id === 'outputs').w).toBe(5);
+  await page.locator('.dashboard-plot button').last().click();
+  await expect
+    .poll(() =>
+      reads
+        .filter((u) => u.pathname === '/analisis/movimientos')
+        .at(-1)
+        ?.searchParams.get('date_from'),
+    )
+    .toBe('2026-10-01');
+  expect(
+    reads
+      .filter((u) => u.pathname === '/analisis/movimientos')
+      .at(-1)
+      ?.searchParams.get('date_to'),
+  ).toBe('2026-10-28');
+  await page.getByRole('link', { name: 'Volver al Panel de análisis' }).click();
+  await page.locator('[data-widget=repeated] .dashboard-kpi').click();
+  await expect(page).toHaveURL(/repeatedCalculation=/);
+  await expect(page).toHaveURL(/analysisReturn=/);
+  expect(writes).toEqual([]);
+});
+
+test('palette pointer drop, visible snap, pointer resize and whole header drag work on a laptop', async ({
+  page,
+}) => {
+  const { writes } = await fixture(page);
+  await page.setViewportSize({ width: 1200, height: 1200 });
+  await page.goto(root);
+  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  await page
+    .locator('.dashboard-palette-group summary')
+    .filter({ hasText: 'Salidas de repuestos' })
+    .click();
+  await expect(
+    page.getByRole('checkbox', { name: 'Mostrar Buses de mayor impacto' }),
+  ).toBeChecked();
+  await page.getByRole('checkbox', { name: 'Mostrar Buses de mayor impacto' }).uncheck();
+  await expect(page.locator('[data-widget=vehicles]')).toHaveCount(0);
+  const source = page.getByRole('button', { name: 'Añadir Buses de mayor impacto', exact: true });
+  const palette = (await source.boundingBox())!;
+  const canvas = page.getByLabel('Parrilla de tarjetas'),
+    bounds = (await canvas.boundingBox())!;
+  await page.mouse.move(palette.x + palette.width / 2, palette.y + palette.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 350, bounds.y + 70, { steps: 14 });
+  await expect(page.locator('[data-snap=vehicles]')).toBeVisible();
+  await expect(page.locator('[data-widget=vehicles].is-moving')).toBeVisible();
+  await page.mouse.up();
+  await expect(page.locator('[data-snap]')).toHaveCount(0);
+  await expect(
+    page.getByRole('checkbox', { name: 'Mostrar Buses de mayor impacto' }),
+  ).toBeChecked();
+  const output = page.locator('[data-widget=outputs]'),
+    resize = output.getByRole('button', { name: 'Cambiar tamaño de Movimientos', exact: true });
+  await resize.scrollIntoViewIfNeeded();
+  const beforeW = Number(await output.getAttribute('data-w')),
+    beforeH = Number(await output.getAttribute('data-h'));
+  const corner = (await resize.boundingBox())!;
+  await page.mouse.move(corner.x + corner.width / 2, corner.y + corner.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(corner.x + corner.width / 2 + 65, corner.y + corner.height / 2 + 75, {
+    steps: 12,
+  });
+  await expect(page.locator('[data-snap=outputs]')).toBeVisible();
+  await page.mouse.up();
+  await expect(output).toHaveAttribute('data-w', String(beforeW + 1));
+  await expect(output).toHaveAttribute('data-h', String(beforeH + 1));
+  const header = output.getByRole('heading', { name: 'Movimientos', exact: true });
+  await header.scrollIntoViewIfNeeded();
+  const h = (await header.boundingBox())!;
+  await page.mouse.move(h.x + 15, h.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(h.x + 115, h.y + 85, { steps: 10 });
+  await expect(page.locator('[data-snap=outputs]')).toBeVisible();
+  await page.mouse.up();
+  await page.getByRole('button', { name: 'Guardar distribución' }).click();
+  const saved = await page.evaluate((k) => localStorage.getItem(k), storage);
+  await page.reload();
+  await expect(page.locator('[data-widget]')).toHaveCount(6);
+  expect(await page.evaluate((k) => localStorage.getItem(k), storage)).toBe(saved);
+  expect(writes).toEqual([]);
+});
+
+test('neighbours animate toward their slot and reduced motion places them without animation', async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.goto(root);
+  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  const header = page
+    .locator('[data-widget=outputs]')
+    .getByRole('heading', { name: 'Movimientos', exact: true });
+  await header.scrollIntoViewIfNeeded();
+  const box = (await header.boundingBox())!;
+  await page.mouse.move(box.x + 15, box.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 295, box.y + 8);
+  await expect(page.locator('[data-snap=outputs]')).toBeVisible();
+  const samples = await page.evaluate(
+    () =>
+      new Promise<number[]>((resolve) => {
+        const positions: number[] = [];
+        function sample() {
+          positions.push(document.querySelector('[data-widget=cost]')!.getBoundingClientRect().y);
+          if (positions.length < 24) requestAnimationFrame(sample);
+          else resolve(positions);
+        }
+        requestAnimationFrame(sample);
+      }),
+  );
+  expect(Math.max(...samples) - Math.min(...samples)).toBeGreaterThan(20);
+  await page.mouse.up();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page
+    .getByRole('button', { name: 'Cambiar tamaño de Movimientos', exact: true })
+    .press('ArrowDown');
+  await expect
+    .poll(() =>
+      page
+        .locator('[data-widget] .dashboard-tile')
+        .evaluateAll((nodes) =>
+          nodes.every((node) => getComputedStyle(node).animationName === 'none'),
+        ),
+    )
+    .toBe(true);
+});
+
+test('compact header choices support keyboard and never drag a card or reload unrelated readers', async ({
+  page,
+}) => {
+  const { reads } = await fixture(page);
+  await page.goto(root);
+  const component = page.getByRole('radiogroup', {
+    name: 'Métrica de Componentes de mayor impacto',
+    exact: true,
+  });
+  await component.getByRole('radio', { name: 'Movimientos', exact: true }).focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(component.getByRole('radio', { name: 'Costo', exact: true })).toBeChecked();
+  await expect
+    .poll(
+      () =>
+        reads.filter(
+          (url) =>
+            url.pathname.endsWith('/ranking') &&
+            url.searchParams.get('dimension') === 'component' &&
+            url.searchParams.get('metric') === 'cost',
+        ).length,
+    )
+    .toBe(1);
+  expect(reads.filter((url) => url.pathname.endsWith('/resumen')).length).toBe(1);
+  expect(
+    reads.filter(
+      (url) => url.pathname.endsWith('/ranking') && url.searchParams.get('dimension') === 'padron',
+    ).length,
+  ).toBe(1);
+  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  const before = await page
+    .locator('[data-widget]')
+    .evaluateAll((nodes) =>
+      nodes.map((el) => [
+        el.getAttribute('data-widget'),
+        el.getAttribute('data-x'),
+        el.getAttribute('data-y'),
+        el.getAttribute('data-w'),
+        el.getAttribute('data-h'),
+      ]),
+    );
+  await page
+    .getByRole('radiogroup', { name: 'Tipo de gráfico de Evolución mensual', exact: true })
+    .getByRole('radio', { name: 'Líneas', exact: true })
+    .check();
+  await expect(page.locator('[data-snap]')).toHaveCount(0);
+  await expect(page.locator('[data-widget].is-moving')).toHaveCount(0);
+  expect(
+    await page
+      .locator('[data-widget]')
+      .evaluateAll((nodes) =>
+        nodes.map((el) => [
+          el.getAttribute('data-widget'),
+          el.getAttribute('data-x'),
+          el.getAttribute('data-y'),
+          el.getAttribute('data-w'),
+          el.getAttribute('data-h'),
+        ]),
+      ),
+  ).toEqual(before);
+  for (const width of [1440, 1024, 390, 320]) {
+    await page.setViewportSize({ width, height: 1100 });
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+      .toBeLessThanOrEqual(width);
+    await expect
+      .poll(() =>
+        page.locator('.dashboard-card-controls').evaluateAll((nodes) =>
+          nodes.every((node) => {
+            const box = node.getBoundingClientRect(),
+              card = node.closest('.dashboard-tile')!.getBoundingClientRect();
+            return box.left >= card.left - 1 && box.right <= card.right + 1;
+          }),
+        ),
+      )
+      .toBe(true);
+  }
+});
+
+test('global fleet intersection, independent local filters, bulk application and clearing', async ({
+  page,
+}) => {
+  const { reads, writes } = await fixture(page);
+  await page.goto(root);
+  await expect(page.locator('[data-widget=outputs]')).toContainText('125');
+  await page.getByRole('button', { name: 'Familia', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'VW', exact: true }).check();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Padrón', exact: true }).click();
+  await page.getByRole('searchbox', { name: 'Buscar opciones de Padrón' }).fill('*805*');
+  await page.getByRole('checkbox', { name: '805 · VW' }).check();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Filtros de Movimientos', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Filtros de Movimientos', exact: true });
+  await dialog.getByLabel('Condición', { exact: true }).selectOption('REPARADO');
+  await dialog.getByRole('button', { name: 'Listo', exact: true }).click();
+  await expect(page.locator('[data-widget=outputs]')).toContainText('REPARADO');
+  await expect
+    .poll(
+      () =>
+        reads.filter(
+          (u) => u.pathname.endsWith('/resumen') && u.searchParams.get('condition') === 'REPARADO',
+        ).length,
+    )
+    .toBeGreaterThan(0);
+  const local = reads.find((u) => u.searchParams.get('condition') === 'REPARADO')!;
+  expect(local.searchParams.getAll('padron')).toEqual(['805']);
+  expect(local.searchParams.getAll('family')).toEqual(['VW']);
+  expect(
+    reads.filter((u) => u.pathname.endsWith('/ranking') && u.searchParams.has('condition')),
+  ).toHaveLength(0);
+  await page.getByRole('button', { name: 'Limpiar', exact: true }).click();
+  await expect(page.locator('[data-widget=outputs]')).toContainText('REPARADO');
+  expect(new URL(page.url()).searchParams.getAll('padron')).toEqual([]);
+  await page.reload();
+  await expect(page.locator('[data-widget=outputs]')).toContainText('REPARADO');
+  await page.locator('[data-widget=outputs] .dashboard-kpi').click();
+  await expect
+    .poll(() =>
+      reads
+        .filter((u) => u.pathname === '/analisis/movimientos')
+        .at(-1)
+        ?.searchParams.get('condition'),
+    )
+    .toBe('REPARADO');
+  await page.getByRole('link', { name: 'Volver al Panel de análisis' }).click();
+  await page.getByRole('button', { name: 'Quitar todos los filtros locales', exact: true }).click();
+  await expect(page.locator('[data-widget=outputs]')).not.toContainText('REPARADO');
+  expect(writes).toEqual([]);
+});
+
+test('new catalog, saved geometry and explicit current versus future scopes', async ({ page }) => {
+  const { reads, writes } = await fixture(page);
+  await page.goto(root);
+  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  const search = page.getByRole('searchbox', { name: 'Buscar tarjeta' });
+  for (const [pattern, name] of [
+    ['*estado*MP*', 'Estado de los MP'],
+    ['*necesidades*proyectadas*', 'Necesidades proyectadas'],
+    ['*intervalos*históricos*', 'Intervalos históricos válidos'],
+  ]) {
+    await search.fill(pattern);
+    await page.getByRole('checkbox', { name: 'Mostrar ' + name, exact: true }).check();
+  }
+  await page.getByRole('button', { name: 'Guardar distribución' }).click();
+  await expect(page.locator('[data-widget]')).toHaveCount(9);
+  await expect(page.locator('[data-widget=preventive]')).toContainText('Al corte');
+  await expect(page.locator('[data-widget=demand]')).toContainText('Próximos 90 días');
+  await page
+    .getByRole('button', { name: 'Filtros de Necesidades proyectadas', exact: true })
+    .click();
+  await page.getByRole('dialog').getByLabel('Horizonte', { exact: true }).selectOption('30');
+  await page.getByRole('dialog').getByRole('button', { name: 'Listo', exact: true }).click();
+  await expect(page.locator('[data-widget=demand]')).toContainText('Próximos 30 días');
+  await page.reload();
+  await expect(page.locator('[data-widget]')).toHaveCount(9);
+  await expect
+    .poll(() =>
+      reads.some(
+        (u) =>
+          u.searchParams.get('domain') === 'projection' && u.searchParams.get('horizon') === '30',
+      ),
+    )
+    .toBe(true);
+  const current = reads.find((u) => u.searchParams.get('domain') === 'preventive')!;
+  expect(current.searchParams.has('date_from')).toBe(false);
+  const future = reads.find((u) => u.searchParams.get('domain') === 'projection')!;
+  expect(future.searchParams.has('date_to')).toBe(false);
+  const historical = reads.find((u) => u.searchParams.get('domain') === 'historical')!;
+  expect(historical.searchParams.get('date_from')).toBe('2025-11-01');
+  expect(writes).toEqual([]);
+});
+
+test('invalid local filters never broaden a query and remain removable', async ({ page }) => {
+  const { reads } = await fixture(page);
+  await page.goto(
+    root +
+      '?analysisCalculation=' +
+      A +
+      '&cardFilters=' +
+      encodeURIComponent('{"preventive":{"condition":"NUEVO"}}'),
+  );
+  await expect(page.getByRole('alert')).toContainText('filtros de tarjeta inválidos');
+  expect(reads.filter((u) => u.pathname.endsWith('/resumen'))).toHaveLength(0);
+  await page.getByRole('button', { name: 'Restablecer filtros de tarjetas' }).click();
+  await expect(page.locator('[data-widget=outputs]')).toContainText('125');
+});
+
+test('expanded panel and palette fit desktop, tablet and phone with usable local filters', async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.goto(root);
+  await expect(page.locator('[data-widget=outputs]')).toContainText('125');
+  for (const width of [1440, 1024, 390, 320]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      .toBe(true);
+    await page.screenshot({
+      path: process.cwd() + '/../../data/local/dashboard-expansion/panel-' + width + '.png',
+      fullPage: true,
+    });
+    await page.getByRole('button', { name: 'Filtros de Movimientos', exact: true }).click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      .toBe(true);
+    await page.getByRole('dialog').getByRole('button', { name: 'Cerrar', exact: true }).click();
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  await page
+    .locator('.dashboard-palette-group summary')
+    .filter({ hasText: 'Demanda de repuestos' })
+    .click();
+  await page.screenshot({
+    path: process.cwd() + '/../../data/local/dashboard-expansion/palette-1440.png',
+    fullPage: true,
+  });
+});
+
+test('malformed inherited scope is actionable without a render error or unfiltered reads', async ({
+  page,
+}) => {
+  const { reads } = await fixture(page);
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await page.goto(
+    root + '?analysisCalculation=' + A + '&componentScope=' + encodeURIComponent('{invalid'),
+  );
+  await expect(page.getByRole('alert')).toContainText('filtros de tarjeta inválidos');
+  expect(reads.filter((u) => u.pathname.endsWith('/resumen'))).toHaveLength(0);
+  expect(errors).toEqual([]);
+  await page.getByRole('button', { name: 'Restablecer filtros de tarjetas' }).click();
+  await expect(page.locator('[data-widget=outputs]')).toContainText('125');
+});
+
+test('palette groups each category by visual type and searches types with wildcards', async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.goto(root);
+  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  await page
+    .locator('.dashboard-palette-group summary')
+    .filter({ hasText: 'Salidas de repuestos' })
+    .click();
+  const indicators = page.getByRole('group', {
+    name: 'Indicadores de Salidas de repuestos',
+    exact: true,
+  });
+  const bars = page.getByRole('group', {
+    name: 'Gráficos de barras de Salidas de repuestos',
+    exact: true,
+  });
+  const evolution = page.getByRole('group', {
+    name: 'Gráficos de columnas y líneas de Salidas de repuestos',
+    exact: true,
+  });
+  await expect(indicators.getByRole('checkbox')).toHaveCount(
+    countType('Salidas de repuestos', 'Indicadores'),
+  );
+  await expect(bars.getByRole('checkbox')).toHaveCount(
+    countType('Salidas de repuestos', 'Gráficos de barras'),
+  );
+  await expect(evolution.getByRole('checkbox')).toHaveCount(
+    countType('Salidas de repuestos', 'Gráficos de columnas y líneas'),
+  );
+  const indicatorHeader = indicators.locator(':scope > summary');
+  await indicatorHeader.click();
+  await expect(indicators).not.toHaveAttribute('open', '');
+  await expect(
+    indicators.getByRole('checkbox', { name: 'Mostrar Movimientos', exact: true }),
+  ).toBeHidden();
+  await expect(
+    bars.getByRole('checkbox', { name: 'Mostrar Impacto por familia', exact: true }),
+  ).toBeVisible();
+  await expect(page.locator('[data-widget=outputs]')).toBeVisible();
+  await indicatorHeader.focus();
+  await indicatorHeader.press('Enter');
+  await expect(indicators).toHaveAttribute('open', '');
+  await expect(
+    indicators.getByRole('checkbox', { name: 'Mostrar Movimientos', exact: true }),
+  ).toBeChecked();
+  await indicatorHeader.press('Space');
+  await expect(indicators).not.toHaveAttribute('open', '');
+  await indicatorHeader.press('Space');
+  await expect(indicators).toHaveAttribute('open', '');
+  await page
+    .locator('.dashboard-palette-group summary')
+    .filter({ hasText: 'Costos referenciales' })
+    .click();
+  await expect(
+    page
+      .getByRole('group', { name: 'Indicadores de Costos referenciales', exact: true })
+      .getByRole('checkbox'),
+  ).toHaveCount(countType('Costos referenciales', 'Indicadores'));
+  await expect(
+    page.getByRole('group', { name: 'Gráficos de barras de Costos referenciales', exact: true }),
+  ).toHaveCount(1);
+  await page.getByRole('searchbox', { name: 'Buscar tarjeta' }).fill('*barras*');
+  await expect(
+    page.getByRole('complementary', { name: 'Elegir tarjetas' }).getByRole('checkbox'),
+  ).toHaveCount(
+    kinds.filter((id) =>
+      (catalog[id].title + ' ' + cardVisualType(id)).toLowerCase().includes('barras'),
+    ).length,
+  );
+  await expect(
+    page.getByRole('group', { name: 'Indicadores de Salidas de repuestos', exact: true }),
+  ).toHaveCount(0);
+  await page.getByRole('checkbox', { name: 'Mostrar Impacto por familia', exact: true }).check();
+  await page.getByRole('button', { name: 'Guardar distribución', exact: true }).click();
+  await expect(page.locator('[data-widget=families]')).toBeVisible();
+  await expect(page.locator('[data-widget]')).toHaveCount(7);
+});

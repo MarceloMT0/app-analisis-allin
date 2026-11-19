@@ -37,7 +37,7 @@ from allin_persistence.performance_models import (
 from pydantic import BaseModel
 from sqlalchemy import insert, select
 
-from allin_worker.phase_cache import canonical
+from allin_worker.phase_cache import canonical, module_digest
 
 
 class CompatibilityResult(BaseModel):
@@ -48,7 +48,63 @@ class CompatibilityResult(BaseModel):
     result_count: int
 
 
-def calculate_compatibility(database_url, batch_id):
+def evaluation_policy(policy):
+    return {key: policy.get(key) for key in ("active", "alternatives", "exclusions")}
+
+
+def evaluation_metadata(policy):
+    return {
+        "policy_id": policy["id"],
+        "subject_version": policy["subject_version"],
+        "policy_version": policy.get("version"),
+        "variant_id": policy.get("variant_id"),
+        "variant_version": policy.get("variant_version"),
+        "variant_name": policy.get("variant_name"),
+        "inherit_variant": policy.get("inherit_variant", False),
+    }
+
+
+def prior_evaluations(session, batch_id, rules_hash, profile_signatures, policy_signatures):
+    previous = session.execute(
+        select(CalculationRun.id, CalculationInputSnapshot.payload)
+        .join(CalculationInputSnapshot)
+        .where(
+            CalculationRun.batch_id == batch_id,
+            CalculationRun.calculation_type == "component_compatibility",
+            CalculationRun.status == "published",
+        )
+        .order_by(CalculationRun.published_at.desc(), CalculationRun.id)
+        .limit(1)
+    ).first()
+    if previous is None or previous.payload.get("evaluation_rules") != rules_hash:
+        return {}
+    same_profiles = [
+        padron
+        for padron, digest in profile_signatures.items()
+        if previous.payload["profile_evaluation"].get(padron) == digest
+    ]
+    same_policies = [
+        code
+        for code, digest in policy_signatures.items()
+        if previous.payload["policy_evaluation"].get(code) == digest
+    ]
+    return {
+        (padron, code): payload
+        for padron, code, payload in session.execute(
+            select(
+                DerivedCompatibility.padron, DerivedCompatibility.code, DerivedCompatibility.payload
+            )
+            .where(
+                DerivedCompatibility.calculation_run_id == previous.id,
+                DerivedCompatibility.padron.in_(same_profiles),
+                DerivedCompatibility.code.in_(same_policies),
+            )
+            .execution_options(yield_per=5000)
+        )
+    }
+
+
+def calculate_compatibility(database_url, batch_id, *, force_full=False):
     engine = build_engine(database_url)
     factory = build_session_factory(engine)
     with factory() as session:
@@ -77,9 +133,42 @@ def calculate_compatibility(database_url, batch_id):
             alert_revisions = revision_key(
                 session, ("catalog", "classification", "compatibility", "technical")
             )
+            conflicts = {
+                policy["code"]: (
+                    "El código cambió de clasificación; revisa su asociación."
+                    if (
+                        (item := catalog.get(policy["code"])) is None
+                        or (normalized(item.effective_component), normalized(item.effective_system))
+                        != (policy["component"], policy["system"])
+                    )
+                    else ""
+                )
+                for policy in rules
+            }
+            rules_hash = module_digest("allin_core.compatibility")
+            profile_signatures = {
+                padron: hashlib.sha256(canonical(profile["fields"])).hexdigest()
+                for padron, profile in fleet.items()
+            }
+            policy_signatures = {
+                policy["code"]: hashlib.sha256(
+                    canonical((evaluation_policy(policy), conflicts[policy["code"]]))
+                ).hexdigest()
+                for policy in rules
+            }
+            prior = (
+                {}
+                if force_full
+                else prior_evaluations(
+                    session, batch_id, rules_hash, profile_signatures, policy_signatures
+                )
+            )
             session.commit()
         manifest = {
             "revisions": alert_revisions,
+            "evaluation_rules": rules_hash,
+            "profile_evaluation": profile_signatures,
+            "policy_evaluation": policy_signatures,
             "batch_id": str(batch_id),
             "rules_version": VERSION,
             "profiles_signature": hashlib.sha256(canonical(fleet)).hexdigest(),
@@ -112,19 +201,12 @@ def calculate_compatibility(database_url, batch_id):
                 }
             )
             for policy in rules:
-                item = catalog.get(policy["code"])
-                conflict = ""
-                if not item or (
-                    normalized(item.effective_component),
-                    normalized(item.effective_system),
-                ) != (policy["component"], policy["system"]):
-                    conflict = "El código cambió de clasificación; revisa su asociación."
-                result = evaluate(profile["fields"], policy, policy["exclusions"], conflict)
-                payload = {
-                    **result,
-                    "policy_id": policy["id"],
-                    "subject_version": policy["subject_version"],
-                }
+                result = prior.get((padron, policy["code"]))
+                if result is None:
+                    result = evaluate(
+                        profile["fields"], policy, policy["exclusions"], conflicts[policy["code"]]
+                    )
+                payload = {**result, **evaluation_metadata(policy)}
                 result_rows.append(
                     {
                         "calculation_run_id": run_id,
@@ -166,11 +248,13 @@ def calculate_compatibility(database_url, batch_id):
             session.commit()
         logging.getLogger("allin.worker.performance").info(
             "run=%s type=component_compatibility inputs_ms=%.2f "
-            "evaluation_ms=%.2f insert_publish_ms=%.2f",
+            "evaluation_ms=%.2f insert_publish_ms=%.2f reused_pairs=%s evaluated_pairs=%s",
             run_id,
             inputs_ms,
             evaluation_ms,
             (perf_counter() - insert_started) * 1000,
+            len(prior),
+            len(result_rows) - len(prior),
         )
         return CompatibilityResult(
             calculation_run_id=run_id,

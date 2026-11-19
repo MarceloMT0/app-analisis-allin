@@ -1,5 +1,11 @@
 # Recuperacion sin perder operaciones posteriores
 
+Para la transferencia con BD de 1.2.0, seguir ACTUALIZAR-1.2.0.md: antes de abrir
+escrituras se puede seleccionar de nuevo la BD anterior, que permanece intacta.
+No restaurar una copia encima de ella. Los volcados que contienen extensiones como
+pg_stat_statements necesitan al propietario del clúster al restaurar; switch_data.py
+ya lo gestiona y devuelve tablas/secuencias a la cuenta normal de la aplicación.
+
 Una actualizacion de codigo fallida puede volver al codigo anterior solo si su
 manifiesto acepta el esquema real. El actualizador comprueba esa revision; no hace
 downgrade Alembic ni restaura datos automaticamente. Si queda maintenance.json,

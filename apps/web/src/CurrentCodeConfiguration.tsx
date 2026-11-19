@@ -1,4 +1,5 @@
-import { number, type ComponentItem, type CurrentComponentConfiguration } from './api';
+import { kilometers } from './distanceFormat';
+import type { ComponentItem, CurrentComponentConfiguration } from './api';
 
 export function currentFrequency(value: {
   frequency_km: number | null;
@@ -6,10 +7,10 @@ export function currentFrequency(value: {
   frequency_max_km?: number | null;
   frequency_state?: string;
 }) {
-  if (value.frequency_km) return `${number(value.frequency_km)} km`;
+  if (value.frequency_km) return `${kilometers(value.frequency_km)} km`;
   if (value.frequency_state === 'variable')
-    return `${number(value.frequency_min_km ?? 0)}–${number(value.frequency_max_km ?? 0)} km`;
-  return value.frequency_state === 'missing' ? 'Por revisar' : 'Sin frecuencia definida';
+    return `${kilometers(value.frequency_min_km ?? 0)}–${kilometers(value.frequency_max_km ?? 0)} km`;
+  return 'Sin frecuencia definida';
 }
 
 const states: Record<string, string> = {

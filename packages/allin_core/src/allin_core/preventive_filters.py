@@ -21,6 +21,7 @@ class PreventiveSort(StrEnum):
     PRIORITY = "priority"
     REMAINING_ASC = "remaining_asc"
     REMAINING_DESC = "remaining_desc"
+    PROJECTED_DATE_ASC = "projected_date_asc"
 
 
 STATE_FILTER_LABELS = {
@@ -39,6 +40,7 @@ SORT_LABELS = {
     PreventiveSort.PRIORITY: "Prioridad de atención",
     PreventiveSort.REMAINING_ASC: "Km restantes: menor a mayor",
     PreventiveSort.REMAINING_DESC: "Km restantes: mayor a menor",
+    PreventiveSort.PROJECTED_DATE_ASC: "Fecha estimada: más próxima",
 }
 
 

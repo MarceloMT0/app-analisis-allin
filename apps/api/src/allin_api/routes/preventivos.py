@@ -21,7 +21,7 @@ from allin_contracts import (
     PreventiveStatusRead,
     VehicleSummary,
 )
-from allin_contracts.maintenance_package import MaintenancePackageRead
+from allin_contracts.maintenance_package import CompatiblePartsRead, MaintenancePackageRead
 from allin_core import (
     ComponentClassificationOverride as CoreComponentClassification,
 )
@@ -65,6 +65,8 @@ from allin_persistence import (
     MaintenanceExecutionItem,
     MaintenanceRecord,
 )
+from allin_persistence.erp_summary import preferred_descriptions
+from allin_persistence.text_search import search_condition
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -322,9 +324,11 @@ def search_padrones(
         .where(ImportedVehicle.batch_id == batch.id)
     )
     if query:
-        pattern = f"%{query.strip()}%"
         statement = statement.where(
-            or_(ImportedVehicle.padron.ilike(pattern), ImportedVehicle.plate.ilike(pattern))
+            or_(
+                search_condition(ImportedVehicle.padron, query),
+                search_condition(ImportedVehicle.plate, query),
+            )
         )
     rows = session.execute(statement.order_by(ImportedVehicle.padron).limit(limit))
     return [_vehicle_summary(vehicle, result) for vehicle, result in rows]
@@ -391,10 +395,38 @@ def get_maintenance_plan(
     )
 
 
+@router.get("/padrones/{padron}/repuestos-compatibles", response_model=CompatiblePartsRead)
+def get_compatible_parts(
+    padron: str,
+    session: DatabaseSession,
+    calculation_id: UUID,
+    component: Annotated[str, Query(min_length=1, max_length=200)],
+    system: Annotated[str, Query(max_length=200)] = "",
+):
+    from allin_api.maintenance_alternatives import compatible_parts
+
+    return compatible_parts(session, calculation_id, padron, component, system)
+
+
 @router.get("/padrones/{padron}", response_model=PadronDetail)
-def get_padron_detail(padron: str, session: DatabaseSession) -> PadronDetail:
+def get_padron_detail(
+    padron: str, session: DatabaseSession, calculation_id: UUID | None = None
+) -> PadronDetail:
     normalized_padron = normalize_identifier(padron)
-    batch = _latest_batch(session)
+    if calculation_id is not None:
+        calculation_run = session.get(CalculationRun, calculation_id)
+        if (
+            not calculation_run
+            or calculation_run.status != "published"
+            or calculation_run.calculation_type != "preventive_status"
+        ):
+            raise HTTPException(
+                status_code=404, detail="La publicación solicitada no está disponible."
+            )
+        batch = session.get(ImportBatch, calculation_run.batch_id)
+    else:
+        batch = _latest_batch(session)
+        calculation_run = _latest_calculation_run(session, batch.id)
     vehicle = session.scalar(
         select(ImportedVehicle).where(
             ImportedVehicle.batch_id == batch.id,
@@ -403,7 +435,6 @@ def get_padron_detail(padron: str, session: DatabaseSession) -> PadronDetail:
     )
     if vehicle is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Padron no encontrado.")
-    calculation_run = _latest_calculation_run(session, batch.id)
     calculated_status = (
         session.scalar(
             select(DerivedPreventiveStatus).where(
@@ -484,6 +515,18 @@ def get_padron_detail(padron: str, session: DatabaseSession) -> PadronDetail:
     )
     history.sort(key=lambda item: (item.performed_on, item.id), reverse=True)
 
+    package = calculated_status.next_maintenance_package if calculated_status else None
+    package_items = [
+        item for group in ("changes", "pending", "tasks") for item in (package or {}).get(group, [])
+    ]
+    package_codes = {item["code"] for item in package_items if item.get("code")}
+    for item in package_items:
+        evidence = (item.get("progress") or {}).get("evidence") or {}
+        package_codes.update(evidence.get("codes") or [])
+    code_descriptions = (
+        preferred_descriptions(session, batch.id, sorted(package_codes)) if package_codes else {}
+    )
+
     return PadronDetail(
         vehicle=_vehicle_summary(vehicle, calculated_status),
         current_odometer_km=_rounded_odometer(odometer_total),
@@ -498,6 +541,7 @@ def get_padron_detail(padron: str, session: DatabaseSession) -> PadronDetail:
             MaintenancePackageRead.model_validate(
                 {
                     **calculated_status.next_maintenance_package,
+                    "code_descriptions": code_descriptions,
                     "batch_key": batch.batch_key,
                     "calculation_id": calculation_run.id,
                     "calculated_at": calculation_run.published_at or calculation_run.started_at,

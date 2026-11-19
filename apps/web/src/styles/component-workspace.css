@@ -864,11 +864,3 @@
     text-align: left;
   }
 }
-.cw-minimum-card > .cw-frequencies {
-  display: grid;
-  gap: 20px;
-  padding: 20px 24px;
-}
-.cw-minimum-card > p {
-  padding: 0 24px 16px;
-}
