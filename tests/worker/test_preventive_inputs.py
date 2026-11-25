@@ -159,3 +159,17 @@ def test_frequency_view_signatures_change_only_with_effective_values():
         frequencies | {("500", "QA.N"): (23000, "Excepción técnica de la variante")}
     )
     assert specific["500"] != change_reason["500"]
+
+
+def test_preventives_disposes_the_engine_when_the_batch_is_rejected(monkeypatch):
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    disposed = []
+    event.listen(engine, "engine_disposed", disposed.append)
+    monkeypatch.setattr(worker, "build_engine", lambda _: engine)
+    try:
+        with pytest.raises(ValueError, match="El lote solicitado"):
+            worker.calculate_preventivos(str(engine.url), uuid4())
+        assert disposed == [engine]
+    finally:
+        engine.dispose()

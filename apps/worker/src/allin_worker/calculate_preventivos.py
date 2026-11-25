@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -909,6 +910,65 @@ def _prepare_component_views(
     return packages, sheets
 
 
+def _analysis_frequency_inputs(frequencies):
+    return {
+        key: value[0]
+        for key, value in frequencies.items()
+        if isinstance(key, str) or key[1] not in frequencies or frequencies[key[1]][0] != value[0]
+    }
+
+
+def _liquid_inputs(version, source_signature, master_rows, quotas, fleet, cutoff):
+    master = [
+        (
+            row.values.get("Codigo Producto"),
+            row.values.get("Componente Controlado"),
+            row.values.get("Sistema"),
+            row.values.get("Activo en Ficha"),
+        )
+        for row in master_rows
+    ]
+    policies = sorted(
+        (policy.component, policy.family, policy.policy_type, policy.unit, policy.minimum_samples)
+        for policy in quotas
+    )
+    return version, source_signature, master, policies, fleet, cutoff
+
+
+def _projection_packages(packages):
+    # Projection needs warnings and planned fields. Ficha also needs progress.
+    return {
+        padron: {
+            "status": package["status"],
+            "changes": [
+                {key: value for key, value in item.items() if key != "progress"}
+                for item in package["changes"]
+            ],
+        }
+        for padron, package in packages.items()
+    }
+
+
+def _selection_policies(compatibility_policies):
+    keys = ("code", "component", "system", "active", "alternatives", "exclusions")
+    return [{key: row[key] for key in keys if key in row} for row in compatibility_policies]
+
+
+def _demand_plan(phases, projection, rebuild):
+    if projection is not None:
+        return demand_projection(projection)
+    return phases.load("projection", rebuild=lambda: demand_projection(rebuild()))
+
+
+@contextmanager
+def _calculation_session(engine):
+    try:
+        with build_session_factory(engine)() as session:
+            yield session
+    finally:
+        engine.dispose()
+
+
 def calculate_preventivos(
     database_url: str,
     batch_id: UUID | None = None,
@@ -917,10 +977,9 @@ def calculate_preventivos(
     job_id: UUID | None = None,
 ) -> PreventiveCalculationResult:
     engine = build_engine(database_url)
-    session_factory = build_session_factory(engine)
     operations_cutoff_at = datetime.now(UTC)
 
-    with session_factory() as session:
+    with _calculation_session(engine) as session:
         batch = session.get(ImportBatch, batch_id) if batch_id else _latest_published_batch(session)
         if batch is None or batch.status not in {"published", "staged"}:
             raise ValueError("El lote solicitado no existe o no esta publicado.")
@@ -934,6 +993,7 @@ def calculate_preventivos(
         session.add(run)
         session.commit()
 
+        phases = None
         try:
             from allin_persistence.compatibility import json_safe
             from allin_persistence.performance_models import CalculationInputSnapshot
@@ -1339,13 +1399,7 @@ def calculate_preventivos(
             analytical_inputs = hashlib.sha256(
                 canonical((analysis_net_rules, event_source, master_rows))
             ).hexdigest()
-            effective_analysis_frequencies = {
-                key: value[0]
-                for key, value in current_frequencies.items()
-                if isinstance(key, str)
-                or key[1] not in current_frequencies
-                or current_frequencies[key[1]][0] != value[0]
-            }
+            effective_analysis_frequencies = _analysis_frequency_inputs(current_frequencies)
             analysis_dependencies = analysis_net_signature, effective_analysis_frequencies
             analysis_movements = phases.call(
                 "analysis",
@@ -1500,22 +1554,11 @@ def calculate_preventivos(
 
             phases.call(
                 "liquid_consumption",
-                (
+                _liquid_inputs(
                     LIQUID_VERSION,
                     source_signature,
-                    [
-                        (
-                            r.values.get("Codigo Producto"),
-                            r.values.get("Componente Controlado"),
-                            r.values.get("Sistema"),
-                            r.values.get("Activo en Ficha"),
-                        )
-                        for r in master_rows
-                    ],
-                    sorted(
-                        (p.component, p.family, p.policy_type, p.unit, p.minimum_samples)
-                        for p in output_quota_policies
-                    ),
+                    master_rows,
+                    output_quota_policies,
                     fleet_identity,
                     cutoff,
                 ),
@@ -1524,33 +1567,8 @@ def calculate_preventivos(
                 reuse_value={},
                 rule_functions=(prepare_facts,),
             )
-            # Progress is used in Ficha. Projection uses the plan fields and warnings,
-            # including any warning that changed when the recognized change changed.
-            projection_packages = {
-                padron: {
-                    "status": package["status"],
-                    "changes": [
-                        {key: value for key, value in item.items() if key != "progress"}
-                        for item in package["changes"]
-                    ],
-                }
-                for padron, package in packages.items()
-            }
-            selection_policies = [
-                {
-                    key: policy[key]
-                    for key in (
-                        "code",
-                        "component",
-                        "system",
-                        "active",
-                        "alternatives",
-                        "exclusions",
-                    )
-                    if key in policy
-                }
-                for policy in compatibility_policies
-            ]
+            projection_packages = _projection_packages(packages)
+            selection_policies = _selection_policies(compatibility_policies)
             selection_inputs = (
                 results,
                 cutoff,
@@ -1588,11 +1606,7 @@ def calculate_preventivos(
                 artifact_value=demand_projection,
                 rule_functions=(gallon_factor, demand_projection, ReplacementChoices.get),
             )
-            demand_plan = (
-                phases.load("projection", rebuild=lambda: demand_projection(calculate_projection()))
-                if projection is None
-                else demand_projection(projection)
-            )
+            demand_plan = _demand_plan(phases, projection, calculate_projection)
 
             def calculate_demand():
                 from allin_core.historical_demand import build_historical_demand
@@ -1727,9 +1741,8 @@ def calculate_preventivos(
                 session.commit()
             raise
         finally:
-            if "phases" in locals():
+            if phases is not None:
                 phases.close()
-            engine.dispose()
 
     return PreventiveCalculationResult(
         calculation_run_id=run.id,
