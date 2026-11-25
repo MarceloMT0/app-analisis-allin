@@ -16,15 +16,12 @@ import { InterventionForm, type Campaign, type RecordRow } from './Interventions
 import { navigate, useLocation } from './navigation';
 import { Badge, DetailTabs, Empty, ErrorBox } from './ui';
 import { PartsLink } from './FleetPartsNavigation';
+import { maintenancePageOffset as offsetOf } from './MaintenancePageOffset';
 import { searchHint } from './textSearch';
 import './styles/maintenance-campaigns.css';
 
 const root = '/ficha/intervenciones';
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
-const offsetOf = (value: string | null) => {
-  const offset = Number(value);
-  return Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
-};
 type Page<T> = { items: T[]; total: number };
 type Summary = {
   id: string;

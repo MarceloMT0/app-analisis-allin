@@ -3,6 +3,8 @@ import type { FamilyPlanComponentActivity, FamilyPlanPanel } from './api';
 import { navigate } from './navigation';
 import { textSearch } from './textSearch';
 
+export { maintenancePageOffset as planOffset } from './MaintenancePageOffset';
+
 export type Activity = FamilyPlanComponentActivity;
 export type Part = Activity['parts'][number];
 export type Entry = { id: string; activity: Activity; part?: Part };
@@ -30,11 +32,6 @@ export function filterPlan(values: PlanPatch, replace = false) {
 
 export function changePlanMp(value: string) {
   filterPlan({ planMp: value, activityMp: [] });
-}
-
-export function planOffset(value: string | null) {
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
 }
 
 export function togglePlanEntry(id: string, open: boolean) {
