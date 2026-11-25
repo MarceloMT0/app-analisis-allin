@@ -2,6 +2,8 @@
 
 import ast
 import logging
+from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from time import perf_counter
 from typing import Literal
@@ -160,30 +162,9 @@ def publish_coverage_inputs(
         key = (origin, "stock-input-product", product)
         part = session.get(PublishedQueryData, key)
         if part is None:
-            if product == "analysis":
-                if movements is None:
-                    recent = recent_codes(session, origin, cutoff)
-                else:
-                    start = cutoff - timedelta(days=90)
-                    recent = (
-                        {m.code for m in movements if start < m.movement_date <= cutoff}
-                        if movements
-                        else None
-                    )
-                value = sorted(recent) if recent is not None else None
-            elif product == "projection":
-                value = (
-                    sorted(projection["needs"], key=lambda row: row["need_id"])
-                    if projection is not None
-                    else facts(session, origin, product, "projection-need")
-                )
-            else:
-                if historical is not None:
-                    ready, rows = True, historical["rows"]
-                else:
-                    ready = bool(facts(session, origin, product, "historical-demand-ready"))
-                    rows = facts(session, origin, product, "historical-demand-row")
-                value = [ready, [row for row in rows if row.get("kind") == "need"]]
+            value = _coverage_product_input(
+                session, origin, product, cutoff, movements, projection, historical
+            )
             part = PublishedQueryData(
                 calculation_run_id=origin,
                 kind="stock-input-product",
@@ -206,14 +187,39 @@ def publish_coverage_inputs(
     )
 
 
-def prepare_stock(session, snapshot_id, preventive_id):
-    signature = coverage_signature(session, snapshot_id, preventive_id)
+def _analysis_coverage_input(session, origin, cutoff, movements):
+    if movements is None:
+        recent = recent_codes(session, origin, cutoff)
+    elif not movements:
+        recent = None
+    else:
+        start = cutoff - timedelta(days=90)
+        recent = {m.code for m in movements if start < m.movement_date <= cutoff}
+    return sorted(recent) if recent is not None else None
+
+
+def _coverage_product_input(session, origin, product, cutoff, movements, projection, historical):
+    if product == "analysis":
+        return _analysis_coverage_input(session, origin, cutoff, movements)
+    if product == "projection":
+        if projection is not None:
+            return sorted(projection["needs"], key=lambda row: row["need_id"])
+        return facts(session, origin, product, "projection-need")
+    if historical is not None:
+        ready, rows = True, historical["rows"]
+    else:
+        ready = bool(facts(session, origin, product, "historical-demand-ready"))
+        rows = facts(session, origin, product, "historical-demand-row")
+    return [ready, [row for row in rows if row.get("kind") == "need"]]
+
+
+def _matching_stock_coverage(session, signature):
     if session.get_bind().dialect.name == "postgresql":
         session.execute(
             text("SELECT pg_advisory_xact_lock(hashtextextended(:signature, 0))"),
             {"signature": signature},
         )
-    existing = session.execute(
+    return session.execute(
         select(CalculationRun, CalculationInputSnapshot.payload)
         .join(CalculationInputSnapshot)
         .where(
@@ -224,53 +230,59 @@ def prepare_stock(session, snapshot_id, preventive_id):
         )
         .order_by(CalculationRun.published_at, CalculationRun.id)
     ).all()
-    for run, payload in existing:
-        if payload.get("preventive_calculation_id") == str(preventive_id):
-            return run.id
-    stock = session.get(StockSnapshot, snapshot_id)
-    preventive = session.get(CalculationRun, preventive_id)
-    if (
-        not stock
-        or not preventive
-        or preventive.status != "published"
-        or preventive.published_at is None
-        or preventive.calculation_type != "preventive_status"
-    ):
-        raise ValueError("Las fuentes fijadas de stock y demanda no están disponibles.")
-    if existing:
-        materialized, payload = existing[0]
-        association = CalculationRun(
-            batch_id=preventive.batch_id,
-            calculation_type="stock_coverage",
-            status="published",
-            rules_version=VERSION,
-            operations_cutoff_at=preventive.operations_cutoff_at,
-            published_at=datetime.now(UTC),
-            row_count=materialized.row_count,
+
+
+def _associate_stock_coverage(session, materialized, payload, preventive, signature):
+    association = CalculationRun(
+        batch_id=preventive.batch_id,
+        calculation_type="stock_coverage",
+        status="published",
+        rules_version=VERSION,
+        operations_cutoff_at=preventive.operations_cutoff_at,
+        published_at=datetime.now(UTC),
+        row_count=materialized.row_count,
+    )
+    session.add(association)
+    session.flush()
+    metadata = {**payload, "preventive_calculation_id": str(preventive.id)}
+    session.add_all(
+        (
+            CalculationInputSnapshot(
+                calculation_run_id=association.id, signature=signature, payload=metadata
+            ),
+            CalculationProductReference(
+                calculation_run_id=association.id,
+                product="stock_coverage",
+                source_run_id=stock_origin(session, materialized.id),
+                signature=signature,
+            ),
+            PublishedQueryData(
+                calculation_run_id=association.id,
+                kind="stock-ready",
+                identity="",
+                payload=metadata,
+            ),
         )
-        session.add(association)
-        session.flush()
-        metadata = {**payload, "preventive_calculation_id": str(preventive_id)}
-        session.add_all(
-            (
-                CalculationInputSnapshot(
-                    calculation_run_id=association.id, signature=signature, payload=metadata
-                ),
-                CalculationProductReference(
-                    calculation_run_id=association.id,
-                    product="stock_coverage",
-                    source_run_id=stock_origin(session, materialized.id),
-                    signature=signature,
-                ),
-                PublishedQueryData(
-                    calculation_run_id=association.id,
-                    kind="stock-ready",
-                    identity="",
-                    payload=metadata,
-                ),
-            )
-        )
-        return association.id
+    )
+    return association.id
+
+
+@dataclass
+class _StockInputs:
+    catalog: dict
+    positions: list
+    historical: list
+    projection: list
+    history_ready: bool
+    recent: set | None
+    cutoff: date
+    capture: SourceCapture
+    scope: dict
+    policies: list
+    profiles: dict
+
+
+def _stock_inputs(session, stock, preventive_id):
     source = session.get(CalculationInputSnapshot, preventive_id)
     if not source or "projection_selection_inputs" not in source.payload:
         raise ValueError(
@@ -282,31 +294,242 @@ def prepare_stock(session, snapshot_id, preventive_id):
     scope = capture.manifest.get("evidence", {}).get("scope", {"kind": "partial"})
     cutoff = date.fromisoformat(source.payload["preventive_cutoff"]["effective_date"])
     raw = [
-        dict(row_number=r.row_number, quantity=r.quantity, payload=r.payload)
-        for r in session.scalars(
-            select(StockRow)
-            .where(StockRow.snapshot_id == snapshot_id)
-            .order_by(StockRow.row_number)
+        dict(row_number=row.row_number, quantity=row.quantity, payload=row.payload)
+        for row in session.scalars(
+            select(StockRow).where(StockRow.snapshot_id == stock.id).order_by(StockRow.row_number)
         )
     ]
-    positions = normalize_positions(raw, catalog)
     historical = [
-        r
-        for r in facts(session, preventive_id, "historical_demand", "historical-demand-row")
-        if r.get("kind") == "need"
+        row
+        for row in facts(session, preventive_id, "historical_demand", "historical-demand-row")
+        if row.get("kind") == "need"
     ]
-    projection = facts(session, preventive_id, "projection", "projection-need")
-    history_ready = bool(
-        facts(session, preventive_id, "historical_demand", "historical-demand-ready")
+    return _StockInputs(
+        catalog=catalog,
+        positions=normalize_positions(raw, catalog),
+        historical=historical,
+        projection=facts(session, preventive_id, "projection", "projection-need"),
+        history_ready=bool(
+            facts(session, preventive_id, "historical_demand", "historical-demand-ready")
+        ),
+        recent=recent_codes(session, product_run_id(session, preventive_id, "analysis"), cutoff),
+        cutoff=cutoff,
+        capture=capture,
+        scope=scope,
+        policies=inputs.get("policies", []),
+        profiles=inputs.get("technical_profiles", {}),
     )
-    recent = recent_codes(session, product_run_id(session, preventive_id, "analysis"), cutoff)
-    locations = (
-        {("", "")}
-        | {(p["warehouse"], "") for p in positions if p["warehouse"]}
-        | {(p["warehouse"], p["sector"]) for p in positions if p["warehouse"] and p["sector"]}
+
+
+def _stock_locations(positions, scope):
+    sectors = defaultdict(set)
+    for position in positions:
+        warehouse, sector = position["warehouse"], position["sector"]
+        if warehouse:
+            warehouse_sectors = sectors[warehouse]
+            if sector:
+                warehouse_sectors.add(sector)
+    if warehouse := scope.get("warehouse"):
+        sectors.setdefault(warehouse, set())
+    locations = {("", "")}
+    for warehouse, values in sectors.items():
+        locations.add((warehouse, ""))
+        locations.update((warehouse, sector) for sector in values)
+    locations.update(("@site:" + site, "") for site in [*SITE_WAREHOUSES, MISSING_SITE])
+    return sorted(locations), sectors
+
+
+def _stock_metadata(stock, preventive_id, inputs, sectors):
+    warehouses = sorted(name for name in sectors if not name.startswith("@site:"))
+    timezone = inputs.capture.manifest.get("evidence", {}).get("timezone", "America/Lima")
+    captured_day = (
+        stock.captured_at.replace(tzinfo=stock.captured_at.tzinfo or UTC)
+        .astimezone(ZoneInfo(timezone))
+        .date()
     )
-    if scope.get("warehouse"):
-        locations.add((scope["warehouse"], ""))
+    sites = site_options([*SITE_WAREHOUSES, MISSING_SITE])
+    return {
+        "warehouse_sites": SITE_WAREHOUSES,
+        "sites": [
+            {
+                **item,
+                "label": "Sin sede asignada" if item["value"] == MISSING_SITE else item["label"],
+            }
+            for item in sites
+        ],
+        "stock_snapshot_id": str(stock.id),
+        "preventive_calculation_id": str(preventive_id),
+        "captured_at": stock.captured_at.isoformat(),
+        "cutoff": str(inputs.cutoff),
+        "scope": inputs.scope,
+        "different_dates": captured_day != inputs.cutoff,
+        "history_available": inputs.history_ready,
+        "families": sorted(
+            {n.get("family", "") for n in inputs.historical + inputs.projection if n.get("family")}
+        ),
+        "row_count": stock.row_count,
+        "warehouses": warehouses,
+        "sectors": {warehouse: sorted(sectors[warehouse]) for warehouse in warehouses},
+        "components": _stock_components(inputs.positions, inputs.historical),
+    }
+
+
+def _stock_components(positions, historical):
+    return sorted(
+        {(row["component"], row["system"]) for row in positions if row["component"]}
+        | {
+            (row.get("component", ""), row.get("system", ""))
+            for row in historical
+            if row.get("component")
+        }
+    )
+
+
+def _supplemental_stock_need(projected, horizon):
+    return {
+        **projected,
+        "horizon": horizon,
+        "origin": projected.get("selection_origin"),
+        "maintenance": projected.get("maintenance_type"),
+        "preventive_quantity": projected.get("quantity"),
+        "additional_quantity": None,
+        "total_quantity": projected.get("quantity"),
+        "unit_price": (
+            str(projected["estimated_cost"] / projected["quantity"])
+            if projected.get("estimated_cost") is not None and projected.get("quantity")
+            else None
+        ),
+        "reason": "Demanda histórica adicional no disponible para esta necesidad.",
+    }
+
+
+def _stock_needs(inputs, horizon):
+    needs = [row for row in inputs.historical if row["horizon"] == horizon]
+    represented = {need for row in needs for need in row.get("preventive_needs", [])}
+    end = str(inputs.cutoff + timedelta(days=horizon))
+    # Old publications still contribute known MP needs even without historical demand.
+    needs.extend(
+        _supplemental_stock_need(projected, horizon)
+        for projected in inputs.projection
+        if projected.get("projected_date", "9999") <= end
+        and projected["need_id"] not in represented
+    )
+    return needs
+
+
+class _StockWriter:
+    def __init__(self, session, run_id):
+        self.session = session
+        self.run_id = run_id
+        self.buffer = []
+        self.count = 0
+
+    def add(self, kind, identity, payload):
+        self.buffer.append(
+            dict(calculation_run_id=self.run_id, kind=kind, identity=identity, payload=payload)
+        )
+        self.count += 1
+        if len(self.buffer) >= 500:
+            self.flush()
+
+    def flush(self):
+        if self.buffer:
+            self.session.execute(insert(PublishedQueryData), self.buffer)
+            self.buffer.clear()
+
+    def numbered(self, kind, prefix, rows, offset=0):
+        for index, row in enumerate(rows, start=offset):
+            self.add(kind, prefix + f"{index:09}", row)
+
+
+def _write_stock_scope(writer, inputs, horizon, location, positions, needs, demand, buses, cache):
+    warehouse, sector = location
+    data = build_scope(
+        positions,
+        needs,
+        inputs.scope,
+        warehouse,
+        sector,
+        inputs.recent,
+        prepared_demand=demand,
+        include_global_review=False,
+    )
+    prefix = f"{horizon:03}|{scope_key(warehouse, sector)}|"
+    for name, kind in (
+        ("coverage", "stock-product"),
+        ("inventory", "stock-inventory"),
+        ("review", "stock-review"),
+    ):
+        offset = len(demand[1]) if name == "review" else 0
+        writer.numbered(kind, prefix, data[name], offset)
+    alternatives = compatible_alternatives(
+        data["coverage"],
+        positions,
+        needs,
+        inputs.catalog,
+        inputs.policies,
+        inputs.profiles,
+        scope_complete(inputs.scope, warehouse, sector),
+        cache,
+        need_buses=buses,
+    )
+    writer.numbered("stock-alternative", prefix, alternatives)
+
+
+def _write_stock_rows(session, run_id, inputs, locations, metadata):
+    writer = _StockWriter(session, run_id)
+    for position in inputs.positions:
+        writer.add("stock-position", f"{position['row_number']:09}", position)
+    scoped = {
+        (warehouse, sector): [
+            row for row in inputs.positions if location_matches(row, warehouse, sector)
+        ]
+        for warehouse, sector in locations
+    }
+    cache = {}
+    for horizon in (30, 60, 90):
+        needs = _stock_needs(inputs, horizon)
+        prefix = f"{horizon:03}|"
+        writer.numbered("stock-need", prefix, needs)
+        demand = prepare_scope_demand(needs)
+        writer.numbered("stock-review-global", prefix, demand[1])
+        buses = scope_need_buses(needs)
+        for location, positions in scoped.items():
+            _write_stock_scope(
+                writer, inputs, horizon, location, positions, needs, demand, buses, cache
+            )
+    writer.flush()
+    writer.add("stock-ready", "", metadata)
+    writer.flush()
+    return writer.count
+
+
+def _stock_sources(session, snapshot_id, preventive_id):
+    stock = session.get(StockSnapshot, snapshot_id)
+    preventive = session.get(CalculationRun, preventive_id)
+    if (
+        not stock
+        or not preventive
+        or preventive.status != "published"
+        or preventive.published_at is None
+        or preventive.calculation_type != "preventive_status"
+    ):
+        raise ValueError("Las fuentes fijadas de stock y demanda no están disponibles.")
+    return stock, preventive
+
+
+def prepare_stock(session, snapshot_id, preventive_id):
+    signature = coverage_signature(session, snapshot_id, preventive_id)
+    existing = _matching_stock_coverage(session, signature)
+    for run, payload in existing:
+        if payload.get("preventive_calculation_id") == str(preventive_id):
+            return run.id
+    stock, preventive = _stock_sources(session, snapshot_id, preventive_id)
+    if existing:
+        materialized, payload = existing[0]
+        return _associate_stock_coverage(session, materialized, payload, preventive, signature)
+    inputs = _stock_inputs(session, stock, preventive_id)
+    locations, sectors = _stock_locations(inputs.positions, inputs.scope)
     run = CalculationRun(
         batch_id=preventive.batch_id,
         calculation_type="stock_coverage",
@@ -316,142 +539,13 @@ def prepare_stock(session, snapshot_id, preventive_id):
     )
     session.add(run)
     session.flush()
-    locations.update(("@site:" + site, "") for site in [*SITE_WAREHOUSES, MISSING_SITE])
-    metadata = {
-        "warehouse_sites": SITE_WAREHOUSES,
-        "sites": [
-            {
-                **item,
-                "label": "Sin sede asignada" if item["value"] == MISSING_SITE else item["label"],
-            }
-            for item in site_options([*SITE_WAREHOUSES, MISSING_SITE])
-        ],
-        "stock_snapshot_id": str(snapshot_id),
-        "preventive_calculation_id": str(preventive_id),
-        "captured_at": stock.captured_at.isoformat(),
-        "cutoff": str(cutoff),
-        "scope": scope,
-        "different_dates": stock.captured_at.replace(tzinfo=stock.captured_at.tzinfo or UTC)
-        .astimezone(ZoneInfo(capture.manifest.get("evidence", {}).get("timezone", "America/Lima")))
-        .date()
-        != cutoff,
-        "history_available": history_ready,
-        "families": sorted(
-            {n.get("family", "") for n in historical + projection if n.get("family")}
-        ),
-        "row_count": stock.row_count,
-        "warehouses": sorted({w for w, _ in locations if w and not w.startswith("@site:")}),
-        "sectors": {
-            w: sorted({p["sector"] for p in positions if p["warehouse"] == w and p["sector"]})
-            for w, _ in locations
-            if w and not w.startswith("@site:")
-        },
-        "components": sorted(
-            {(p["component"], p["system"]) for p in positions if p["component"]}
-            | {
-                (n.get("component", ""), n.get("system", ""))
-                for n in historical
-                if n.get("component")
-            }
-        ),
-    }
+    metadata = _stock_metadata(stock, preventive_id, inputs, sectors)
     session.add(
         CalculationInputSnapshot(calculation_run_id=run.id, signature=signature, payload=metadata)
     )
-    buffer = []
-    count = 0
-    compatibility_cache = {}
-
-    def add(kind, identity, payload):
-        nonlocal count
-        buffer.append(
-            dict(calculation_run_id=run.id, kind=kind, identity=identity, payload=payload)
-        )
-        count += 1
-        if len(buffer) >= 500:
-            session.execute(insert(PublishedQueryData), buffer)
-            buffer.clear()
-
-    for p in positions:
-        add("stock-position", f"{p['row_number']:09}", p)
-    for horizon in (30, 60, 90):
-        needs = [n for n in historical if n["horizon"] == horizon]
-        # Historic products missing in old publications retain the known MP and
-        # explicitly flag the unknown additional demand. Never silently omit MP.
-        represented = {need for n in needs for need in n.get("preventive_needs", [])}
-        for p in projection:
-            if (
-                p.get("projected_date", "9999") > str(cutoff + timedelta(days=horizon))
-                or p["need_id"] in represented
-            ):
-                continue
-            needs.append(
-                {
-                    **p,
-                    "horizon": horizon,
-                    "origin": p.get("selection_origin"),
-                    "maintenance": p.get("maintenance_type"),
-                    "preventive_quantity": p.get("quantity"),
-                    "additional_quantity": None,
-                    "total_quantity": p.get("quantity"),
-                    "unit_price": (
-                        str(p["estimated_cost"] / p["quantity"])
-                        if p.get("estimated_cost") is not None and p.get("quantity")
-                        else None
-                    ),
-                    "reason": "Demanda histórica adicional no disponible para esta necesidad.",
-                }
-            )
-        for i, need in enumerate(needs):
-            add("stock-need", f"{horizon:03}|{i:09}", need)
-        demand = prepare_scope_demand(needs)
-        global_review = demand[1]
-        for i, row in enumerate(global_review):
-            add("stock-review-global", f"{horizon:03}|{i:09}", row)
-        need_buses = scope_need_buses(needs)
-        for warehouse, sector in sorted(locations):
-            scoped = [p for p in positions if location_matches(p, warehouse, sector)]
-            data = build_scope(
-                positions,
-                needs,
-                scope,
-                warehouse,
-                sector,
-                recent,
-                prepared_demand=demand,
-                include_global_review=False,
-            )
-            prefix = f"{horizon:03}|{scope_key(warehouse, sector)}|"
-            for name, kind in (
-                ("coverage", "stock-product"),
-                ("inventory", "stock-inventory"),
-                ("review", "stock-review"),
-            ):
-                offset = len(global_review) if name == "review" else 0
-                for i, row in enumerate(data[name], start=offset):
-                    add(kind, prefix + f"{i:09}", row)
-            alternatives = compatible_alternatives(
-                data["coverage"],
-                scoped,
-                needs,
-                catalog,
-                inputs.get("policies", []),
-                inputs.get("technical_profiles", {}),
-                scope_complete(scope, warehouse, sector),
-                compatibility_cache,
-                need_buses=need_buses,
-            )
-            for i, row in enumerate(alternatives):
-                add("stock-alternative", prefix + f"{i:09}", row)
-    if buffer:
-        session.execute(insert(PublishedQueryData), buffer)
-        buffer.clear()
-    add("stock-ready", "", metadata)
-    if buffer:
-        session.execute(insert(PublishedQueryData), buffer)
+    run.row_count = _write_stock_rows(session, run.id, inputs, locations, metadata)
     run.status = "published"
     run.published_at = datetime.now(UTC)
-    run.row_count = count
     return run.id
 
 
