@@ -495,6 +495,44 @@ def test_aliases_preserve_rule_meaning_and_reject_cycles(db):
     assert cycle.status_code == 422, cycle.text
 
 
+def test_technical_catalog_and_aliases_validate_each_input_and_preserve_saved_identity(db):
+    root = "/ficha/catalogo-tecnico"
+    for data in (
+        {"attribute": "unknown", "label": "QA VALUE"},
+        {"attribute": "engine_make", "label": " "},
+    ):
+        assert request("POST", root, json=data).status_code == 422
+
+    created = request("POST", root, json={"attribute": "engine_make", "label": "QA VALUE"})
+    assert created.status_code == 201
+    duplicate = request("POST", root, json={"attribute": "engine_make", "label": " qa value "})
+    assert duplicate.status_code == 201 and duplicate.json() == created.json()
+
+    alias_url = root + "/alias"
+    data = {
+        "attribute": "engine_make",
+        "label": "QA ALIAS",
+        "value_id": created.json()["id"],
+    }
+    for invalid in (
+        {"value_id": str(uuid4())},
+        {"attribute": "fuel"},
+        {"label": " "},
+    ):
+        assert request("POST", alias_url, json={**data, **invalid}).status_code == 422
+
+    saved = request("POST", alias_url, json=data)
+    assert saved.status_code == 200
+    assert saved.json()["value_id"] == data["value_id"] and saved.json()["version"] == 1
+    stale = request("POST", alias_url, json={**data, "expected_version": 7})
+    assert stale.status_code == 409
+    updated = request("POST", alias_url, json={**data, "expected_version": 1})
+    assert updated.status_code == 200
+    assert updated.json()["id"] == saved.json()["id"] and updated.json()["version"] == 2
+    aliases = request("GET", root).json()["aliases"]
+    assert [row for row in aliases if row["label"] == "QA ALIAS"] == [updated.json()]
+
+
 def test_reclassified_code_requires_review_and_worker_dispatch(db):
     factory, url, batch = db
     from allin_worker.calculate_preventivos import run_next_job
