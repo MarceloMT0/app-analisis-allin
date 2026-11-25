@@ -1,4 +1,5 @@
 import json
+import sys
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -95,6 +96,24 @@ def test_parity_reports_differences_and_missing_vehicles(parity_command):
         {"padron": "805", "field": "ESTADO", "excel": "Revisar", "app": "Vencido"},
         {"padron": "805", "field": "ALERTA", "excel": "", "app": "Revisar kilometraje"},
     ]
+
+
+def test_preventive_parity_cli_reports_incomplete_results_with_nonzero_status(
+    parity_command, monkeypatch, capsys
+):
+    script, _, _, workbook = parity_command
+    expected = {"difference_count": 0, "missing_in_app": ["805"], "missing_in_excel": []}
+
+    def inspect(path):
+        assert path == workbook.resolve()
+        return expected
+
+    monkeypatch.setattr(script, "check_parity", inspect)
+    monkeypatch.setattr(sys, "argv", ["check_preventive_parity.py", str(workbook)])
+    with pytest.raises(SystemExit) as result:
+        script.main()
+    assert result.value.code == 1
+    assert json.loads(capsys.readouterr().out) == expected
 
 
 def test_next_mp_parity_pins_preventive_publication_after_alerts(db, tmp_path, monkeypatch, capsys):

@@ -20,6 +20,7 @@ from allin_persistence import (
     CompatibilitySubject,
     DerivedPreventiveStatus,
     RecalculationJob,
+    TechnicalValue,
 )
 from allin_persistence.alert_models import AlertTechnicalSnapshot
 from allin_persistence.performance_models import (
@@ -829,3 +830,90 @@ def test_office_package_keeps_saved_source_and_omits_unrelated_files(
     assert (release / "PROMPT-PARA-EL-AGENTE.txt").read_text(encoding="utf-8") == "Paso uno\n"
     archive = Path(str(release) + ".zip")
     assert Path(str(archive) + ".sha256").read_text() == command.digest(archive)
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_frequency_adaptation_keeps_the_report_and_respects_preview(
+    load_cli, monkeypatch, tmp_path, capsys, apply
+):
+    command = load_cli("adapt_component_frequencies")
+    monkeypatch.chdir(tmp_path)
+    actions = []
+    session = SimpleNamespace(
+        commit=lambda: actions.append("commit"), rollback=lambda: actions.append("rollback")
+    )
+    engine = SimpleNamespace(
+        url=make_url("postgresql://localhost:5434/allin_analisis"),
+        dispose=lambda: actions.append("dispose"),
+    )
+
+    def adapt(current, report):
+        assert current is session
+        report.append({"component": "FILTRO"})
+        return {"components_adapted": 1, "equal_frequencies": 3}
+
+    monkeypatch.setattr(
+        command, "get_settings", lambda: SimpleNamespace(database_url=str(engine.url))
+    )
+    monkeypatch.setattr(command, "build_engine", lambda _: engine)
+    monkeypatch.setattr(command, "build_session_factory", lambda _: lambda: nullcontext(session))
+    monkeypatch.setattr(command, "adapt", adapt)
+    monkeypatch.setattr(
+        sys, "argv", ["adapt_component_frequencies.py", *(["--apply"] if apply else [])]
+    )
+    command.main()
+
+    suffix = "applied" if apply else "preview"
+    path = tmp_path / "data/local" / f"frequency-adaptation-20261102-{suffix}.json"
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "components_adapted": 1,
+        "equal_frequencies": 3,
+        "changes": [{"component": "FILTRO"}],
+    }
+    assert json.loads(capsys.readouterr().out)["applied"] is apply
+    assert actions == ["commit" if apply else "rollback", "dispose"]
+
+
+def test_electric_oil_normalization_removes_only_the_original_exclusion_once(
+    load_cli, monkeypatch, tmp_path, capsys, db
+):
+    command = load_cli("normalize_electric_oil_usage")
+    factory, url, _ = db
+    actor_id = uuid4()
+    with factory.begin() as session:
+        electric = TechnicalValue(attribute="fuel", label="ELECTRICO")
+        session.add(electric)
+        session.flush()
+        original = [[{"attribute": "fuel", "values": [str(electric.id)]}]]
+        subject = CompatibilitySubject(
+            component="ACEITE MOTOR", system="MOTOR", exclusions=original
+        )
+        unrelated = CompatibilitySubject(
+            component="ACEITE MOTOR", system="DIRECCION", exclusions=original
+        )
+        session.add_all([subject, unrelated])
+        session.flush()
+        subject_id, unrelated_id = subject.id, unrelated.id
+
+    settings = SimpleNamespace(
+        database_url=url, allin_local_user_id=actor_id, allin_local_user_name="Operador sintético"
+    )
+    monkeypatch.setattr(command, "get_settings", lambda: settings)
+    monkeypatch.setattr(command, "build_engine", lambda _: factory.kw["bind"])
+    monkeypatch.setattr(
+        command, "__file__", str(tmp_path / "scripts/normalize_electric_oil_usage.py")
+    )
+    monkeypatch.setattr(command, "REPORT_DIRECTORY", tmp_path / "data/local/reports", raising=False)
+
+    for args, expected_changes in (([], 1), (["--apply"], 1), (["--apply"], 0)):
+        monkeypatch.setattr(sys, "argv", ["normalize.py", *args])
+        command.main()
+        result = json.loads(capsys.readouterr().out)
+        assert result["subjects"] == expected_changes
+        assert result["applied"] == bool(args)
+        with factory() as session:
+            saved = session.get(CompatibilitySubject, subject_id)
+            assert saved.exclusions == ([] if args else original)
+            assert saved.version == (2 if args else 1)
+            assert session.get(CompatibilitySubject, unrelated_id).exclusions == original
+            assert len(list(session.scalars(select(RecalculationJob)))) == (1 if args else 0)

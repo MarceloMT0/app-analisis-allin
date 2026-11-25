@@ -11,6 +11,7 @@ from allin_core.operational_alerts import (
     mp_overdue,
     new_episode,
     repeated_observation,
+    temporal_value,
 )
 
 
@@ -96,6 +97,8 @@ def test_liquid_mean_fallback_zero_and_exact_two_times():
     assert (
         result["condition_state"] == "detected" and result["metrics"]["reference_scope"] == "family"
     )
+    assert result["metrics"]["ratio"] == 2
+    assert result["metrics"]["difference_percent"] == 100
     row["family_rate"]["value"] = None
     assert (
         liquid_observation(row, liquid, "subject", config(), date.today())["metrics"][
@@ -103,6 +106,16 @@ def test_liquid_mean_fallback_zero_and_exact_two_times():
         ]
         == "fleet"
     )
+    observed = liquid_observation(row, liquid, "subject", config(), date.today())
+    assert observed["metrics"]["reference_count"] == 20
+    assert observed["metrics"]["ratio"] == 4
+    assert observed["metrics"]["difference_percent"] == 300
+    row["issues"] = ["Lectura incompleta"]
+    observed = liquid_observation(row, liquid, "subject", config(), date.today())
+    assert observed["condition_state"] == "indeterminate"
+    assert observed["metrics"]["ratio"] == 0
+    assert observed["metrics"]["difference_percent"] is None
+    row["issues"] = []
     row["fleet_rate"]["value"] = 0
     assert (
         liquid_observation(row, liquid, "subject", config(), date.today())["condition_state"]
@@ -133,10 +146,13 @@ def test_repeated_exact_boundaries_grouping_and_quality():
     case = repeated()
     first = repeated_observation(case, "subject", config())
     assert first["condition_state"] == "detected"
+    assert first["metrics"]["ratio"] == 100 / 19.99
     case["life_percent"] = 20
     assert repeated_observation(case, "subject", config())["condition_state"] == "not_detected"
     case["life_percent"] = None
-    assert repeated_observation(case, "subject", config())["condition_state"] == "indeterminate"
+    unknown = repeated_observation(case, "subject", config())
+    assert unknown["condition_state"] == "indeterminate"
+    assert unknown["metrics"]["ratio"] == 0
     second = deepcopy(first)
     second["codes"] = ["C"]
     assert len(group_observations([first, second])) == 1
@@ -147,8 +163,48 @@ def test_repeated_exact_boundaries_grouping_and_quality():
     }
     case.update(case_type="QUOTA_EXCEEDED", quota_quantity=6, quantity_total=12, unit="UN")
     assert repeated_observation(case, "subject", config())["condition_state"] == "detected"
+    assert repeated_observation(case, "subject", config())["metrics"]["ratio"] == 2
+    case["quantity_total"] = None
+    missing = repeated_observation(case, "subject", config())
+    assert missing["condition_state"] == "indeterminate" and missing["metrics"]["ratio"] == 0
+    case["quantity_total"] = 12
     case["incomplete"] = True
     assert repeated_observation(case, "subject", config())["condition_state"] == "indeterminate"
+
+
+def test_repeated_identity_anchors_first_and_last_events_without_dropping_evidence():
+    case = repeated()
+    original = repeated_observation(case, "subject", config())
+    middle = {"movement_date": "2026-10-31", "work_order": "OT-middle", "codes": ["M"]}
+    case["events"].insert(1, middle)
+    extended = repeated_observation(case, "subject", config())
+    assert extended["logical_key"] == original["logical_key"]
+    assert extended["evidence"][1] == middle
+    case["events"][0] = {**case["events"][0], "work_order": "OT-other"}
+    assert repeated_observation(case, "subject", config())["logical_key"] != original["logical_key"]
+
+
+def test_temporal_values_include_first_and_last_dates_and_leave_imported_gaps_unknown():
+    entries = [
+        {"from": "2026-11-04", "through": "2026-11-07", "value": "first"},
+        {"from": "2026-11-09", "through": None, "value": "second"},
+    ]
+    assert temporal_value(entries, date(2026, 11, 3)) is None
+    assert temporal_value(entries, date(2026, 11, 4)) == "first"
+    assert temporal_value(entries, date(2026, 11, 7)) == "first"
+    assert temporal_value(entries, date(2026, 11, 8)) is None
+    assert temporal_value(entries, date(2026, 11, 9)) == "second"
+
+
+def test_grouped_alerts_prefer_a_detection_and_keep_the_first_on_a_tie():
+    observation = repeated_observation(repeated(), "subject", config())
+    first = {**observation, "condition_state": "not_detected", "magnitude": 20, "marker": "quiet"}
+    detected = {**observation, "condition_state": "detected", "magnitude": 2, "marker": "first"}
+    tied = {**detected, "marker": "second"}
+    grouped = group_observations([first, detected, tied])
+    chosen = grouped[observation["logical_key"]]
+    assert chosen["marker"] == "first"
+    assert chosen["evidence"] == observation["evidence"]
 
 
 def test_temporal_compatibility_never_uses_future_profile_or_policy():
