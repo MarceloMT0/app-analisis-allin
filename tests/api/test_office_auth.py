@@ -1,5 +1,6 @@
 import asyncio
 import sys
+from datetime import UTC, datetime
 from typing import Annotated
 
 import httpx
@@ -224,6 +225,55 @@ def test_same_origin_matches_the_default_port_of_the_request_scheme():
     assert auth.same_origin("http://office:80", "http://office")
     assert auth.same_origin("https://office:443", "https://office")
     assert not auth.same_origin("http://office:443", "http://office")
+
+
+def test_office_capacity_and_ingestions_are_visible_only_to_admins(office, monkeypatch):
+    from allin_api import office_status
+    from allin_persistence.office_models import SourceCapture
+
+    app, factory, shared = office
+    monkeypatch.setattr(office_status, "get_session_factory", lambda: factory)
+    app.include_router(office_status.router)
+    origin = {"Origin": "https://office:8443"}
+    with factory.begin() as session:
+        now = datetime.now(UTC)
+        capture = SourceCapture(
+            identity="office-status-test",
+            source="stock",
+            status="stored",
+            target_day=now.date(),
+            captured_at=now,
+            manifest={},
+            packet_path="synthetic",
+        )
+        session.add(capture)
+        session.flush()
+        capture_id = str(capture.id)
+
+    async def check():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="https://office:8443"
+        ) as client:
+
+            async def login(username):
+                response = await client.post(
+                    "/auth/login",
+                    headers=origin,
+                    json={"username": username, "password": "LongPassword1234"},
+                )
+                assert response.status_code == 200, response.text
+
+            await login("reader")
+            assert (await client.get("/system/capacity")).status_code == 403
+            assert (await client.get("/system/ingestions")).status_code == 403
+            await login("admin")
+            assert (await client.get("/system/capacity")).json() == {"status": "not_measured"}
+            (shared / "capacity.json").write_text('{"status":"measured"}', encoding="utf-8")
+            assert (await client.get("/system/capacity")).json() == {"status": "measured"}
+            captures = (await client.get("/system/ingestions")).json()
+            assert [(row["id"], row["status"]) for row in captures] == [(capture_id, "stored")]
+
+    asyncio.run(check())
 
 
 def test_existing_http_mode_keeps_login_csrf_and_viewer_permissions(office, monkeypatch):
