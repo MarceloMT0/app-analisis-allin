@@ -3,21 +3,25 @@ import { number, type VehicleSheetComponent } from './api';
 import { fichaStateLabel as label } from './fichaLabels';
 
 const attention = new Set(['Vencido', 'Proximo', 'Revisar']);
+const systemAssets = [
+  [/DIRECCION/, 'direccion'],
+  [/MOTOR/, 'motor'],
+  [/EMBRAGUE/, 'embrague'],
+  [/FRENO/, 'frenos'],
+  [/REFRIG/, 'refrigeracion'],
+  [/HIDR|ACEITE/, 'hidraulico'],
+  [/ELECTR/, 'electrico'],
+  [/NEUM/, 'neumatico'],
+  [/POLEA|FAJA/, 'poleas-fajas'],
+] as const;
+
 function systemAsset(name: string) {
   const value = name
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toUpperCase();
-  if (value.includes('DIRECCION')) return 'direccion';
-  if (value.includes('MOTOR')) return 'motor';
-  if (value.includes('EMBRAGUE')) return 'embrague';
-  if (value.includes('FRENO')) return 'frenos';
-  if (value.includes('REFRIG')) return 'refrigeracion';
-  if (value.includes('HIDR') || value.includes('ACEITE')) return 'hidraulico';
-  if (value.includes('ELECTR')) return 'electrico';
-  if (value.includes('NEUM')) return 'neumatico';
-  if (value.includes('POLEA') || value.includes('FAJA')) return 'poleas-fajas';
-  return 'otros-sistemas';
+  const asset = systemAssets.find(([pattern]) => pattern.test(value));
+  return asset ? asset[1] : 'otros-sistemas';
 }
 export function FichaAssetIcon({ name, className = '' }: { name: string; className?: string }) {
   return (
