@@ -42,7 +42,6 @@ from allin_core import (
 from allin_core.maintenance import allowed_maintenance_transitions
 from allin_core.maintenance_package import (
     PACKAGE_RULES_VERSION,
-    PlanSourceRow,
     available_maintenance_types,
     build_package_catalog,
     next_maintenance_package,
@@ -61,12 +60,13 @@ from allin_persistence import (
     ImportBatch,
     ImportedMaintenance,
     ImportedOdometerReading,
-    ImportedSourceRow,
     ImportedVehicle,
     MaintenanceExecutionItem,
     MaintenanceRecord,
 )
+from allin_persistence.component_catalog import plan_source_rows as _plan_rows
 from allin_persistence.erp_summary import preferred_descriptions
+from allin_persistence.publications import latest_batch, latest_run, published_run
 from allin_persistence.text_search import search_condition
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, or_, select
@@ -81,12 +81,7 @@ DatabaseSession = Annotated[Session, Depends(get_session)]
 
 
 def _latest_batch(session: Session) -> ImportBatch:
-    batch = session.scalar(
-        select(ImportBatch)
-        .where(ImportBatch.status == "published")
-        .order_by(ImportBatch.published_at.desc())
-        .limit(1)
-    )
+    batch = latest_batch(session)
     if batch is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -133,16 +128,7 @@ def _vehicle_summary(
 
 
 def _latest_calculation_run(session: Session, batch_id: UUID) -> CalculationRun | None:
-    run = session.scalar(
-        select(CalculationRun)
-        .where(
-            CalculationRun.batch_id == batch_id,
-            CalculationRun.calculation_type == "preventive_status",
-            CalculationRun.status == "published",
-        )
-        .order_by(CalculationRun.published_at.desc())
-        .limit(1)
-    )
+    run = latest_run(session, "preventive_status", batch_id)
     from allin_persistence.telemetry import publication
 
     publication("preventive_status", run.id if run else None)
@@ -229,18 +215,6 @@ def _record_read(session: Session, record: MaintenanceRecord) -> MaintenanceReco
     result = MaintenanceRecordRead.model_validate(record)
     execution_items = _execution_read(_execution_items(session, record.id))
     return result.model_copy(update={"execution_items": execution_items})
-
-
-def _plan_rows(session: Session, batch_id: UUID, alias: str) -> list[PlanSourceRow]:
-    rows = session.execute(
-        select(ImportedSourceRow.source_row_number, ImportedSourceRow.payload)
-        .where(
-            ImportedSourceRow.batch_id == batch_id,
-            ImportedSourceRow.source_alias == alias,
-        )
-        .order_by(ImportedSourceRow.source_row_number)
-    )
-    return [PlanSourceRow(row_number, payload) for row_number, payload in rows]
 
 
 _maintenance_read_cache = CompiledReadCache()
@@ -419,12 +393,8 @@ def get_padron_detail(
 ) -> PadronDetail:
     normalized_padron = normalize_identifier(padron)
     if calculation_id is not None:
-        calculation_run = session.get(CalculationRun, calculation_id)
-        if (
-            not calculation_run
-            or calculation_run.status != "published"
-            or calculation_run.calculation_type != "preventive_status"
-        ):
+        calculation_run = published_run(session, calculation_id, "preventive_status")
+        if calculation_run is None:
             raise HTTPException(
                 status_code=404, detail="La publicación solicitada no está disponible."
             )

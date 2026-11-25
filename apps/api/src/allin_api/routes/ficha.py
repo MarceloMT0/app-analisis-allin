@@ -31,7 +31,6 @@ from allin_core.component_code_usage import empty_code_usage
 from allin_core.preventive_status import overdue_special_progress
 from allin_core.text_search import text_search
 from allin_persistence import (
-    CalculationRun,
     DerivedPreventiveStatus,
     ImportBatch,
     ImportedVehicle,
@@ -39,6 +38,7 @@ from allin_persistence import (
 from allin_persistence.erp_summary import preferred_descriptions
 from allin_persistence.performance_models import PublishedQueryData
 from allin_persistence.products import product_run_id
+from allin_persistence.publications import published_run
 from allin_persistence.published_queries import (
     code_usage_identity,
     ficha_sources,
@@ -73,8 +73,8 @@ def get_insufficient_outputs(
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 10,
 ) -> FichaInsufficientOutputsRead:
-    run = session.get(CalculationRun, calculation_id)
-    if not run or run.status != "published" or run.calculation_type != "preventive_status":
+    run = published_run(session, calculation_id, "preventive_status")
+    if run is None:
         raise HTTPException(404, "Publicación de Ficha no encontrada.")
     batch = session.get(ImportBatch, run.batch_id)
     normalized_padron = normalize_identifier(padron)
@@ -172,8 +172,8 @@ def _ficha_publication(session, calculation_id=None):
     if calculation_id is None:
         batch = _latest_batch(session)
         return batch, _latest_calculation_run(session, batch.id)
-    run = session.get(CalculationRun, calculation_id)
-    if not run or run.status != "published" or run.calculation_type != "preventive_status":
+    run = published_run(session, calculation_id, "preventive_status")
+    if run is None:
         raise HTTPException(404, "La publicación solicitada no está disponible.")
     return session.get(ImportBatch, run.batch_id), run
 
@@ -399,28 +399,21 @@ def list_ficha_components(
             calculation_id=run.id,
         )
     index = (
-        [
-            row.payload
-            for row in session.scalars(
-                query_rows(run.id, "ficha-index").order_by(PublishedQueryData.identity)
-            )
-        ]
-        if prepared
-        else build_component_fleet_index(_fleet_source_rows(session, batch.id, run.id))
-        if run
-        else []
+        build_component_fleet_index(_fleet_source_rows(session, batch.id, run.id)) if run else []
     )
     systems = sorted({item["system"] for item in index if item["system"]})
-    needle = normalize_identifier(query).upper()
+    pattern = text_search(normalize_identifier(query))
     system_key = {
         normalize_identifier(value).upper() for value in system or [] if normalize_identifier(value)
     }
-    filtered = [
-        item
-        for item in index
-        if text_search(needle).matches_fields((item["component"], item["system"]), joined=True)
-        and (not system_key or item["system"].upper() in system_key)
-    ]
+    filtered = index
+    if system_key:
+        filtered = [item for item in filtered if item["system"].upper() in system_key]
+    if not pattern.unrestricted:
+        filtered = [
+            item for item in filtered
+            if pattern.matches_fields((item["component"], item["system"]), joined=True)
+        ]
     return FichaComponentPanelRead(
         items=filtered[offset : offset + limit],
         total=len(filtered),

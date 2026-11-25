@@ -5,9 +5,10 @@ import json
 from typing import Annotated, Literal
 from uuid import UUID
 
-from allin_persistence import AuditEvent, CalculationRun, RecalculationJob
+from allin_persistence import AuditEvent, RecalculationJob
 from allin_persistence.office_models import StockSnapshot
 from allin_persistence.performance_models import PublishedQueryData
+from allin_persistence.publications import latest_run
 from allin_persistence.stock import stock_origin, stock_publication
 from allin_persistence.text_search import search_condition
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -160,15 +161,7 @@ def page(session, stmt, metadata, offset, limit):
 
 @router.get("/opciones")
 def options(session: DatabaseSession, calculation_id: UUID | None = None):
-    latest = session.scalar(
-        select(CalculationRun)
-        .where(
-            CalculationRun.calculation_type == "stock_coverage",
-            CalculationRun.status == "published",
-        )
-        .order_by(CalculationRun.published_at.desc(), CalculationRun.id)
-        .limit(1)
-    )
+    latest = latest_run(session, "stock_coverage")
     stock = session.scalar(select(StockSnapshot.id).limit(1))
     job = session.scalar(
         select(RecalculationJob)

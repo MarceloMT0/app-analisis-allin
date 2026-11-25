@@ -4,23 +4,20 @@ from uuid import UUID
 
 from allin_contracts.maintenance_package import CompatiblePartsRead
 from allin_core.compatibility import normalized
-from allin_persistence import CalculationRun, DerivedCompatibility, ImportBatch, ImportedVehicle
+from allin_persistence import DerivedCompatibility, ImportBatch, ImportedVehicle
 from allin_persistence.code_activity import inactive_codes
 from allin_persistence.compatibility import effective_catalog
 from allin_persistence.erp_summary import preferred_descriptions
 from allin_persistence.performance_models import CalculationInputSnapshot
+from allin_persistence.publications import latest_run, published_run
 from allin_persistence.revisions import revision_key
 from fastapi import HTTPException
 from sqlalchemy import select
 
 
 def compatible_parts(session, calculation_id: UUID, padron: str, component: str, system: str):
-    schedule = session.get(CalculationRun, calculation_id)
-    if (
-        not schedule
-        or schedule.status != "published"
-        or schedule.calculation_type != "preventive_status"
-    ):
+    schedule = published_run(session, calculation_id, "preventive_status")
+    if schedule is None:
         raise HTTPException(404, "La publicación solicitada no está disponible.")
     batch = session.get(ImportBatch, schedule.batch_id)
     if not session.scalar(
@@ -30,16 +27,7 @@ def compatible_parts(session, calculation_id: UUID, padron: str, component: str,
         )
     ):
         raise HTTPException(404, "Padrón no encontrado en esta publicación.")
-    run = session.scalar(
-        select(CalculationRun)
-        .where(
-            CalculationRun.batch_id == batch.id,
-            CalculationRun.status == "published",
-            CalculationRun.calculation_type == "component_compatibility",
-        )
-        .order_by(CalculationRun.published_at.desc(), CalculationRun.id.desc())
-        .limit(1)
-    )
+    run = latest_run(session, "component_compatibility", batch.id)
     pending = CompatiblePartsRead(
         calculation_id=schedule.id,
         compatibility_calculation_id=run.id if run else None,

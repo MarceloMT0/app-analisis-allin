@@ -14,6 +14,29 @@ from test_compatibility_api import request
 PATH = "/preventivos/publicaciones/cobertura"
 
 
+def test_latest_state_and_coverage_wait_for_a_publication_timestamp(db):
+    factory, _, batch = db
+    identity = uuid4()
+    with factory.begin() as session:
+        session.add(
+            CalculationRun(
+                id=identity,
+                batch_id=batch,
+                calculation_type="preventive_status",
+                status="published",
+                rules_version="qa",
+                operations_cutoff_at=datetime.now(UTC),
+                published_at=None,
+            )
+        )
+    state = request("GET", "/preventivos/publicaciones/estado")
+    assert state.status_code == 200, state.text
+    assert state.json()["publications"]["preventive_status"]["calculation_id"] is None
+    assert request("GET", PATH).json()["calculation_id"] is None
+    for path in (PATH, "/ficha/componentes"):
+        assert request("GET", path, params={"calculation_id": identity}).status_code == 404
+
+
 def test_alert_coverage_follows_its_frozen_preventive_source_not_latest(db):
     factory, _, batch = db
     now = datetime.now(UTC)

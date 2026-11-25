@@ -24,13 +24,11 @@ from allin_core import (
     parse_decimal,
 )
 from allin_core.component_management import normalized_code, normalized_component
-from allin_core.maintenance_package import PlanSourceRow
 from allin_core.preventive_status import is_active
 from allin_persistence import (
     Actor,
     AuditEvent,
     ImportBatch,
-    ImportedSourceRow,
     IndependentComponentPolicy,
     RecalculationJob,
     build_engine,
@@ -42,22 +40,10 @@ from allin_persistence import (
 from allin_persistence import (
     ComponentFrequencyOverride as StoredFrequency,
 )
+from allin_persistence.component_catalog import independent_policy_snapshot as _snapshot
+from allin_persistence.component_catalog import plan_source_rows as _source_rows
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-
-
-def _source_rows(session: Session, batch_id, alias: str) -> list[PlanSourceRow]:
-    return [
-        PlanSourceRow(row_number, payload)
-        for row_number, payload in session.execute(
-            select(ImportedSourceRow.source_row_number, ImportedSourceRow.payload)
-            .where(
-                ImportedSourceRow.batch_id == batch_id,
-                ImportedSourceRow.source_alias == alias,
-            )
-            .order_by(ImportedSourceRow.source_row_number)
-        )
-    ]
 
 
 def _effective_rules(
@@ -140,22 +126,6 @@ def _policy_proposals(session: Session, batch: ImportBatch):
             continue
         proposals.append(policy)
     return proposals, len(outside_groups), skipped_without_frequency, skipped_existing
-
-
-def _snapshot(row: IndependentComponentPolicy) -> dict:
-    return {
-        "id": str(row.id),
-        "component": row.component,
-        "default_frequency_km": float(row.default_frequency_km),
-        "vary_by_code": row.vary_by_code,
-        "vary_by_family": row.vary_by_family,
-        "restrict_codes_by_family": row.restrict_codes_by_family,
-        "frequency_rules": list(row.frequency_rules),
-        "code_families": list(row.code_families),
-        "reason": row.reason,
-        "active": row.is_active,
-        "version": row.version,
-    }
 
 
 def run(*, apply: bool) -> dict:

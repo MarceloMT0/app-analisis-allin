@@ -87,15 +87,20 @@ from allin_persistence import (
     RepeatedOutputQuotaPolicy,
 )
 from allin_persistence.code_activity import activity_states, inactive_codes
+from allin_persistence.component_catalog import (
+    independent_policy_snapshot as _independent_policy_snapshot,
+)
 from allin_persistence.component_catalog import observed_erp_codes
+from allin_persistence.component_catalog import plan_source_rows as _rows
+from allin_persistence.publications import latest_batch
 from allin_persistence.text_search import search_condition
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from pydantic import Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from allin_api.config import get_settings
 from allin_api.database import get_session
+from allin_api.routes.preventivos import _ensure_actor
 
 router = APIRouter(prefix="/preventivos/componentes", tags=["componentes"])
 DatabaseSession = Annotated[Session, Depends(get_session)]
@@ -123,47 +128,13 @@ _group_list_cache: (
 
 
 def _latest_batch(session: Session) -> ImportBatch:
-    batch = session.scalar(
-        select(ImportBatch)
-        .where(ImportBatch.status == "published")
-        .order_by(ImportBatch.published_at.desc())
-        .limit(1)
-    )
+    batch = latest_batch(session)
     if batch is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Todavía no existe un lote de fuentes publicado.",
         )
     return batch
-
-
-def _ensure_actor(session: Session) -> Actor:
-    if actor_id := session.info.get("actor_id"):
-        actor = session.get(Actor, actor_id)
-        if actor is None:
-            raise HTTPException(401, "La cuenta ya no esta disponible.")
-        return actor
-    settings = get_settings()
-    actor = session.get(Actor, settings.allin_local_user_id)
-    if actor is None:
-        actor = Actor(id=settings.allin_local_user_id, display_name=settings.allin_local_user_name)
-        session.add(actor)
-        session.flush()
-    return actor
-
-
-def _rows(session: Session, batch_id: UUID, alias: str) -> list[PlanSourceRow]:
-    return [
-        PlanSourceRow(row_number, payload)
-        for row_number, payload in session.execute(
-            select(ImportedSourceRow.source_row_number, ImportedSourceRow.payload)
-            .where(
-                ImportedSourceRow.batch_id == batch_id,
-                ImportedSourceRow.source_alias == alias,
-            )
-            .order_by(ImportedSourceRow.source_row_number)
-        )
-    ]
 
 
 def _active_rules(
@@ -1199,22 +1170,6 @@ def _frequency_snapshot(row: ComponentFrequencyOverride) -> dict:
         "component": row.component,
         "family": row.family,
         "frequency_km": float(row.frequency_km),
-        "reason": row.reason,
-        "active": row.is_active,
-        "version": row.version,
-    }
-
-
-def _independent_policy_snapshot(row: IndependentComponentPolicy) -> dict:
-    return {
-        "id": str(row.id),
-        "component": row.component,
-        "default_frequency_km": float(row.default_frequency_km),
-        "vary_by_code": row.vary_by_code,
-        "vary_by_family": row.vary_by_family,
-        "restrict_codes_by_family": row.restrict_codes_by_family,
-        "frequency_rules": list(row.frequency_rules),
-        "code_families": list(row.code_families),
         "reason": row.reason,
         "active": row.is_active,
         "version": row.version,

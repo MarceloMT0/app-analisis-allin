@@ -26,7 +26,6 @@ from allin_core.compatibility import ATTRIBUTES, STATES, evaluate, normalized
 from allin_core.variant_keywords import normalize_patterns
 from allin_persistence import (
     Actor,
-    CalculationRun,
     CompatibilitySubject,
     ComponentVariant,
     DerivedCompatibility,
@@ -52,6 +51,7 @@ from allin_persistence.compatibility import (
     validate_conditions,
     variant_read,
 )
+from allin_persistence.publications import latest_run
 from allin_persistence.variant_keywords import suggestions
 from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import func, or_, select
@@ -115,16 +115,7 @@ def _writer(session):
 
 
 def _publication(session, batch, calculation_type="component_compatibility"):
-    run = session.scalar(
-        select(CalculationRun)
-        .where(
-            CalculationRun.batch_id == batch.id,
-            CalculationRun.calculation_type == calculation_type,
-            CalculationRun.status == "published",
-        )
-        .order_by(CalculationRun.published_at.desc())
-        .limit(1)
-    )
+    run = latest_run(session, calculation_type, batch.id)
     job_scope = (
         or_(
             RecalculationJob.batch_id == batch.id,

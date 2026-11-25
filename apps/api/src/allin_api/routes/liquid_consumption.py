@@ -22,10 +22,10 @@ from allin_core.liquid_consumption import (
     rank_recent_activity,
 )
 from allin_core.text_search import text_search
-from allin_persistence import CalculationRun
 from allin_persistence.liquid_consumption import read_recent_outputs, read_recent_ranking
 from allin_persistence.liquid_models import LiquidOutputEvidence as Evidence
 from allin_persistence.products import product_run_id
+from allin_persistence.publications import published_run
 from allin_persistence.published_queries import get_payload
 from allin_persistence.sites import select_liquid_windows
 from fastapi import APIRouter, HTTPException, Query
@@ -39,8 +39,8 @@ _lock = Lock()
 
 
 def publication(session, calculation_id):
-    run = session.get(CalculationRun, calculation_id)
-    if not run or run.status != "published" or run.calculation_type != "preventive_status":
+    run = published_run(session, calculation_id, "preventive_status")
+    if run is None:
         raise HTTPException(404, "Publicación de Ficha no encontrada.")
     source = product_run_id(session, run.id, "liquid_consumption")
     metadata = get_payload(session, source, "liquid-consumption-ready")
@@ -72,8 +72,8 @@ from allin_persistence.liquid_windows import window_rows  # noqa: E402
 @router.get("/opciones", response_model=LiquidOptionsRead)
 def options(session: DatabaseSession, calculation_id: UUID | None = None):
     if calculation_id is not None:
-        run = session.get(CalculationRun, calculation_id)
-        if not run or run.status != "published" or run.calculation_type != "preventive_status":
+        run = published_run(session, calculation_id, "preventive_status")
+        if run is None:
             raise HTTPException(404, "Publicación de Ficha no encontrada.")
     else:
         batch = _latest_batch(session)

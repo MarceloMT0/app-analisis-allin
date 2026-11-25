@@ -14,9 +14,10 @@ from allin_contracts.projection import (
     ProjectionVehicleSummaryRead,
 )
 from allin_core.text_search import text_search
-from allin_persistence import CalculationRun, DerivedProjectionSnapshot, ImportBatch
+from allin_persistence import DerivedProjectionSnapshot, ImportBatch
 from allin_persistence.performance_models import PublishedQueryData
 from allin_persistence.products import product_run_id
+from allin_persistence.publications import published_run
 from allin_persistence.published_queries import get_payload, query_rows
 from allin_persistence.text_search import search_condition
 from fastapi import APIRouter, HTTPException, Query, status
@@ -59,8 +60,8 @@ def preventive_projection(session: DatabaseSession) -> ProjectionPanelRead:
 
 def _publication(session, calculation_id=None):
     if calculation_id:
-        run = session.get(CalculationRun, calculation_id)
-        if not run or run.status != "published" or run.calculation_type != "preventive_status":
+        run = published_run(session, calculation_id, "preventive_status")
+        if run is None:
             raise HTTPException(404, "La publicación solicitada no está disponible.")
         batch = session.get(ImportBatch, run.batch_id)
     else:

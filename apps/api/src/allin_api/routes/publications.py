@@ -6,6 +6,7 @@ from allin_contracts.workspace_reads import PublicationCoverageRead, Publication
 from allin_persistence import CalculationRun, ExcelImportJob, ImportBatch, RecalculationJob
 from allin_persistence.performance_models import CalculationInputSnapshot, PublishedQueryData
 from allin_persistence.products import product_run_id
+from allin_persistence.publications import published_run
 from allin_persistence.published_queries import get_payload
 from allin_persistence.revisions import revision_key
 from fastapi import APIRouter, HTTPException
@@ -72,12 +73,8 @@ def publication_coverage(session: DatabaseSession, calculation_id: UUID | None =
         if stock:
             stock_metadata = stock[1]
             calculation_id = UUID(stock_metadata["preventive_calculation_id"])
-        run = session.get(CalculationRun, calculation_id)
-        if (
-            not run
-            or run.status != "published"
-            or run.calculation_type not in ("preventive_status", "operational_alerts")
-        ):
+        run = published_run(session, calculation_id, "preventive_status", "operational_alerts")
+        if run is None:
             raise HTTPException(404, "La publicación solicitada no está disponible.")
         if run.calculation_type == "operational_alerts":
             snapshot = session.get(CalculationInputSnapshot, run.id)
@@ -87,13 +84,8 @@ def publication_coverage(session: DatabaseSession, calculation_id: UUID | None =
                 raise HTTPException(
                     404, "La publicación no conserva sus fuentes de cobertura."
                 ) from None
-            source = session.get(CalculationRun, source_id)
-            if (
-                not source
-                or source.status != "published"
-                or source.calculation_type != "preventive_status"
-                or source.batch_id != run.batch_id
-            ):
+            source = published_run(session, source_id, "preventive_status")
+            if source is None or source.batch_id != run.batch_id:
                 raise HTTPException(404, "La publicación de origen no está disponible.")
             run = source
         batch = session.get(ImportBatch, run.batch_id)
@@ -133,7 +125,6 @@ def publication_coverage(session: DatabaseSession, calculation_id: UUID | None =
 def publication_products(calculation_id: str, session: DatabaseSession):
     from uuid import UUID
 
-    from allin_persistence import CalculationRun
     from allin_persistence.performance_models import (
         CalculationInputSnapshot,
         CalculationProductReference,

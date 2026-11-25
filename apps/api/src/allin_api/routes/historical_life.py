@@ -13,12 +13,12 @@ from allin_contracts.historical_life import (
 from allin_core.identifiers import normalize_identifier
 from allin_core.preventive_status import normalize_family
 from allin_persistence import (
-    CalculationRun,
     DerivedHistoricalLifeInterval,
     DerivedHistoricalLifeSnapshot,
     ImportBatch,
 )
 from allin_persistence.products import product_run_id
+from allin_persistence.publications import published_run
 from allin_persistence.sites import evidence_map, participation
 from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import func, select
@@ -43,13 +43,8 @@ def historical_life(
     site: Annotated[list[str] | None, Query()] = None,
 ) -> HistoricalLifePanelRead:
     if calculation_id is not None:
-        run = session.get(CalculationRun, calculation_id)
-        if (
-            run is None
-            or run.status != "published"
-            or run.published_at is None
-            or run.calculation_type != "preventive_status"
-        ):
+        run = published_run(session, calculation_id, "preventive_status")
+        if run is None:
             raise HTTPException(404, "La publicación solicitada no está disponible.")
         batch = session.get(ImportBatch, run.batch_id)
     else:
@@ -225,13 +220,8 @@ def historical_intervals(
     offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> HistoricalLifeIntervalsRead:
-    run = session.get(CalculationRun, calculation_id)
-    if (
-        run is None
-        or run.status != "published"
-        or run.published_at is None
-        or run.calculation_type != "preventive_status"
-    ):
+    run = published_run(session, calculation_id, "preventive_status")
+    if run is None:
         raise HTTPException(404, "El cálculo consultado no está publicado.")
     model = DerivedHistoricalLifeInterval
     filters = [

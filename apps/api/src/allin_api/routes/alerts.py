@@ -20,7 +20,6 @@ from allin_persistence import (
     AlertAction,
     AlertCase,
     AuditEvent,
-    CalculationRun,
     CompatibilitySubject,
     DerivedAlertOccurrence,
     RecalculationJob,
@@ -34,6 +33,7 @@ from allin_persistence.operational_alerts import (
     latest_run,
     source_revisions,
 )
+from allin_persistence.publications import published_run
 from allin_persistence.published_queries import get_payload
 from allin_persistence.text_search import (
     search_array_condition,
@@ -51,8 +51,8 @@ router = APIRouter(prefix="/alertas", tags=["alertas"])
 
 
 def publication(session, calculation_id):
-    run = session.get(CalculationRun, calculation_id)
-    if not run or run.calculation_type != "operational_alerts" or run.status != "published":
+    run = published_run(session, calculation_id, "operational_alerts")
+    if run is None:
         raise HTTPException(404, "Publicación de Alertas no encontrada.")
     return run
 

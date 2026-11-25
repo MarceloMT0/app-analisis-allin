@@ -8,7 +8,8 @@ from uuid import UUID
 from allin_contracts.stock import StockUploadMetadata
 from allin_imports.source_specs import PILOT_SOURCE_FILENAMES
 from allin_imports.upload import MAX_FILE_BYTES, job_directory
-from allin_persistence import AuditEvent, ExcelImportJob, ImportBatch
+from allin_persistence import AuditEvent, ExcelImportJob
+from allin_persistence.publications import latest_batch as _base
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -55,15 +56,6 @@ def _job(session, job_id: UUID) -> ExcelImportJob:
     if job is None:
         raise HTTPException(404, "Importacion no encontrada.")
     return job
-
-
-def _base(session) -> ImportBatch | None:
-    return session.scalar(
-        select(ImportBatch)
-        .where(ImportBatch.status == "published")
-        .order_by(ImportBatch.published_at.desc())
-        .limit(1)
-    )
 
 
 def _audit(session, job, action, values=None) -> None:
