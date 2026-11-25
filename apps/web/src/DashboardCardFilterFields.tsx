@@ -1,7 +1,8 @@
 import { HistoricalPicker, historicalIdentity, type HistoricalIdentity } from './HistoricalPicker';
 import { MultiSelectFilter, type FilterOption } from './MultiSelectFilter';
 import { DashboardExtraFilters } from './DashboardExtraFilters';
-import { DashboardUnitFilter } from './DashboardUnitFilter';
+import { isDetailedCaseDomain } from './DashboardCasePicker';
+import { DashboardExactFilter } from './DashboardExactFilter';
 import type { DashboardContext } from './AnalysisDashboardCard';
 import {
   extended,
@@ -37,7 +38,6 @@ type FieldProps = {
 };
 
 const anyComponent = { component: '', system: '' };
-const anySystem = '__all';
 const noOptions: string[] = [];
 
 function componentScope(scope: string | undefined): HistoricalIdentity {
@@ -70,22 +70,14 @@ function ComponentFilterFields({
           change({ componentScope: item.component ? historicalIdentity(item) : undefined })
         }
       />
-      <label>
-        Sistema
-        <select
-          value={selected.system ?? anySystem}
-          onChange={(e) =>
-            change({ system: e.target.value === anySystem ? undefined : e.target.value })
-          }
-        >
-          <option value={anySystem}>Todos los sistemas</option>
-          {(options?.systems ?? []).map((system) => (
-            <option key={system} value={system}>
-              {system || 'Sin sistema'}
-            </option>
-          ))}
-        </select>
-      </label>
+      <DashboardExactFilter
+        label="Sistema"
+        allLabel="Todos los sistemas"
+        emptyLabel="Sin sistema"
+        value={selected.system}
+        options={options?.systems ?? noOptions}
+        onChange={(system) => change({ system })}
+      />
     </>
   );
 }
@@ -178,8 +170,11 @@ function ProjectionFilterFields({ id, selected, options, change }: FieldProps) {
           ))}
         </select>
       </label>
-      <DashboardUnitFilter
-        {...unitScope}
+      <DashboardExactFilter
+        label={unitScope.label}
+        options={unitScope.units}
+        allLabel="Todas las unidades"
+        emptyLabel="Sin unidad"
         value={selected.unit}
         onChange={(unit) => change({ unit })}
       />
@@ -203,8 +198,7 @@ function ProjectionFilterFields({ id, selected, options, change }: FieldProps) {
 
 function readUnits(id: Kind, options: CardFilterOptions | undefined) {
   return (
-    (['cases', 'liquids'].includes(sourceOf(id)) ? options?.case_units : options?.output_units) ??
-    noOptions
+    (isDetailedCaseDomain(sourceOf(id)) ? options?.case_units : options?.output_units) ?? noOptions
   );
 }
 
@@ -281,7 +275,6 @@ export function DashboardCardFilterFields({
         <DashboardExtraFilters
           id={id}
           filter={selected}
-          calculation={context.calculation}
           context={context}
           maintenanceTypes={options?.maintenance_types}
           units={readUnits(id, options)}

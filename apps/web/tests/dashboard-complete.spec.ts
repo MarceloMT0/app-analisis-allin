@@ -35,6 +35,7 @@ async function fixture(page: Page, id: `doc_${string}`, geometry = { w: 12, h: 8
           padrones: [{ padron: '805', family: 'VW' }],
           systems: ['MOTOR'],
           conditions: ['NUEVO'],
+          severities: ['Alta'],
           components: [{ component: 'FILTRO', system: 'MOTOR' }],
         },
       });
@@ -310,6 +311,88 @@ test('projection filters preserve an exact blank unit omitted from the published
   await unit.selectOption({ label: 'Todas las unidades' });
   await expect.poll(() => reads.at(-1)?.searchParams.has('unit')).toBe(false);
   expect(writes).toEqual([]);
+});
+
+test('card filters display and clear an exact blank system restored from an old link', async ({
+  page,
+}) => {
+  const id = 'doc_13_rate';
+  const { reads } = await fixture(page, id);
+  const cardFilters = JSON.stringify({ [id]: { system: '' } });
+  await page.goto(`${root}&${new URLSearchParams({ cardFilters })}`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await expect.poll(() => reads.at(-1)?.searchParams.get('system')).toBe('');
+  await page
+    .locator(`[data-widget=${id}]`)
+    .getByRole('button', { name: /Filtros de/ })
+    .click();
+  const system = page.getByRole('combobox', { name: 'Sistema', exact: true });
+  await expect(system.locator('option:checked')).toHaveText('Sin sistema');
+  await system.selectOption('MOTOR');
+  await expect.poll(() => reads.at(-1)?.searchParams.get('system')).toBe('MOTOR');
+  await system.selectOption({ label: 'Todos los sistemas' });
+  await expect.poll(() => reads.at(-1)?.searchParams.has('system')).toBe(false);
+});
+
+test('case selection resets pagination after the case scope changes and keeps the exact selection', async ({
+  page,
+}) => {
+  const id = 'doc_10_cases_padron';
+  await fixture(page, id);
+  const reads: URLSearchParams[] = [];
+  await page.route('**/analisis/salidas-repetidas?**', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    reads.push(params);
+    const narrowed = params.has('severity');
+    const offset = Number(params.get('offset') ?? 0);
+    const items =
+      offset > 0 && narrowed
+        ? []
+        : [
+            {
+              id: offset + 1,
+              component: 'FILTRO',
+              padron: '805',
+              end_date: '2026-10-25',
+              severity: 'Alta',
+            },
+          ];
+    return route.fulfill({ json: { total: narrowed ? 1 : 51, items } });
+  });
+  const cardFilters = JSON.stringify({ [id]: { caseId: 44, system: '' } });
+  await page.goto(`${root}&${new URLSearchParams({ family: 'VW', padron: '805', cardFilters })}`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page
+    .locator(`[data-widget=${id}]`)
+    .getByRole('button', { name: /Filtros de/ })
+    .click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('Caso 44', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Más casos', exact: true }).click();
+  await expect(dialog).toContainText('51–51 de 51');
+  await dialog.getByRole('button', { name: 'Severidad', exact: true }).click();
+  await dialog.getByRole('checkbox', { name: 'Alta', exact: true }).check();
+  await dialog.getByRole('searchbox', { name: 'Buscar opciones de Severidad' }).press('Escape');
+  await expect
+    .poll(() => Object.fromEntries(reads.at(-1) ?? []))
+    .toMatchObject({
+      calculation_id: calculation,
+      family: 'VW',
+      padron: '805',
+      exact_system: '',
+      offset: '0',
+      severity: 'Alta',
+      include_events: 'false',
+    });
+  await expect(dialog).toContainText('1–1 de 1');
+  await expect(dialog.getByText('Caso 44', { exact: true })).toBeVisible();
+  await dialog
+    .getByRole('searchbox', { name: 'Buscar caso por componente o padrón' })
+    .fill('*filtro*');
+  await expect.poll(() => reads.at(-1)?.get('query')).toBe('*filtro*');
+  expect(reads.at(-1)?.get('offset')).toBe('0');
 });
 
 // Count real scroll surfaces, not elements which only have overflow styling.

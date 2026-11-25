@@ -1,14 +1,11 @@
-import { useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { appApi, date } from './api';
-import { InterventionPicker } from './InterventionPicker';
-import { DashboardUnitFilter } from './DashboardUnitFilter';
-import { ErrorBox } from './ui';
+import { DashboardCasePicker, isDetailedCaseDomain } from './DashboardCasePicker';
+import { DashboardFilterSearch } from './DashboardFilterSearch';
+import { DashboardExactFilter } from './DashboardExactFilter';
 import type { DashboardContext } from './AnalysisDashboardCard';
-import { searchHint } from './textSearch';
 import {
   sourceOf,
   hasUnit,
+  hasProjectionScope,
   hasMaintenance,
   hasCodeSearch,
   hasWorkOrderSearch,
@@ -17,209 +14,121 @@ import {
   type Kind,
 } from './analysisCardCatalog';
 
-function TextFilter({
-  label,
+const textFields = [
+  { key: 'query', label: 'Buscar en esta tarjeta', applies: () => true },
+  { key: 'code', label: 'Producto o código', applies: hasCodeSearch },
+  { key: 'workOrder', label: 'Orden de trabajo', applies: hasWorkOrderSearch },
+] as const;
+
+function MaintenanceTypeFilter({
   value,
+  types,
   onChange,
 }: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
+  value?: string;
+  types: string[];
+  onChange: (value: string | undefined) => void;
 }) {
-  const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value]);
-  useEffect(() => {
-    if (draft === value) return;
-    const timer = setTimeout(() => onChange(draft), 250);
-    return () => clearTimeout(timer);
-  }, [draft, value, onChange]);
+  const choices = new Set(value ? [value, ...types] : types);
   return (
     <label>
-      {label}
-      <input
-        type="search"
-        aria-label={label}
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        title={searchHint}
-      />
+      Tipo de MP
+      <select
+        aria-label="Tipo de MP"
+        value={value || ''}
+        onChange={(event) => onChange(event.target.value || undefined)}
+      >
+        <option value="">Todos los MP</option>
+        {Array.from(choices, (mp) => (
+          <option key={mp}>{mp}</option>
+        ))}
+      </select>
     </label>
   );
 }
+
+function RankingGroupsFilter({
+  value,
+  onChange,
+}: {
+  value?: number;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <label>
+      Grupos del ranking
+      <select
+        aria-label="Grupos del ranking"
+        value={value || 10}
+        onChange={(event) => onChange(Number(event.target.value))}
+      >
+        {[5, 10, 20, 30].map((n) => (
+          <option key={n} value={n}>
+            Top {n}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+const noOptions: string[] = [];
+
 export function DashboardExtraFilters({
   id,
   filter,
-  calculation,
   change,
-  units = [],
-  maintenanceTypes = [],
+  units = noOptions,
+  maintenanceTypes = noOptions,
   context,
 }: {
   id: Kind;
   filter: CardFilter;
-  calculation: string;
   change: (filter: CardFilter) => void;
   units?: string[];
   maintenanceTypes?: string[];
   context: DashboardContext;
 }) {
-  const domain = sourceOf(id),
-    cases = ['cases', 'liquids'].includes(domain);
-  const [search, setSearch] = useState(''),
-    [page, setPage] = useState(0);
-  const params = new URLSearchParams({
-    calculation_id: calculation,
-    include_events: 'false',
-    limit: '50',
-    offset: String(page),
-    query: search,
-    sort: 'priority',
-  });
-  context.family.forEach((v) => params.append('family', v));
-  context.padron.forEach((v) => params.append('padron', v));
-  if (context.from) params.set('date_from', context.from);
-  if (context.to) params.set('date_to', context.to);
-  if (filter.componentScope) params.set('component_scope', filter.componentScope);
-  if (filter.system !== undefined) params.set('exact_system', filter.system);
-  filter.severities?.forEach((v) => params.append('severity', v));
-  if (domain !== 'liquids') filter.caseTypes?.forEach((v) => params.append('case_type', v));
-  if (domain === 'liquids') params.append('case_type', 'LIQUID_OVERUSE');
-  const query = useQuery({
-    queryKey: ['dashboard-case-picker', params.toString()],
-    enabled: cases && !!calculation,
-    queryFn: ({ signal }) =>
-      appApi<{
-        total: number;
-        items: {
-          id: number;
-          component: string;
-          padron: string;
-          end_date: string;
-          severity: string;
-        }[];
-      }>('/analisis/salidas-repetidas?' + params, { signal }),
-    staleTime: Infinity,
-    refetchOnWindowFocus: false,
-  });
+  const domain = sourceOf(id);
   return (
     <>
       {hasMaintenance(id) && (
-        <label>
-          Tipo de MP
-          <select
-            aria-label="Tipo de MP"
-            value={filter.maintenance || ''}
-            onChange={(e) => change({ maintenance: e.target.value || undefined })}
-          >
-            <option value="">Todos los MP</option>
-            {[
-              ...new Set([
-                ...(filter.maintenance ? [filter.maintenance] : []),
-                ...maintenanceTypes,
-              ]),
-            ].map((mp) => (
-              <option key={mp}>{mp}</option>
-            ))}
-          </select>
-        </label>
+        <MaintenanceTypeFilter
+          value={filter.maintenance}
+          types={maintenanceTypes}
+          onChange={(maintenance) => change({ maintenance })}
+        />
       )}
-      {hasUnit(id) && !['demand', 'cross', 'cross_parts', 'historical_demand'].includes(domain) && (
-        <DashboardUnitFilter
+      {hasUnit(id) && !hasProjectionScope(id) && (
+        <DashboardExactFilter
+          label="Unidad"
+          allLabel="Todas las unidades"
+          emptyLabel="Sin unidad"
           value={filter.unit}
-          units={units}
+          options={units}
           onChange={(unit) => change({ unit })}
         />
       )}
-      <TextFilter
-        label="Buscar en esta tarjeta"
-        value={filter.query || ''}
-        onChange={(query) => change({ query: query || undefined })}
-      />
-      {hasCodeSearch(id) && (
-        <TextFilter
-          label="Producto o código"
-          value={filter.code || ''}
-          onChange={(code) => change({ code: code || undefined })}
-        />
-      )}
-      {hasWorkOrderSearch(id) && (
-        <TextFilter
-          label="Orden de trabajo"
-          value={filter.workOrder || ''}
-          onChange={(workOrder) => change({ workOrder: workOrder || undefined })}
-        />
-      )}
-      {hasTopFilter(id) && (
-        <label>
-          Grupos del ranking
-          <select
-            aria-label="Grupos del ranking"
-            value={filter.top || 10}
-            onChange={(e) => change({ top: Number(e.target.value) })}
-          >
-            {[5, 10, 20, 30].map((n) => (
-              <option key={n} value={n}>
-                Top {n}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      {cases && (
-        <>
-          <TextFilter
-            label="Buscar caso por componente o padrón"
-            value={search}
-            onChange={(value) => {
-              setSearch(value);
-              setPage(0);
-            }}
+      {textFields
+        .filter((field) => field.applies(id))
+        .map(({ key, label }) => (
+          <DashboardFilterSearch
+            key={key}
+            label={label}
+            value={filter[key] || ''}
+            onChange={(value) => change({ [key]: value || undefined })}
           />
-          {query.error ? (
-            <ErrorBox error={query.error} retry={() => void query.refetch()} />
-          ) : (
-            <>
-              <InterventionPicker
-                label="Caso seleccionado"
-                value={String(filter.caseId || '')}
-                placeholder="Todos los casos"
-                disabled={query.isPending}
-                options={[
-                  { value: '', label: 'Todos los casos' },
-                  ...(filter.caseId && !query.data?.items.some((r) => r.id === filter.caseId)
-                    ? [{ value: String(filter.caseId), label: 'Caso ' + filter.caseId }]
-                    : []),
-                  ...(query.data?.items || []).map((r) => ({
-                    value: String(r.id),
-                    label: r.component + ' · Padrón ' + r.padron,
-                    detail: date(r.end_date) + ' · ' + r.severity,
-                  })),
-                ]}
-                onChange={(value) => change({ caseId: value ? Number(value) : undefined })}
-              />
-              <div className="header-actions">
-                <button
-                  className="button secondary"
-                  disabled={!page || query.isFetching}
-                  onClick={() => setPage(Math.max(0, page - 50))}
-                >
-                  Casos anteriores
-                </button>
-                <small>
-                  {query.data?.total ? page + 1 : 0}–{Math.min(page + 50, query.data?.total || 0)}{' '}
-                  de {query.data?.total || 0}
-                </small>
-                <button
-                  className="button secondary"
-                  disabled={page + 50 >= (query.data?.total || 0) || query.isFetching}
-                  onClick={() => setPage(page + 50)}
-                >
-                  Más casos
-                </button>
-              </div>
-            </>
-          )}
-        </>
+        ))}
+      {hasTopFilter(id) && (
+        <RankingGroupsFilter value={filter.top} onChange={(top) => change({ top })} />
+      )}
+      {isDetailedCaseDomain(domain) && (
+        <DashboardCasePicker
+          domain={domain}
+          context={context}
+          filter={filter}
+          onChange={(caseId) => change({ caseId })}
+        />
       )}
     </>
   );
