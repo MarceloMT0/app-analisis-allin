@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronRight, RefreshCw, Upload, Warehouse } from 'lucide-react';
+import { RefreshCw, Upload, Warehouse } from 'lucide-react';
 import { appApi, date, number } from './api';
 import { navigate, useLocation, useViewActive } from './navigation';
 import { canWrite } from './session';
@@ -9,79 +9,18 @@ import { MultiSelectFilter } from './MultiSelectFilter';
 import { InterventionPicker } from './InterventionPicker';
 import { searchHint } from './textSearch';
 import { stockSiteLabel, stockSiteOptions } from './stockWarehouses';
+import {
+  type StockOptions,
+  type StockPage,
+  type StockRow,
+  stockTab,
+  stockStateLabels as labels,
+  stockReviewReasons as reasons,
+  stockNumber as numeric,
+} from './stockData';
+import { StockPager, StockResults } from './StockResults';
 import './styles/stock.css';
 
-type Row = {
-  code: string;
-  unit: string;
-  description: string;
-  component?: string;
-  system?: string;
-  stock?: string | null;
-  prepare?: string;
-  shortage?: string | null;
-  remaining?: string | null;
-  state?: string;
-  partial?: boolean;
-  issues?: string[];
-  condition?: string;
-  active?: boolean;
-  has_demand?: boolean;
-  warehouses?: string[];
-  recent_movement?: boolean | null;
-  reason?: string;
-  row_number?: number;
-  warehouse?: string;
-  sector?: string;
-  quantity?: string;
-  source_unit?: string;
-  source_code?: string;
-  padron?: string;
-  family?: string;
-  maintenance?: string;
-  preventive_quantity?: string;
-  additional_quantity?: string | null;
-  total_quantity?: string;
-  origin?: string;
-  compatible_buses?: string[];
-  shortage_cost?: string | null;
-};
-type Options = {
-  calculation_id: string | null;
-  latest_calculation_id: string | null;
-  status: string;
-  error?: string;
-  job_id?: string;
-  captured_at?: string;
-  cutoff?: string;
-  different_dates?: boolean;
-  preventive_calculation_id?: string;
-  history_available?: boolean;
-  scope?: { kind: string; warehouse?: string };
-  sites?: { value: string; label: string }[];
-  warehouse_sites?: Record<string, string[]>;
-  warehouses: string[];
-  sectors: Record<string, string[]>;
-  components: [string, string][];
-  families: string[];
-};
-type Page = { items: Row[]; total: number; offset: number; limit: number };
-const labels: Record<string, string> = {
-  shortage: 'Con faltante',
-  covered: 'Cubierto',
-  review: 'Por revisar',
-  unknown: 'Sin dato de stock',
-};
-const reasons: Record<string, string> = {
-  duplicate: 'Posición ambigua',
-  negative: 'Cantidad negativa',
-  unit: 'Unidad por resolver',
-  quantity: 'Cantidad inválida',
-  unresolved: 'Necesidad sin resolver',
-  partial: 'Demanda parcial',
-};
-const numeric = (value: string | null | undefined) =>
-  value == null ? 'Sin dato' : number(Number(value));
 const offset = (value: string | null) =>
   value && /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : 0;
 const optionsKey = (calculation: string | null) => ['stock-options', calculation];
@@ -108,51 +47,13 @@ function update(values: Record<string, string | string[] | null>, reset = false,
   navigate(url.pathname + url.search, false, replace);
 }
 
-function Pager({
-  total,
-  at,
-  size,
-  busy,
-  onChange,
-}: {
-  total: number;
-  at: number;
-  size: number;
-  busy: boolean;
-  onChange: (value: number) => void;
-}) {
-  return (
-    <div className="stock-pager">
-      <span>{total ? `${at + 1}–${Math.min(at + size, total)} de ${total}` : '0 resultados'}</span>
-      <div>
-        <button
-          className="button secondary"
-          disabled={busy || at === 0}
-          onClick={() => onChange(Math.max(0, at - size))}
-        >
-          Anterior
-        </button>
-        <button
-          className="button secondary"
-          disabled={busy || at + size >= total}
-          onClick={() => onChange(at + size)}
-        >
-          Siguiente
-        </button>
-      </div>
-    </div>
-  );
-}
-
 export default function Stock() {
   const location = useLocation(),
     params = new URL(location, window.location.origin).searchParams;
   const client = useQueryClient();
   const active = useViewActive();
   const pinned = params.get('stockCalculation');
-  const tab = ['coverage', 'inventory', 'review'].includes(params.get('stockTab') || '')
-    ? params.get('stockTab')!
-    : 'coverage';
+  const tab = stockTab(params.get('stockTab'));
   const period = ['30', '60', '90'].includes(params.get('horizon') || '')
     ? params.get('horizon')!
     : '90';
@@ -170,7 +71,7 @@ export default function Stock() {
   const options = useQuery({
     queryKey: optionsKey(pinned),
     queryFn: ({ signal }) =>
-      appApi<Options>(
+      appApi<StockOptions>(
         '/stock/opciones' + (pinned ? '?' + new URLSearchParams({ calculation_id: pinned }) : ''),
         { signal },
       ),
@@ -222,7 +123,7 @@ export default function Stock() {
   const list = useQuery({
     queryKey: ['stock-list', common, tab, pageOffset],
     queryFn: ({ signal }) =>
-      appApi<Page>(
+      appApi<StockPage>(
         `/stock/${tab === 'review' ? 'por-revisar' : 'productos'}?${common}&view=${tab}&offset=${pageOffset}`,
         { signal },
       ),
@@ -241,9 +142,9 @@ export default function Stock() {
   useEffect(() => {
     const controller = new AbortController();
     const check = async () => {
-      const value = await appApi<Options>('/stock/opciones', { signal: controller.signal }).catch(
-        () => null,
-      );
+      const value = await appApi<StockOptions>('/stock/opciones', {
+        signal: controller.signal,
+      }).catch(() => null);
       if (value && !controller.signal.aborted) setNewVersion(value.latest_calculation_id);
     };
     const timer = setInterval(() => void check(), 30000);
@@ -258,7 +159,7 @@ export default function Stock() {
     setRefreshing(true);
     setRefreshError(null);
     try {
-      const result = await appApi<Options>('/stock/opciones');
+      const result = await appApi<StockOptions>('/stock/opciones');
       if (!active.current) return;
       client.setQueryData(optionsKey(null), result);
       if (result.calculation_id) {
@@ -549,166 +450,16 @@ export default function Stock() {
               </div>
             ))}
           <div className="stock-section">
-            {list.isError ? (
-              <ErrorBox error={list.error} retry={() => void list.refetch()} />
-            ) : !enabled || list.isPending ? (
-              <Empty title="Consultando resultados…" />
-            ) : !list.data.items.length ? (
-              <Empty title="Sin coincidencias">Prueba otros filtros.</Empty>
-            ) : (
-              <>
-                <div className="table-scroll stock-table">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Producto</th>
-                        {tab === 'coverage' ? (
-                          <>
-                            <th>Previsto</th>
-                            <th>Stock observado</th>
-                            <th>Saldo</th>
-                            <th>Estado</th>
-                          </>
-                        ) : tab === 'inventory' ? (
-                          <>
-                            <th>Condición</th>
-                            <th>Stock observado</th>
-                            <th>Sede</th>
-                            <th>Demanda / movimientos</th>
-                          </>
-                        ) : (
-                          <th>Motivo</th>
-                        )}
-                        <th>
-                          <span className="sr-only">Abrir detalle</span>
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {list.data.items.map((row, i) => (
-                        <tr
-                          key={`${row.code}-${row.unit}-${i}`}
-                          className={row.code ? 'stock-clickable' : ''}
-                          onClick={() =>
-                            row.code && update({ stockProduct: row.code, stockUnit: row.unit })
-                          }
-                        >
-                          <td>
-                            <button
-                              id={`stock-row-${i}`}
-                              className="stock-product-button"
-                              disabled={!row.code}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                update({ stockProduct: row.code, stockUnit: row.unit });
-                              }}
-                              aria-label={`Abrir ${row.description || row.component || row.code}`}
-                            >
-                              <strong>
-                                {row.description ||
-                                  row.component ||
-                                  row.code ||
-                                  'Necesidad sin código'}
-                              </strong>
-                              <small>{row.code}</small>
-                              <small>{row.component}</small>
-                            </button>
-                          </td>
-                          {tab === 'coverage' ? (
-                            <>
-                              <td>
-                                {numeric(row.prepare)} {row.unit}
-                                {row.partial && <small>Demanda parcial</small>}
-                              </td>
-                              <td>
-                                {numeric(row.stock)} {row.stock != null ? row.unit : ''}
-                              </td>
-                              <td className={Number(row.shortage) > 0 ? 'stock-shortage' : ''}>
-                                {row.shortage != null
-                                  ? Number(row.shortage) > 0
-                                    ? `${numeric(row.shortage)} ${row.unit} ${row.partial ? 'mínimo conocido' : 'de faltante'}`
-                                    : `${numeric(row.remaining)} ${row.unit} de remanente`
-                                  : 'Por determinar'}
-                              </td>
-                              <td>
-                                <span className={`stock-state ${row.state}`}>
-                                  {labels[row.state || 'review']}
-                                </span>
-                              </td>
-                            </>
-                          ) : tab === 'inventory' ? (
-                            <>
-                              <td>
-                                {row.condition}
-                                {row.active === false && (
-                                  <small>Inactivo o sin clasificación</small>
-                                )}
-                              </td>
-                              <td>
-                                {numeric(row.stock)} {row.stock != null ? row.unit : ''}
-                                {!!row.issues?.length && <small>Por revisar</small>}
-                              </td>
-                              <td>
-                                {row.warehouses
-                                  ?.map((code) => stockSiteLabel(code, mapping))
-                                  .join(', ') || 'Sin sede'}
-                              </td>
-                              <td>
-                                {row.has_demand ? 'Con demanda prevista' : 'Sin demanda prevista'}
-                                <small>
-                                  {row.recent_movement == null
-                                    ? 'Sin información de movimientos'
-                                    : row.recent_movement
-                                      ? 'Con salidas recientes'
-                                      : 'Sin salidas en 90 días'}
-                                </small>
-                              </td>
-                            </>
-                          ) : (
-                            <td onClick={(e) => e.stopPropagation()}>
-                              {row.reason}
-                              {row.row_number && (
-                                <small>
-                                  Fila {row.row_number} ·{' '}
-                                  {stockSiteLabel(row.warehouse || '', mapping)}
-                                </small>
-                              )}
-                              {row.padron && <small>Padrón {row.padron}</small>}
-                              {row.padron && (
-                                <a
-                                  className="link-button"
-                                  href={`/app/flota/vehiculos/${encodeURIComponent(row.padron)}?${new URLSearchParams({ stockReturn: location, vehicleCalculation: options.data.preventive_calculation_id || '' })}`}
-                                >
-                                  Abrir bus
-                                </a>
-                              )}
-                              {row.code && (
-                                <a
-                                  className="link-button"
-                                  href={`/app/catalogo/codigos/${encodeURIComponent(row.code)}?${new URLSearchParams({ stockReturn: location })}`}
-                                >
-                                  Revisar código
-                                </a>
-                              )}
-                            </td>
-                          )}
-                          <td>
-                            <ChevronRight size={17} aria-hidden="true" />
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                <Pager
-                  total={list.data.total}
-                  at={pageOffset}
-                  size={tab === 'review' ? 25 : 50}
-                  busy={list.isFetching}
-                  onChange={(v) => update({ offset: String(v) })}
-                />
-              </>
-            )}
+            <StockResults
+              list={list}
+              enabled={enabled}
+              tab={tab}
+              metadata={options.data}
+              location={location}
+              offset={pageOffset}
+              onOpen={(row) => update({ stockProduct: row.code, stockUnit: row.unit })}
+              onPage={(value) => update({ offset: String(value) })}
+            />
           </div>
           {params.get('stockProduct') && (
             <StockDetail
@@ -736,7 +487,7 @@ function StockDetail({
   common: string;
   code: string;
   unit: string;
-  metadata: Options;
+  metadata: StockOptions;
   returnFocusId: string;
 }) {
   const location = useLocation(),
@@ -762,7 +513,7 @@ function StockDetail({
   }, [padron, appliedPadron]);
   const detail = useQuery({
     queryKey: ['stock-detail', key],
-    queryFn: ({ signal }) => appApi<{ item: Row }>('/stock/detalle?' + key, { signal }),
+    queryFn: ({ signal }) => appApi<{ item: StockRow }>('/stock/detalle?' + key, { signal }),
     staleTime: Infinity,
     refetchOnWindowFocus: false,
   });
@@ -785,7 +536,7 @@ function StockDetail({
     part === 'needs' ? 'necesidades' : part === 'positions' ? 'posiciones' : 'alternativas';
   const rows = useQuery({
     queryKey: ['stock-detail-page', endpoint, local.toString()],
-    queryFn: ({ signal }) => appApi<Page>(`/stock/detalle/${endpoint}?${local}`, { signal }),
+    queryFn: ({ signal }) => appApi<StockPage>(`/stock/detalle/${endpoint}?${local}`, { signal }),
     staleTime: Infinity,
     refetchOnWindowFocus: false,
   });
@@ -973,7 +724,7 @@ function StockDetail({
                 <Empty title="Sin coincidencias" />
               )}
             </div>
-            <Pager
+            <StockPager
               total={rows.data.total}
               at={detailPage}
               size={25}

@@ -92,6 +92,7 @@ test.beforeEach(async ({ page }) => {
               sector: 'A',
               quantity: '6',
               source_unit: 'UN',
+              source_code: 'P-ORIGEN.N',
               row_number: 2,
               issues: [],
             },
@@ -125,6 +126,9 @@ test('full row, independent detail, repaired alternatives and preserved second p
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText('Padrón 805', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Existencias por sede' }).click();
+  await expect(dialog.getByText('Producto en origen: P-ORIGEN.N')).toBeVisible();
+  await expect(dialog.getByText('Fila 2', { exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: 'Alternativas compatibles' }).click();
   await expect(dialog.getByText('FILTRO REPARADO', { exact: true })).toBeVisible();
   await expect(dialog.getByText('4 UN', { exact: true })).toHaveCount(2);
@@ -136,6 +140,81 @@ test('full row, independent detail, repaired alternatives and preserved second p
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page).toHaveURL(/offset=50/);
   await expect(page.getByRole('button', { name: 'Abrir FILTRO SEGUNDA PÁGINA' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Anterior', exact: true }).click();
+  await expect(page).toHaveURL(/offset=0/);
+});
+
+test('inventory and review rows keep their evidence and contextual links', async ({ page }) => {
+  await page.route('**/stock/productos?**', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('view') !== 'inventory') return route.fallback();
+    return route.fulfill({
+      json: {
+        items: [
+          {
+            ...product,
+            condition: 'Nuevo',
+            active: false,
+            warehouses: ['CENTRAL'],
+            issues: ['unit'],
+          },
+          {
+            ...product,
+            code: 'B.N',
+            description: 'PRODUCTO B',
+            has_demand: true,
+            recent_movement: false,
+          },
+        ],
+        total: 2,
+        offset: 0,
+        limit: 50,
+      },
+    });
+  });
+  await page.route('**/stock/por-revisar?**', (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          {
+            ...product,
+            reason: 'Posición ambigua',
+            row_number: 7,
+            warehouse: 'CENTRAL',
+            padron: '805',
+          },
+          { code: '', unit: 'UN', description: '', reason: 'Necesidad sin resolver' },
+        ],
+        total: 2,
+        offset: 0,
+        limit: 25,
+      },
+    }),
+  );
+  await page.goto(`/app/analisis/stock?stockCalculation=${a}`);
+  await expect(page).toHaveURL(/\/app\/datos\/stock/);
+  const tabs = page.getByRole('navigation', { name: 'Consultas de stock' });
+  await tabs.getByRole('button', { name: 'Existencias', exact: true }).click();
+  const inventory = page.getByRole('row').filter({ hasText: product.description });
+  await expect(inventory).toContainText('Inactivo o sin clasificación');
+  await expect(inventory).toContainText('Sin información de movimientos');
+  await expect(page.getByRole('row').filter({ hasText: 'PRODUCTO B' })).toContainText(
+    'Sin salidas en 90 días',
+  );
+  await tabs.getByRole('button', { name: 'Por revisar', exact: true }).click();
+  const review = page.getByRole('row').filter({ hasText: 'Fila 7 · CENTRAL' });
+  await expect(review).toContainText('Posición ambigua');
+  await expect(page.getByText('Necesidad sin código')).toBeVisible();
+  await review.getByText('Fila 7 · CENTRAL').click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  const bookmark = page.url();
+  await review.getByRole('link', { name: 'Revisar código' }).click();
+  await expect(page).toHaveURL(/\/app\/catalogo\/codigos\/P.N/);
+  await page.getByRole('link', { name: 'Volver a Stock y cobertura' }).click();
+  await expect(page).toHaveURL(bookmark);
 });
 
 test('wildcard and location filters use the server and cleaning is atomic', async ({ page }) => {
@@ -156,6 +235,27 @@ test('wildcard and location filters use the server and cleaning is atomic', asyn
   await expect(page.getByPlaceholder('Descripción o código…')).toHaveValue('');
   await expect(page).not.toHaveURL(/site=|warehouse=|sector=|query=/);
   await expect(page).toHaveURL(new RegExp('stockCalculation=' + a));
+});
+
+test('a failed stock list retries its pinned query and can show an empty result', async ({
+  page,
+}) => {
+  let available = false;
+  await page.route('**/stock/productos?**', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get('calculation_id')).toBe(a);
+    expect(params.get('query')).toBe('ERP*');
+    return available
+      ? route.fulfill({ json: { items: [], total: 0, offset: 0, limit: 50 } })
+      : route.fulfill({ status: 503, json: { detail: 'Resultados no disponibles' } });
+  });
+  const bookmark = `/app/datos/stock?stockCalculation=${a}&query=ERP*`;
+  await page.goto(bookmark);
+  await expect(page.getByRole('alert')).toContainText('Resultados no disponibles');
+  available = true;
+  await page.getByRole('button', { name: 'Reintentar', exact: true }).click();
+  await expect(page.getByText('Sin coincidencias', { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(bookmark);
 });
 
 test('unavailable pinned publication does not switch silently and errors are retryable', async ({
