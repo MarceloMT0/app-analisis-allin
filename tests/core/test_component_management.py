@@ -96,8 +96,8 @@ def test_nonfinite_plan_frequency_is_a_gap_instead_of_a_seed():
     assert [issue.kind for issue in result.observations] == ["frequency_missing"]
 
 
-@pytest.mark.parametrize("frequency", [float("inf"), float("nan")])
-def test_nonfinite_current_frequency_is_rejected(frequency):
+@pytest.mark.parametrize("frequency", [0, float("inf"), float("nan")])
+def test_nonpositive_or_nonfinite_current_frequency_is_rejected(frequency):
     with pytest.raises(ComponentOverrideConflict, match="kilómetros mayores que cero"):
         apply_component_overrides(
             [], [], frequencies=[ComponentFrequencyOverride("Alternador", "QA", frequency)]
