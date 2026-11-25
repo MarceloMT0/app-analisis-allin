@@ -20,6 +20,7 @@ def test_web_preparation_ignores_api_and_tests_but_detects_assets(tmp_path, monk
         "apps/web/src/main.tsx",
         "apps/web/tests/check.ts",
         "apps/api/src/main.py",
+        "packages/allin_contracts/src/allin_contracts/site_registry.json",
         "apps/web/dist/index.html",
     ):
         path = tmp_path / name
@@ -36,5 +37,9 @@ def test_web_preparation_ignores_api_and_tests_but_detects_assets(tmp_path, monk
     (tmp_path / "apps/web/dist/index.html").write_text("tampered artifact")
     assert preparation.main() == 1
     (tmp_path / "apps/web/dist/index.html").write_text("initial")
+    shared = tmp_path / "packages/allin_contracts/src/allin_contracts/site_registry.json"
+    shared.write_text("changed warehouse registry")
+    assert preparation.main() == 1
+    shared.write_text("initial")
     (tmp_path / "apps/web/src/main.tsx").write_text("changed frontend")
     assert preparation.main() == 1

@@ -17,39 +17,39 @@ def digest(paths):
     return value.hexdigest()
 
 
+SOURCE_EXTENSIONS = {
+    ".py",
+    ".ps1",
+    ".tsx",
+    ".ts",
+    ".css",
+    ".json",
+    ".html",
+    ".toml",
+    ".webp",
+    ".png",
+    ".svg",
+    ".mjs",
+}
+IGNORED_DIRECTORIES = {
+    "node_modules",
+    "tests",
+    ".venv",
+    "dist",
+    "__pycache__",
+    "test-results",
+    "playwright-report",
+}
+
+
 def sources():
     files = [ROOT / name for name in ("pyproject.toml", "uv.lock", "alembic.ini")]
     for folder in ("apps", "packages", "migrations", "scripts"):
-        for path in (ROOT / folder).rglob("*"):
-            if not path.is_file() or any(
-                part
-                in {
-                    "node_modules",
-                    "tests",
-                    ".venv",
-                    "dist",
-                    "__pycache__",
-                    "test-results",
-                    "playwright-report",
-                }
-                for part in path.parts
-            ):
-                continue
-            if path.suffix in {
-                ".py",
-                ".ps1",
-                ".tsx",
-                ".ts",
-                ".css",
-                ".json",
-                ".html",
-                ".toml",
-                ".webp",
-                ".png",
-                ".svg",
-                ".mjs",
-            }:
-                files.append(path)
+        for directory, subdirs, names in (ROOT / folder).walk():
+            subdirs[:] = [name for name in subdirs if name not in IGNORED_DIRECTORIES]
+            files.extend(
+                directory / name for name in names if Path(name).suffix in SOURCE_EXTENSIONS
+            )
     return files
 
 
@@ -57,16 +57,23 @@ def web_lock():
     return digest([ROOT / "apps/web/package-lock.json"])
 
 
-def web_sources_hash():
-    return digest(path for path in sources() if path.is_relative_to(ROOT / "apps/web"))
+def web_sources_hash(files=None):
+    contracts = ROOT / "packages/allin_contracts/src/allin_contracts"
+    return digest(
+        path
+        for path in (sources() if files is None else files)
+        if path.is_relative_to(ROOT / "apps/web")
+        or (path.parent == contracts and path.suffix == ".json")
+    )
 
 
 def current():
+    files = sources()
     return {
         "version": 1,
-        "source_hash": digest(sources()),
+        "source_hash": digest(files),
         "web_lock": web_lock(),
-        "web_sources_hash": web_sources_hash(),
+        "web_sources_hash": web_sources_hash(files),
         "assets_hash": digest(p for p in (ROOT / "apps/web/dist").rglob("*") if p.is_file()),
     }
 
