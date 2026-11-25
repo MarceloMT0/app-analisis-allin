@@ -184,3 +184,30 @@ def test_analysis_rejects_non_finite_quantities() -> None:
             {},
             date(2026, 9, 2),
         )
+
+
+def test_analysis_keeps_optional_amounts_unknown_when_float_conversion_overflows():
+    master = source(
+        3,
+        **{
+            "Codigo Producto": "A.N",
+            "Componente Controlado": "FILTRO",
+            "Sistema": "MOTOR",
+            "Frecuencia Km": "1e500",
+            "Precio Referencial": "1e500",
+        },
+    )
+    sale = source(
+        4,
+        **{
+            "Fecha Movimiento": date(2026, 9, 1),
+            "Padron": "500",
+            "Codigo Producto": "A.N",
+            "Cantidad": 2,
+        },
+    )
+    rows = build_analysis_movements([], [master], [sale], {"500": []}, {}, date(2026, 9, 1))
+    assert len(rows) == 1
+    assert rows[0].frequency_km is None
+    assert rows[0].reference_price is None
+    assert rows[0].estimated_cost is None

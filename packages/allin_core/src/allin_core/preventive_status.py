@@ -6,13 +6,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import date
 from itertools import islice
+from math import isfinite
 from typing import Any
 
 from allin_core.identifiers import (
     normalize_identifier,
     normalize_maintenance_type,
-    parse_decimal,
     parse_excel_date,
+    parse_finite_float,
 )
 
 STATUS_OPERATIVE = "OPERATIVO"
@@ -152,78 +153,66 @@ class PreventiveStatus:
     issues: tuple[PreventiveIssue, ...]
 
 
-def build_preventive_plan(
-    sequence_rows: list[dict[str, Any]],
-    special_rows: list[dict[str, Any]],
-    sequence_overrides: tuple[PlanSequenceOverride, ...] = (),
-) -> PreventivePlan:
-    sequence: dict[tuple[str, str], SequenceRule] = {}
-    for row in sequence_rows:
-        if not is_active(row.get("ACTIVO")):
-            continue
-        family = normalize_family(row.get("FAMILIA"))
-        current = normalize_maintenance_type(row.get("MP_ACTUAL"))
-        next_maintenance = normalize_maintenance_type(row.get("MP_SIGUIENTE_BASE"))
-        interval = parse_decimal(row.get("INTERVALO_KM"))
-        if (
-            family
-            and current
-            and current != "MP0"
-            and next_maintenance
-            and next_maintenance != "MP0"
-            and interval is not None
-            and interval > 0
-        ):
-            sequence[(family, current)] = SequenceRule(
-                family=family,
-                current_maintenance=current,
-                next_maintenance=next_maintenance,
-                interval_km=float(interval),
-            )
+def _ordinary_mp(value):
+    maintenance = normalize_maintenance_type(value)
+    return maintenance if maintenance != "MP0" else ""
 
-    for override in sequence_overrides:
-        family = normalize_family(override.family)
-        current = normalize_maintenance_type(override.current_maintenance)
-        key = (family, current)
-        if override.interval_km <= 0:
-            raise ValueError("El kilometraje entre mantenimientos debe ser mayor que cero.")
-        if key not in sequence:
-            raise ValueError(
-                f"No existe el tramo {current} para la familia {family} en el plan importado."
-            )
-        imported = sequence[key]
-        expected_next = normalize_maintenance_type(override.next_maintenance)
-        if imported.next_maintenance != expected_next:
-            raise ValueError(
-                f"El tramo {current} ya no conduce a {expected_next} para la familia {family}."
-            )
-        sequence[key] = SequenceRule(
-            family=imported.family,
-            current_maintenance=imported.current_maintenance,
-            next_maintenance=imported.next_maintenance,
-            interval_km=float(override.interval_km),
+
+def _source_sequence_rule(row):
+    if not is_active(row.get("ACTIVO")):
+        return None
+    family = normalize_family(row.get("FAMILIA"))
+    current = _ordinary_mp(row.get("MP_ACTUAL"))
+    following = _ordinary_mp(row.get("MP_SIGUIENTE_BASE"))
+    interval = parse_finite_float(row.get("INTERVALO_KM"))
+    if not family or not current or not following or interval is None or interval <= 0:
+        return None
+    return SequenceRule(family, current, following, interval)
+
+
+def _apply_sequence_override(sequence, override):
+    family = normalize_family(override.family)
+    current = normalize_maintenance_type(override.current_maintenance)
+    key = family, current
+    if not isfinite(override.interval_km) or override.interval_km <= 0:
+        raise ValueError("El kilometraje entre mantenimientos debe ser mayor que cero.")
+    imported = sequence.get(key)
+    if imported is None:
+        raise ValueError(
+            f"No existe el tramo {current} para la familia {family} en el plan importado."
         )
-
-    special_groups: dict[tuple[str, str], list[SpecialRule]] = {}
-    for row in special_rows:
-        if not is_active(row.get("ACTIVO")):
-            continue
-        family = normalize_family(row.get("FAMILIA"))
-        base = normalize_maintenance_type(row.get("MP_BASE"))
-        special = normalize_maintenance_type(row.get("MP_ESPECIAL"))
-        if not family or not base or not special:
-            continue
-        rule = SpecialRule(
-            family=family,
-            base_maintenance=base,
-            special_maintenance=special,
-            milestone_km=float(parse_decimal(row.get("KM_HITO_ESPECIAL")) or 0),
-            repetition_km=float(parse_decimal(row.get("MULTIPLO_REPETICION_KM")) or 0),
-            tolerance_km=float(parse_decimal(row.get("TOLERANCIA_KM")) or 0),
+    expected_next = normalize_maintenance_type(override.next_maintenance)
+    if imported.next_maintenance != expected_next:
+        raise ValueError(
+            f"El tramo {current} ya no conduce a {expected_next} para la familia {family}."
         )
-        special_groups.setdefault((family, base), []).append(rule)
+    sequence[key] = replace(imported, interval_km=float(override.interval_km))
 
-    specials = {
+
+def _source_special_rule(row):
+    if not is_active(row.get("ACTIVO")):
+        return None
+    family = normalize_family(row.get("FAMILIA"))
+    base = normalize_maintenance_type(row.get("MP_BASE"))
+    special = normalize_maintenance_type(row.get("MP_ESPECIAL"))
+    if not family or not base or not special:
+        return None
+    return SpecialRule(
+        family=family,
+        base_maintenance=base,
+        special_maintenance=special,
+        milestone_km=parse_finite_float(row.get("KM_HITO_ESPECIAL")) or 0.0,
+        repetition_km=parse_finite_float(row.get("MULTIPLO_REPETICION_KM")) or 0.0,
+        tolerance_km=parse_finite_float(row.get("TOLERANCIA_KM")) or 0.0,
+    )
+
+
+def _source_specials(rows):
+    groups = {}
+    for row in rows:
+        if (rule := _source_special_rule(row)) is not None:
+            groups.setdefault((rule.family, rule.base_maintenance), []).append(rule)
+    return {
         key: tuple(
             sorted(
                 rules,
@@ -231,9 +220,22 @@ def build_preventive_plan(
                 reverse=True,
             )
         )
-        for key, rules in special_groups.items()
+        for key, rules in groups.items()
     }
-    return PreventivePlan(sequence=sequence, specials=specials)
+
+
+def build_preventive_plan(
+    sequence_rows: list[dict[str, Any]],
+    special_rows: list[dict[str, Any]],
+    sequence_overrides: tuple[PlanSequenceOverride, ...] = (),
+) -> PreventivePlan:
+    sequence = {}
+    for row in sequence_rows:
+        if (rule := _source_sequence_rule(row)) is not None:
+            sequence[(rule.family, rule.current_maintenance)] = rule
+    for override in sequence_overrides:
+        _apply_sequence_override(sequence, override)
+    return PreventivePlan(sequence=sequence, specials=_source_specials(special_rows))
 
 
 def resolve_special_maintenance(
@@ -258,54 +260,48 @@ def resolve_special_maintenance(
     return base_maintenance
 
 
+def _due_milestone(rule, current_odometer, completed_odometer):
+    target = rule.milestone_km
+    if target <= 0:
+        return None
+    tolerance = max(0.0, rule.tolerance_km)
+    due_limit = current_odometer + tolerance
+    if due_limit < target:
+        return None
+    if rule.repetition_km > 0:
+        occurrence = int((due_limit - target) // rule.repetition_km)
+        target += occurrence * rule.repetition_km
+    if completed_odometer is not None and completed_odometer >= target - tolerance:
+        return None
+    return DueSpecialMaintenance(rule.special_maintenance, target, tolerance)
+
+
+def _due_family_candidates(plan, family, current_odometer, completed_odometer):
+    for (rule_family, _), rules in plan.specials.items():
+        if rule_family != family:
+            continue
+        for rule in rules:
+            candidate = _due_milestone(rule, current_odometer, completed_odometer)
+            if candidate is not None:
+                yield candidate
+
+
 def due_special_maintenance(
     plan: PreventivePlan,
     family: str,
     current_odometer_km: float,
     completed_through_odometer_km: float | None = None,
 ) -> DueSpecialMaintenance | None:
-    """Return the latest due extraordinary milestone, independently of the MP cycle.
-
-    An extraordinary execution is treated as a checkpoint: older milestones are not
-    queued afterwards. When two rules share a target, the higher-numbered MP wins.
-    """
-
-    family_key = normalize_family(family)
-    candidates: list[DueSpecialMaintenance] = []
-    for (rule_family, _base), rules in plan.specials.items():
-        if rule_family != family_key:
-            continue
-        for rule in rules:
-            if rule.milestone_km <= 0:
-                continue
-            due_limit = current_odometer_km + max(0.0, rule.tolerance_km)
-            if due_limit < rule.milestone_km:
-                continue
-            if rule.repetition_km > 0:
-                occurrence = int((due_limit - rule.milestone_km) // rule.repetition_km)
-                target = rule.milestone_km + occurrence * rule.repetition_km
-            else:
-                target = rule.milestone_km
-            if (
-                completed_through_odometer_km is not None
-                and completed_through_odometer_km >= target - max(0.0, rule.tolerance_km)
-            ):
-                continue
-            candidates.append(
-                DueSpecialMaintenance(
-                    maintenance_type=rule.special_maintenance,
-                    target_odometer_km=target,
-                    tolerance_km=max(0.0, rule.tolerance_km),
-                )
-            )
-    if not candidates:
-        return None
+    """Return the latest uncompleted milestone, breaking ties by higher MP number."""
     return max(
-        candidates,
+        _due_family_candidates(
+            plan, normalize_family(family), current_odometer_km, completed_through_odometer_km
+        ),
         key=lambda value: (
             value.target_odometer_km,
             maintenance_order(value.maintenance_type) or 0,
         ),
+        default=None,
     )
 
 

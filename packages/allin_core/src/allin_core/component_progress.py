@@ -156,17 +156,10 @@ def _source_sale_scope(row):
 def _context_sales(sales, fleet, cutoff):
     cancellations = defaultdict(list)
     selected = []
-    for source in sales:
-        row = source.values
-        day = erp.as_date(row.get("Fecha Movimiento"))
-        if day is None or day > cutoff or erp.key(row.get("Padron")) not in fleet:
-            continue
-        if not math.isfinite(erp.num(row.get("Cantidad"))):
-            raise ValueError(f"Cantidad ERP no finita en fila {source.row_number}.")
-        row = {**row, "_source_row": source.row_number}
+    for row in erp.source_sales_at_cutoff(sales, fleet, cutoff):
         selected.append(row)
         if erp.is_anulacion_salida(row):
-            cancellations[_source_sale_scope(row)].append(source.row_number)
+            cancellations[_source_sale_scope(row)].append(row["_source_row"])
     return selected, cancellations
 
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from math import isfinite
 from typing import Any
 
 _EXCEL_EPOCH_ORDINAL = date(1899, 12, 30).toordinal()
@@ -51,3 +52,11 @@ def parse_decimal(value: Any) -> Decimal | None:
     except InvalidOperation:
         return None
     return number if number.is_finite() else None
+
+
+def parse_finite_float(value: Any) -> float | None:
+    decimal = parse_decimal(value)
+    if decimal is None:
+        return None
+    numeric = float(decimal)
+    return numeric if isfinite(numeric) else None

@@ -148,6 +148,18 @@ def is_anulacion_salida(r: dict[str, Any]) -> bool:
     return "ANUL" in form
 
 
+def source_sales_at_cutoff(sales, fleet, cutoff):
+    """Keep traceable source rows in scope before reconciling whole orders."""
+    for source in sales:
+        row = source.values
+        day = as_date(row.get("Fecha Movimiento"))
+        if day is None or day > cutoff or key(row.get("Padron")) not in fleet:
+            continue
+        if not isfinite(num(row.get("Cantidad"))):
+            raise ValueError(f"Cantidad ERP no finita en fila {source.row_number}.")
+        yield {**row, "_source_row": source.row_number}
+
+
 def _consume_cancellation(eligible, future, remaining):
     while remaining > _QUANTITY_TOLERANCE:
         # The latest future date remains the fallback when earlier stock is exhausted.

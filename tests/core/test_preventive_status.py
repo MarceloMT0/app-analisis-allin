@@ -167,6 +167,31 @@ def _plan():
     )
 
 
+def test_plan_does_not_publish_an_unrepresentable_kilometer_interval():
+    plan = build_preventive_plan(
+        [
+            {
+                "FAMILIA": "QA",
+                "MP_ACTUAL": "MP1",
+                "MP_SIGUIENTE_BASE": "MP2",
+                "INTERVALO_KM": "1E500",
+                "ACTIVO": "SI",
+            }
+        ],
+        [],
+    )
+    assert not plan.sequence
+
+
+def test_extraordinary_maintenance_counts_exact_tolerance_on_due_and_completion():
+    plan = _plan()
+    assert due_special_maintenance(plan, "Familia A", 199899.99) is None
+    due = due_special_maintenance(plan, "Familia A", 199900)
+    assert due.target_odometer_km == 200000
+    assert due_special_maintenance(plan, "Familia A", 199900, 199899.99) == due
+    assert due_special_maintenance(plan, "Familia A", 199900, 199900) is None
+
+
 def test_calculates_next_mp_and_proximity_like_legacy() -> None:
     result = calculate_preventive_status(
         padron="500",
