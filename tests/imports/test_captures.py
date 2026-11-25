@@ -53,3 +53,48 @@ def test_odometer_capture_checks_receipt_day_against_latest_valid_source_date(tm
     assert captures.validate_file(path, "kilometraje") == 3
     with pytest.raises(ValueError, match="no llega al dia acreditado"):
         captures.validate_file(path, "kilometraje", date(2026, 11, 5))
+
+
+@pytest.mark.parametrize("amount", [True, "anotación", None])
+def test_stock_rows_reject_non_numeric_quantities_and_report_the_row(tmp_path, amount):
+    path = tmp_path / "stock.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(captures.STOCK_HEADERS)
+    sheet.append((None,) * len(captures.STOCK_HEADERS))
+    sheet.append(("stock", "P.N", "Pieza", "UN", "D001", None, amount, None, None, None, None))
+    workbook.save(path)
+    workbook.close()
+
+    with pytest.raises(ValueError, match="cantidad o producto invalido en fila 3"):
+        list(captures.stock_rows(path))
+
+
+def test_verification_distinguishes_altered_bytes_and_incorrect_row_counts(tmp_path, monkeypatch):
+    path = tmp_path / "stock.xlsx"
+    workbook = Workbook()
+    workbook.active.append(captures.STOCK_HEADERS)
+    workbook.save(path)
+    workbook.close()
+    monkeypatch.setattr(captures.shutil, "disk_usage", lambda _: SimpleNamespace(free=32 * 1024**3))
+    folder = captures.stage_capture(
+        tmp_path / "inbox",
+        "stock",
+        path,
+        date.today(),
+        datetime.now(UTC),
+        "recibo",
+        {},
+        stable_seconds=0,
+    )
+    manifest = captures.verify_packet(folder)
+    original = (folder / manifest.file_name).read_bytes()
+    (folder / manifest.file_name).write_bytes(b"?" + original[1:])
+    with pytest.raises(ValueError, match="Captura alterada"):
+        captures.verify_packet(folder)
+
+    (folder / manifest.file_name).write_bytes(original)
+    wrong_count = manifest.model_copy(update={"row_count": manifest.row_count + 1})
+    (folder / "capture.json").write_text(wrong_count.model_dump_json(), encoding="utf-8")
+    with pytest.raises(ValueError, match="El conteo cambio"):
+        captures.verify_packet(folder)

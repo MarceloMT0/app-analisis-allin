@@ -76,6 +76,17 @@ class CaptureManifest(BaseModel):
         return hashlib.sha256(json.dumps(stable, sort_keys=True).encode()).hexdigest()
 
 
+def _stock_quantity(product, amount, row_number):
+    if (
+        not product
+        or isinstance(amount, bool)
+        or not isinstance(amount, (int, float))
+        or not math.isfinite(amount)
+    ):
+        raise ValueError(f"Stock: cantidad o producto invalido en fila {row_number}.")
+    return Decimal(str(amount))
+
+
 def stock_rows(path: Path):
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:
@@ -87,16 +98,9 @@ def stock_rows(path: Path):
         for number, values in enumerate(rows, 2):
             if not any(value is not None and value != "" for value in values):
                 continue
-            amount = values[6]
-            if (
-                not values[1]
-                or isinstance(amount, bool)
-                or not isinstance(amount, (int, float))
-                or not math.isfinite(amount)
-            ):
-                raise ValueError(f"Stock: cantidad o producto invalido en fila {number}.")
+            quantity = _stock_quantity(values[1], values[6], number)
             # JSON strings retain textual source values; Numeric retains signed quantity.
-            yield number, Decimal(str(amount)), dict(zip(STOCK_HEADERS, values, strict=True))
+            yield number, quantity, dict(zip(STOCK_HEADERS, values, strict=True))
     finally:
         workbook.close()
 
@@ -144,6 +148,34 @@ def verify_packet(folder: Path) -> CaptureManifest:
     return manifest
 
 
+def _copy_stable_source(path, destination, expected_sha, stable_seconds):
+    before = sha256(path)
+    first = path.stat()
+    if expected_sha and before != expected_sha:
+        raise ValueError("La fuente no coincide con su recibo.")
+    time.sleep(stable_seconds)
+    last = path.stat()
+    if first.st_size != last.st_size or first.st_mtime_ns != last.st_mtime_ns:
+        raise ValueError("La fuente sigue cambiando.")
+    shutil.copyfile(path, destination)
+    if sha256(path) != before or sha256(destination) != before:
+        raise ValueError("La fuente cambio durante la copia.")
+    return before
+
+
+def _publish_capture(temporary, final):
+    if not final.exists():
+        try:
+            temporary.rename(final)
+        except OSError:
+            if not final.exists():
+                raise
+        else:
+            return final
+    verify_packet(final)
+    return final
+
+
 def stage_capture(
     inbox: Path,
     source: str,
@@ -162,17 +194,8 @@ def stage_capture(
     temporary = inbox / (".pending-" + uuid4().hex)
     temporary.mkdir()
     try:
-        before = sha256(path)
-        stat = path.stat()
-        if expected_sha and before != expected_sha:
-            raise ValueError("La fuente no coincide con su recibo.")
-        time.sleep(stable_seconds)
-        if stat.st_size != path.stat().st_size or stat.st_mtime_ns != path.stat().st_mtime_ns:
-            raise ValueError("La fuente sigue cambiando.")
         destination = temporary / SOURCE_FILES[source]
-        shutil.copyfile(path, destination)
-        if sha256(path) != before or sha256(destination) != before:
-            raise ValueError("La fuente cambio durante la copia.")
+        verified_hash = _copy_stable_source(path, destination, expected_sha, stable_seconds)
         count = validate_file(destination, source, target_day)
         if expected_rows is not None and count != expected_rows:
             raise ValueError("El conteo no coincide con el recibo.")
@@ -182,7 +205,7 @@ def stage_capture(
             captured_at=captured_at,
             receipt_id=receipt_id,
             file_name=destination.name,
-            sha256=before,
+            sha256=verified_hash,
             size_bytes=destination.stat().st_size,
             row_count=count,
             evidence=evidence,
@@ -191,17 +214,7 @@ def stage_capture(
             stream.write(manifest.model_dump_json(indent=2))
             stream.flush()
             os.fsync(stream.fileno())
-        final = inbox / manifest.identity
-        if not final.exists():
-            try:
-                temporary.rename(final)
-            except OSError:
-                if not final.exists():
-                    raise
-            else:
-                return final
-        verify_packet(final)
-        return final
+        return _publish_capture(temporary, inbox / manifest.identity)
     finally:
         if temporary.exists():
             if temporary.is_symlink() or temporary.resolve().parent != inbox.resolve():

@@ -29,39 +29,44 @@ def _xlsx_part(base_part: str, target: str) -> str:
     return posixpath.normpath(posixpath.join(posixpath.dirname(base_part), target))
 
 
+def _workbook_sheets(archive):
+    workbook = ET.fromstring(archive.read("xl/workbook.xml"))
+    relationships = ET.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
+    targets = {
+        item.attrib["Id"]: _xlsx_part("xl/workbook.xml", item.attrib["Target"])
+        for item in relationships
+    }
+    for sheet in workbook.findall(f".//{NS_MAIN}sheet"):
+        target = targets.get(sheet.attrib.get(f"{NS_REL}id", ""))
+        if target:
+            yield sheet.attrib["name"], target
+
+
+def _sheet_table_reference(archive, sheet_part, table_name):
+    relationships_part = posixpath.join(
+        posixpath.dirname(sheet_part), "_rels", posixpath.basename(sheet_part) + ".rels"
+    )
+    try:
+        content = archive.read(relationships_part)
+    except KeyError:
+        return None
+    relationships = ET.fromstring(content)
+    for relationship in relationships.findall(f"{NS_PKG_REL}Relationship"):
+        if "/table" not in relationship.attrib.get("Type", ""):
+            continue
+        table_part = _xlsx_part(sheet_part, relationship.attrib["Target"])
+        table = ET.fromstring(archive.read(table_part))
+        if (table.attrib.get("displayName") or table.attrib.get("name")) == table_name:
+            return table.attrib["ref"]
+    return None
+
+
 def find_table_location(path: Path, table_name: str) -> tuple[str, str]:
     with zipfile.ZipFile(path) as archive:
-        workbook = ET.fromstring(archive.read("xl/workbook.xml"))
-        workbook_relationships = ET.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
-        relationship_targets = {
-            relationship.attrib["Id"]: _xlsx_part("xl/workbook.xml", relationship.attrib["Target"])
-            for relationship in workbook_relationships
-        }
-
-        sheets: list[tuple[str, str]] = []
-        for sheet in workbook.findall(f".//{NS_MAIN}sheet"):
-            relationship_id = sheet.attrib.get(f"{NS_REL}id")
-            target = relationship_targets.get(relationship_id or "")
-            if target:
-                sheets.append((sheet.attrib["name"], target))
-
-        for sheet_name, sheet_part in sheets:
-            relationships_part = posixpath.join(
-                posixpath.dirname(sheet_part),
-                "_rels",
-                posixpath.basename(sheet_part) + ".rels",
-            )
-            if relationships_part not in archive.namelist():
-                continue
-            sheet_relationships = ET.fromstring(archive.read(relationships_part))
-            for relationship in sheet_relationships.findall(f"{NS_PKG_REL}Relationship"):
-                if "/table" not in relationship.attrib.get("Type", ""):
-                    continue
-                table_part = _xlsx_part(sheet_part, relationship.attrib["Target"])
-                table_xml = ET.fromstring(archive.read(table_part))
-                display_name = table_xml.attrib.get("displayName") or table_xml.attrib.get("name")
-                if display_name == table_name:
-                    return sheet_name, table_xml.attrib["ref"]
+        for sheet_name, sheet_part in _workbook_sheets(archive):
+            reference = _sheet_table_reference(archive, sheet_part, table_name)
+            if reference is not None:
+                return sheet_name, reference
 
     raise ValueError(f"No se encontro la tabla {table_name} en {path.name}.")
 

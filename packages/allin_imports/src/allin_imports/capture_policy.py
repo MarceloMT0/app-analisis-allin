@@ -22,7 +22,7 @@ def automatic_sources(shared: Path) -> tuple[str, ...]:
     if not path.exists():
         return SOURCES
     policy = json.loads(path.read_text("utf-8-sig"))
-    values = policy.get("sources")
+    values = policy.get("sources") if isinstance(policy, dict) else None
     if not isinstance(values, list) or any(value not in SOURCES for value in values):
         raise ValueError("Politica de actualizacion automatica invalida.")
     return tuple(source for source in SOURCES if source in values)
