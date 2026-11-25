@@ -237,3 +237,36 @@ def test_technical_correction_starts_on_next_full_lima_day():
     entries = updated["fields"]["1:engine_make"]
     assert entries[-1]["from"] == "2026-11-07"
     assert entries[-2]["through"] == "2026-11-06"
+
+
+def test_only_active_correction_applies_its_lima_effective_date():
+    activation = date(2026, 11, 4)
+    previous = advance_timeline(
+        None,
+        {"1": {"fields": {"engine_make": {"state": "known", "value_id": "A"}}}},
+        [],
+        activation,
+        date(2026, 11, 4),
+        date(2026, 11, 4),
+    )
+    for active, expected_start in ((True, "2026-11-06"), (False, "2026-11-08")):
+        profile = {
+            "1": {
+                "fields": {
+                    "engine_make": {
+                        "state": "known",
+                        "value_id": "B",
+                        "correction": {
+                            "active": active,
+                            "known_since": "2026-11-06T02:00:00+00:00",
+                        },
+                    }
+                }
+            }
+        }
+        updated = advance_timeline(
+            previous, profile, [], activation, date(2026, 11, 7), date(2026, 11, 7)
+        )
+        entries = updated["fields"]["1:engine_make"]
+        assert entries[-1]["from"] == expected_start
+        assert entries[-2]["through"] == ("2026-11-05" if active else "2026-11-04")
