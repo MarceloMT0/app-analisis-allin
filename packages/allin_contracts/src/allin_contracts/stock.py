@@ -37,6 +37,10 @@ class StockUploadMetadata(BaseModel):
             zone = ZoneInfo(self.timezone)
         except (ZoneInfoNotFoundError, ValueError):
             raise ValueError("Zona horaria no válida.") from None
-        if self.captured_at.utcoffset() != self.captured_at.astimezone(zone).utcoffset():
+        try:
+            zone_offset = self.captured_at.astimezone(zone).utcoffset()
+        except OverflowError:
+            raise ValueError("La captura está fuera del intervalo admitido para su zona.") from None
+        if self.captured_at.utcoffset() != zone_offset:
             raise ValueError("La zona horaria y el desplazamiento de la captura no coinciden.")
         return self

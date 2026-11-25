@@ -8,7 +8,7 @@ from allin_contracts import (
     MaintenanceRecordCreate,
     MaintenanceStatus,
 )
-from allin_contracts.alerts import AlertSettingsWrite
+from allin_contracts.alerts import AlertAttentionWrite, AlertSettingsWrite
 from allin_contracts.components import (
     ComponentUndoWrite,
     PlanSequenceIntervalRestoreWrite,
@@ -71,6 +71,20 @@ def test_dismissed_alert_requires_reason() -> None:
         dismissal_reason="No corresponde al padron.",
     )
     assert action.dismissal_reason == "No corresponde al padron."
+
+
+@pytest.mark.parametrize("status", ["resolved", "dismissed"])
+def test_closing_an_alert_requires_a_comment_with_content(status):
+    command = dict(status=status, expected_version=1, calculation_id=UUID(int=1))
+    for comment in (None, " \t "):
+        with pytest.raises(ValidationError, match="requiere un motivo"):
+            AlertAttentionWrite(**command, comment=comment)
+    assert AlertAttentionWrite(**command, comment="  Verificado  ").comment == "  Verificado  "
+
+
+def test_alert_review_admits_an_optional_comment():
+    command = AlertAttentionWrite(status="reviewed", expected_version=1, calculation_id=UUID(int=1))
+    assert command.comment is None
 
 
 @pytest.mark.parametrize(
