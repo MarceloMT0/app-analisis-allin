@@ -163,6 +163,7 @@ def test_demand_counts_positive_additional_needs_and_estimates_only_supported_ev
     assert count["value"] == 1
     assert count["unit"] == "necesidades adicionales"
     events = describe_historical_demand(CATALOG["doc_12_events"], demand_records, {})
+    assert events["warnings"][0].startswith("Comparación, no suma")
     assert events["rows"] == [
         {
             "label": "FILTRO · Sin sistema",
@@ -237,3 +238,34 @@ def test_quality_scatter_and_product_tables_keep_separate_evidence(demand_record
     assert "future_km" in associations["columns"]
     assert product["rows"][0]["price"] == 12.0
     assert product["rows"][0]["work_order"] == "OT-A"
+
+
+def test_support_groups_put_the_sufficiency_rule_before_warnings(demand_records):
+    origins = describe_historical_demand(CATALOG["doc_13_origin_groups"], demand_records, {})
+    states = describe_historical_demand(CATALOG["doc_13_confidence_groups"], demand_records, {})
+    assert [(row["label"], row["value"]) for row in origins["rows"]] == [
+        ("Familia · 12 meses", 1),
+        ("Flota", 1),
+    ]
+    assert [(row["label"], row["value"]) for row in states["rows"]] == [
+        ("Respaldo insuficiente", 1),
+        ("Respaldo suficiente", 1),
+    ]
+    assert states["warnings"][0].startswith("Suficiencia operativa")
+
+
+def test_support_rates_keep_small_known_values_and_reject_mixed_units(demand_records):
+    demand_records[0]["rate"] = "0.25"
+    spec = CATALOG["doc_13_rates"]
+    ranked = describe_historical_demand(spec, demand_records, {})
+    assert [row["value"] for row in ranked["rows"]] == [0.25, None]
+    demand_records[1]["unit"] = "L"
+    with pytest.raises(MissingDashboardFacts, match="comparar tasas en una misma escala"):
+        describe_historical_demand(spec, demand_records, {})
+
+
+def test_support_table_presents_numbers_without_internal_selection_fields(demand_records):
+    table = describe_historical_demand(CATALOG["doc_13_table"], demand_records, {})
+    assert [row["distance"] for row in table["rows"]] == [300.0, 100.0]
+    assert [row["rate"] for row in table["rows"]] == [2000.0, None]
+    assert "observed_buses" not in table["rows"][0]
