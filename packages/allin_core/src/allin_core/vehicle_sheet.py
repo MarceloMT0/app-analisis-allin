@@ -9,6 +9,7 @@ extracted explicitly from the legacy Ficha profile.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from itertools import chain
 from typing import Any
 
 from allin_core import erp_events as erp
@@ -81,18 +82,9 @@ def _component_definitions(
     return definitions, by_code
 
 
-def _selected_components(
-    padron: str,
-    family: str,
-    plan_rows: list[PlanSourceRow],
-    definitions: dict[tuple[str, str], dict[str, Any]],
-    by_code: dict[str, set[tuple[str, str]]],
-    context: ComponentContext,
-) -> tuple[set[tuple[str, str]], dict[tuple[str, str], set[str]], dict[tuple[str, str], set[int]]]:
-    selected: set[tuple[str, str]] = set()
-    plan_codes: dict[tuple[str, str], set[str]] = defaultdict(set)
-    plan_source_rows: dict[tuple[str, str], set[int]] = defaultdict(set)
-    family_key = normalize_family(family)
+def _planned_component_rows(plan_rows, family_key, by_code):
+    plan_codes = defaultdict(set)
+    plan_source_rows = defaultdict(set)
     for source in plan_rows:
         row = source.values
         if (
@@ -102,35 +94,73 @@ def _selected_components(
         ):
             continue
         code = erp.upper_key(row.get("CODIGO_PRODUCTO"))
-        for key in by_code.get(code, set()):
-            selected.add(key)
+        for key in by_code.get(code, ()):
             plan_codes[key].add(code)
             plan_source_rows[key].add(source.row_number)
+    return plan_codes, plan_source_rows
 
+
+def _observed_component_keys(padron, context):
     observed = {
         (component, system)
-        for candidate_padron, component, system in (
-            set(context.latest) | set(context.recorded_component)
-        )
-        if candidate_padron == padron
+        for candidate, component, system in chain(context.latest, context.recorded_component)
+        if candidate == padron
     }
+    cutoff = context.cutoff.isoformat()
     observed.update(
         (row["component"], row["system"])
         for row in context.interventions
-        if row["padron"] == padron and row["performed_on"] <= context.cutoff.isoformat()
+        if row["padron"] == padron and row["performed_on"] <= cutoff
     )
-    selected.update(key for key in observed if key in definitions)
-    for policy in context.independent_policies.values():
-        policy_keys = [key for key in definitions if key[0] == policy.component.upper()]
+    return observed
+
+
+def _independent_codes_for_family(policy, family_key):
+    return {
+        item.code.upper()
+        for item in policy.code_families
+        if any(normalize_family(value) == family_key for value in item.families)
+    }
+
+
+def _independent_component_keys(definitions, policies, family_key):
+    selected = set()
+    for policy in policies:
+        component = policy.component.upper()
+        keys = [key for key in definitions if key[0] == component]
         if policy.restrict_codes_by_family:
-            valid_codes = {
-                item.code.upper()
-                for item in policy.code_families
-                if family_key in {normalize_family(value) for value in item.families}
-            }
-            policy_keys = [key for key in policy_keys if definitions[key]["codes"] & valid_codes]
-        selected.update(policy_keys)
+            valid_codes = _independent_codes_for_family(policy, family_key)
+            keys = [key for key in keys if definitions[key]["codes"] & valid_codes]
+        selected.update(keys)
+    return selected
+
+
+def _selected_components(
+    padron: str,
+    family: str,
+    plan_rows: list[PlanSourceRow],
+    definitions: dict[tuple[str, str], dict[str, Any]],
+    by_code: dict[str, set[tuple[str, str]]],
+    context: ComponentContext,
+) -> tuple[set[tuple[str, str]], dict[tuple[str, str], set[str]], dict[tuple[str, str], set[int]]]:
+    family_key = normalize_family(family)
+    plan_codes, plan_source_rows = _planned_component_rows(plan_rows, family_key, by_code)
+    selected = set(plan_codes)
+    selected.update(key for key in _observed_component_keys(padron, context) if key in definitions)
+    selected.update(
+        _independent_component_keys(definitions, context.independent_policies.values(), family_key)
+    )
     return selected, plan_codes, plan_source_rows
+
+
+def _observed_component_code(padron, key, context):
+    recorded = context.recorded_component.get((padron, *key))
+    if recorded and recorded.code:
+        return recorded.code.upper()
+    event = context.latest.get((padron, *key))
+    if event:
+        return next((code for code in str(event[3]).split(" | ") if code), None)
+    return None
 
 
 def _representative_code(
@@ -141,25 +171,14 @@ def _representative_code(
     context: ComponentContext,
     family: str,
 ) -> str:
-    recorded = context.recorded_component.get((padron, *key))
-    if recorded and recorded.code:
-        return recorded.code.upper()
-    event = context.latest.get((padron, *key))
-    if event:
-        event_codes = [code for code in str(event[3]).split(" | ") if code]
-        if event_codes:
-            return event_codes[0]
+    observed = _observed_component_code(padron, key, context)
+    if observed:
+        return observed
     candidates = set(plan_codes or definition["codes"])
     policy = context.independent_policies.get(key[0])
     if policy and policy.restrict_codes_by_family:
-        family_key = normalize_family(family)
-        valid_codes = {
-            item.code.upper()
-            for item in policy.code_families
-            if family_key in {normalize_family(value) for value in item.families}
-        }
-        candidates &= valid_codes
-    return next(iter(sorted(candidates)), "")
+        candidates &= _independent_codes_for_family(policy, normalize_family(family))
+    return min(candidates, default="")
 
 
 def _state_for_progress(

@@ -61,9 +61,7 @@ def _component_key(component: Any, system: Any) -> tuple[str, str]:
     return (_identity(component), _identity(system))
 
 
-def build_component_fleet_index(vehicle_sheets: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Summarize each controlled component across the current fleet snapshot."""
-
+def _group_fleet_components(vehicle_sheets):
     grouped: dict[tuple[str, str], dict[str, Any]] = {}
     for source in vehicle_sheets:
         sheet = source.get("sheet") or {}
@@ -82,46 +80,47 @@ def build_component_fleet_index(vehicle_sheets: list[dict[str, Any]]) -> list[di
                 },
             )
             group["vehicles"].append((source, item))
+    return grouped
 
-    summaries: list[dict[str, Any]] = []
-    for group in grouped.values():
-        rows = group.pop("vehicles")
-        counts = Counter(item.get("state") or "Revisar" for _, item in rows)
-        frequencies = sorted(
-            {
-                float(item["progress"]["frequency_km"])
-                for _, item in rows
-                if item.get("progress", {}).get("frequency_km") is not None
-            }
-        )
-        summaries.append(
-            {
-                **group,
-                "vehicle_count": len(rows),
-                "attention_count": sum(counts.get(state, 0) for state in ATTENTION_STATES),
-                "planned_vehicle_count": sum(bool(item.get("planned")) for _, item in rows),
-                "state_counts": dict(
-                    sorted(counts.items(), key=lambda pair: STATE_PRIORITY.get(pair[0], 99))
-                ),
-                "families": sorted(
-                    {
-                        normalize_identifier(source.get("family"))
-                        for source, _ in rows
-                        if normalize_identifier(source.get("family"))
-                    }
-                ),
-                "frequency_min_km": frequencies[0] if frequencies else None,
-                "frequency_max_km": frequencies[-1] if frequencies else None,
-            }
-        )
-    summaries.sort(
+
+def _summarize_fleet_component(group):
+    rows = group["vehicles"]
+    counts = Counter(item.get("state") or "Revisar" for _, item in rows)
+    frequencies = {
+        float(frequency)
+        for _, item in rows
+        if (frequency := item.get("progress", {}).get("frequency_km")) is not None
+    }
+    return {
+        "component": group["component"],
+        "system": group["system"],
+        "vehicle_count": len(rows),
+        "attention_count": sum(counts.get(state, 0) for state in ATTENTION_STATES),
+        "planned_vehicle_count": sum(bool(item.get("planned")) for _, item in rows),
+        "state_counts": dict(
+            sorted(counts.items(), key=lambda pair: STATE_PRIORITY.get(pair[0], 99))
+        ),
+        "families": sorted(
+            {family for source, _ in rows if (family := normalize_identifier(source.get("family")))}
+        ),
+        "frequency_min_km": min(frequencies, default=None),
+        "frequency_max_km": max(frequencies, default=None),
+    }
+
+
+def build_component_fleet_index(vehicle_sheets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Summarize each controlled component across the current fleet snapshot."""
+    return sorted(
+        (
+            _summarize_fleet_component(group)
+            for group in _group_fleet_components(vehicle_sheets).values()
+        ),
         key=lambda item: (
             -item["attention_count"],
             item["system"].upper(),
             item["component"].upper(),
-        )
+        ),
     )
-    return summaries
 
 
 def build_component_fleet_detail(
@@ -332,15 +331,15 @@ def search_component_fleet_index(index, query="", systems=(), code_options=None)
     from allin_core.text_search import text_search
 
     pattern = text_search(query)
-    selected_systems = {_identity(value) for value in systems if _identity(value)}
+    restricted = not pattern.unrestricted
+    selected_systems = set(map(_identity, systems)) - {""}
+    options = code_options or {}
     result = []
     for item in index:
         if selected_systems and _identity(item["system"]) not in selected_systems:
             continue
-        codes = (code_options or {}).get((item["component"], item["system"]), ())
-        matches = sorted(
-            {code for code in codes if not pattern.unrestricted and pattern.matches(code)}
-        )
+        codes = options.get((item["component"], item["system"]), ())
+        matches = sorted({code for code in codes if pattern.matches(code)}) if restricted else []
         if pattern.matches_fields((item["component"], item["system"]), joined=True) or matches:
             result.append({**item, "matched_codes": matches})
     return result
