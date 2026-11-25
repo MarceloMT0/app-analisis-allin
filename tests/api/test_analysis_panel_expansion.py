@@ -7,7 +7,7 @@ from allin_persistence import (
     DerivedProjectionSnapshot,
 )
 from allin_persistence.performance_models import PublishedQueryData
-from sqlalchemy import select
+from sqlalchemy import event, select
 from test_analysis_outputs import seed
 from test_compatibility_api import db as db
 from test_compatibility_api import request
@@ -205,10 +205,23 @@ def test_published_current_historical_and_projection_scopes_are_independent(db):
     )
     assert thirty.status_code == 200, thirty.text
     assert thirty.json()["value"] == 1 and thirty.json()["cost"] == 0
-    sixty = request(
-        "GET", BASE + "/tarjeta", params={**common, "domain": "projection", "horizon": 60}
-    ).json()
+    need_queries = []
+
+    def track(connection, cursor, statement, parameters, context, executemany):
+        if "projection-need" in parameters:
+            need_queries.append(statement)
+
+    with factory() as session:
+        engine = session.get_bind()
+    event.listen(engine, "before_cursor_execute", track)
+    try:
+        sixty = request(
+            "GET", BASE + "/tarjeta", params={**common, "domain": "projection", "horizon": 60}
+        ).json()
+    finally:
+        event.remove(engine, "before_cursor_execute", track)
     assert sixty["value"] == 2 and sixty["unresolved"] == 1 and sixty["cost"] == 0
+    assert len(need_queries) == 1
     assert (
         request(
             "GET", BASE + "/tarjeta", params={**common, "domain": "projection", "padron": ["2"]}
