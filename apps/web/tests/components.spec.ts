@@ -2791,16 +2791,22 @@ test('controlled components paginate all groups without dropping the system filt
 
 test('component inbox reaches every page and search resets its own offset', async ({ page }) => {
   await fixture(page);
+  const secondPageRequested = deferResponse();
+  const releaseSecondPage = deferResponse();
   const codes = Array.from(
     { length: 55 },
     (_, index) => `QA-INBOX-${String(index).padStart(3, '0')}`,
   );
-  await page.route('**/preventivos/componentes/mesa/bandeja?*', (route) => {
+  await page.route('**/preventivos/componentes/mesa/bandeja?*', async (route) => {
     const params = new URL(route.request().url()).searchParams;
     const offset = Number(params.get('offset') ?? 0),
       query = params.get('query');
     expect(params.get('component')).toBe('ACEITE MOTOR');
     expect(params.get('system')).toBe('SISTEMAS GENERALES');
+    if (offset === 25 && !query) {
+      secondPageRequested.resolve();
+      await releaseSecondPage.promise;
+    }
     const matching = codes.filter((code) => !query || code.includes(query));
     return route.fulfill({
       json: {
@@ -2834,6 +2840,15 @@ test('component inbox reaches every page and search resets its own offset', asyn
     nodes.map((node) => node.getAttribute('data-code')),
   );
   await pager.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  try {
+    await secondPageRequested.promise;
+    await expect(inbox.getByRole('status')).toContainText('Buscando…');
+    await expect(pager).toContainText('1–25 de 55');
+    await expect(cards.first()).toHaveAttribute('data-code', codes[0]);
+    await expect(pager.getByRole('button', { name: 'Siguiente', exact: true })).toBeDisabled();
+  } finally {
+    releaseSecondPage.resolve();
+  }
   await expect(pager).toContainText('26–50 de 55');
   seen.push(
     ...(await cards.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-code')))),
@@ -2853,6 +2868,62 @@ test('component inbox reaches every page and search resets its own offset', asyn
   await expect(cards).toHaveCount(1);
   await expect(cards).toHaveAttribute('data-code', 'QA-INBOX-054');
   await expect(pager).toHaveCount(0);
+});
+
+test('component inbox hides suggestions during a pending change to discarded products', async ({
+  page,
+}) => {
+  await fixture(page);
+  const requested = deferResponse();
+  const release = deferResponse();
+  await page.route('**/preventivos/componentes/mesa/bandeja?*', async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const discarded = params.get('view') === 'discarded';
+    if (discarded) {
+      requested.resolve();
+      await release.promise;
+    }
+    const code = discarded ? 'QA-DISCARDED' : 'QA-SUGGESTED';
+    return route.fulfill({
+      json: {
+        items: [
+          {
+            code,
+            description: code,
+            is_active: true,
+            activity_version: null,
+            classification_version: null,
+            policy_version: null,
+            destinations: [],
+            dismissed: discarded,
+          },
+        ],
+        total: 1,
+        counts: { all: 2, suggested: 1, discarded: 1 },
+        offset: 0,
+        limit: 25,
+        batch_key: 'QA',
+      },
+    });
+  });
+  await page.goto(
+    '/app/catalogo/componentes/detalle?entity_component=ACEITE+MOTOR&entity_system=SISTEMAS+GENERALES',
+    { waitUntil: 'domcontentloaded' },
+  );
+  const inbox = page.getByRole('complementary', { name: 'Sin clasificar', exact: true });
+  const old = inbox.locator('[data-code="QA-SUGGESTED"]');
+  await expect(old).toBeVisible();
+  try {
+    await inbox.getByRole('button', { name: /^Descartados/ }).click();
+    await requested.promise;
+    await expect(inbox.getByRole('status')).toContainText('Buscando…');
+    await expect(old).toHaveCount(0);
+    await expect(inbox.getByText('Sin descartados', { exact: true })).toHaveCount(0);
+  } finally {
+    release.resolve();
+  }
+  await expect(inbox.locator('[data-code="QA-DISCARDED"]')).toBeVisible();
+  await expect(inbox.getByRole('status')).toHaveCount(0);
 });
 
 async function observedCodeFixture(

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, Check, LoaderCircle, Plus, Search } from 'lucide-react';
 import { api, date, type ControlledComponentDetail, type ControlledComponentPanel } from './api';
 import { DetailTabs, Empty, ErrorBox } from './ui';
@@ -13,6 +13,7 @@ import {
 } from './TechnicalCompatibility';
 import { WorkspaceMenu } from './WorkspaceMenu';
 import { WorkspaceCodeTile } from './WorkspaceCodeTile';
+import { WorkspaceInboxPanel } from './WorkspaceInboxPanel';
 import { OilProposals } from './OilProposals';
 import { WorkspaceFrequencies } from './WorkspaceFrequencies';
 import { WorkspacePlan } from './WorkspacePlan';
@@ -31,6 +32,8 @@ import './styles/component-board.css';
 import { navigate, useViewState } from './navigation';
 import { DetailFrame } from './DetailFrame';
 import { textSearch, searchHint } from './textSearch';
+import { sameReadScope } from './queryFilters';
+import { visibleWorkspaceInbox } from './workspaceInboxScope';
 
 export function ComponentWorkspace({
   component,
@@ -156,22 +159,19 @@ export function ComponentWorkspace({
       document.removeEventListener('keydown', escape, true);
     };
   }, []);
+  const inboxRequest = new URLSearchParams({
+    component,
+    system,
+    query: search,
+    view: inboxView,
+    offset: String(offset),
+  }).toString();
   const workspace = useQuery({
-    queryKey: ['component-workspace', component, system, search, inboxView, offset],
-    queryFn: ({ signal }) =>
-      workspaceApi<WorkspaceInbox>(
-        '/bandeja?' +
-          new URLSearchParams({
-            component,
-            system,
-            query: search,
-            view: inboxView,
-            offset: String(offset),
-          }),
-        { signal },
-      ),
+    queryKey: ['component-workspace', component, inboxRequest],
+    queryFn: ({ signal }) => workspaceApi<WorkspaceInbox>('/bandeja?' + inboxRequest, { signal }),
     enabled: canReadWorkspace,
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, query) =>
+      sameReadScope(query?.queryKey[2], inboxRequest) ? previous : undefined,
   });
   const settings = useQuery({
     queryKey: ['component-workspace-configuration', component, system],
@@ -194,8 +194,15 @@ export function ComponentWorkspace({
   );
   const policyByCode = useMemo(() => new Map(policies.map((row) => [row.code, row])), [policies]);
   const configuration = settings.data;
-  const inbox =
-    workspace.data?.batch_key === configuration?.batch_key ? workspace.data : configuration;
+  const searchReady = query === search;
+  const inboxPending = !searchReady || workspace.isFetching;
+  const inbox = searchReady
+    ? visibleWorkspaceInbox(
+        workspace.data,
+        configuration,
+        !workspace.isFetching && !workspace.error,
+      )
+    : undefined;
   async function refresh(message?: string) {
     await Promise.all(
       [
@@ -699,95 +706,22 @@ export function ComponentWorkspace({
                 </WorkspaceMenu>
               </div>
               <div className="cw-workbench">
-                <aside
-                  className={`cw-inbox ${hover === 'unclassified' ? 'cw-drop-hover' : ''}`}
-                  aria-label="Sin clasificar"
-                  {...dropProps('unclassified')}
-                >
-                  <div className="cw-inbox-title">
-                    <h3>Sin clasificar</h3>
-                    <span className="cw-caption">{inbox?.counts.all ?? '…'}</span>
-                  </div>
-                  <div className="cw-source-tabs">
-                    {(['suggested', 'all', 'discarded'] as const).map((view) => (
-                      <button
-                        aria-pressed={view === inboxView}
-                        key={view}
-                        onClick={() => {
-                          setInboxView(view);
-                          setOffset(0);
-                        }}
-                      >
-                        {view === 'suggested'
-                          ? `Sugeridos (${inbox?.counts.suggested ?? 0})`
-                          : view === 'discarded'
-                            ? `Descartados (${inbox?.counts.discarded ?? 0})`
-                            : 'Todos'}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="cw-inbox-keywords">
-                    <span className="cw-caption">
-                      {variants.length ? 'Componente y variantes' : 'Componente'}
-                    </span>
-                    <button
-                      className="text-button"
-                      disabled={!configuration}
-                      onClick={() => setDialog({ type: 'all-keywords' })}
-                    >
-                      Palabras clave
-                    </button>
-                  </div>
-                  <div className="cw-inbox-codes">
-                    {workspace.isFetching && (
-                      <span className="cw-caption" role="status">
-                        Buscando…
-                      </span>
-                    )}
-                    {inbox?.items.map((row) => codeTile(row.code, row))}
-                    {inbox && !inbox.total && (
-                      <div className="cw-drop-placeholder">
-                        {inboxView === 'suggested'
-                          ? 'Sin sugerencias'
-                          : inboxView === 'discarded'
-                            ? 'Sin descartados'
-                            : 'Sin códigos pendientes'}
-                        {inboxView === 'suggested' && (
-                          <button
-                            className="text-button"
-                            onClick={() => {
-                              setInboxView('all');
-                              setOffset(0);
-                            }}
-                          >
-                            Ver todos
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                  {inbox && inbox.total > 25 && (
-                    <div className="cw-inbox-pager">
-                      <button
-                        className="text-button"
-                        disabled={!offset || workspace.isFetching}
-                        onClick={() => setOffset(Math.max(0, offset - 25))}
-                      >
-                        Anterior
-                      </button>
-                      <span className="cw-caption">
-                        {offset + 1}–{Math.min(offset + 25, inbox.total)} de {inbox.total}
-                      </span>
-                      <button
-                        className="text-button"
-                        disabled={offset + 25 >= inbox.total || workspace.isFetching}
-                        onClick={() => setOffset(offset + 25)}
-                      >
-                        Siguiente
-                      </button>
-                    </div>
-                  )}
-                </aside>
+                <WorkspaceInboxPanel
+                  inbox={inbox}
+                  view={inboxView}
+                  pending={inboxPending}
+                  highlighted={hover === 'unclassified'}
+                  drop={dropProps('unclassified')}
+                  variantCount={variants.length}
+                  canEditKeywords={Boolean(configuration)}
+                  renderCode={(row) => codeTile(row.code, row)}
+                  onView={(view) => {
+                    setInboxView(view);
+                    setOffset(0);
+                  }}
+                  onPage={setOffset}
+                  onKeywords={() => setDialog({ type: 'all-keywords' })}
+                />
                 <section className="cw-destinations" aria-label="En este componente">
                   <div className="cw-destinations-heading">
                     <h3>En este componente</h3>
