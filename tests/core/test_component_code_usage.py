@@ -136,6 +136,24 @@ def test_same_work_order_app_and_erp_are_one_change_with_app_odometer():
     assert row["start"]["maintenance_record_ids"] == ["1"]
 
 
+def test_recorded_change_without_odometer_uses_first_reading_that_day():
+    day = date(2026, 9, 1)
+    cutoff = date(2026, 9, 2)
+    series = [
+        OdometerReading(day, 1000, 1),
+        OdometerReading(day, 30, 2),
+        OdometerReading(cutoff, 170, 3),
+        OdometerReading(date(2026, 9, 3), 400, 4),
+    ]
+    recorded = confirmation(1, "FILTER.N", ot="QA-OT")
+    c = context(readings=series, cutoff=cutoff, recorded=[recorded])
+    row = build_component_code_usages(c, [recorded])[0]
+    assert c.recorded_component[("QA-1", "FILTRO", "MOTOR")].odometer_km == 1000
+    assert row["start"]["odometer_km"] == 1000
+    assert row["start"]["source_rows"] == [2]
+    assert row["distance_km"] == 200
+
+
 def test_multicode_and_unordered_same_day_changes_are_not_claimed_installed():
     for day, ot in [("2026-09-01", "QA-OT"), ("2026-09-01", "OTHER-OT")]:
         c = usage_context(
@@ -167,4 +185,43 @@ def test_no_evidence_and_future_confirmations_do_not_invent_an_installation():
     c = usage_context([])
     assert build_component_code_usages(c, [confirmation(6)]) == []
     assert empty_code_usage("FILTER.N")["status"] == "sin_registro"
+
+
+def test_only_external_replacement_closes_existing_exact_code_use():
+    base = usage_context([sale()])
+    fields = {"padron": "QA-1", "component": "Filtro", "system": "Motor"}
+    history = [
+        {
+            **fields,
+            "id": "repair",
+            "condition": "repair",
+            "performed_on": "2026-09-02",
+            "odometer_km": 1100,
+            "code": "",
+        },
+        {
+            **fields,
+            "id": "install",
+            "condition": "new",
+            "performed_on": "2026-09-04",
+            "odometer_km": 1170,
+            "code": "OTHER.N",
+        },
+        {
+            **fields,
+            "id": "future",
+            "condition": "new",
+            "performed_on": "2026-09-06",
+            "odometer_km": 1300,
+            "code": "FUTURE.N",
+        },
+    ]
+    rows = {
+        row["code"]: row
+        for row in build_component_code_usages(replace(base, interventions=history), [])
+    }
+    assert set(rows) == {"FILTER.N", "OTHER.N"}
+    assert rows["FILTER.N"]["distance_km"] == 170
+    assert rows["FILTER.N"]["end"]["intervention_id"] == "install"
+    assert rows["OTHER.N"]["distance_km"] == 30
     assert empty_code_usage("FILTER.N")["distance_km"] is None

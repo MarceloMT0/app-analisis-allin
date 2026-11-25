@@ -142,6 +142,196 @@ def apply_change_minimums_to_context(
     )
 
 
+_UNCERTAIN_LIQUID_CANCELLATION = "Anulación sin unidad; cantidad neta no confirmada."
+
+
+def _source_sale_scope(row):
+    return (
+        erp.key(row.get("Padron")),
+        erp.key(row.get("Orden Mantenimiento")),
+        erp.upper_key(row.get("Codigo Producto")),
+    )
+
+
+def _context_sales(sales, fleet, cutoff):
+    cancellations = defaultdict(list)
+    selected = []
+    for source in sales:
+        row = source.values
+        day = erp.as_date(row.get("Fecha Movimiento"))
+        if day is None or day > cutoff or erp.key(row.get("Padron")) not in fleet:
+            continue
+        if not math.isfinite(erp.num(row.get("Cantidad"))):
+            raise ValueError(f"Cantidad ERP no finita en fila {source.row_number}.")
+        row = {**row, "_source_row": source.row_number}
+        selected.append(row)
+        if erp.is_anulacion_salida(row):
+            cancellations[_source_sale_scope(row)].append(source.row_number)
+    return selected, cancellations
+
+
+def _source_evidence_rows(net, cancellation_rows):
+    evidence = defaultdict(list)
+    for row in net:
+        p, ot, code = row["_padron"], row["_ot"], row["_code"]
+        evidence[(p, row["_fecha"].isoformat(), ot, code)].append(
+            {
+                "row": row["_source_row"],
+                "cancellation_rows": cancellation_rows.get((p, ot, code), []),
+                "unit": erp.key(row.get("Unidad") or row.get("Unidad Medida")),
+            }
+        )
+    return dict(evidence)
+
+
+def _uncertain_liquid_orders(rows):
+    # A cancellation without unit cannot reduce a proven quantity for a known unit.
+    return {
+        _source_sale_scope(row)
+        for row in rows
+        if erp.is_anulacion_salida(row)
+        and abs(erp.num(row.get("Cantidad"))) > 0.000001
+        and not erp.key(row.get("Unidad") or row.get("Unidad Medida"))
+    }
+
+
+def _master_classifications(masters):
+    classifications = defaultdict(set)
+    for row in masters:
+        if erp.is_active(row.get("Activo en Ficha")):
+            classifications[erp.upper_key(row.get("Codigo Producto"))].add(
+                (erp.upper_key(row.get("Componente Controlado")), erp.upper_key(row.get("Sistema")))
+            )
+    return classifications
+
+
+def _mark_liquid_evidence(liquid_net, uncertain_orders):
+    return [
+        {
+            **row,
+            "_quantity_issue": _UNCERTAIN_LIQUID_CANCELLATION
+            if (row["_padron"], row["_ot"], row["_code"]) in uncertain_orders
+            else "",
+        }
+        for row in liquid_net
+    ]
+
+
+def _interval_quantity_buckets(liquid_net, families, targets, scope):
+    amounts = defaultdict(lambda: defaultdict(float))
+    uncertain = set()
+    for row in liquid_net:
+        padron = row["_padron"]
+        for component, system in targets[row["_code"]]:
+            if (component, families[padron]) not in scope:
+                continue
+            key = padron, erp.date_text(row["_fecha"]), row["_ot"], component, system
+            unit = erp.upper_key(row.get("Unidad") or row.get("Unidad Medida"))
+            if row["_quantity_issue"]:
+                uncertain.add((key, unit))
+            amounts[key][unit] += erp.num(row.get("Cantidad"))
+    return amounts, uncertain
+
+
+def _interval_quantities(liquid_net, families, targets, scope):
+    amounts, uncertain = _interval_quantity_buckets(liquid_net, families, targets, scope)
+    return {
+        key: [
+            {
+                "unit": unit,
+                "quantity": amount,
+                "issue": _UNCERTAIN_LIQUID_CANCELLATION if (key, unit) in uncertain else "",
+            }
+            for unit, amount in sorted(values.items())
+        ]
+        for key, values in amounts.items()
+    }
+
+
+def _prepare_liquid_intervals(plans, masters, selected, fleet, km, scope, reconcile):
+    if scope is None:
+        return None, {}, []
+    components = {component for component, _ in scope}
+    liquid_masters = [
+        row for row in masters if erp.upper_key(row.get("Componente Controlado")) in components
+    ]
+    codes = {erp.upper_key(row.get("Codigo Producto")) for row in liquid_masters}
+    liquid_rows = [row for row in selected if erp.upper_key(row.get("Codigo Producto")) in codes]
+    net, cancellations = reconcile(liquid_rows, fleet, separate_units=True)
+    liquid_net = _mark_liquid_evidence(net, _uncertain_liquid_orders(liquid_rows))
+    families = {
+        padron: erp.normalized_family_key(fleet[padron][3])
+        for padron in {row["_padron"] for row in liquid_net}
+    }
+    quantities = _interval_quantities(
+        liquid_net, families, _master_classifications(liquid_masters), scope
+    )
+    events = erp.build_salidas_eventos(
+        {"Maestro": liquid_masters, "PlanComponentes": plans},
+        fleet,
+        km,
+        liquid_net,
+        cancellations,
+        include_fact_rows=False,
+        apply_minimum_quantities=False,
+        expand_groups=False,
+    )[2]
+    return (
+        [event for event in events if (erp.upper_key(event[6]), families[event[2]]) in scope],
+        quantities,
+        liquid_net,
+    )
+
+
+def _plan_frequency_sources(plan_rows, classifications):
+    exact, by_component = defaultdict(list), defaultdict(list)
+    for source in plan_rows:
+        row = source.values
+        types = {part.strip() for part in erp.upper_key(row.get("TIPOS_ACTIVIDAD")).split("|")}
+        if not erp.is_active(row.get("ACTIVO_PLAN")) or "CAMBIO" not in types:
+            continue
+        family = erp.normalized_family_key(row.get("FAMILIA"))
+        code = erp.upper_key(row.get("CODIGO_PRODUCTO"))
+        exact[(family, code)].append(source.row_number)
+        for component, _ in classifications.get(code, ()):
+            by_component[(family, component)].append(source.row_number)
+    return dict(exact), dict(by_component)
+
+
+def confirmed_change_odometer(change, km):
+    if change.odometer_km is not None:
+        return change.odometer_km
+    return next(
+        (total for day, _, total in km.get(change.padron, ()) if day == change.performed_on),
+        None,
+    )
+
+
+def _confirmation_order(change):
+    return change.performed_on, change.odometer_km, change.work_order, change.maintenance_record_id
+
+
+def _retain_newer_confirmation(index, key, change):
+    previous = index.get(key)
+    if previous is None or _confirmation_order(change) > _confirmation_order(previous):
+        index[key] = change
+
+
+def _recorded_change_indexes(changes, cutoff, km):
+    exact, by_component = {}, {}
+    for change in changes:
+        if change.performed_on > cutoff or not change.component:
+            continue
+        odometer = confirmed_change_odometer(change, km)
+        if odometer is None:
+            continue
+        updated = replace(change, odometer_km=odometer)
+        scope = updated.padron, updated.component.upper(), updated.system.upper()
+        _retain_newer_confirmation(exact, (*scope, updated.code.upper()), updated)
+        _retain_newer_confirmation(by_component, scope, updated)
+    return exact, by_component
+
+
 def build_component_context(
     plan_rows: list[PlanSourceRow],
     master_rows: list[PlanSourceRow],
@@ -155,29 +345,10 @@ def build_component_context(
     *,
     reconcile=erp.salidas_netas_por_anulacion,
 ) -> ComponentContext:
-    plans = [r.values for r in plan_rows]
-    masters = historical_master_rows(r.values for r in master_rows)
-    km = {p: cumulative_readings(values) for p, values in readings.items()}
-    source_rows: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
-    cancellation_rows: dict[tuple[str, str, str], list[int]] = defaultdict(list)
-    selected = []
-    for source in sales:
-        row = source.values
-        day = erp.as_date(row.get("Fecha Movimiento"))
-        if day is None or day > cutoff or erp.key(row.get("Padron")) not in fleet:
-            continue
-        if not math.isfinite(erp.num(row.get("Cantidad"))):
-            raise ValueError(f"Cantidad ERP no finita en fila {source.row_number}.")
-        row = {**row, "_source_row": source.row_number}
-        selected.append(row)
-        if erp.is_anulacion_salida(row):
-            cancellation_rows[
-                (
-                    erp.key(row.get("Padron")),
-                    erp.key(row.get("Orden Mantenimiento")),
-                    erp.upper_key(row.get("Codigo Producto")),
-                )
-            ].append(source.row_number)
+    plans = [source.values for source in plan_rows]
+    masters = historical_master_rows(source.values for source in master_rows)
+    km = {padron: cumulative_readings(values) for padron, values in readings.items()}
+    selected, cancellation_rows = _context_sales(sales, fleet, cutoff)
     net, cancellations = reconcile(selected, fleet)
     insufficient_outputs = []
     events = erp.build_salidas_eventos(
@@ -189,185 +360,34 @@ def build_component_context(
         include_fact_rows=False,
         insufficient_outputs=insufficient_outputs,
     )[2]
-    output_interval_events = None
-    output_interval_quantities = {}
-    liquid_net = []
-    if output_interval_families is not None:
-        liquid_components = {component for component, _ in output_interval_families}
-        liquid_masters = [
-            row
-            for row in masters
-            if erp.upper_key(row.get("Componente Controlado")) in liquid_components
-        ]
-        liquid_codes = {erp.upper_key(row.get("Codigo Producto")) for row in liquid_masters}
-        liquid_rows = [
-            row for row in selected if erp.upper_key(row.get("Codigo Producto")) in liquid_codes
-        ]
-        liquid_net, liquid_cancellations = reconcile(liquid_rows, fleet, separate_units=True)
-        # A cancellation without a unit cannot safely reduce a known-unit amount.
-        uncertain_units = {
-            (
-                erp.key(row.get("Padron")),
-                erp.key(row.get("Orden Mantenimiento")),
-                erp.upper_key(row.get("Codigo Producto")),
-            )
-            for row in liquid_rows
-            if erp.is_anulacion_salida(row)
-            and abs(erp.num(row.get("Cantidad"))) > 0.000001
-            and not erp.key(row.get("Unidad") or row.get("Unidad Medida"))
-        }
-        liquid_net = [
-            {
-                **row,
-                "_quantity_issue": "Anulación sin unidad; cantidad neta no confirmada."
-                if (row["_padron"], row["_ot"], row["_code"]) in uncertain_units
-                else "",
-            }
-            for row in liquid_net
-        ]
-        quantity_targets: dict[str, set[tuple[str, str]]] = defaultdict(set)
-        for row in liquid_masters:
-            if erp.is_active(row.get("Activo en Ficha")):
-                quantity_targets[erp.upper_key(row.get("Codigo Producto"))].add(
-                    (
-                        erp.upper_key(row.get("Componente Controlado")),
-                        erp.upper_key(row.get("Sistema")),
-                    )
-                )
-        quantities: dict[tuple[str, str, str, str, str], dict[str, float]] = defaultdict(
-            lambda: defaultdict(float)
-        )
-        uncertain_quantities = set()
-        for row in liquid_net:
-            padron = row["_padron"]
-            family = erp.normalized_family_key(fleet[padron][3])
-            for component, system in quantity_targets[row["_code"]]:
-                if (component, family) in output_interval_families:
-                    event_key = padron, erp.date_text(row["_fecha"]), row["_ot"], component, system
-                    unit = erp.upper_key(row.get("Unidad") or row.get("Unidad Medida"))
-                    if (padron, row["_ot"], row["_code"]) in uncertain_units:
-                        uncertain_quantities.add((event_key, unit))
-                    quantities[event_key][unit] += erp.num(row.get("Cantidad"))
-        output_interval_quantities = {
-            event_key: [
-                {
-                    "unit": unit,
-                    "quantity": quantity,
-                    "issue": "Anulación sin unidad; cantidad neta no confirmada."
-                    if (event_key, unit) in uncertain_quantities
-                    else "",
-                }
-                for unit, quantity in sorted(units.items())
-            ]
-            for event_key, units in quantities.items()
-        }
-        output_interval_events = [
-            event
-            for event in erp.build_salidas_eventos(
-                {"Maestro": liquid_masters, "PlanComponentes": plans},
-                fleet,
-                km,
-                liquid_net,
-                liquid_cancellations,
-                include_fact_rows=False,
-                apply_minimum_quantities=False,
-                expand_groups=False,
-            )[2]
-            if (erp.upper_key(event[6]), erp.normalized_family_key(fleet[event[2]][3]))
-            in output_interval_families
-        ]
-    for row in net:
-        p, ot, code = row["_padron"], row["_ot"], row["_code"]
-        source_rows[(p, row["_fecha"].isoformat(), ot, code)].append(
-            {
-                "row": row["_source_row"],
-                "cancellation_rows": cancellation_rows.get((p, ot, code), []),
-                "unit": erp.key(row.get("Unidad") or row.get("Unidad Medida")),
-            }
-        )
-    # Do not silently skip a newer ambiguous/zero-km event in favour of an older one.
+    interval_events, interval_quantities, liquid_net = _prepare_liquid_intervals(
+        plans, masters, selected, fleet, km, output_interval_families, reconcile
+    )
+    evidence_rows = _source_evidence_rows(net, cancellation_rows)
+    # Keep a newer ambiguous or zero-km event instead of using an earlier change.
     latest = _latest_changes(events)
     exact, by_component = erp.build_family_component_frequency_lookup(plans, masters)
-    frequency_rows: dict[tuple[str, str], list[int]] = defaultdict(list)
-    component_frequency_rows: dict[tuple[str, str], list[int]] = defaultdict(list)
-    classifications: dict[str, set[tuple[str, str]]] = defaultdict(set)
-    for row in masters:
-        if erp.is_active(row.get("Activo en Ficha")):
-            classifications[erp.upper_key(row.get("Codigo Producto"))].add(
-                (erp.upper_key(row.get("Componente Controlado")), erp.upper_key(row.get("Sistema")))
-            )
-    for source in plan_rows:
-        row = source.values
-        types = {t.strip() for t in erp.upper_key(row.get("TIPOS_ACTIVIDAD")).split("|")}
-        if erp.is_active(row.get("ACTIVO_PLAN")) and "CAMBIO" in types:
-            family = erp.normalized_family_key(row.get("FAMILIA"))
-            code = erp.upper_key(row.get("CODIGO_PRODUCTO"))
-            frequency_rows[(family, code)].append(source.row_number)
-            for component, _ in classifications.get(code, set()):
-                component_frequency_rows[(family, component)].append(source.row_number)
-    recorded_exact = {}
-    recorded_component = {}
-    for change in recorded_changes or []:
-        if change.performed_on > cutoff or not change.component:
-            continue
-        resolved_odometer = change.odometer_km
-        if resolved_odometer is None:
-            resolved_odometer = next(
-                (
-                    total
-                    for reading_date, _distance, total in km.get(change.padron, [])
-                    if reading_date == change.performed_on
-                ),
-                None,
-            )
-        if resolved_odometer is None:
-            continue
-        resolved_change = replace(change, odometer_km=resolved_odometer)
-        base = (
-            resolved_change.performed_on,
-            resolved_odometer,
-            resolved_change.work_order,
-            resolved_change.maintenance_record_id,
-        )
-        exact_key = (
-            resolved_change.padron,
-            resolved_change.component.upper(),
-            resolved_change.system.upper(),
-            resolved_change.code.upper(),
-        )
-        component_key = exact_key[:3]
-        current_exact = recorded_exact.get(exact_key)
-        current_component = recorded_component.get(component_key)
-        if current_exact is None or base > (
-            current_exact.performed_on,
-            current_exact.odometer_km,
-            current_exact.work_order,
-            current_exact.maintenance_record_id,
-        ):
-            recorded_exact[exact_key] = resolved_change
-        if current_component is None or base > (
-            current_component.performed_on,
-            current_component.odometer_km,
-            current_component.work_order,
-            current_component.maintenance_record_id,
-        ):
-            recorded_component[component_key] = resolved_change
+    classifications = _master_classifications(masters)
+    frequency_rows, component_frequency_rows = _plan_frequency_sources(plan_rows, classifications)
+    recorded_exact, recorded_component = _recorded_change_indexes(
+        recorded_changes or (), cutoff, km
+    )
     return ComponentContext(
         cutoff,
         km,
         latest,
         exact,
         by_component,
-        dict(frequency_rows),
-        dict(component_frequency_rows),
-        dict(source_rows),
-        {c for c, targets in classifications.items() if len(targets) > 1},
+        frequency_rows,
+        component_frequency_rows,
+        evidence_rows,
+        {code for code, targets in classifications.items() if len(targets) > 1},
         recorded_exact,
         recorded_component,
         {policy.component.upper(): policy for policy in independent_policies or []},
         events,
-        output_interval_events,
-        output_interval_quantities,
+        interval_events,
+        interval_quantities,
         insufficient_outputs=insufficient_outputs,
         liquid_net_rows=liquid_net,
     )
