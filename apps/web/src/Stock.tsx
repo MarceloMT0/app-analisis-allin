@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw, Upload, Warehouse } from 'lucide-react';
 import { appApi, date, number } from './api';
-import { navigate, useLocation, useViewActive } from './navigation';
+import { navigateViewQuery, useLocation, useQueryDraft, useViewActive } from './navigation';
+import type { ViewQueryPatch } from './queryFilters';
 import { canWrite } from './session';
 import { ErrorBox, Empty, Modal } from './ui';
 import { MultiSelectFilter } from './MultiSelectFilter';
@@ -25,26 +26,30 @@ const offset = (value: string | null) =>
   value && /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : 0;
 const optionsKey = (calculation: string | null) => ['stock-options', calculation];
 
-function update(values: Record<string, string | string[] | null>, reset = false, replace = false) {
-  const url = new URL(window.location.href);
-  if (reset)
-    for (const key of [
-      'offset',
-      'stockProduct',
-      'stockUnit',
-      'needsOffset',
-      'positionsOffset',
-      'alternativesOffset',
-      'stockPadron',
-      'stockFamily',
-    ])
-      url.searchParams.delete(key);
-  for (const [key, value] of Object.entries(values)) {
-    url.searchParams.delete(key);
-    if (Array.isArray(value)) value.forEach((v) => url.searchParams.append(key, v));
-    else if (value !== null && value !== '') url.searchParams.set(key, value);
-  }
-  navigate(url.pathname + url.search, false, replace);
+const listPageKeys = [
+  'offset',
+  'stockProduct',
+  'stockUnit',
+  'needsOffset',
+  'positionsOffset',
+  'alternativesOffset',
+  'stockPadron',
+  'stockFamily',
+];
+
+function update(values: ViewQueryPatch, reset = false, replace = false) {
+  const patch = Object.fromEntries(
+    Object.entries(values).map(([key, value]) => [key, value === '' ? null : value]),
+  );
+  navigateViewQuery(patch, reset ? listPageKeys : [], replace);
+}
+
+function applySearch(value: string) {
+  update({ query: value }, true, true);
+}
+
+function applyPadron(value: string) {
+  update({ stockPadron: value, needsOffset: null }, false, true);
 }
 
 export default function Stock() {
@@ -57,17 +62,8 @@ export default function Stock() {
   const period = ['30', '60', '90'].includes(params.get('horizon') || '')
     ? params.get('horizon')!
     : '90';
-  const query = params.get('query') || '',
-    [draft, setDraft] = useState(query);
-  const [search, setSearch] = useState(query);
-  useEffect(() => setDraft(query), [query]);
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setSearch(draft);
-      if (draft !== query) update({ query: draft }, true, true);
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [draft, query]);
+  const query = params.get('query') || '';
+  const [draft, setDraft] = useQueryDraft(query, applySearch);
   const options = useQuery({
     queryKey: optionsKey(pinned),
     queryFn: ({ signal }) =>
@@ -107,7 +103,7 @@ export default function Stock() {
   const requestParams = new URLSearchParams({
     calculation_id: identity,
     horizon: period,
-    query: search,
+    query,
   });
   for (const key of ['component_scope', 'condition', 'demand', 'no_recent', 'reason', 'sort'])
     if (params.has(key)) requestParams.set(key, params.get(key)!);
@@ -118,8 +114,7 @@ export default function Stock() {
     .forEach((s) => requestParams.append('state', s));
   const common = requestParams.toString(),
     pageOffset = offset(params.get('offset'));
-  const enabled =
-    Boolean(identity && options.data) && !options.isError && search === query && draft === query;
+  const enabled = Boolean(identity && options.data) && !options.isError && draft === query;
   const list = useQuery({
     queryKey: ['stock-list', common, tab, pageOffset],
     queryFn: ({ signal }) =>
@@ -175,7 +170,6 @@ export default function Stock() {
   }
   const clear = () => {
     setDraft('');
-    setSearch('');
     update(
       {
         ...Object.fromEntries(
@@ -500,17 +494,8 @@ function StockDetail({
     ? params.get('stockDetailTab')!
     : 'needs';
   const setPart = (value: string) => update({ stockDetailTab: value });
-  const [padron, setPadron] = useState(params.get('stockPadron') || ''),
-    [search, setSearch] = useState(padron);
   const appliedPadron = params.get('stockPadron') || '';
-  useEffect(() => setPadron(appliedPadron), [appliedPadron]);
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setSearch(padron);
-      if (padron !== appliedPadron) update({ stockPadron: padron, needsOffset: null }, false, true);
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [padron, appliedPadron]);
+  const [padron, setPadron] = useQueryDraft(appliedPadron, applyPadron);
   const detail = useQuery({
     queryKey: ['stock-detail', key],
     queryFn: ({ signal }) => appApi<{ item: StockRow }>('/stock/detalle?' + key, { signal }),
@@ -529,7 +514,7 @@ function StockDetail({
   const local = new URLSearchParams(selected);
   local.set('offset', String(detailPage));
   if (part === 'needs') {
-    local.set('query_padron', search);
+    local.set('query_padron', appliedPadron);
     params.getAll('stockFamily').forEach((family) => local.append('family', family));
   }
   const endpoint =

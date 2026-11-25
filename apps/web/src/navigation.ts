@@ -1,6 +1,15 @@
-import { useLayoutEffect, useMemo, useRef, useSyncExternalStore, type SetStateAction } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type SetStateAction,
+} from 'react';
 import { featureLocation, reorganizedLocation } from './reorganization';
 import { hasDrafts, requestNavigation } from './navigationBlocker';
+import { applyViewQuery, type ViewQueryPatch } from './queryFilters';
 export { areas } from './reorganization';
 
 export const modules = [
@@ -381,17 +390,33 @@ export function clearViewState(keys: string[]) {
   commit(url.pathname + url.search, true);
 }
 
-/** Change contextual state together, preserving the list page and unrelated filters. */
-export function updateDetailQuery(values: Record<string, string | string[] | null>) {
+/** Apply a filter change through normal navigation, including stored origin and draft protection. */
+export function navigateViewQuery(
+  values: ViewQueryPatch,
+  clear: readonly string[],
+  replace: boolean,
+) {
   const url = new URL(window.location.href);
-  for (const [key, value] of Object.entries(values)) {
-    if (value === null) url.searchParams.delete(key);
-    else if (Array.isArray(value)) {
-      url.searchParams.delete(key);
-      value.forEach((item) => url.searchParams.append(key, item));
-    } else url.searchParams.set(key, value);
-  }
+  applyViewQuery(url.searchParams, values, [...clear, ...Object.keys(values)]);
+  navigate(url.pathname + url.search, false, replace);
+}
+
+/** Change contextual state together, preserving the list page and unrelated filters. */
+export function updateDetailQuery(values: ViewQueryPatch) {
+  const url = new URL(window.location.href);
+  applyViewQuery(url.searchParams, values);
   commit(url.pathname + url.search, true);
+}
+
+export function useQueryDraft(committed: string, apply: (value: string) => void) {
+  const [draft, setDraft] = useState(committed);
+  useEffect(() => setDraft(committed), [committed]);
+  useEffect(() => {
+    if (draft === committed) return;
+    const timer = window.setTimeout(() => apply(draft), 250);
+    return () => window.clearTimeout(timer);
+  }, [apply, committed, draft]);
+  return [draft, setDraft] as const;
 }
 
 export function useDetailQuery<T extends string | null>(key: string, initial: T, enabled: boolean) {

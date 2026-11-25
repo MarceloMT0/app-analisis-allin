@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarDays, Droplets, RefreshCw, Search } from 'lucide-react';
 import { appApi, date } from './api';
-import { navigate, useLocation, useViewActive } from './navigation';
-import { queryParams, sameReadScope } from './queryFilters';
+import { navigateViewQuery, useLocation, useQueryDraft, useViewActive } from './navigation';
+import { queryParams, sameReadScope, type ViewQueryPatch } from './queryFilters';
 import { usePublicationState } from './publicationState';
 import { FilterToolbar } from './FilterToolbar';
 import { SiteFilter } from './SiteFilter';
@@ -18,7 +18,6 @@ import './styles/fleet-liquids.css';
 
 const offsetOf = (raw: string | null) =>
   Number.isFinite(Number(raw)) ? Math.max(0, Math.floor(Number(raw))) : 0;
-type Patch = Record<string, string | string[] | null>;
 const detailKeys = [
   'vehicle',
   'liquidMonths',
@@ -27,6 +26,15 @@ const detailKeys = [
   'liquidOutputFrom',
   'liquidOutputTo',
 ];
+const rankingKeys = ['offset', ...detailKeys];
+
+function update(patch: ViewQueryPatch, reset = true, push = false) {
+  navigateViewQuery(patch, reset ? rankingKeys : [], !push);
+}
+
+function applySearch(value: string) {
+  update({ query: value || null });
+}
 
 export default function FleetLiquids() {
   const active = useViewActive();
@@ -42,28 +50,11 @@ export default function FleetLiquids() {
     offset = offsetOf(params.get('offset')),
     query = params.get('query') || '',
     padron = params.get('vehicle') || '';
-  const [search, setSearch] = useState(query),
-    [refreshing, setRefreshing] = useState(false),
+  const [search, setSearch] = useQueryDraft(query, applySearch);
+  const [refreshing, setRefreshing] = useState(false),
     [refreshError, setRefreshError] = useState<Error | null>(null);
   const client = useQueryClient();
   const publication = usePublicationState();
-  function update(patch: Patch, reset = true, push = false) {
-    const target = new URL(window.location.href);
-    if (reset) for (const key of ['offset', ...detailKeys]) target.searchParams.delete(key);
-    for (const [key, value] of Object.entries(patch)) {
-      target.searchParams.delete(key);
-      if (value != null)
-        for (const entry of Array.isArray(value) ? value : [value])
-          target.searchParams.append(key, entry);
-    }
-    navigate(target.pathname + target.search, false, !push);
-  }
-  useEffect(() => setSearch(query), [query]);
-  useEffect(() => {
-    if (search === query) return;
-    const timer = setTimeout(() => update({ query: search || null }), 250);
-    return () => clearTimeout(timer);
-  }, [search, query]);
   const options = useQuery({
     queryKey: ['liquid-options', 'fleet', calculation],
     staleTime: Infinity,
@@ -81,7 +72,7 @@ export default function FleetLiquids() {
     : metadata?.liquids.find((item) => item.component === 'ACEITE MOTOR') || metadata?.liquids[0];
   useEffect(() => {
     if (!metadata) return;
-    const patch: Patch = {};
+    const patch: ViewQueryPatch = {};
     if (!calculation && metadata.calculation_id) {
       client.setQueryData(['liquid-options', 'fleet', metadata.calculation_id], metadata, {
         updatedAt: options.dataUpdatedAt,

@@ -15,7 +15,7 @@ const options = {
   warehouses: ['CENTRAL'],
   sectors: { CENTRAL: ['A'] },
   components: [['FILTRO', 'MOTOR']],
-  families: ['VW'],
+  families: ['VW', 'LÍNEA, A'],
 };
 const product = {
   code: 'P.N',
@@ -145,6 +145,30 @@ test('full row, independent detail, repaired alternatives and preserved second p
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Anterior', exact: true }).click();
   await expect(page).toHaveURL(/offset=0/);
+});
+
+test('detail search replaces the page query and keeps all selected families', async ({ page }) => {
+  await page.goto(
+    `/app/datos/stock?stockCalculation=${a}&offset=50&stockProduct=P.N&stockUnit=UN&needsOffset=25`,
+  );
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('Padrón 805', { exact: true })).toBeVisible();
+  const history = await page.evaluate(() => window.history.length);
+  const filtered = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return url.pathname.endsWith('/necesidades') && url.searchParams.get('query_padron') === '8*5';
+  });
+  await dialog.getByLabel('Buscar padrón', { exact: true }).fill('8*5');
+  expect(new URL((await filtered).url()).searchParams.get('offset')).toBe('0');
+  await expect(page).toHaveURL(/[?&]stockPadron=8\*5(?:&|$)/);
+  const search = new URL(page.url()).searchParams;
+  expect(search.get('offset')).toBe('50');
+  expect(search.has('needsOffset')).toBe(false);
+  expect(await page.evaluate(() => window.history.length)).toBe(history);
+  await dialog.getByRole('button', { name: 'Familia', exact: true }).click();
+  await dialog.getByRole('checkbox', { name: 'VW', exact: true }).check();
+  await dialog.getByRole('checkbox', { name: 'LÍNEA, A', exact: true }).check();
+  expect(new URL(page.url()).searchParams.getAll('stockFamily')).toEqual(['LÍNEA, A', 'VW']);
 });
 
 test('inventory and review rows keep their evidence and contextual links', async ({ page }) => {

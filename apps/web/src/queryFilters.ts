@@ -9,6 +9,24 @@ export function queryParams(values: Record<string, string | readonly string[]> =
   return params;
 }
 
+export type ViewQueryPatch = Record<string, string | readonly string[] | null>;
+
+export function applyViewQuery(
+  params: URLSearchParams,
+  values: ViewQueryPatch,
+  clear: readonly string[] = [],
+) {
+  for (const key of clear) params.delete(key);
+  for (const [key, value] of Object.entries(values)) {
+    if (typeof value === 'string') {
+      params.set(key, value);
+      continue;
+    }
+    params.delete(key);
+    value?.forEach((entry) => params.append(key, entry));
+  }
+}
+
 /** Previous rows may be retained for paging only, never under a new publication or filter. */
 export function sameReadScope(previous: unknown, current: string) {
   if (typeof previous !== 'string') return false;
