@@ -9,6 +9,7 @@ import subprocess
 import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 ROOT = Path(__file__).resolve().parents[2]
 CACHE = ROOT / "data/local/office-install"
@@ -50,35 +51,57 @@ def run(*args, **kwargs):
     subprocess.run(args, cwd=ROOT, check=True, **kwargs)
 
 
+def _download_atomic(url, target):
+    pending = None
+    try:
+        with (
+            urllib.request.urlopen(url, timeout=120) as source,
+            NamedTemporaryFile(
+                prefix=target.name + ".", suffix=".pending", dir=target.parent, delete=False
+            ) as stream,
+        ):
+            pending = Path(stream.name)
+            shutil.copyfileobj(source, stream, 1024**2)
+        pending.replace(target)
+    finally:
+        if pending is not None:
+            pending.unlink(missing_ok=True)
+
+
+def _verify_caddy(archive, sums):
+    expected = next(
+        (
+            line.split()[0]
+            for line in sums.read_text(encoding="utf-8").splitlines()
+            if line.endswith("caddy_2.11.7_windows_amd64.zip")
+        ),
+        None,
+    )
+    if expected is None:
+        raise ValueError("Falta la huella publicada de Caddy.")
+    with archive.open("rb") as stream:
+        actual = hashlib.file_digest(
+            stream, "sha512" if len(expected) == 128 else "sha256"
+        ).hexdigest()
+    if actual != expected:
+        raise ValueError("La huella publicada de Caddy no coincide.")
+
+
 def download():
     cache = CACHE / "vendors"
     cache.mkdir(parents=True, exist_ok=True)
     for name, (_, url) in VENDORS.items():
         target = cache / name
         if not target.exists():
-            pending = target.with_suffix(".pending")
             print(f"Descargando {name}", flush=True)
-            with urllib.request.urlopen(url, timeout=120) as source, pending.open("wb") as out:
-                shutil.copyfileobj(source, out, 1024**2)
-            pending.replace(target)
+            _download_atomic(url, target)
     checksums_url = (
         "https://github.com/caddyserver/caddy/releases/download/v2.11.7/caddy_2.11.7_checksums.txt"
     )
     sums = cache / "caddy-checksums.txt"
     if not sums.exists():
-        with urllib.request.urlopen(checksums_url) as response:
-            sums.write_bytes(response.read())
-    expected = next(
-        line.split()[0]
-        for line in sums.read_text().splitlines()
-        if line.endswith("caddy_2.11.7_windows_amd64.zip")
-    )
-    with (cache / "caddy.zip").open("rb") as stream:
-        actual = hashlib.file_digest(
-            stream, "sha512" if len(expected) == 128 else "sha256"
-        ).hexdigest()
-    if actual != expected:
-        raise ValueError("La huella publicada de Caddy no coincide.")
+        _download_atomic(checksums_url, sums)
+    _verify_caddy(cache / "caddy.zip", sums)
     provenance = {
         name: {"version": version, "url": url, "sha256": digest(cache / name)}
         for name, (version, url) in VENDORS.items()
@@ -87,7 +110,7 @@ def download():
     return cache
 
 
-def build(version: str, validation_report: Path, *, archive: bool = True):
+def _validated_release(version, validation_report):
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
@@ -102,11 +125,10 @@ def build(version: str, validation_report: Path, *, archive: bool = True):
         != policy["schema"]
     ):
         raise ValueError("Actualizar la politica de compatibilidad antes de empaquetar.")
-    vendors = download()
-    destination = CACHE / "packages" / f"appAllin-Oficina-{version}-win-x64"
-    if destination.exists():
-        raise ValueError("El destino ya existe: usa otra version o elimina solo ese candidato.")
-    destination.mkdir(parents=True)
+    return validation, policy
+
+
+def _stage_application(destination, version):
     app = destination / "application"
     # Explicit allowlist avoids the private, ignored materials beside the source tree.
     for name in ("apps/api/src", "apps/worker/src", "packages", "migrations"):
@@ -146,11 +168,19 @@ def build(version: str, validation_report: Path, *, archive: bool = True):
     update_manual = destination / "manual" / f"ACTUALIZAR-{version}.md"
     if update_manual.exists():
         shutil.copy2(update_manual, destination / "LEEME-ACTUALIZACION.md")
-        prompt = "\n".join(
-            line[2:] for line in update_manual.read_text("utf-8").splitlines()
-            if line.startswith("> ")
-        ) + "\n"
+        prompt = (
+            "\n".join(
+                line[2:]
+                for line in update_manual.read_text("utf-8").splitlines()
+                if line.startswith("> ")
+            )
+            + "\n"
+        )
         (destination / "PROMPT-PARA-EL-AGENTE.txt").write_text(prompt, "utf-8")
+    return app
+
+
+def _stage_runtime(destination, vendors):
     runtime = destination / "runtime"
     runtime.mkdir()
     for name in (*VENDORS, "provenance.json"):
@@ -158,6 +188,10 @@ def build(version: str, validation_report: Path, *, archive: bool = True):
     python = next((CACHE / "vendor-python").glob("cpython-3.12.14-windows-x86_64-none"))
     shutil.copytree(python, runtime / "python")
     shutil.copy2(shutil.which("uv"), runtime / "uv.exe")
+    return python
+
+
+def _stage_wheels(destination):
     wheels = CACHE / "wheels"
     wheels.mkdir(exist_ok=True)
     run("uv", "build", "--all-packages", "--wheel", "--out-dir", str(wheels))
@@ -188,18 +222,21 @@ def build(version: str, validation_report: Path, *, archive: bool = True):
     )
     shutil.copytree(wheels, destination / "wheelhouse")
     shutil.copy2(requirements, destination / "requirements.txt")
-    # Record every real saved implementation file; no git export or HEAD substitution.
-    source_files = {
-        path.relative_to(app).as_posix(): digest(path)
-        for path in sorted(app.rglob("*"))
+
+
+def _file_hashes(folder):
+    return {
+        path.relative_to(folder).as_posix(): digest(path)
+        for path in sorted(folder.rglob("*"))
         if path.is_file()
     }
+
+
+def _write_manifest(destination, app, python, version, validation, policy):
+    # Record every real saved implementation file.
+    source_files = _file_hashes(app)
     code_hash = hashlib.sha256(json.dumps(source_files, sort_keys=True).encode()).hexdigest()
-    files = {
-        path.relative_to(destination).as_posix(): digest(path)
-        for path in sorted(destination.rglob("*"))
-        if path.is_file()
-    }
+    files = _file_hashes(destination)
     manifest = {
         "format": 1,
         "version": version,
@@ -222,6 +259,19 @@ def build(version: str, validation_report: Path, *, archive: bool = True):
         "validation": validation,
     }
     (destination / "release.json").write_text(json.dumps(manifest, indent=2), "utf-8")
+
+
+def build(version: str, validation_report: Path, *, archive: bool = True):
+    validation, policy = _validated_release(version, validation_report)
+    vendors = download()
+    destination = CACHE / "packages" / f"appAllin-Oficina-{version}-win-x64"
+    if destination.exists():
+        raise ValueError("El destino ya existe: usa otra version o elimina solo ese candidato.")
+    destination.mkdir(parents=True)
+    app = _stage_application(destination, version)
+    python = _stage_runtime(destination, vendors)
+    _stage_wheels(destination)
+    _write_manifest(destination, app, python, version, validation, policy)
     if archive:
         zipped = shutil.make_archive(str(destination), "zip", destination)
         Path(zipped + ".sha256").write_text(digest(zipped), "ascii")

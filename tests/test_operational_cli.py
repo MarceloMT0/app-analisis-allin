@@ -6,6 +6,7 @@ import subprocess
 import sys
 from contextlib import nullcontext
 from datetime import UTC, date, datetime
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -21,6 +22,10 @@ from allin_persistence import (
     RecalculationJob,
 )
 from allin_persistence.alert_models import AlertTechnicalSnapshot
+from allin_persistence.performance_models import (
+    CalculationInputSnapshot,
+    CalculationProductReference,
+)
 from sqlalchemy import event, select
 from sqlalchemy.engine import make_url
 from test_compatibility_api import db as db
@@ -564,3 +569,263 @@ def test_office_preparation_requires_maintenance_and_records_the_preserved_relea
     printed = json.loads(capsys.readouterr().out)
     assert printed["job_id"] == report["job_id"]
     assert "changes" not in printed
+
+
+def test_reuse_checker_rejects_missing_publication_and_releases_its_lock(
+    load_cli, monkeypatch, tmp_path, db
+):
+    command = load_cli("check_calculation_reuse")
+    factory, _, _ = db
+    queries, disposed = [], []
+
+    class Guard:
+        def execution_options(self, **_options):
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_error):
+            pass
+
+        def scalar(self, statement, _parameters=None):
+            queries.append(str(statement))
+            return True
+
+        def execute(self, statement, _parameters=None):
+            queries.append(str(statement))
+
+        invalidated = False
+
+    engine = SimpleNamespace(
+        dialect=SimpleNamespace(name="postgresql"),
+        connect=Guard,
+        dispose=lambda: disposed.append(True),
+    )
+    monkeypatch.setattr(
+        command,
+        "get_settings",
+        lambda: SimpleNamespace(database_url="postgresql://localhost:5434/allin_analisis"),
+    )
+    monkeypatch.setattr(command, "build_engine", lambda _: engine)
+    monkeypatch.setattr(command, "build_session_factory", lambda _: factory)
+    output = tmp_path / "data/local/reuse.json"
+    monkeypatch.setattr(command, "OUT", output)
+
+    with pytest.raises(RuntimeError, match="published preventive calculation"):
+        command.main()
+    assert len(queries) == 2
+    assert "pg_try_advisory_lock" in queries[0]
+    assert "pg_advisory_unlock" in queries[1]
+    assert disposed == [True]
+    assert not output.exists()
+
+
+def test_reuse_checker_reports_matching_products_inputs_and_references(
+    load_cli, monkeypatch, tmp_path, db
+):
+    command = load_cli("check_calculation_reuse")
+    factory, _, batch_id = db
+    now = datetime.now(UTC)
+    products = {
+        "analysis",
+        "code_usage",
+        "historical",
+        "historical_demand",
+        "insufficient_outputs",
+        "liquid_consumption",
+        "projection",
+        "repeated",
+    }
+
+    def create_run(kind, *, reuse=None):
+        with factory.begin() as session:
+            flow = CalculationRun(
+                batch_id=batch_id,
+                calculation_type=kind,
+                status="published",
+                rules_version="test",
+                operations_cutoff_at=now,
+                published_at=now,
+            )
+            session.add(flow)
+            session.flush()
+            if kind == "preventive_status":
+                session.add(
+                    CalculationInputSnapshot(
+                        calculation_run_id=flow.id,
+                        signature="inputs",
+                        payload={"operations": ["operation"], "source_signature": "source"},
+                    )
+                )
+            if reuse is not None:
+                session.add_all(
+                    [
+                        CalculationProductReference(
+                            calculation_run_id=flow.id,
+                            source_run_id=reuse,
+                            product=product,
+                            signature="artifact",
+                        )
+                        for product in products
+                    ]
+                )
+            return flow.id
+
+    origin = create_run("preventive_status")
+    original_compatibility = create_run("component_compatibility")
+    choices, compatibility_ids = [], []
+
+    def calculate(_url, received_batch, *, force_full):
+        assert received_batch == batch_id
+        choices.append(force_full)
+        flow = create_run("preventive_status", reuse=None if force_full else origin)
+        return SimpleNamespace(calculation_run_id=flow)
+
+    def compatibility_fingerprint(_session, run_id):
+        compatibility_ids.append(run_id)
+        return "identical", 100 if run_id == original_compatibility else 80
+
+    monkeypatch.setattr(command, "calculate_preventivos", calculate)
+    monkeypatch.setattr(
+        command,
+        "calculate_compatibility",
+        lambda *_: SimpleNamespace(calculation_run_id=create_run("component_compatibility")),
+    )
+    monkeypatch.setattr(command, "_compatibility_fingerprint", compatibility_fingerprint)
+    monkeypatch.setattr(command, "worker_lock", lambda _: nullcontext(True))
+    monkeypatch.setattr(
+        command,
+        "get_settings",
+        lambda: SimpleNamespace(database_url="postgresql://localhost:5434/allin_analisis"),
+    )
+    monkeypatch.setattr(command, "build_engine", lambda _: factory.kw["bind"])
+    output = tmp_path / "data/local/reuse.json"
+    monkeypatch.setattr(command, "OUT", output)
+    command.main()
+    report = json.loads(output.read_text(encoding="utf-8"))
+
+    assert choices == [True, False]
+    assert report["original_run_id"] == str(origin)
+    assert [entry["label"] for entry in report["runs"]] == ["full", "reused"]
+    assert report["equivalent"] and report["same_inputs"] and report["compatibility_equivalent"]
+    assert set(report["reused_products"]) == products
+    assert compatibility_ids[0] == original_compatibility and len(set(compatibility_ids)) == 2
+    assert (
+        report["old_compatibility_payload_bytes"],
+        report["new_compatibility_payload_bytes"],
+    ) == (100, 80)
+
+
+def test_windows_vendor_download_can_retry_an_interrupted_stream(load_cli, monkeypatch, tmp_path):
+    command = load_cli("build_release")
+    asset = b"synthetic vendor archive"
+    checksum = hashlib.sha512(asset).hexdigest()
+    monkeypatch.setattr(command, "CACHE", tmp_path)
+    monkeypatch.setattr(command, "VENDORS", {"caddy.zip": ("2.11.7", "caddy-archive")})
+    attempted = []
+
+    class Interrupted(BytesIO):
+        def read(self, size=-1):
+            if self.tell():
+                raise OSError("fake transfer interrupted")
+            return super().read(3)
+
+    def fetch(url, *, timeout=None):
+        attempted.append(url)
+        if url == "caddy-archive":
+            return Interrupted(asset) if attempted.count(url) == 1 else BytesIO(asset)
+        return BytesIO(f"{checksum}  caddy_2.11.7_windows_amd64.zip\n".encode())
+
+    monkeypatch.setattr(command.urllib.request, "urlopen", fetch)
+    with pytest.raises(OSError, match="fake transfer interrupted"):
+        command.download()
+    assert list((tmp_path / "vendors").iterdir()) == []
+
+    cache = command.download()
+    assert (cache / "caddy.zip").read_bytes() == asset
+    provenance = json.loads((cache / "provenance.json").read_text(encoding="utf-8"))
+    assert provenance["caddy.zip"]["sha256"] == hashlib.sha256(asset).hexdigest()
+    assert len(attempted) == 3
+    assert command.download() == cache
+    assert len(attempted) == 3
+
+
+def test_office_package_keeps_saved_source_and_omits_unrelated_files(
+    load_cli, monkeypatch, tmp_path
+):
+    from alembic.script import ScriptDirectory
+
+    command = load_cli("build_release")
+    root = tmp_path / "project"
+    cache = tmp_path / "cache"
+    vendors = cache / "vendors"
+
+    def write(path, value):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value, encoding="utf-8")
+
+    for name in (
+        "apps/api/src/main.py",
+        "apps/worker/src/main.py",
+        "packages/example.py",
+        "migrations/env.py",
+        "alembic.ini",
+        "scripts/adapt_component_frequencies.py",
+        "apps/web/dist/index.html",
+        "scripts/office/service_entry.py",
+    ):
+        write(root / name, "saved " + name)
+    write(root / "packages/private.xlsx", "excluded fixture")
+    write(root / "apps/api/src/.env", "sample secret")
+    write(root / "data/local/sample.txt", "excluded input")
+    write(root / "docs/deployment/ACTUALIZAR-1.9.0.md", "# Actualizar\n\n> Paso uno\n")
+    write(
+        root / "scripts/office/release-policy.json",
+        json.dumps(
+            {
+                "schema": "test-head",
+                "compatible_from": ["test-head"],
+                "code_rollback_schemas": ["test-head"],
+            }
+        ),
+    )
+    report_path = tmp_path / "approval.json"
+    write(report_path, json.dumps({"version": "1.9.0", "status": "pass_local"}))
+    write(vendors / "caddy.zip", "vendor sample")
+    write(vendors / "provenance.json", "{}")
+    write(cache / "vendor-python/cpython-3.12.14-windows-x86_64-none/BUILD", "test-runtime")
+    uv_path = tmp_path / "uv.exe"
+    write(uv_path, "sample runtime")
+
+    def run(*args, **kwargs):
+        if args[:2] == ("uv", "build"):
+            write(cache / "wheels/sample.whl", "test wheel")
+        elif args[:2] == ("uv", "export"):
+            kwargs["stdout"].write("test-package==1.0\n")
+        else:
+            assert args[0] == "uvx" and "download" in args
+
+    monkeypatch.setattr(command, "ROOT", root)
+    monkeypatch.setattr(command, "CACHE", cache)
+    monkeypatch.setattr(command, "VENDORS", {"caddy.zip": ("test", "unused")})
+    monkeypatch.setattr(command, "download", lambda: vendors)
+    monkeypatch.setattr(command, "run", run)
+    monkeypatch.setattr(command.shutil, "which", lambda _: str(uv_path))
+    monkeypatch.setattr(command.subprocess, "check_output", lambda *_, **_kwargs: "uv test")
+    monkeypatch.setattr(
+        ScriptDirectory,
+        "from_config",
+        lambda _: SimpleNamespace(get_current_head=lambda: "test-head"),
+    )
+    release = command.build("1.9.0", report_path)
+    manifest = json.loads((release / "release.json").read_text(encoding="utf-8"))
+    saved_code = release / "application/apps/api/src/main.py"
+    assert manifest["files"]["application/apps/api/src/main.py"] == command.digest(saved_code)
+    assert all(not name.endswith((".xlsx", ".env", "sample.txt")) for name in manifest["files"])
+    assert manifest["validation"]["status"] == "pass_local"
+    assert manifest["schema"] == "test-head"
+    assert manifest["office_acceptance"] == "pending"
+    assert (release / "PROMPT-PARA-EL-AGENTE.txt").read_text(encoding="utf-8") == "Paso uno\n"
+    archive = Path(str(release) + ".zip")
+    assert Path(str(archive) + ".sha256").read_text() == command.digest(archive)
