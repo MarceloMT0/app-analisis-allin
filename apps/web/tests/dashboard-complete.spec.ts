@@ -212,22 +212,42 @@ test('historical-demand scope, paging and nested evidence preserve the pinned co
 }) => {
   const id = 'doc_13_product';
   const { reads, writes } = await fixture(page, id, { w: 6, h: 5 });
-  await page.goto(root);
+  const componentScope = JSON.stringify(['FILTRO', 'MOTOR']);
+  const filters = {
+    componentScope,
+    origin: 'flota',
+    query: 'FILTRO*',
+    code: 'QA.N',
+    workOrder: 'OT-1',
+    unit: 'UN',
+  };
+  await page.goto(
+    root +
+      '&' +
+      new URLSearchParams({ family: 'VW', cardFilters: JSON.stringify({ [id]: filters }) }),
+  );
   const card = page.locator(`[data-widget=${id}]`);
   await expect(card).toContainText('respaldo 12/24 meses');
   await card.getByRole('button', { name: 'Siguiente', exact: true }).click();
   await expect(card).toContainText('26–50 de 63');
   await card.getByRole('button', { name: 'Ver datos', exact: true }).click();
-  await page.getByRole('button', { name: 'Ver eventos de respaldo', exact: true }).click();
+  const openEvidence = page.getByRole('button', { name: 'Ver eventos de respaldo', exact: true });
+  await openEvidence.click();
   const evidence = page.getByRole('dialog', { name: 'Eventos del respaldo histórico' });
   await expect(evidence.getByRole('table')).toBeVisible();
   await expect.poll(() => reads.at(-1)?.searchParams.get('evidence')).toBe('true');
-  expect(reads.at(-1)?.searchParams.get('calculation_id')).toBe(calculation);
+  const request = reads.at(-1)!.searchParams;
+  expect(request.get('calculation_id')).toBe(calculation);
+  expect(request.get('component_scope')).toBe(componentScope);
+  expect(request.get('family')).toBe('VW');
+  for (const field of ['origin', 'query', 'code', 'work_order', 'unit'])
+    expect(request.has(field)).toBe(false);
   await evidence.getByRole('button', { name: 'Siguiente', exact: true }).click();
   await expect.poll(() => reads.at(-1)?.searchParams.get('offset')).toBe('25');
   await page.keyboard.press('Escape');
   await expect(evidence).not.toBeVisible();
   await expect(page.getByRole('dialog', { name: 'Producto nuevo y precio' })).toBeVisible();
+  await expect(openEvidence).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(card).toContainText('26–50 de 63');
   expect(writes).toEqual([]);

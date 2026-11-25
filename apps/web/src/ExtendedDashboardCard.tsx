@@ -1,9 +1,9 @@
 import { siteDomainApplies } from './SiteFilter';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { appApi } from './api';
 import { navigate, updateDetailQuery } from './navigation';
-import { ErrorBox, Modal } from './ui';
+import { ErrorBox } from './ui';
 import {
   catalog,
   documentCatalog,
@@ -13,7 +13,10 @@ import {
 } from './analysisCardCatalog';
 import type { DashboardContext } from './AnalysisDashboardCard';
 import { dashboardOrigin, hasDashboardOrigin } from './dashboardOrigin';
-import { DashboardGraphic, DashboardTable, formatCell, exportPage } from './dashboardVisuals';
+import { DashboardPager, dashboardPageSize } from './DashboardPager';
+import { DashboardGraphic, DashboardTable, formatCell } from './dashboardVisuals';
+import { ExtendedCardDataDialog } from './ExtendedCardDataDialog';
+import { HistoricalDemandEvidence } from './HistoricalDemandEvidence';
 import './styles/dashboard-visuals.css';
 
 export type VisualRow = {
@@ -63,6 +66,7 @@ export default function ExtendedDashboardCard({
   const spec = documentCatalog[id],
     root = useRef<HTMLDivElement>(null);
   const domain = spec.domain;
+  const detailsTrigger = useId();
   const [visible, setVisible] = useState(false),
     [details, setDetails] = useState(false);
   useEffect(() => {
@@ -122,27 +126,13 @@ export default function ExtendedDashboardCard({
   const pager =
     data &&
     (spec.visual === 'table' || spec.visual === 'timeline') &&
-    (data.total > 25 || data.offset > 0) ? (
-      <div className="dashboard-pages">
-        <button
-          className="button secondary"
-          disabled={!data.offset || query.isFetching}
-          onClick={() => page(Math.max(0, data.offset - 25))}
-        >
-          Anterior
-        </button>
-        <span>
-          {data.total ? data.offset + 1 : 0}–{Math.min(data.total, data.offset + 25)} de{' '}
-          {data.total}
-        </span>
-        <button
-          className="button secondary"
-          disabled={data.offset + 25 >= data.total || query.isFetching}
-          onClick={() => page(data.offset + 25)}
-        >
-          Siguiente
-        </button>
-      </div>
+    (data.total > dashboardPageSize || data.offset > 0) ? (
+      <DashboardPager
+        total={data.total}
+        offset={data.offset}
+        busy={query.isFetching}
+        onPage={page}
+      />
     ) : null;
   const sampleLabel =
     spec.operation === 'events'
@@ -251,148 +241,33 @@ export default function ExtendedDashboardCard({
                 ? ` · ${data.rows.length} de ${data.total} grupos/filas`
                 : ''}
             </small>
-            <button className="text-button" onClick={() => setDetails(true)}>
+            <button id={detailsTrigger} className="text-button" onClick={() => setDetails(true)}>
               Ver datos
             </button>
           </footer>
           {pager}
         </div>
       )}
-      <Modal
-        open={details && !!data}
-        title={catalog[id].title}
-        description={data?.context || ''}
+      <ExtendedCardDataDialog
+        open={details}
         onClose={() => setDetails(false)}
-        closeOnOutside
-        wide
-        className={
-          'dashboard-data-dialog' +
-          (spec.domain === 'historical_demand' ? ' dashboard-historical' : '')
+        query={query}
+        triggerId={detailsTrigger}
+        title={catalog[id].title}
+        sampleLabel={sampleLabel}
+        historical={domain === 'historical_demand'}
+        pager={pager}
+        evidence={
+          domain === 'historical_demand' ? (
+            <HistoricalDemandEvidence params={params.toString()} />
+          ) : undefined
         }
-      >
-        {data && (
-          <div className="dashboard-local-editor">
-            <p>
-              {data.sample} {sampleLabel} · {data.unit || 'Conteo'}
-            </p>
-            <div
-              className="dashboard-dialog-content"
-              role="region"
-              aria-label={`Datos de ${catalog[id].title}`}
-              tabIndex={0}
-            >
-              <DashboardTable data={data} />
-              {data.warnings.map((w) => (
-                <p key={w}>{w}</p>
-              ))}
-            </div>
-            {pager}
-            <div className="header-actions">
-              {spec.domain === 'historical_demand' && (
-                <HistoricalDemandEvidence params={params.toString()} />
-              )}
-              <button
-                className="button secondary"
-                onClick={() => exportPage(data, catalog[id].title)}
-              >
-                Descargar esta página CSV
-              </button>
-              {hasDashboardOrigin(domain) && (
-                <button
-                  className="text-button"
-                  onClick={() =>
-                    navigate(dashboardOrigin(domain, spec.time, context, filter), false)
-                  }
-                >
-                  Abrir consulta de origen
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-      </Modal>
+        onOrigin={
+          hasDashboardOrigin(domain)
+            ? () => navigate(dashboardOrigin(domain, spec.time, context, filter), false)
+            : undefined
+        }
+      />
     </div>
-  );
-}
-
-function HistoricalDemandEvidence({ params }: { params: string }) {
-  const [open, setOpen] = useState(false);
-  const [offset, setOffset] = useState(0);
-  const reader = new URLSearchParams(params);
-  // These events explain the family's rate, rather than only the selected
-  // destination's product history. Keep exact component/system and family.
-  for (const key of ['origin', 'query', 'code', 'work_order', 'unit']) reader.delete(key);
-  reader.set('evidence', 'true');
-  reader.set('offset', String(offset));
-  const query = useQuery({
-    queryKey: ['analysis-dashboard', 'historical-evidence', reader.toString()],
-    enabled: open,
-    staleTime: Infinity,
-    refetchOnWindowFocus: false,
-    retry: false,
-    queryFn: ({ signal }) => appApi<VisualRead>('/analisis/panel/elemento?' + reader, { signal }),
-  });
-  return (
-    <>
-      <button
-        className="text-button"
-        onClick={() => {
-          setOffset(0);
-          setOpen(true);
-        }}
-      >
-        Ver eventos de respaldo
-      </button>
-      <Modal
-        open={open}
-        title="Eventos del respaldo histórico"
-        description="Ventana efectiva de la familia y componente; incluye nuevos y reparados."
-        onClose={() => setOpen(false)}
-        closeOnOutside
-        wide
-        className="dashboard-data-dialog dashboard-historical"
-      >
-        <div className="dashboard-local-editor">
-          <div
-            className="dashboard-dialog-content"
-            role="region"
-            aria-label="Eventos de respaldo"
-            tabIndex={0}
-          >
-            {query.error ? (
-              <ErrorBox error={query.error} retry={() => void query.refetch()} />
-            ) : query.isPending ? (
-              <p role="status">Consultando eventos…</p>
-            ) : !query.data.available ? (
-              <p>{query.data.reason}</p>
-            ) : (
-              <DashboardTable data={query.data} />
-            )}
-          </div>
-          {query.data?.available && (
-            <div className="dashboard-pages">
-              <button
-                className="button secondary"
-                disabled={!offset || query.isFetching}
-                onClick={() => setOffset(Math.max(0, offset - 25))}
-              >
-                Anterior
-              </button>
-              <span>
-                {query.data.total ? offset + 1 : 0}–{Math.min(query.data.total, offset + 25)} de{' '}
-                {query.data.total}
-              </span>
-              <button
-                className="button secondary"
-                disabled={offset + 25 >= query.data.total || query.isFetching}
-                onClick={() => setOffset(offset + 25)}
-              >
-                Siguiente
-              </button>
-            </div>
-          )}
-        </div>
-      </Modal>
-    </>
   );
 }

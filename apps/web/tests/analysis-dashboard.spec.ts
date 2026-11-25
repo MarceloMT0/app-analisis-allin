@@ -1,5 +1,6 @@
 import { test, expect, type Page } from './officeFixture';
 import { kinds, catalog, cardVisualType } from '../src/analysisCardCatalog';
+import { deferResponse } from './navigationHelpers';
 const countType = (group: string, type: string) =>
   kinds.filter((id) => catalog[id].group === group && cardVisualType(id) === type).length;
 
@@ -757,6 +758,76 @@ test('an extended demand card opens its canonical reader with the selected perio
     page.locator(`[data-widget="${card}"]`).getByRole('button', { name: 'Ver datos', exact: true }),
   ).toBeVisible();
   expect(writes).toEqual([]);
+});
+
+test('paging an extended card keeps its data dialog and retries the selected page', async ({
+  page,
+}) => {
+  await fixture(page);
+  const card = 'doc_12_quantities';
+  await page.addInitScript(
+    ({ card, storage }) => {
+      localStorage.setItem(
+        storage,
+        JSON.stringify({ version: 1, widgets: [{ id: card, x: 0, y: 0, w: 6, h: 4 }] }),
+      );
+    },
+    { card, storage },
+  );
+  const started = deferResponse();
+  const response = deferResponse();
+  let fail = true;
+  await page.route('**/analisis/panel/elemento?**', async (route) => {
+    const offset = Number(new URL(route.request().url()).searchParams.get('offset'));
+    if (offset === 25 && fail) {
+      started.resolve();
+      await response.promise;
+      return route.fulfill({ status: 503, json: { detail: 'Página temporalmente no disponible' } });
+    }
+    return route.fulfill({
+      json: {
+        available: true,
+        reason: null,
+        value: null,
+        unit: 'UN',
+        rows: [{ label: offset ? 'PRODUCTO PÁGINA 2' : 'PRODUCTO PÁGINA 1', value: 4 }],
+        columns: ['label', 'value'],
+        sample: 26,
+        total: 26,
+        warnings: [],
+        offset,
+        limit: 25,
+        priced: 26,
+        unpriced: 0,
+        context: 'QA demanda',
+        cutoff: null,
+      },
+    });
+  });
+  await page.goto(root + '?analysisCalculation=' + A);
+  const openData = page
+    .locator(`[data-widget="${card}"]`)
+    .getByRole('button', { name: 'Ver datos', exact: true });
+  await openData.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('PRODUCTO PÁGINA 1')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await started.promise;
+  try {
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('status')).toContainText('Consultando datos');
+    await expect(dialog.getByText('PRODUCTO PÁGINA 1')).toHaveCount(0);
+  } finally {
+    response.resolve();
+  }
+  await expect(dialog.getByRole('alert')).toContainText('Página temporalmente no disponible');
+  fail = false;
+  await dialog.getByRole('button', { name: 'Reintentar', exact: true }).click();
+  await expect(dialog.getByText('PRODUCTO PÁGINA 2')).toBeVisible();
+  await expect(dialog.getByText('26–26 de 26', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(openData).toBeFocused();
 });
 
 test('invalid local filters never broaden a query and remain removable', async ({ page }) => {
