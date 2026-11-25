@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, BusFront, ChevronDown, ChevronRight } from 'lucide-react';
 import { appApi, date } from './api';
 import { kilometers } from './distanceFormat';
-import { LiquidOutputRows } from './LiquidConsumption';
+import { LiquidOutputRows } from './LiquidOutputRows';
 import {
   LiquidComparisonChart,
   liquidSeries,

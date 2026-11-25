@@ -124,7 +124,11 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
               work_order: 'OT-1',
               quantity: 7,
               unit: 'GLN',
-              issue: '',
+              original_quantity: evidenceOffset >= 25 ? 3 : null,
+              original_unit: evidenceOffset >= 25 ? 'LTR' : null,
+              assumed_unit: evidenceOffset >= 25 ? 'GLN' : null,
+              site: evidenceOffset >= 25 ? '__none__' : null,
+              issue: evidenceOffset >= 25 ? 'Unidad inferida por el origen' : '',
             },
           ],
           total: 26,
@@ -217,6 +221,9 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
   await expect(dialog.getByText('ACEITE MOTOR ERP 15W40')).toBeVisible();
   expect(evidenceReads.at(-1)?.searchParams.get('date_from')).toBe('2026-09-01');
   expect(evidenceReads.at(-1)?.searchParams.get('date_to')).toBe('2026-09-30');
+  await active.getByRole('cell').first().click();
+  await expect(page).toHaveURL(/[?&]liquidOutputFrom=2026-10-01/);
+  await expect(active.getByRole('button', { name: 'Ver salidas de la ventana' })).toBeFocused();
   await dialog.getByRole('button', { name: 'Ocultar salidas' }).click();
   await dialog.getByRole('button', { name: 'Salidas de los últimos 15.000 km' }).click();
   await expect(dialog.getByText('ACEITE MOTOR ERP 15W40')).toBeVisible();
@@ -233,6 +240,9 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
   await dialog.getByRole('button', { name: 'Página siguiente', exact: true }).click();
   await expect(page).toHaveURL(/[?&]liquidOutputOffset=25/);
   await expect(dialog.getByText('ACEITE MOTOR PÁGINA 2', { exact: true })).toBeVisible();
+  await expect(dialog.getByTitle('Original ERP: 3 LTR')).toContainText('Unidad asumida · GLN');
+  await expect(dialog.getByText('Unidad inferida por el origen', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Sin sede', { exact: true })).toBeVisible();
   await evidencePrevious.click();
   await expect(dialog.getByText('ACEITE MOTOR ERP 15W40', { exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
@@ -313,6 +323,9 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
     'Selecciona una fecha dentro de la cobertura disponible',
   );
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.goto('/app/flota/consumo-liquidos?liquidCalculation=qa&liquid=oil&vehicle=104');
+  await expect(dialog.getByRole('heading', { name: 'Padrón 104 · ACEITE MOTOR' })).toBeVisible();
+  await expect(dialog).toContainText('Ventana completa');
 });
 
 test('unprepared publication remains pending and explicit refresh can prepare the same version', async ({
