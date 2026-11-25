@@ -91,7 +91,9 @@ test('only known state filters and actual site keys are sent to Stock', async ({
 
 test('recovering an uncertain Stock creation only looks up the history', async ({ page }) => {
   let historyReads = 0;
-  let writes = 0;
+  let created = false;
+  const writes: string[] = [];
+  const base = '/preventivos/importaciones/excel';
   const lookups: string[] = [];
   const receiving = {
     id: 'qa-recovered',
@@ -107,13 +109,15 @@ test('recovering an uncertain Stock creation only looks up the history', async (
   };
   await page.route('**/preventivos/importaciones/excel**', (route) => {
     const url = new URL(route.request().url());
-    if (route.request().method() === 'POST') {
-      writes++;
+    const method = route.request().method();
+    if (method !== 'GET') {
+      writes.push(`${method} ${url.pathname}`);
+      if (method === 'POST' && url.pathname === base) created = true;
       return route.abort();
     }
     if (url.searchParams.get('kind') === 'stock') {
       historyReads++;
-      return route.fulfill({ json: { jobs: historyReads > 1 ? [receiving] : [] } });
+      return route.fulfill({ json: { jobs: created ? [receiving] : [] } });
     }
     lookups.push(url.pathname);
     if (url.pathname.endsWith('/qa-recovered')) return route.fulfill({ json: receiving });
@@ -132,9 +136,9 @@ test('recovering an uncertain Stock creation only looks up the history', async (
   const initialReads = historyReads;
   await page.getByRole('button', { name: 'Revisar estado e historial' }).click();
   await expect.poll(() => historyReads).toBeGreaterThan(initialReads);
-  expect(writes).toBe(1);
   expect(lookups).toEqual([]);
   await page.getByRole('button', { name: /Pendiente de subir el archivo/ }).click();
   await expect(page.getByText('La captura está creada.', { exact: false })).toBeVisible();
-  expect(lookups).toEqual(['/preventivos/importaciones/excel/qa-recovered']);
+  expect(lookups).toEqual([`${base}/qa-recovered`]);
+  expect(writes).toEqual([`POST ${base}`]);
 });
