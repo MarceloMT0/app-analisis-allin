@@ -6,8 +6,11 @@ from uuid import uuid4
 
 import pytest
 from allin_persistence import (
+    Actor,
     AuditEvent,
     CalculationRun,
+    CompatibilitySubject,
+    ComponentWorkspaceSettings,
     DerivedAnalysisMovement,
     DerivedPreventiveStatus,
     ImportBatch,
@@ -16,6 +19,7 @@ from allin_persistence import (
     RecalculationJob,
     RepeatedOutputQuotaPolicy,
 )
+from allin_persistence.performance_models import RecalculationTrigger
 from sqlalchemy import event, select
 from test_compatibility_api import db as db
 
@@ -224,3 +228,84 @@ def test_frequency_adaptation_reads_component_scope_without_full_preventive_rows
 
     assert len(statements) == 1
     assert "next_maintenance_package" not in statements[0]
+
+
+@pytest.mark.parametrize("edited_default", [None, 18000])
+def test_frequency_adaptation_keeps_effective_defaults_and_can_be_retried(
+    command_for_policy, db, edited_default
+):
+    command = command_for_policy("adapt_component_frequencies")
+    factory, _, batch = db
+    now = datetime.now(UTC)
+    actor_id = uuid4()
+    with factory.begin() as session:
+        session.add(Actor(id=actor_id, display_name="Operador de prueba"))
+        session.flush()
+        session.add(
+            IndependentComponentPolicy(
+                component="ACEITE MOTOR",
+                default_frequency_km=15000,
+                reason="Frecuencia histórica",
+                created_by=actor_id,
+                updated_by=actor_id,
+            )
+        )
+        if edited_default is not None:
+            subject = CompatibilitySubject(component="ACEITE MOTOR", system="MOTOR", exclusions=[])
+            session.add(subject)
+            session.flush()
+            session.add(
+                ComponentWorkspaceSettings(
+                    subject_id=subject.id,
+                    default_frequency_km=edited_default,
+                    updated_by=actor_id,
+                )
+            )
+        run = CalculationRun(
+            batch_id=batch,
+            calculation_type="preventive_status",
+            status="published",
+            operations_cutoff_at=now,
+            published_at=now,
+            rules_version="test",
+        )
+        session.add(run)
+        session.flush()
+        session.add(
+            DerivedPreventiveStatus(
+                calculation_run_id=run.id,
+                batch_id=batch,
+                padron="1",
+                family="MISMA FAMILIA",
+                operational_status="Operativo",
+                current_odometer_km=0,
+                last_maintenance_type="MP1",
+                next_maintenance_type="MP2",
+                base_state="Al día",
+                display_state="Al día",
+                issues=[],
+                vehicle_component_sheet={
+                    "components": [{"component": "ACEITE MOTOR", "system": "MOTOR"}]
+                },
+            )
+        )
+
+    for count in (1, 0):
+        report = []
+        with factory.begin() as session:
+            session.info["actor_id"] = actor_id
+            assert command.adapt(session, report) == {
+                "components_adapted": count,
+                "equal_frequencies": 21,
+            }
+        assert len(report) == count
+
+    with factory() as session:
+        settings = session.scalars(select(ComponentWorkspaceSettings)).one()
+        assert settings.default_frequency_km == (edited_default or 15000)
+        assert settings.frequency_exceptions == {}
+        assert session.scalars(select(AuditEvent)).one().action == "frequencies_adapted"
+        job = session.scalars(select(RecalculationJob)).one()
+        trigger = session.scalars(select(RecalculationTrigger)).one()
+        assert job.job_type == "preventive_status" and trigger.job_id == job.id
+        assert (trigger.entity_type, trigger.entity_id) == ("frequency_adaptation", str(batch))
