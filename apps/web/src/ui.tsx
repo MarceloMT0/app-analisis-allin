@@ -60,6 +60,21 @@ function rememberTransientFocus(
   if (node && transient) transientOrigins.set(node, origin);
 }
 
+function tabIndexAfterKey(key: string, index: number, count: number) {
+  switch (key) {
+    case 'Home':
+      return 0;
+    case 'End':
+      return count - 1;
+    case 'ArrowRight':
+      return (index + 1) % count;
+    case 'ArrowLeft':
+      return (index + count - 1) % count;
+    default:
+      return null;
+  }
+}
+
 export function DetailTabs({
   id,
   label,
@@ -86,16 +101,7 @@ export function DetailTabs({
           tabIndex={value === option.value ? 0 : -1}
           onClick={() => onChange(option.value)}
           onKeyDown={(event) => {
-            const next =
-              event.key === 'Home'
-                ? 0
-                : event.key === 'End'
-                  ? options.length - 1
-                  : event.key === 'ArrowRight'
-                    ? (index + 1) % options.length
-                    : event.key === 'ArrowLeft'
-                      ? (index + options.length - 1) % options.length
-                      : null;
+            const next = tabIndexAfterKey(event.key, index, options.length);
             if (next === null) return;
             event.preventDefault();
             onChange(options[next].value);

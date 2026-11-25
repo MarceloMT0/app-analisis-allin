@@ -13,11 +13,14 @@ import { reorganizedLocation } from './reorganization';
 import { Empty } from './ui';
 import './styles/stock.css';
 
+function isInternalAppLink(anchor: HTMLAnchorElement) {
+  return anchor.origin === window.location.origin && anchor.pathname.startsWith('/app/');
+}
+
 function navigableAnchor(target: EventTarget | null) {
   const anchor = target instanceof Element ? target.closest<HTMLAnchorElement>('a[href]') : null;
   if (!anchor || anchor.target === '_blank' || anchor.hasAttribute('download')) return null;
-  if (anchor.origin !== window.location.origin || !anchor.pathname.startsWith('/app/')) return null;
-  return anchor;
+  return isInternalAppLink(anchor) ? anchor : null;
 }
 
 function followAppLink(event: MouseEvent) {

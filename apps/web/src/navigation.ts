@@ -505,25 +505,9 @@ export function useDetailQuery<T extends string | null>(key: string, initial: T,
   ] as const;
 }
 
-function criticalSelection(value: string) {
-  try {
-    const item: { component?: unknown; system?: unknown } | null = JSON.parse(value);
-    return typeof item?.component === 'string' && typeof item.system === 'string'
-      ? [{ component: item.component, system: item.system }]
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-function readList(params: URLSearchParams, key: string) {
-  const values = params.getAll(key).filter(Boolean);
-  return key === 'critical' ? values.flatMap(criticalSelection) : values;
-}
-
 function read<T>(params: URLSearchParams, key: string, initial: T): T {
   if (!params.has(key)) return initial;
-  if (Array.isArray(initial)) return readList(params, key) as T;
+  if (Array.isArray(initial)) return params.getAll(key).filter(Boolean) as T;
   if (typeof initial === 'number') {
     const value = Number(params.get(key));
     return (Number.isFinite(value) && value >= 0 ? value : initial) as T;

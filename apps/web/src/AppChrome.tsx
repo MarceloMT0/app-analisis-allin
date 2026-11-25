@@ -83,6 +83,30 @@ function BreadcrumbView({ route }: { route: Route }) {
   );
 }
 
+function Breadcrumbs({ route }: { route: Route }) {
+  return (
+    <nav className="breadcrumbs" aria-label="Ubicación">
+      <a
+        href="/app"
+        onClick={(event) => {
+          event.preventDefault();
+          navigate('/app');
+        }}
+      >
+        Inicio
+      </a>
+      {!route.home && route.area && <BreadcrumbArea area={route.area} />}
+      {!route.home && route.view && <BreadcrumbView route={route} />}
+      {route.entity && (
+        <>
+          <ChevronRight size={14} />
+          <strong aria-current="page">{route.entity}</strong>
+        </>
+      )}
+    </nav>
+  );
+}
+
 export function AppTopbar({
   route,
   location,
@@ -100,25 +124,7 @@ export function AppTopbar({
   }, [label, title]);
   return (
     <header className="topbar">
-      <nav className="breadcrumbs" aria-label="Ubicación">
-        <a
-          href="/app"
-          onClick={(event) => {
-            event.preventDefault();
-            navigate('/app');
-          }}
-        >
-          Inicio
-        </a>
-        {!route.home && route.area && <BreadcrumbArea area={route.area} />}
-        {!route.home && route.view && <BreadcrumbView route={route} />}
-        {route.entity && (
-          <>
-            <ChevronRight size={14} />
-            <strong aria-current="page">{route.entity}</strong>
-          </>
-        )}
-      </nav>
+      <Breadcrumbs route={route} />
       <DataFreshness location={location} latestCalculation={latestCalculation} />
     </header>
   );

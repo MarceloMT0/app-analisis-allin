@@ -130,3 +130,32 @@ test('freshness respects pinned publication, missing dates and mobile tap with e
   expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(390);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+test('coverage keeps stock capture, demand and warehouse scope distinct', async ({ page }) => {
+  for (const [scope, expected] of [
+    [{ kind: 'all' }, 'Todos los depósitos'],
+    [{ kind: 'warehouse', warehouse: 'QA' }, 'QA'],
+    [null, 'Parcial'],
+  ] as const) {
+    await page.route('**/preventivos/publicaciones/cobertura*', (route) =>
+      route.fulfill({
+        json: {
+          calculation_id: current,
+          batch_key: 'QA',
+          stock_captured_at: '2026-11-25T13:14:00Z',
+          stock_scope: scope,
+          demand_cutoff: '2026-11-24',
+          salidas_through: null,
+          kilometraje_through: null,
+        },
+      }),
+    );
+    await page.goto('/app');
+    await page.getByRole('button', { name: 'Actualización de Salidas y Kilometraje' }).focus();
+    const tip = page.getByRole('tooltip');
+    await expect(tip).toContainText('Stock capturado');
+    await expect(tip).toContainText('24 nov. 2026');
+    await expect(tip.locator('dd', { hasText: expected }).first()).toBeVisible();
+    await page.unroute('**/preventivos/publicaciones/cobertura*');
+  }
+});
