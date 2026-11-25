@@ -55,25 +55,34 @@ def _sequence_delta(before, after):
     return ranges, additions
 
 
+def _field_delta(before, after):
+    if isinstance(before, dict) and isinstance(after, dict):
+        updated = {
+            key: value for key, value in after.items() if key not in before or before[key] != value
+        }
+        return "mapping", updated, before.keys() - after.keys()
+    if isinstance(before, list) and isinstance(after, list):
+        return "sequence", *_sequence_delta(before, after)
+    return "value", after
+
+
 def _context_delta(baseline, current):
     changes = {}
     for field in fields(baseline):
         before = getattr(baseline, field.name)
         after = getattr(current, field.name)
-        if before is after or before == after:
-            continue
-        if isinstance(before, dict) and isinstance(after, dict):
-            updated = {
-                key: value
-                for key, value in after.items()
-                if key not in before or before[key] != value
-            }
-            changes[field.name] = ("mapping", updated, before.keys() - after.keys())
-        elif isinstance(before, list) and isinstance(after, list):
-            changes[field.name] = ("sequence", *_sequence_delta(before, after))
-        else:
-            changes[field.name] = ("value", after)
+        if before is not after and before != after:
+            changes[field.name] = _field_delta(before, after)
     return changes
+
+
+def _restore_sequence_delta(values, ranges):
+    output = []
+    for start, length in ranges:
+        if start < 0 or length <= 0 or start + length > len(values):
+            raise ValueError("Rango inválido en el ajuste de mínimos.")
+        output.extend(values[start : start + length])
+    return output
 
 
 def _apply_context_delta(baseline, changes):
@@ -86,18 +95,47 @@ def _apply_context_delta(baseline, changes):
             updated[name].update(values)
         elif operation == "sequence":
             ranges, additions = parts
-            values = before + additions
-            output = []
-            for start, length in ranges:
-                if start < 0 or length <= 0 or start + length > len(values):
-                    raise ValueError("Rango inválido en el ajuste de mínimos.")
-                output.extend(values[start : start + length])
-            updated[name] = output
+            updated[name] = _restore_sequence_delta(before + additions, ranges)
         elif operation == "value":
             (updated[name],) = parts
         else:
             raise ValueError("Operación inválida en el ajuste de mínimos.")
     return replace(baseline, **updated)
+
+
+def _vehicle_event_blocks(context, retained):
+    blocks = defaultdict(dict)
+    for name in SCOPED_MAPS:
+        for key, row in getattr(context, name).items():
+            if key[0] not in retained:
+                blocks[key[0]].setdefault(name, {})[key] = row
+    order = {}
+    for name, padron_for in ORDERED_ROWS.items():
+        rows = getattr(context, name)
+        if rows is not None:
+            order[name] = _collect_event_order(rows, name, padron_for, retained, blocks)
+    return blocks, order
+
+
+def _collect_event_order(rows, name, padron_for, retained, blocks):
+    runs = []
+    for row in rows:
+        padron = padron_for(row)
+        if runs and runs[-1][0] == padron:
+            runs[-1][1] += 1
+        else:
+            runs.append([padron, 1])
+        if padron not in retained:
+            blocks[padron].setdefault(name, []).append(row)
+    return runs
+
+
+def _encode_km_rows(rows):
+    return json.dumps(
+        [(day.isoformat(), distance, total) for day, distance, total in rows],
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode()
 
 
 class EventArtifacts:
@@ -227,40 +265,13 @@ class EventArtifacts:
         blobs = {}
         vehicles = self.kept_vehicles.copy()
         km = self.kept_km.copy()
-        blocks = defaultdict(dict)
-        empty = {"km": {}}
-        for name in SCOPED_MAPS:
-            empty[name] = {}
-            for key, row in getattr(context, name).items():
-                if key[0] not in vehicles:
-                    blocks[key[0]].setdefault(name, {})[key] = row
-
-        order = {}
-        for name, padron_for in ORDERED_ROWS.items():
-            rows = getattr(context, name)
-            if rows is None:
-                continue
-            empty[name] = []
-            runs = order[name] = []
-            for row in rows:
-                padron = padron_for(row)
-                if runs and runs[-1][0] == padron:
-                    runs[-1][1] += 1
-                else:
-                    runs.append([padron, 1])
-                if padron not in vehicles:
-                    blocks[padron].setdefault(name, []).append(row)
-
+        blocks, order = _vehicle_event_blocks(context, vehicles)
+        empty = {"km": {}, **{name: {} for name in SCOPED_MAPS}, **{name: [] for name in order}}
         for padron, block in blocks.items():
             vehicles[padron] = self._stage(blobs, "vehicle", encode_event_block(block))
         for padron, rows in context.km.items():
             if padron not in km:
-                raw = json.dumps(
-                    [(day.isoformat(), distance, total) for day, distance, total in rows],
-                    separators=(",", ":"),
-                    allow_nan=False,
-                ).encode()
-                km[padron] = self._stage(blobs, "km", raw)
+                km[padron] = self._stage(blobs, "km", _encode_km_rows(rows))
 
         encoded = perf_counter()
         self._save(blobs)

@@ -61,6 +61,8 @@ PHASE_MODULES = {
         *ERP_RULES,
         CORE + "component_progress",
         CORE + "minimum_change",
+        "allin_worker.event_artifacts",
+        "allin_worker.event_context",
         "allin_worker.vehicle_sales",
     ),
     "analysis_net": (

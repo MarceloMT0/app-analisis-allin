@@ -18,6 +18,25 @@ def movement_order(movement):
     )
 
 
+def _prior_movements(previous, split):
+    if split:
+        return [], previous.get("keys", {})
+    if isinstance(previous, tuple) and len(previous) == 2:
+        return previous
+    return [], {}
+
+
+def _analysis_keys(common, prepared, fleet, odometer):
+    keys = {}
+    for padron, day in prepared.last_days.items():
+        history = odometer.get(padron, [])
+        limit = bisect_right(history, day, key=lambda row: row[0])
+        keys[padron] = hashlib.sha256(
+            canonical((common, fleet[padron], prepared.full[padron], history[:limit]))
+        ).hexdigest()
+    return keys
+
+
 def reconcile_analysis(
     phases,
     plan_rows,
@@ -42,27 +61,14 @@ def reconcile_analysis(
         )
     previous = phases.previous_payload("analysis_net", timings=archive.timings)
     split = archive.split(previous)
-    if split:
-        previous_moves, previous_keys = [], previous.get("keys", {})
-    else:
-        previous_moves, previous_keys = (
-            previous if isinstance(previous, tuple) and len(previous) == 2 else ([], {})
-        )
+    previous_moves, previous_keys = _prior_movements(previous, split)
     common = hashlib.sha256(
         canonical((phases.rules("analysis_net", reconcile_analysis, movement_order), master_rows))
     ).hexdigest()
     prepared = sales_index()
 
-    keys = {}
-    shared = set()
-    for padron, day in prepared.last_days.items():
-        history = odometer.get(padron, [])
-        limit = bisect_right(history, day, key=lambda row: row[0])
-        keys[padron] = hashlib.sha256(
-            canonical((common, fleet[padron], prepared.full[padron], history[:limit]))
-        ).hexdigest()
-        if previous_keys.get(padron) == keys[padron]:
-            shared.add(padron)
+    keys = _analysis_keys(common, prepared, fleet, odometer)
+    shared = {padron for padron, key in keys.items() if previous_keys.get(padron) == key}
     if shared and split:
         previous_moves, failed = archive.retain(previous, shared)
         shared.difference_update(failed)
