@@ -295,6 +295,41 @@ def test_stock_publication_is_fixed_and_validates_without_fallback(db):
     )
 
 
+def test_inventory_combines_condition_demand_and_recent_movement_filters(db):
+    factory, _, batch = db
+    identity, _, _ = seed_stock(factory, batch, count=3)
+    with factory.begin() as session:
+        rows = session.scalars(
+            select(PublishedQueryData).where(
+                PublishedQueryData.kind == "stock-inventory",
+                PublishedQueryData.identity.like("090|%"),
+            )
+        ).all()
+        assert {row.payload["code"] for row in rows} == {"P000.N", "P001.N", "P002.N"}
+        for row in rows:
+            code = row.payload["code"]
+            row.payload = {
+                **row.payload,
+                "condition": "Usado" if code == "P002.N" else "Nuevo",
+                "has_demand": code != "P001.N",
+                "recent_movement": code == "P001.N",
+            }
+
+    def observed(**filters):
+        response = request(
+            "GET",
+            "/stock/productos",
+            params={"calculation_id": str(identity), "view": "inventory", **filters},
+        )
+        assert response.status_code == 200, response.text
+        return [row["code"] for row in response.json()["items"]]
+
+    assert observed(condition="Nuevo", demand="yes", no_recent=True) == ["P000.N"]
+    assert observed(condition="Nuevo", demand="no") == ["P001.N"]
+    assert observed(condition="Nuevo", demand="no", no_recent=True) == []
+    assert observed(condition="Usado", demand="yes") == ["P002.N"]
+
+
 def test_worker_resolves_reused_historical_product_and_failure_does_not_publish(db):
     factory, _, batch = db
     a, stock, origin = seed_stock(factory, batch, 1)
