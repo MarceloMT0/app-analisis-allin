@@ -13,7 +13,7 @@ from allin_core.liquid_consumption import (
 )
 
 END = date(2026, 10, 28)
-START = period_start(END, 7)
+START = date(2026, 10, 22)
 
 
 def evaluate(vehicles, distances, quantities, **kwargs):
@@ -176,7 +176,6 @@ def test_outside_coverage_is_not_zero_consumption():
 
 
 def test_calendar_boundaries_and_partial_month():
-    assert START == date(2026, 10, 22)
     periods = month_periods(date(2024, 3, 15), 3)
     assert periods == [
         (date(2024, 1, 1), date(2024, 1, 31)),
@@ -184,8 +183,20 @@ def test_calendar_boundaries_and_partial_month():
         (date(2024, 3, 1), date(2024, 3, 15)),
     ]
     assert month_periods(date(2026, 1, 2), 3)[0][0] == date(2025, 11, 1)
-    with pytest.raises(ValueError):
-        period_start(END, 366)
+
+
+@pytest.mark.parametrize(
+    ("days", "start"),
+    [(1, END), (7, START), (365, END - timedelta(days=364))],
+)
+def test_period_start_includes_the_last_day_and_accepts_both_limits(days, start):
+    assert period_start(END, days) == start
+
+
+@pytest.mark.parametrize("days", [0, 366])
+def test_period_start_rejects_days_outside_its_limits(days):
+    with pytest.raises(ValueError, match="entre 1 y 365"):
+        period_start(END, days)
 
 
 def test_multiple_distance_rows_preserve_existing_additive_semantics():
