@@ -594,6 +594,174 @@ def _output_quota_policies(session, cutoff, vehicles):
     return policies
 
 
+def _prepare_historical(phases, context, fleet, quotas, parameter_rows, cutoff):
+    from allin_worker.historical_publication import calculate_incremental_history
+    from allin_worker.historical_rows import HistoricalPublicationBlocks, publish_historical_rows
+
+    inputs = timed_phase("historical_inputs")(prepare_historical_life_inputs)(
+        context, fleet, quotas, historical_minimum_intervals(parameter_rows)
+    )
+    blocks = HistoricalPublicationBlocks()
+    intervals, snapshots = calculate_incremental_history(phases, inputs, publication_blocks=blocks)
+    for snapshot in snapshots:
+        for summary in snapshot["summaries"]:
+            HistoricalLifeSummaryRead.model_validate(summary)
+    if phases.reused("historical"):
+        return
+    session, run = phases.session, phases.run
+    started = perf_counter()
+    # The empty identity marks a publication even when it has no events.
+    session.add(
+        DerivedHistoricalLifeSnapshot(
+            calculation_run_id=run.id,
+            batch_id=run.batch_id,
+            component="",
+            system="",
+            payload={
+                "rules_version": HISTORICAL_LIFE_VERSION,
+                "cutoff_date": cutoff.isoformat(),
+            },
+        )
+    )
+    for start in range(0, len(snapshots), INSERT_CHUNK_SIZE):
+        session.execute(
+            insert(DerivedHistoricalLifeSnapshot),
+            [
+                {
+                    "calculation_run_id": run.id,
+                    "batch_id": run.batch_id,
+                    "component": snapshot["component"],
+                    "system": snapshot["system"],
+                    "payload": snapshot,
+                }
+                for snapshot in snapshots[start : start + INSERT_CHUNK_SIZE]
+            ],
+        )
+    written = publish_historical_rows(session, run, intervals, blocks, INSERT_CHUNK_SIZE)
+    phases.metrics["write_historical"] = {
+        "ms": (perf_counter() - started) * 1000,
+        "summaries": len(snapshots),
+        **written,
+    }
+
+
+def _tracked_sheets(phases, results, sheets, master_rows, tracking, build_sheet):
+    # Tracking changes only the published Ficha. Analytical products keep their scopes.
+    if not tracking:
+        return sheets
+    if phases.force:
+        return {r.padron: build_sheet(r, master_rows, tracking) for r in results}
+    inherited = tracked_scopes(r.values for r in master_rows)
+    followed = tracked_scopes((r.values for r in master_rows), tracking)
+    hidden, enabled = inherited - followed, followed - inherited
+    if not hidden and not enabled:
+        return sheets
+    add_master = [r for r in master_rows if component_scope(r.values) in enabled]
+    return {
+        r.padron: update_vehicle_sheet_tracking(
+            sheets[r.padron],
+            hidden,
+            build_sheet(r, add_master, tracking)["components"] if add_master else [],
+        )
+        for r in results
+    }
+
+
+def _write_vehicle_status(phases, results, packages, sheets):
+    session, run = phases.session, phases.run
+    started = perf_counter()
+    for start in range(0, len(results), INSERT_CHUNK_SIZE):
+        session.execute(
+            insert(DerivedPreventiveStatus),
+            [
+                {
+                    **_status_row(result, run.id, run.batch_id),
+                    "next_maintenance_package": packages[result.padron],
+                    "vehicle_component_sheet": sheets[result.padron],
+                }
+                for result in results[start : start + INSERT_CHUNK_SIZE]
+            ],
+        )
+    phases.metrics["write_states_and_sheets"] = {
+        "ms": (perf_counter() - started) * 1000,
+        "rows": len(results),
+    }
+
+
+def _publish_analytic_rows(phases, movements, movement_signatures, repeated_blocks):
+    from allin_persistence.sites import prepare_sites
+
+    from allin_worker.movement_publication import publish_movements
+    from allin_worker.repeated_publication import publish_repeated_blocks
+
+    session, run = phases.session, phases.run
+    index = None
+    site_blocks = {}
+    if not phases.reused("analysis"):
+        index, metrics = timed_phase("write_movements_and_attributions")(publish_movements)(
+            session,
+            run,
+            movements,
+            movement_signatures,
+            _analysis_row,
+            INSERT_CHUNK_SIZE,
+            previous=(None, {}) if phases.force else None,
+            site_blocks=site_blocks,
+        )
+        phases.metrics["write_movements_and_attributions"].update(metrics)
+        phases.metrics["write_movements"] = {
+            "ms": metrics["insert_movement_ms"],
+            "rows": metrics["rows"] - metrics["rows_copied"],
+        }
+        phases.metrics["write_attributions"] = {"ms": metrics["insert_attribution_ms"]}
+    if repeated_blocks is not None:
+        written = timed_phase("write_repeated")(publish_repeated_blocks)(
+            session, run, repeated_blocks, _repeated_case_row, INSERT_CHUNK_SIZE
+        )
+        phases.metrics["write_repeated"].update(written)
+    evidence = timed_phase("prepare_sites")(prepare_sites)(
+        session, run, index=index, copied_blocks=site_blocks
+    )
+    phases.metrics["prepare_sites"].update(evidence)
+
+
+def _prepare_published_queries(phases, fleet, sheets, analysis_net_signature, historical_demand):
+    from allin_persistence.historical_demand import prepare_historical_demand
+    from allin_persistence.published_queries import (
+        GROUPS,
+        identity,
+        mark_prepared,
+        mark_projection_queries,
+        prepare_group,
+    )
+
+    session, run = phases.session, phases.run
+    for group, dependencies in (
+        ("ficha", (fleet, sheets)),
+        ("analysis", analysis_net_signature),
+        ("projection", phases.metrics["projection"]["signature"]),
+    ):
+        product = f"{group}_queries"
+        count = phases.call(
+            product,
+            dependencies,
+            prepare_group,
+            session,
+            run,
+            group,
+            product=product,
+            reuse_value=0,
+            rule_functions=(GROUPS[group], identity),
+            across_batches=group == "projection",
+        )
+        phases.metrics[product]["rows_written"] = count
+    if not phases.reused("projection_queries"):
+        mark_projection_queries(session, run.id, phases.metrics["projection_queries"]["signature"])
+    mark_prepared(session, run)
+    if not phases.reused("historical_demand"):
+        prepare_historical_demand(session, run.id, historical_demand)
+
+
 def calculate_preventivos(
     database_url: str,
     batch_id: UUID | None = None,
@@ -1104,14 +1272,8 @@ def calculate_preventivos(
                     analysis_movements = calculate_analysis()
                 return analysis_movements
 
-            from allin_worker.movement_publication import (
-                movement_block_signatures,
-                publish_movements,
-            )
-            from allin_worker.repeated_publication import (
-                calculate_repeated_blocks,
-                publish_repeated_blocks,
-            )
+            from allin_worker.movement_publication import movement_block_signatures
+            from allin_worker.repeated_publication import calculate_repeated_blocks
 
             movement_signatures = movement_block_signatures(
                 analysis_movements or (),
@@ -1153,62 +1315,14 @@ def calculate_preventivos(
                     vehicles_reused=len(repeated_blocks.kept),
                     cases_rebuilt=len(repeated_blocks.cases),
                 )
-            historical_inputs = timed_phase("historical_inputs")(prepare_historical_life_inputs)(
+            _prepare_historical(
+                phases,
                 component_context,
                 fleet_identity,
                 output_quota_policies,
-                historical_minimum_intervals(parameter_rows),
+                parameter_rows,
+                cutoff,
             )
-            from allin_worker.historical_publication import calculate_incremental_history
-            from allin_worker.historical_rows import (
-                HistoricalPublicationBlocks,
-                publish_historical_rows,
-            )
-
-            historical_blocks = HistoricalPublicationBlocks()
-            historical_intervals, historical_snapshots = calculate_incremental_history(
-                phases, historical_inputs, publication_blocks=historical_blocks
-            )
-            for snapshot in historical_snapshots:
-                for summary in snapshot["summaries"]:
-                    HistoricalLifeSummaryRead.model_validate(summary)
-            if not phases.reused("historical"):
-                historical_write_started = perf_counter()
-                # The empty identity is a publication marker, including runs with no events.
-                session.add(
-                    DerivedHistoricalLifeSnapshot(
-                        calculation_run_id=run.id,
-                        batch_id=batch.id,
-                        component="",
-                        system="",
-                        payload={
-                            "rules_version": HISTORICAL_LIFE_VERSION,
-                            "cutoff_date": cutoff.isoformat(),
-                        },
-                    )
-                )
-                for start in range(0, len(historical_snapshots), INSERT_CHUNK_SIZE):
-                    session.execute(
-                        insert(DerivedHistoricalLifeSnapshot),
-                        [
-                            {
-                                "calculation_run_id": run.id,
-                                "batch_id": batch.id,
-                                "component": snapshot["component"],
-                                "system": snapshot["system"],
-                                "payload": snapshot,
-                            }
-                            for snapshot in historical_snapshots[start : start + INSERT_CHUNK_SIZE]
-                        ],
-                    )
-                written = publish_historical_rows(
-                    session, run, historical_intervals, historical_blocks, INSERT_CHUNK_SIZE
-                )
-                phases.metrics["write_historical"] = {
-                    "ms": (perf_counter() - historical_write_started) * 1000,
-                    "summaries": len(historical_snapshots),
-                    **written,
-                }
             fingerprints = dict(
                 session.execute(
                     select(ImportFile.file_name, ImportFile.sha256).where(
@@ -1480,128 +1594,21 @@ def calculate_preventivos(
                         payload=projection,
                     )
                 )
-            # Tracking changes presentation only. Liquids, demand and code usage
-            # retain their base scopes and immutable analytical products.
-            published_sheets = vehicle_sheets
-            if ficha_tracking:
-                if force_full:
-                    published_sheets = {
-                        r.padron: build_sheet(r, change_master_rows, ficha_tracking)
-                        for r in results
-                    }
-                else:
-                    inherited = tracked_scopes(r.values for r in change_master_rows)
-                    followed = tracked_scopes(
-                        (r.values for r in change_master_rows), ficha_tracking
-                    )
-                    hidden, enabled = inherited - followed, followed - inherited
-                    if hidden or enabled:
-                        add_master = [
-                            r for r in change_master_rows if component_scope(r.values) in enabled
-                        ]
-                        published_sheets = {
-                            r.padron: update_vehicle_sheet_tracking(
-                                vehicle_sheets[r.padron],
-                                hidden,
-                                build_sheet(r, add_master, ficha_tracking)["components"]
-                                if add_master
-                                else [],
-                            )
-                            for r in results
-                        }
-            state_write_started = perf_counter()
-            for start in range(0, len(results), INSERT_CHUNK_SIZE):
-                session.execute(
-                    insert(DerivedPreventiveStatus),
-                    [
-                        {
-                            **_status_row(result, run.id, batch.id),
-                            "next_maintenance_package": packages[result.padron],
-                            "vehicle_component_sheet": published_sheets[result.padron],
-                        }
-                        for result in results[start : start + INSERT_CHUNK_SIZE]
-                    ],
-                )
-            phases.metrics["write_states_and_sheets"] = {
-                "ms": (perf_counter() - state_write_started) * 1000,
-                "rows": len(results),
-            }
-
-            from allin_persistence.sites import prepare_sites
-
-            index = None
-            site_blocks = {}
-            if not phases.reused("analysis"):
-                index, metrics = timed_phase("write_movements_and_attributions")(publish_movements)(
-                    session,
-                    run,
-                    analysis_movements,
-                    movement_signatures,
-                    _analysis_row,
-                    INSERT_CHUNK_SIZE,
-                    previous=(None, {}) if phases.force else None,
-                    site_blocks=site_blocks,
-                )
-                phases.metrics["write_movements_and_attributions"].update(metrics)
-                phases.metrics["write_movements"] = {
-                    "ms": metrics["insert_movement_ms"],
-                    "rows": metrics["rows"] - metrics["rows_copied"],
-                }
-                phases.metrics["write_attributions"] = {"ms": metrics["insert_attribution_ms"]}
-
-            if repeated_blocks is not None:
-                written = timed_phase("write_repeated")(publish_repeated_blocks)(
-                    session,
-                    run,
-                    repeated_blocks,
-                    _repeated_case_row,
-                    INSERT_CHUNK_SIZE,
-                )
-                phases.metrics["write_repeated"].update(written)
+            published_sheets = _tracked_sheets(
+                phases, results, vehicle_sheets, change_master_rows, ficha_tracking, build_sheet
+            )
+            _write_vehicle_status(phases, results, packages, published_sheets)
+            _publish_analytic_rows(phases, analysis_movements, movement_signatures, repeated_blocks)
+            _prepare_published_queries(
+                phases, fleet_identity, published_sheets, analysis_net_signature, historical_demand
+            )
+            from allin_core.component_code_usage import build_component_code_usages
             from allin_persistence.published_queries import (
-                GROUPS,
                 code_usage_identity,
                 identity,
-                mark_prepared,
-                mark_projection_queries,
                 prepare_code_usages,
-                prepare_group,
                 prepare_insufficient_outputs,
             )
-
-            evidence = timed_phase("prepare_sites")(prepare_sites)(
-                session, run, index=index, copied_blocks=site_blocks
-            )
-            phases.metrics["prepare_sites"].update(evidence)
-            for group, dependencies in (
-                ("ficha", (fleet_identity, published_sheets)),
-                ("analysis", analysis_net_signature),
-                ("projection", phases.metrics["projection"]["signature"]),
-            ):
-                product = f"{group}_queries"
-                count = phases.call(
-                    product,
-                    dependencies,
-                    prepare_group,
-                    session,
-                    run,
-                    group,
-                    product=product,
-                    reuse_value=0,
-                    rule_functions=(GROUPS[group], identity),
-                    across_batches=group == "projection",
-                )
-                phases.metrics[product]["rows_written"] = count
-            if not phases.reused("projection_queries"):
-                mark_projection_queries(
-                    session, run.id, phases.metrics["projection_queries"]["signature"]
-                )
-            mark_prepared(session, run)
-            if not phases.reused("historical_demand"):
-                from allin_persistence.historical_demand import prepare_historical_demand
-
-                prepare_historical_demand(session, run.id, historical_demand)
-            from allin_core.component_code_usage import build_component_code_usages
 
             for product, dependencies, prepare, rules in (
                 (
