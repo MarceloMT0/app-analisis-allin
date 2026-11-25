@@ -648,6 +648,64 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   obtener su bloqueo. La prueba concurrente rechazó la versión anterior
   después de esperar al escritor que confirmó el cambio.
 
+- **Preparación local y paridad del avance.** El chequeo de artefactos web
+  recorre el árbol del frontend y los contratos JSON que usa, y comprueba el
+  manifiesto con una sustitución atómica. El comparador de avance usa el
+  lector batido de kilometraje y una sola consulta en la prueba con varios
+  vehículos. Selecciona el cálculo preventivo aunque exista una publicación
+  de Alertas posterior, y adopta el corte publicado.
+
+- **Comprobaciones operativas.** La medición de salud aislada pasa de
+  consultar publicación y flota a medir solo `/health`. La activación inicial
+  de Alertas pasa de dos lecturas del catálogo técnico a una y selecciona
+  únicamente el corte de las fichas. El verificador de reutilización calcula
+  una huella por fila del cursor y conserva esas huellas para ordenarlas.
+
+- **Lecturas de flota y Mesa.** Ejecutar una intervención pasó de dos lecturas
+  de última publicación a una. En la Mesa, una página de una fila pasó de
+  evaluar siete frecuencias a una. El ensayo conservó el orden y el total.
+  La reutilización de Stock entre horizontes pasó de tres lecturas de cada
+  par de posición y ámbito a una en el ensayo sintético.
+
+- **Configuración y archivos del worker.** Cuatro ciclos del worker pasaron
+  de seis lecturas de la configuración a cuatro y conservan el orden de
+  atención. La importación resuelve el tipo de normalización una vez por
+  fuente. En Compatibilidad, aprobar reglas de aceite pasó de consultar el
+  catálogo tres veces a una, y se leen las variantes de dos grados juntas.
+  El historial conserva la huella de sus cadenas. El cambio de módulos
+  firmados de Eventos supone recomponer sus artefactos una vez.
+
+- **Proyección heredada.** La búsqueda en la muestra de 12.000 vehículos
+  pasó de preparar 8.228 patrones a uno. Coincidieron 72 recorridos con
+  entradas sintéticas. En 13 pares de ensayos, la mediana del tramo pasó
+  de 10,83 a 10,82 ms de tiempo transcurrido y se mantuvo en 11,72 ms de
+  CPU. La medición comprueba el ahorro de operaciones.
+
+- **Panel y Mesa de Componentes.** Abrir y exportar una tabla del Panel
+  pasó de 245 nuevas creaciones de formateadores decimales y monetarios
+  a cero. El CSV de 25 filas coincidió. Agrupar códigos en la Mesa antes
+  de buscar pasó de 218 a 26 lecturas de políticas en el caso sintético
+  de 24 códigos y ocho variantes. Las asociaciones contradictorias
+  siguen visibles en el componente.
+
+- **Planes, próximo MP y Alertas.** Abrir el detalle de un plan reutiliza
+  la búsqueda preparada. Alternar entre las pestañas y abrir un repuesto
+  de Próximo MP pasó de cuatro ordenamientos a uno. Después de cambiar
+  de publicación con la evidencia de una alerta abierta, el recorrido
+  pasó de cuatro solicitudes a tres y leyó la primera página de la nueva
+  publicación. Filtrar entre 1.000 componentes de Alertas prepara un
+  patrón por render para una búsqueda no vacía. Coincidieron 21 recorridos
+  sintéticos, incluidos comodines, tildes y selecciones activas.
+
+- **Compatibilidad técnica.** Se agrupan por clave las etiquetas, opciones
+  de catálogo y declaraciones de código que consultan el editor y los
+  resultados. Queda por medir su latencia con conjuntos representativos.
+
+- **Listado de vehículos en Ficha.** Aplicar una búsqueda con comodín desde
+  la segunda página pasó de tres lecturas a dos. La tabla evita mostrar
+  filas ajenas al filtro y conserva el rango de los datos visibles mientras
+  cambia de página. El paquete de Ficha pasó de 3,23 a 3,63 kB comprimidos.
+
 - **Demanda histórica por producto.** Al agrupar las necesidades se crea un acumulador
   la primera vez que aparece cada combinación de código y unidad. En seis pares de ensayos sobre 45.000
   necesidades y 63 códigos, el tramo medido pasó de 198,72 a 123,02 ms.

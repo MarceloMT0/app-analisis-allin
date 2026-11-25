@@ -350,7 +350,7 @@ El inventario conserva las diferencias deliberadas entre parámetros homónimos.
 | INT | Ninguno. | padron, offset, campaña/operación seleccionada y borrador. | padron, offset, campaign_id y work_type en consultas; form/campaign en apertura; nunca fechas/notas de borrador. La UI actual no restaura estos filtros tras recarga; no declarar que ya lo hace. |
 | IMPORT | Ninguno. | Archivos elegidos, job más reciente, progreso y aceptación. | jobId en ruta; job/subview como adaptador solo de consulta. No conservar archivos ni aceptación de advertencias en URL o almacenamiento de navegación. |
 | TECH | Ninguno. | Atributo, alias, editor por padrón y borrador. | attribute en Catálogo técnico; dato del bus desde vehicleSection=technical. Nunca confundir alias compartido con corrección por padrón. |
-| LEGACY_ALERT | `attention_status`, `alert_page` | Acción seleccionada. | Mantener lector legacy contextual en próximo MP; no traducir estados a episodios severos sin equivalencia. No crear otra bandeja severa. Estos controles siguen en AlertList/VehicleDetail aunque el acceso principal redirige. |
+| LEGACY_ALERT | `attention_status` | Acción seleccionada. | Próximo MP conserva el lector legacy contextual y el filtro heredado de atención. La entrada principal sigue la ruta vigente de Alertas. |
 | SESSION | Ninguno. | Acceso, contraseña, error, estado de fuentes y reintento. |  Nunca contraseñas, csrf, cookies o archivos en navegación. Datos de oficina solo con capacidades ya habilitadas. |
 
 ### Apertura y cierre de formularios y detalles

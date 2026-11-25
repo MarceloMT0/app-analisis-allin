@@ -233,6 +233,74 @@ los siete pares históricos documentados. Mutator inventarió 16.115 candidatos
 y 9.316 quedaron en líneas sin cobertura registrada. El umbral de Crapper y
 la validación exhaustiva con Mutator siguen abiertos para la aplicación.
 
+### Revisión posterior a la primera integración
+
+Esta ronda parte de `0f0186b`. Se comprobaron 976 pruebas Python en ese
+commit y 1.049 en el punto intermedio `8c5c073`. Las comprobaciones
+dirigidas bajaron de CRAP 10 las 53 funciones originales de la API y las
+24 del worker inventariadas al inicio de esta ronda. El barrido global
+incluye también las funciones extraídas durante la refactorización y
+cualquier función cuyo alcance quedó sin probar en esas comprobaciones.
+
+| Área | Corrección comprobada | Evidencia |
+| --- | --- | --- |
+| Publicaciones y API | Intervenciones reutiliza la publicación de la solicitud. Mesa calcula las frecuencias visibles después de paginar. Proyección reutiliza el patrón de búsqueda. | Respuestas sintéticas equivalentes, recuentos de consultas y cobertura exacta de los archivos medidos. |
+| Worker | Mantiene las huellas de Historial y reutiliza el tipo de normalización por fuente, las lecturas de Stock y el catálogo de aceite. | Pruebas por módulo y comparación de recálculo parcial y completo en PostgreSQL aislado. |
+| Web | Stock delimita los resultados provisionales por ámbito y evita una consulta de importación sin identificador. Planes bloquea recorridos por encima del límite de la API. Alertas conserva el borrador y la apertura de evidencia al cambiar de publicación. | 21 casos focales de Stock, siete de Planes y recorrido de Alertas primero fallido y después aprobado. |
+| Herramientas de operación | El comparador de avance recuperó su lector de kilometraje y toma la publicación preventiva adecuada. La preparación de oficina libera conexiones y detiene sus procesos de prueba al fallar un arranque. La adaptación histórica rechaza una base remota antes de abrir una sesión. | Pruebas de error y recuperación, paridad de avance y restauración de un paquete sintético en PostgreSQL 17. |
+
+En el corte `a3aea9d` se midieron 2.795 funciones con cobertura
+consolidada. Quedaron 124 en CRAP 10 o más, distribuidas entre web
+(91), API (26) y scripts (7). En 89 se registró complejidad
+ciclomática de 10 o más. Mutator inventarió 15.790 candidatos, 7.389
+en líneas ejecutadas y 8.401 sin ejecución registrada.
+
+Dryer señaló nueve parecidos en ese corte. Se conservan las siete
+coincidencias de migraciones explicadas abajo. El parser de paginación
+de Campañas y Planes se compartió en `c5b038b`, con nueve pruebas
+focales. El par de Compatibilidad tiene decisiones diferentes. Con una
+versión de sujeto 7, una variante de versión 3 y sin alternativas y
+una política de código con alternativas, el bloqueo optimista usa 7
+y el editor respeta la lista vacía de la variante.
+
+La muestra inicial de 450 cambios simulados registró 254 detecciones,
+195 supervivientes y un error de recolección. La prueba de límites
+de consumo ahora verifica el cálculo durante la ejecución de la
+prueba. La repetición dirigida detectó esa mutación y las otras tres
+de la misma condición. Pasaron también las 33 mutaciones dirigidas a
+demanda histórica y 40 dirigidas a reglas de Alertas. Estas pruebas
+focales se registran aparte de la muestra inicial.
+
+La suite instrumentada del código Python en `3584eb4` pasó 1.073
+pruebas. Se conservaron las 137 rutas y el esquema OpenAPI del
+punto de partida. Coincidieron las 144 respuestas del contraste HTTP
+sintético. El build TypeScript/Vite y Prettier pasaron en
+`5bc39af`. Ficha aisló el listado y su entrada. Pasaron 11 casos
+instrumentados, con CRAP máximo 9 en el alcance y 11 mutaciones
+detectadas en su modelo. Las pruebas del Panel detectaron las 34
+mutaciones dirigidas, frente a 8 antes de añadir los casos de
+histogramas, dispersión, indicadores, comparación y Pareto.
+
+La auditoría consolidada de `5bc39af` antes de recopilar la suite de
+navegador registró 92 funciones con CRAP de 10 o más entre 2.878.
+Quedaron 86 en la web y seis en herramientas. Todas las del núcleo,
+la API y el worker quedaron por debajo de 10. Se registraron 83
+funciones con complejidad ciclomática de al menos 10. Mutator
+inventarió 15.721 candidatos, con 7.474 en líneas ejecutadas y
+8.247 en líneas sin ejecución registrada. Dryer conservó siete
+parecidos de migración y la similitud sintáctica de Compatibilidad.
+La aplicación todavía tiene pendientes en el umbral por función y
+la ejecución exhaustiva de mutaciones.
+
+Con la cobertura del navegador y las pruebas de herramientas reunidas
+en `dcd23bc`, Crapper señaló 86 de 2.889 funciones, todas en web.
+De ellas, 82 tienen complejidad ciclomática de al menos 10.
+Mutator inventarió 15.726 candidatos. Las líneas de 7.629 registraron
+ejecución y las de 8.097 siguen sin cobertura registrada. Se
+conservaron las mismas ocho coincidencias de Dryer. La evidencia
+consolidada permanece en `data/local/ub-mode` e incluye un
+inventario por función, cobertura por archivo y resultados dirigidos.
+
 ## Correcciones comprobadas
 
 | Superficie | Problema o cambio | Evidencia |
