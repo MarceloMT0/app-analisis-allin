@@ -25,15 +25,17 @@ ROOT = Path(__file__).resolve().parents[1]
 ALLOWED_CHANGES = {"family_frequencies", "version", "updated_by", "updated_at"}
 
 
+def _workspace_state(row):
+    return json_safe({column.name: getattr(row, column.name) for column in row.__table__.columns})
+
+
 def snapshot(session):
     return [
         {
             "subject_id": str(row.subject_id),
             "component": subject.component,
             "system": subject.system,
-            "state": json_safe(
-                {column.name: getattr(row, column.name) for column in row.__table__.columns}
-            ),
+            "state": _workspace_state(row),
         }
         for row, subject in session.execute(
             select(ComponentWorkspaceSettings, CompatibilitySubject)
@@ -47,12 +49,7 @@ def snapshot(session):
     ]
 
 
-def retire(session, expected, actor, batch):
-    """Caller owns the transaction. All version/snapshot guards precede mutations."""
-    if not expected:
-        if snapshot(session):
-            raise ValueError("Aparecieron nuevas excepciones. Genera un respaldo actualizado.")
-        return {"components_changed": 0, "exceptions_removed": 0, "jobs": {}}
+def _lock_archived_rows(session, expected):
     identities = [UUID(value["subject_id"]) for value in expected]
     rows = list(
         session.scalars(
@@ -67,7 +64,10 @@ def retire(session, expected, actor, batch):
         raise ValueError(
             "Las configuraciones cambiaron desde el respaldo; no se retiró ninguna excepción."
         )
-    before = {value["subject_id"]: value["state"] for value in expected}
+    return rows
+
+
+def _clear_archived_frequencies(session, rows, before, actor):
     removed = 0
     for row in rows:
         old = before[str(row.subject_id)]
@@ -88,20 +88,35 @@ def retire(session, expected, actor, batch):
                 "reason": "Retiro de excepciones antiguas por familia solicitado por el usuario",
             },
         )
-    session.flush()
+    return removed
+
+
+def _unchanged_fields(state):
+    return {key: value for key, value in state.items() if key not in ALLOWED_CHANGES}
+
+
+def _check_retirement(session, rows, before):
     for row in rows:
         old = before[str(row.subject_id)]
-        current = json_safe(
-            {column.name: getattr(row, column.name) for column in row.__table__.columns}
-        )
-        if {key: value for key, value in current.items() if key not in ALLOWED_CHANGES} != {
-            key: value for key, value in old.items() if key not in ALLOWED_CHANGES
-        }:
+        if _unchanged_fields(_workspace_state(row)) != _unchanged_fields(old):
             raise ValueError(
                 "Se intentó modificar configuración ajena a las excepciones por familia"
             )
     if snapshot(session):
         raise ValueError("Persisten excepciones por familia")
+
+
+def retire(session, expected, actor, batch):
+    """Caller owns the transaction. All version/snapshot guards precede mutations."""
+    if not expected:
+        if snapshot(session):
+            raise ValueError("Aparecieron nuevas excepciones. Genera un respaldo actualizado.")
+        return {"components_changed": 0, "exceptions_removed": 0, "jobs": {}}
+    rows = _lock_archived_rows(session, expected)
+    before = {value["subject_id"]: value["state"] for value in expected}
+    removed = _clear_archived_frequencies(session, rows, before, actor)
+    session.flush()
+    _check_retirement(session, rows, before)
     jobs = {
         kind: str(
             enqueue_job(session, batch.id, actor.id, kind, "family_frequencies_retired", "all").id

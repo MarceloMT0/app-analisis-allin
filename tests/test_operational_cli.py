@@ -1,6 +1,8 @@
+import hashlib
 import importlib
 import json
 import shutil
+import subprocess
 import sys
 from contextlib import nullcontext
 from pathlib import Path
@@ -8,6 +10,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from test_compatibility_api import db as db
 
 
 @pytest.fixture
@@ -303,3 +306,101 @@ def test_benchmark_rejects_invalid_requests_before_connecting(
     monkeypatch.setattr(command.httpx, "Client", lambda **_: pytest.fail("opened a connection"))
     with pytest.raises(ValueError, match=message):
         command.main()
+
+
+@pytest.mark.parametrize("startup_failure", [False, True])
+def test_supervisor_releases_started_processes_and_logs(
+    load_cli, monkeypatch, tmp_path, startup_failure
+):
+    supervisor = load_cli("serve_local")
+    runtime = tmp_path / "runtime"
+    monkeypatch.setattr(supervisor, "RUNTIME", runtime)
+    monkeypatch.setattr(supervisor, "ROOT", tmp_path)
+    stop_file = runtime / "stop.request"
+    marker = runtime / "supervisor.json"
+
+    class Process:
+        def __init__(self, force):
+            self.force = force
+            self.signals = []
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            self.signals.append("terminate")
+
+        def kill(self):
+            self.signals.append("kill")
+
+        def wait(self, timeout):
+            self.signals.append(timeout)
+            if self.force and timeout == 10:
+                raise subprocess.TimeoutExpired("synthetic service", timeout)
+
+    started, logs = [], []
+
+    def start(command, *, cwd, stdout, stderr):
+        assert cwd == tmp_path and stdout is stderr
+        logs.append(stdout)
+        if started and startup_failure:
+            raise OSError("second service failed to start")
+        process = Process(force=bool(started))
+        started.append(process)
+        return process
+
+    def request_shutdown(_seconds):
+        assert marker.is_file()
+        stop_file.touch()
+
+    monkeypatch.setattr(supervisor.subprocess, "Popen", start)
+    monkeypatch.setattr(supervisor, "Event", lambda: SimpleNamespace(wait=request_shutdown))
+    if startup_failure:
+        with pytest.raises(OSError, match="failed to start"):
+            supervisor.main()
+    else:
+        supervisor.main()
+        assert started[1].signals == ["terminate", 10, "kill", 5]
+    assert started[0].signals == ["terminate", 10]
+    assert all(log.closed for log in logs)
+    assert not marker.exists()
+    assert not stop_file.exists()
+
+
+def test_retirement_cli_archives_before_applying_and_uses_the_same_actor(
+    load_cli, monkeypatch, tmp_path, capsys, db
+):
+    from test_retire_family_frequencies import seed
+
+    command = load_cli("retire_family_frequency_exceptions")
+    factory, _, _ = db
+    actor, _ = seed(factory)
+    engine = factory.kw["bind"]
+    settings = SimpleNamespace(
+        database_url="postgresql://localhost:5434/allin_analisis", allin_local_user_id=actor
+    )
+    monkeypatch.setattr(command, "get_settings", lambda: settings)
+    monkeypatch.setattr(command, "build_engine", lambda _: engine)
+    monkeypatch.setattr(command, "ROOT", tmp_path)
+
+    for apply in (False, True):
+        destination = tmp_path / "data/local" / ("apply" if apply else "preview")
+        arguments = ["retirement.py", "--output", str(destination)]
+        if apply:
+            arguments.append("--apply")
+        monkeypatch.setattr(sys, "argv", arguments)
+        command.main()
+        result = json.loads(capsys.readouterr().out)
+        archive = Path(result["archive"]).read_bytes()
+        assert len(json.loads(archive)["rows"]) == 2
+        assert result["archive_sha256"] == hashlib.sha256(archive).hexdigest()
+        assert result["applied"] is apply
+        if apply:
+            assert result["exceptions_removed"] == 4
+            assert result["components_changed"] == 2
+            assert set(result["jobs"]) == {"preventive_status", "component_compatibility"}
+        else:
+            assert result["exceptions_planned"] == 4
+            assert result["components_changed"] == 0
+    with factory() as session:
+        assert command.snapshot(session) == []
