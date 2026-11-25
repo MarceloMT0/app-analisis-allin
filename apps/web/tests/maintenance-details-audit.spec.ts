@@ -3,11 +3,12 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, test } from '@playwright/test';
 import { createServer, type ViteDevServer } from 'vite';
-import type { VehicleSheetComponent } from '../src/api';
+import type { Maintenance, MaintenanceExecutionItem, VehicleSheetComponent } from '../src/api';
 
 let vite: ViteDevServer;
 let VehicleSystemTiles: typeof import('../src/VehicleModules').VehicleSystemTiles;
 let CompatibleParts: typeof import('../src/CompatibleParts').CompatibleParts;
+let MaintenanceHistory: typeof import('../src/VehicleMaintenanceHistory').MaintenanceHistory;
 
 test.beforeAll(async () => {
   vite = await createServer({
@@ -19,6 +20,7 @@ test.beforeAll(async () => {
   });
   ({ VehicleSystemTiles } = await vite.ssrLoadModule('/src/VehicleModules.tsx'));
   ({ CompatibleParts } = await vite.ssrLoadModule('/src/CompatibleParts.tsx'));
+  ({ MaintenanceHistory } = await vite.ssrLoadModule('/src/VehicleMaintenanceHistory.tsx'));
 });
 
 test.afterAll(() => vite?.close());
@@ -163,4 +165,104 @@ test('reopening compatibility refreshes a cached result immediately', () => {
   } finally {
     Date.now = actualNow;
   }
+});
+
+const historyRecord: Maintenance = {
+  id: 'qa',
+  source: 'app',
+  performed_on: '2026-11-18',
+  maintenance_type: 'MP2',
+  work_order: 'OT-QA',
+  odometer_km: 15000,
+  notes: 'Observación de prueba',
+  status: 'draft',
+  version: 1,
+  allowed_statuses: ['confirmed', 'voided'],
+};
+
+const historyItem: MaintenanceExecutionItem = {
+  id: 'item-qa',
+  plan_source_row: 24,
+  item_kind: 'change',
+  code: 'QA-FILTRO',
+  component: 'FILTRO',
+  system: 'MOTOR',
+  description: 'Filtro completo',
+  activity: 'Cambiar filtro',
+  activity_types: ['CAMBIO'],
+  quantity: 1,
+  unit: 'UN',
+  completed: true,
+  observation: null,
+};
+
+function historyMarkup(items: Maintenance[]) {
+  return renderToStaticMarkup(createElement(MaintenanceHistory, { items, onTransition: () => {} }));
+}
+
+test('maintenance history preserves notes, permitted actions and unavailable old execution data', () => {
+  expect(historyMarkup([])).toContain('Sin mantenimientos registrados');
+  const html = historyMarkup([historyRecord]);
+  expect(html).toContain('<summary>Observación</summary>');
+  expect(html).toContain('Observación de prueba');
+  expect(html).toContain('OT-QA');
+  expect(html).toContain('>Allin<');
+  expect(html).toContain('>Confirmar</button>');
+  expect(html).toContain('text-danger">Anular</button>');
+  expect(html).not.toContain('elementos realizados');
+
+  const legacy = historyMarkup([
+    {
+      ...historyRecord,
+      source: 'excel',
+      notes: null,
+      work_order: null,
+      allowed_statuses: [],
+      execution_items: [],
+    },
+  ]);
+  expect(legacy).toContain('Excel · solo lectura');
+  expect(legacy).not.toContain('<button');
+  expect(legacy).not.toContain('elementos realizados');
+});
+
+test('maintenance history reports completed items and describes only pending execution', () => {
+  const completed = historyMarkup([{ ...historyRecord, execution_items: [historyItem] }]);
+  expect(completed).toContain('1 de 1 elementos realizados');
+  expect(completed).toContain('Todos los repuestos y trabajos quedaron registrados');
+  const html = historyMarkup([
+    {
+      ...historyRecord,
+      execution_items: [
+        historyItem,
+        {
+          ...historyItem,
+          id: 'pending-description',
+          completed: false,
+          description: 'Repuesto pendiente',
+          observation: 'Pendiente de compra',
+        },
+        {
+          ...historyItem,
+          id: 'pending-activity',
+          completed: false,
+          description: '',
+          activity: 'Trabajo de prueba',
+        },
+        {
+          ...historyItem,
+          id: 'pending-code',
+          completed: false,
+          description: '',
+          activity: '',
+        },
+      ],
+    },
+  ]);
+  expect(html).toContain('1 de 4 elementos realizados');
+  expect(html).toContain('Repuesto pendiente');
+  expect(html).toContain('Pendiente de compra');
+  expect(html).toContain('Trabajo de prueba');
+  expect(html).toContain('QA-FILTRO');
+  expect(html).not.toContain('Filtro completo');
 });

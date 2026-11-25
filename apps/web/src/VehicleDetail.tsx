@@ -2,107 +2,17 @@ import { kilometers } from './distanceFormat';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowUpRight, Bell, History, Plus, ShieldCheck, Wrench } from 'lucide-react';
 import { useState } from 'react';
-import {
-  api,
-  appApi,
-  date,
-  mpLabels,
-  type Alert,
-  type Detail,
-  type Maintenance,
-  type MPStatus,
-} from './api';
+import { api, appApi, date, type Alert, type Detail, type Maintenance, type MPStatus } from './api';
 import { AlertList } from './views';
 import { Badge, Empty, ErrorBox, Modal } from './ui';
 import { MaintenanceForm, MaintenanceTransition } from './Operations';
 import { NextMaintenancePackage } from './NextMaintenancePackage';
+import { MaintenanceHistory } from './VehicleMaintenanceHistory';
 import { useDetailQuery, useLocation } from './navigation';
 import { PartsLink } from './FleetPartsNavigation';
 import './styles/vehicle-detail-modal.css';
 
 type Tab = 'package' | 'history' | 'alerts';
-
-function MaintenanceHistory({
-  items,
-  onTransition,
-}: {
-  items: Detail['maintenance_history'];
-  onTransition: (item: Maintenance, target: MPStatus) => void;
-}) {
-  if (!items.length) return <Empty title="Sin mantenimientos registrados" />;
-  return (
-    <div className="table-scroll">
-      <table className="history-table">
-        <thead>
-          <tr>
-            <th>Fecha / MP</th>
-            <th>Orden de trabajo</th>
-            <th>Kilometraje</th>
-            <th>Origen / estado</th>
-            <th>Acciones</th>
-          </tr>
-        </thead>
-        <tbody>
-          {items.map((item) => (
-            <tr key={item.id}>
-              <td>
-                <strong>{item.maintenance_type}</strong>
-                <small>{date(item.performed_on)}</small>
-                {item.notes && (
-                  <details>
-                    <summary>Observación</summary>
-                    <p className="history-note">{item.notes}</p>
-                  </details>
-                )}
-                {item.execution_items && item.execution_items.length > 0 && (
-                  <details>
-                    <summary>
-                      {item.execution_items.filter((entry) => entry.completed).length} de{' '}
-                      {item.execution_items.length} elementos realizados
-                    </summary>
-                    <div className="execution-history">
-                      {item.execution_items.every((entry) => entry.completed) ? (
-                        <p>Todos los repuestos y trabajos quedaron registrados como realizados.</p>
-                      ) : (
-                        item.execution_items
-                          .filter((entry) => !entry.completed)
-                          .map((entry) => (
-                            <p key={entry.id}>
-                              <strong>{entry.description || entry.activity || entry.code}</strong>{' '}
-                              {entry.observation}
-                            </p>
-                          ))
-                      )}
-                    </div>
-                  </details>
-                )}
-              </td>
-              <td>{item.work_order || '—'}</td>
-              <td className="numeric">{kilometers(item.odometer_km)}</td>
-              <td>
-                <small>{item.source === 'app' ? 'Allin' : 'Excel · solo lectura'}</small>
-                <Badge>{mpLabels[item.status]}</Badge>
-              </td>
-              <td>
-                <div className="row-actions">
-                  {item.allowed_statuses.map((target) => (
-                    <button
-                      key={target}
-                      className={`text-button ${target === 'voided' ? 'text-danger' : ''}`}
-                      onClick={() => onTransition(item, target)}
-                    >
-                      {target === 'confirmed' ? 'Confirmar' : 'Anular'}
-                    </button>
-                  ))}
-                </div>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
 
 export function VehicleDetail({
   padron,
