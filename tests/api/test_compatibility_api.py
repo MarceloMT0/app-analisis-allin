@@ -569,6 +569,9 @@ def test_new_batch_never_uses_old_compatibility_and_filters_are_exact(db):
     )
     panel = request("GET", PREFIX, params={"gearbox": gearbox}).json()
     assert panel["total"] == 2 and {r["padron"] for r in panel["items"]} == {"1"}
+    undeclared = request("GET", PREFIX, params={"code": "OTHER", "gearbox": gearbox}).json()
+    assert undeclared["total"] == 1
+    assert [row["padron"] for row in undeclared["items"]] == ["1"]
     with factory() as session:
         session.add(
             ImportBatch(

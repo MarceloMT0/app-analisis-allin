@@ -51,6 +51,7 @@ from allin_persistence.compatibility import (
     validate_conditions,
     variant_read,
 )
+from allin_persistence.compatibility_snapshots import expanded_payloads
 from allin_persistence.publications import latest_run
 from allin_persistence.variant_keywords import suggestions
 from fastapi import APIRouter, HTTPException, Query
@@ -394,25 +395,111 @@ def restore_profile(padron: str, payload: TechnicalRestore, session: DatabaseSes
     return technical_profile(padron, session)
 
 
-def _compatibility_read(
-    session: DatabaseSession,
-    component: str = "",
-    system: str = "",
-    code: str = "",
-    padron: str = "",
-    state: str = "",
-    engine: str = "",
-    gearbox: str = "",
-    chassis: str = "",
-    offset: int = Query(default=0, ge=0),
-    limit: int = 25,
-    section: str = "all",
-):
-    batch = _latest_batch(session)
-    run, publication = _publication(session, batch)
-    from allin_api.routes.components import _cached_component_snapshot
+def _filtered_profiles(run_id, technical):
+    query = select(DerivedTechnicalProfile).where(
+        DerivedTechnicalProfile.calculation_run_id == run_id
+    )
+    for key, value in technical:
+        query = query.where(
+            DerivedTechnicalProfile.payload["fields"][key]["value_id"].as_string() == value
+        )
+    return query
 
-    catalog = {item.code: item for item in _cached_component_snapshot(session, batch)[1]}
+
+def _published_compatibilities(run, component, system, code, padron, current_codes, technical):
+    query = select(DerivedCompatibility).where(DerivedCompatibility.calculation_run_id == run.id)
+    if component:
+        query = query.where(
+            or_(
+                DerivedCompatibility.component == normalized(component),
+                DerivedCompatibility.code.in_(current_codes),
+            )
+        )
+    if code:
+        query = query.where(DerivedCompatibility.code == normalized(code))
+    if system:
+        query = query.where(
+            or_(
+                DerivedCompatibility.system == normalized(system),
+                DerivedCompatibility.code.in_(current_codes),
+            )
+        )
+    if padron:
+        query = query.where(DerivedCompatibility.padron == normalized(padron))
+    if technical:
+        profiles = _filtered_profiles(run.id, technical).where(
+            DerivedTechnicalProfile.padron == DerivedCompatibility.padron
+        )
+        query = query.where(profiles.exists())
+    return query
+
+
+def _compatibility_page(session, query, state, offset, limit):
+    scope = query.subquery()
+    counts = dict(
+        session.execute(select(scope.c.state, func.count()).group_by(scope.c.state)).all()
+    )
+    if state:
+        query = query.where(DerivedCompatibility.state == state)
+    total = counts.get(state, 0) if state else sum(counts.values())
+    rows = list(
+        session.scalars(
+            query.order_by(DerivedCompatibility.padron, DerivedCompatibility.code)
+            .offset(offset)
+            .limit(limit)
+        )
+    )
+    items = [
+        {
+            "padron": row.padron,
+            "code": row.code,
+            "component": row.component,
+            "system": row.system,
+            **payload,
+        }
+        for row, payload in zip(rows, expanded_payloads(session, rows), strict=True)
+    ]
+    return items, total, counts
+
+
+def _undeclared_page(session, run, candidate, code, padron, state, offset, limit, technical):
+    source_query = _filtered_profiles(run.id, technical)
+    if padron:
+        source_query = source_query.where(DerivedTechnicalProfile.padron == normalized(padron))
+    subject_result = session.scalar(
+        select(DerivedCompatibility)
+        .where(
+            DerivedCompatibility.calculation_run_id == run.id,
+            DerivedCompatibility.component == normalized(candidate.effective_component),
+            DerivedCompatibility.system == normalized(candidate.effective_system),
+        )
+        .limit(1)
+    )
+    exclusions = (
+        expanded_payloads(session, [subject_result])[0]["declared_policy"]["exclusions"]
+        if subject_result
+        else []
+    )
+    counts = {}
+    undefined = []
+    for profile in session.scalars(source_query.order_by(DerivedTechnicalProfile.padron)):
+        fields = profile.payload["fields"]
+        result = evaluate(fields, None, exclusions)
+        counts[result["state"]] = counts.get(result["state"], 0) + 1
+        if not state or state == result["state"]:
+            undefined.append(
+                {
+                    "padron": profile.padron,
+                    "code": normalized(code),
+                    "component": candidate.effective_component,
+                    "system": candidate.effective_system,
+                    **result,
+                }
+            )
+    return undefined[offset : offset + limit], len(undefined), counts
+
+
+def _scoped_declarations(session, batch, catalog, component, system):
     subjects = {
         (row.component, row.system): row for row in session.scalars(select(CompatibilitySubject))
     }
@@ -456,169 +543,92 @@ def _compatibility_read(
             not component or policy["component"] == component_key or policy["code"] in current_codes
         ) and (not system or policy["system"] == system_key or policy["code"] in current_codes):
             policies.append(policy)
-    from allin_persistence.compatibility_snapshots import expanded_payloads
+    return policies, current_codes, declaration_catalog
 
+
+def _panel_variants(session, component, system, matches):
+    query = (
+        select(ComponentVariant, CompatibilitySubject, VariantKeywords)
+        .join(CompatibilitySubject, ComponentVariant.subject_id == CompatibilitySubject.id)
+        .outerjoin(VariantKeywords, VariantKeywords.variant_id == ComponentVariant.id)
+        .order_by(ComponentVariant.name)
+    )
+    if component:
+        query = query.where(CompatibilitySubject.component == normalized(component))
+    if system:
+        query = query.where(CompatibilitySubject.system == normalized(system))
+    return [
+        {
+            **variant_read(variant, subject, keywords),
+            "suggestion_count": len(matches.get(str(variant.id), [])),
+        }
+        for variant, subject, keywords in session.execute(query)
+    ]
+
+
+def _compatibility_read(
+    session: DatabaseSession,
+    component: str = "",
+    system: str = "",
+    code: str = "",
+    padron: str = "",
+    state: str = "",
+    engine: str = "",
+    gearbox: str = "",
+    chassis: str = "",
+    offset: int = Query(default=0, ge=0),
+    limit: int = 25,
+    section: str = "all",
+):
+    batch = _latest_batch(session)
+    run, publication = _publication(session, batch)
+    from allin_api.routes.components import _cached_component_snapshot
+
+    catalog = {item.code: item for item in _cached_component_snapshot(session, batch)[1]}
+    policies, current_codes, declaration_catalog = _scoped_declarations(
+        session, batch, catalog, component, system
+    )
     items, total, counts = [], 0, {}
     if run and section != "configuration":
-        query = select(DerivedCompatibility).where(
-            DerivedCompatibility.calculation_run_id == run.id
-        )
-        if component:
-            query = query.where(
-                or_(
-                    DerivedCompatibility.component == normalized(component),
-                    DerivedCompatibility.code.in_(current_codes),
-                )
+        technical = [
+            (key, value)
+            for key, value in (
+                ("engine_make", engine),
+                ("gearbox_make", gearbox),
+                ("chassis", chassis),
             )
-        if code:
-            query = query.where(DerivedCompatibility.code == normalized(code))
-        if system:
-            query = query.where(
-                or_(
-                    DerivedCompatibility.system == normalized(system),
-                    DerivedCompatibility.code.in_(current_codes),
-                )
-            )
-        if padron:
-            query = query.where(DerivedCompatibility.padron == normalized(padron))
-        for key, value in (
-            ("engine_make", engine),
-            ("gearbox_make", gearbox),
-            ("chassis", chassis),
-        ):
-            if value:
-                query = query.where(
-                    select(DerivedTechnicalProfile.padron)
-                    .where(
-                        DerivedTechnicalProfile.calculation_run_id == run.id,
-                        DerivedTechnicalProfile.padron == DerivedCompatibility.padron,
-                        DerivedTechnicalProfile.payload["fields"][key]["value_id"].as_string()
-                        == value,
-                    )
-                    .exists()
-                )
-        scope = query.subquery()
-        counts = dict(
-            session.execute(select(scope.c.state, func.count()).group_by(scope.c.state)).all()
-        )
-        if state:
-            query = query.where(DerivedCompatibility.state == state)
-        total = session.scalar(select(func.count()).select_from(query.subquery()))
-        rows = list(
-            session.scalars(
-                query.order_by(DerivedCompatibility.padron, DerivedCompatibility.code)
-                .offset(offset)
-                .limit(limit)
-            )
-        )
-        items = [
-            {
-                "padron": row.padron,
-                "code": row.code,
-                "component": row.component,
-                "system": row.system,
-                **payload,
-            }
-            for row, payload in zip(rows, expanded_payloads(session, rows), strict=True)
+            if value
         ]
-        # Explicit queries for codes without declarations still explain "Sin regla".
-        if code and not total and not any(p["code"] == normalized(code) for p in policies):
-            candidate = catalog.get(normalized(code))
-            if (
-                candidate
-                and (
-                    not component
-                    or normalized(candidate.effective_component) == normalized(component)
+        query = _published_compatibilities(
+            run, component, system, code, padron, current_codes, technical
+        )
+        items, total, counts = _compatibility_page(session, query, state, offset, limit)
+        if code and not counts and not any(p["code"] == normalized(code) for p in policies):
+            candidate = declaration_catalog.get(normalized(code))
+            if candidate:
+                items, total, counts = _undeclared_page(
+                    session, run, candidate, code, padron, state, offset, limit, technical
                 )
-                and (not system or normalized(candidate.effective_system) == normalized(system))
-            ):
-                source_query = select(DerivedTechnicalProfile).where(
-                    DerivedTechnicalProfile.calculation_run_id == run.id
-                )
-                if padron:
-                    source_query = source_query.where(
-                        DerivedTechnicalProfile.padron == normalized(padron)
-                    )
-                subject_result = session.scalar(
-                    select(DerivedCompatibility)
-                    .where(
-                        DerivedCompatibility.calculation_run_id == run.id,
-                        DerivedCompatibility.component == normalized(candidate.effective_component),
-                        DerivedCompatibility.system == normalized(candidate.effective_system),
-                    )
-                    .limit(1)
-                )
-                exclusions = (
-                    expanded_payloads(session, [subject_result])[0]["declared_policy"]["exclusions"]
-                    if subject_result
-                    else []
-                )
-                undefined = []
-                for profile in session.scalars(
-                    source_query.order_by(DerivedTechnicalProfile.padron)
-                ):
-                    fields = profile.payload["fields"]
-                    if any(
-                        value and fields[key].get("value_id") != value
-                        for key, value in (
-                            ("engine_make", engine),
-                            ("gearbox_make", gearbox),
-                            ("chassis", chassis),
-                        )
-                    ):
-                        continue
-                    result = evaluate(fields, None, exclusions)
-                    counts[result["state"]] = counts.get(result["state"], 0) + 1
-                    if not state or state == result["state"]:
-                        undefined.append(
-                            {
-                                "padron": profile.padron,
-                                "code": normalized(code),
-                                "component": candidate.effective_component,
-                                "system": candidate.effective_system,
-                                **result,
-                            }
-                        )
-                total, items = len(undefined), undefined[offset : offset + limit]
-    inactive = inactive_codes(session)
-    candidates = [
-        {"code": item.code, "description": item.erp_name}
-        for item in catalog.values()
-        if component
-        and normalized(item.effective_component) == component_key
-        and item.code not in inactive
-        and (not system or normalized(item.effective_system) == system_key)
-    ]
+    candidates = []
+    if component:
+        inactive = inactive_codes(session)
+        candidates = [
+            {"code": item.code, "description": item.erp_name}
+            for item in declaration_catalog.values()
+            if item.code not in inactive
+        ]
     proposals = (
         _cached_oil_proposals(session, batch, catalog=catalog)
         if section == "all" and normalized(component) == "ACEITE MOTOR"
         else []
     )
-    keywords = {row.variant_id: row for row in session.scalars(select(VariantKeywords))}
     matches = (
         suggestions(session, batch.id, catalog=catalog) if component and section == "all" else {}
     )
     return {
         "publication": publication,
         "policies": policies,
-        "variants": [
-            {
-                **variant_read(
-                    row, session.get(CompatibilitySubject, row.subject_id), keywords.get(row.id)
-                ),
-                "suggestion_count": len(matches.get(str(row.id), [])),
-            }
-            for row in session.scalars(select(ComponentVariant).order_by(ComponentVariant.name))
-            if (
-                not component
-                or session.get(CompatibilitySubject, row.subject_id).component
-                == normalized(component)
-            )
-            and (
-                not system
-                or session.get(CompatibilitySubject, row.subject_id).system == normalized(system)
-            )
-        ],
+        "variants": _panel_variants(session, component, system, matches),
         "items": items,
         "total": total,
         "counts": counts,
