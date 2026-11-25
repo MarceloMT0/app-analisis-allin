@@ -9,13 +9,8 @@ from allin_api.config import get_settings
 from allin_api.routes.components import _active_rules, _cached_component_snapshot, _rows
 from allin_api.routes.preventivos import _ensure_actor, _latest_batch, _latest_calculation_run
 from allin_core.component_management import (
-    ComponentCodeFamilies,
-    IndependentFrequencyRule,
     apply_component_overrides,
     resolve_independent_component_frequency,
-)
-from allin_core.component_management import (
-    IndependentComponentPolicy as CoreIndependentPolicy,
 )
 from allin_core.erp_events import (
     build_family_component_frequency_lookup,
@@ -29,21 +24,17 @@ from allin_persistence import (
     ComponentWorkspaceSettings,
     DerivedPreventiveStatus,
     ImportedVehicle,
-    IndependentComponentPolicy,
     build_engine,
     build_session_factory,
 )
 from allin_persistence.compatibility import audit, json_safe, profiles
+from allin_persistence.component_catalog import active_independent_policies
 from allin_persistence.component_workspace import operational_frequencies
 from allin_persistence.job_queue import enqueue_job
 from sqlalchemy import select
 
 
-def adapt(session, report):
-    batch, actor = _latest_batch(session), _ensure_actor(session)
-    session.refresh(actor, with_for_update=True)
-    run = _latest_calculation_run(session, batch.id)
-    catalog = {r.code: r for r in _cached_component_snapshot(session, batch)[1]}
+def _legacy_frequencies(session, batch):
     classifications, frequencies, _ = _active_rules(session)
     plan, master = apply_component_overrides(
         _rows(session, batch.id, "PlanComponentes"),
@@ -54,37 +45,7 @@ def adapt(session, report):
     exact, component = build_family_component_frequency_lookup(
         [r.values for r in plan], [r.values for r in master]
     )
-    fleet = {
-        v.padron: normalize_family(v.family)
-        for v in session.scalars(
-            select(ImportedVehicle).where(ImportedVehicle.batch_id == batch.id)
-        )
-    }
-    technical = profiles(session, batch.id)
-    independent = {
-        row.component: CoreIndependentPolicy(
-            component=row.component,
-            default_frequency_km=float(row.default_frequency_km),
-            vary_by_code=row.vary_by_code,
-            vary_by_family=row.vary_by_family,
-            restrict_codes_by_family=row.restrict_codes_by_family,
-            frequency_rules=tuple(
-                IndependentFrequencyRule(
-                    code=v.get("code", ""),
-                    family=v.get("family", ""),
-                    frequency_km=float(v["frequency_km"]),
-                )
-                for v in row.frequency_rules
-            ),
-            code_families=tuple(
-                ComponentCodeFamilies(code=v["code"], families=tuple(v["families"]))
-                for v in row.code_families
-            ),
-        )
-        for row in session.scalars(
-            select(IndependentComponentPolicy).where(IndependentComponentPolicy.is_active.is_(True))
-        )
-    }
+    independent = {policy.component: policy for policy in active_independent_policies(session)}
 
     def base_frequency(family, code, component_name):
         value = (
@@ -97,9 +58,10 @@ def adapt(session, report):
             )[0]
         return value
 
-    before = operational_frequencies(
-        session, batch.id, catalog=catalog, technical_profiles=technical
-    )
+    return base_frequency, independent
+
+
+def _published_scopes(session, run, catalog, fleet):
     scopes = defaultdict(set)
     for item in catalog.values():
         for usage in item.plan_usages:
@@ -114,66 +76,48 @@ def adapt(session, report):
         ):
             for item in (row.vehicle_component_sheet or {}).get("components", []):
                 scopes[(item["component"], item["system"])].add(fleet.get(row.padron, ""))
-    subjects = {(r.component, r.system): r for r in session.scalars(select(CompatibilitySubject))}
-    completed = set(
-        session.scalars(
-            select(AuditEvent.entity_id).where(AuditEvent.action == "frequencies_adapted")
-        )
-    )
-    count = 0
-    for target in sorted(
-        {
-            (r.effective_component, r.effective_system)
-            for r in catalog.values()
-            if r.effective_component
-        }
-    ):
-        subject = subjects.get(target)
-        if subject and str(subject.id) in completed:
-            continue
-        if subject is None:
-            subject = CompatibilitySubject(
-                component=target[0], system=target[1], exclusions=[]
-            )
-            session.add(subject)
-            session.flush()
-        row = session.get(ComponentWorkspaceSettings, subject.id)
-        old = {c.name: getattr(row, c.name) for c in row.__table__.columns} if row else None
-        if row is None:
-            row = ComponentWorkspaceSettings(subject_id=subject.id, updated_by=actor.id)
-            session.add(row)
-            session.flush()
-        values = {}
-        for family in sorted(scopes[target] - {""}):
-            values[family] = {}
-            for code, item in catalog.items():
-                if (item.effective_component, item.effective_system) != target:
-                    continue
-                base = base_frequency(family, code, target[0])
-                values[family][code] = base
-        # Explicit operational choices already supersede legacy plans: preserve them.
-        if row.default_frequency_km is None:
-            general, exceptions = adapt_frequencies(values)
-            if exceptions:
-                raise ValueError(
-                    "La adaptación histórica requeriría excepciones por familia retiradas. "
-                    "Define una frecuencia general, por variante o por código."
-                )
-            if general is None and target[0] in independent:
-                general = independent[target[0]].default_frequency_km
-            row.default_frequency_km = general
-        row.version += 1
-        row.updated_by = actor.id
+    return scopes
+
+
+def _adapt_subject(
+    session, actor, subject, target, codes, families, base_frequency, policy, report
+):
+    if subject is None:
+        subject = CompatibilitySubject(component=target[0], system=target[1], exclusions=[])
+        session.add(subject)
         session.flush()
-        new = {c.name: getattr(row, c.name) for c in row.__table__.columns}
-        audit(session, actor.id, "component_workspace", subject.id, "frequencies_adapted", old, new)
-        report.append(
-            json_safe({"subject_id": subject.id, "component": target, "before": old, "after": new})
-        )
-        count += 1
-    after = operational_frequencies(
-        session, batch.id, catalog=catalog, technical_profiles=technical
+    row = session.get(ComponentWorkspaceSettings, subject.id)
+    old = {c.name: getattr(row, c.name) for c in row.__table__.columns} if row else None
+    if row is None:
+        row = ComponentWorkspaceSettings(subject_id=subject.id, updated_by=actor.id)
+        session.add(row)
+        session.flush()
+    # Only initialize frequencies for subjects without an explicit default.
+    if row.default_frequency_km is None:
+        values = {
+            family: {code: base_frequency(family, code, target[0]) for code in codes}
+            for family in sorted(families - {""})
+        }
+        general, exceptions = adapt_frequencies(values)
+        if exceptions:
+            raise ValueError(
+                "La adaptación histórica requeriría excepciones por familia retiradas. "
+                "Define una frecuencia general, por variante o por código."
+            )
+        if general is None and policy is not None:
+            general = policy.default_frequency_km
+        row.default_frequency_km = general
+    row.version += 1
+    row.updated_by = actor.id
+    session.flush()
+    new = {c.name: getattr(row, c.name) for c in row.__table__.columns}
+    audit(session, actor.id, "component_workspace", subject.id, "frequencies_adapted", old, new)
+    report.append(
+        json_safe({"subject_id": subject.id, "component": target, "before": old, "after": new})
     )
+
+
+def _verify_frequencies(fleet, catalog, scopes, base_frequency, before, after):
     comparisons = 0
     for padron, family in fleet.items():
         for code, item in catalog.items():
@@ -187,6 +131,57 @@ def adapt(session, report):
                     "La adaptación cambia una frecuencia efectiva; se cancela toda la operación."
                 )
             comparisons += 1
+    return comparisons
+
+
+def adapt(session, report):
+    batch, actor = _latest_batch(session), _ensure_actor(session)
+    session.refresh(actor, with_for_update=True)
+    run = _latest_calculation_run(session, batch.id)
+    catalog = {r.code: r for r in _cached_component_snapshot(session, batch)[1]}
+    fleet = {
+        v.padron: normalize_family(v.family)
+        for v in session.scalars(
+            select(ImportedVehicle).where(ImportedVehicle.batch_id == batch.id)
+        )
+    }
+    technical = profiles(session, batch.id)
+    base_frequency, independent = _legacy_frequencies(session, batch)
+    scopes = _published_scopes(session, run, catalog, fleet)
+    codes_by_subject = defaultdict(list)
+    for code, item in catalog.items():
+        if item.effective_component:
+            codes_by_subject[item.effective_component, item.effective_system].append(code)
+    before = operational_frequencies(
+        session, batch.id, catalog=catalog, technical_profiles=technical
+    )
+    subjects = {(r.component, r.system): r for r in session.scalars(select(CompatibilitySubject))}
+    completed = set(
+        session.scalars(
+            select(AuditEvent.entity_id).where(AuditEvent.action == "frequencies_adapted")
+        )
+    )
+    count = 0
+    for target, codes in sorted(codes_by_subject.items()):
+        subject = subjects.get(target)
+        if subject and str(subject.id) in completed:
+            continue
+        _adapt_subject(
+            session,
+            actor,
+            subject,
+            target,
+            codes,
+            scopes[target],
+            base_frequency,
+            independent.get(target[0]),
+            report,
+        )
+        count += 1
+    after = operational_frequencies(
+        session, batch.id, catalog=catalog, technical_profiles=technical
+    )
+    comparisons = _verify_frequencies(fleet, catalog, scopes, base_frequency, before, after)
     if count:
         enqueue_job(
             session, batch.id, actor.id, "preventive_status", "frequency_adaptation", batch.id

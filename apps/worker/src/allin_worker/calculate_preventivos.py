@@ -33,15 +33,8 @@ from allin_core import (
     ComponentClassificationOverride as CoreComponentClassification,
 )
 from allin_core import (
-    ComponentCodeFamilies as CoreComponentCodeFamilies,
-)
-from allin_core import (
     ComponentFrequencyOverride as CoreComponentFrequency,
 )
-from allin_core import (
-    IndependentComponentPolicy as CoreIndependentComponentPolicy,
-)
-from allin_core import IndependentFrequencyRule as CoreIndependentFrequencyRule
 from allin_core import OutputQuotaPolicy as CoreOutputQuotaPolicy
 from allin_core import (
     PlanSequenceOverride as CorePlanSequenceOverride,
@@ -85,7 +78,6 @@ from allin_persistence import (
     ImportedSourceRow,
     ImportedVehicle,
     ImportFile,
-    IndependentComponentPolicy,
     MaintenanceExecutionItem,
     MaintenanceRecord,
     PlanSequenceIntervalOverride,
@@ -94,7 +86,7 @@ from allin_persistence import (
     build_engine,
     build_session_factory,
 )
-from allin_persistence.component_catalog import plan_source_rows
+from allin_persistence.component_catalog import active_independent_policies, plan_source_rows
 from allin_persistence.component_workspace import operational_frequencies, workspace_consumption
 from allin_persistence.job_queue import complete_job
 from allin_persistence.publications import latest_batch
@@ -831,36 +823,7 @@ def calculate_preventivos(
                     )
                 )
             ]
-            independent_policies = [
-                CoreIndependentComponentPolicy(
-                    component=row.component,
-                    default_frequency_km=float(row.default_frequency_km),
-                    vary_by_code=row.vary_by_code,
-                    vary_by_family=row.vary_by_family,
-                    restrict_codes_by_family=row.restrict_codes_by_family,
-                    frequency_rules=tuple(
-                        CoreIndependentFrequencyRule(
-                            code=value.get("code", ""),
-                            family=value.get("family", ""),
-                            frequency_km=float(value["frequency_km"]),
-                        )
-                        for value in row.frequency_rules
-                    ),
-                    code_families=tuple(
-                        CoreComponentCodeFamilies(
-                            code=value["code"],
-                            families=tuple(value.get("families", [])),
-                        )
-                        for value in row.code_families
-                    ),
-                    version=row.version,
-                )
-                for row in session.scalars(
-                    select(IndependentComponentPolicy).where(
-                        IndependentComponentPolicy.is_active.is_(True)
-                    )
-                )
-            ]
+            independent_policies = active_independent_policies(session)
             plan_rows, master_rows = apply_component_overrides(
                 plan_rows,
                 master_rows,

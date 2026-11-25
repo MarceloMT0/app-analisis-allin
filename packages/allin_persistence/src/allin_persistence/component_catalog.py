@@ -2,6 +2,8 @@
 
 from uuid import UUID
 
+from allin_core.component_management import ComponentCodeFamilies, IndependentFrequencyRule
+from allin_core.component_management import IndependentComponentPolicy as CoreIndependentPolicy
 from allin_core.maintenance_package import PlanSourceRow
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -57,3 +59,30 @@ def independent_policy_snapshot(row: IndependentComponentPolicy) -> dict:
         "active": row.is_active,
         "version": row.version,
     }
+
+
+def active_independent_policies(session: Session) -> list[CoreIndependentPolicy]:
+    query = select(IndependentComponentPolicy).where(IndependentComponentPolicy.is_active.is_(True))
+    return [
+        CoreIndependentPolicy(
+            component=row.component,
+            default_frequency_km=float(row.default_frequency_km),
+            vary_by_code=row.vary_by_code,
+            vary_by_family=row.vary_by_family,
+            restrict_codes_by_family=row.restrict_codes_by_family,
+            frequency_rules=tuple(
+                IndependentFrequencyRule(
+                    frequency_km=float(value["frequency_km"]),
+                    code=value.get("code", ""),
+                    family=value.get("family", ""),
+                )
+                for value in row.frequency_rules
+            ),
+            code_families=tuple(
+                ComponentCodeFamilies(value["code"], tuple(value.get("families", ())))
+                for value in row.code_families
+            ),
+            version=row.version,
+        )
+        for row in session.scalars(query)
+    ]

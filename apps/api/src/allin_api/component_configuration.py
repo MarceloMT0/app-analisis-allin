@@ -3,17 +3,9 @@
 from copy import deepcopy
 
 from allin_core.component_configuration import current_component_configuration
-from allin_core.component_management import (
-    ComponentCodeFamilies,
-    IndependentFrequencyRule,
-)
-from allin_core.component_management import (
-    IndependentComponentPolicy as CoreIndependentPolicy,
-)
 from allin_persistence import (
     CompatibilitySubject,
     ComponentWorkspaceSettings,
-    IndependentComponentPolicy,
 )
 from allin_persistence.compatibility import (
     catalog_maps,
@@ -21,6 +13,7 @@ from allin_persistence.compatibility import (
     profiles,
     validate_conditions,
 )
+from allin_persistence.component_catalog import active_independent_policies
 from allin_persistence.revisions import revision_key
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -64,25 +57,7 @@ def current_configurations(session, batch, catalog, expected_revision=None):
             settings[(subject.component, subject.system)] = config
         policies = {p["code"]: p for p in declarations(session, batch.id, catalog=catalog)}
         fleet = profiles(session, batch.id)
-        independent = {
-            row.component: CoreIndependentPolicy(
-                component=row.component,
-                default_frequency_km=float(row.default_frequency_km),
-                vary_by_code=row.vary_by_code,
-                vary_by_family=row.vary_by_family,
-                restrict_codes_by_family=row.restrict_codes_by_family,
-                frequency_rules=tuple(
-                    IndependentFrequencyRule(**rule) for rule in row.frequency_rules
-                ),
-                code_families=tuple(ComponentCodeFamilies(**rule) for rule in row.code_families),
-                version=row.version,
-            )
-            for row in session.scalars(
-                select(IndependentComponentPolicy).where(
-                    IndependentComponentPolicy.is_active.is_(True)
-                )
-            )
-        }
+        independent = {policy.component: policy for policy in active_independent_policies(session)}
         labels = {key: value["label"] for key, value in maps[0].items()}
         result = {
             code: current_component_configuration(
