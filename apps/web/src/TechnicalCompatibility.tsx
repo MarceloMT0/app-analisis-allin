@@ -672,8 +672,12 @@ function CodeRuleTab({
   const policy = panel.data?.policies.find((p) => p.code === code);
   return (
     <>
-      {panel.error && <ErrorBox error={panel.error} retry={() => void panel.refetch()} />}
-      {catalog.error && <ErrorBox error={catalog.error} retry={() => void catalog.refetch()} />}
+      {Object.entries({ panel, catalog }).map(
+        ([key, request]) =>
+          request.error && (
+            <ErrorBox key={key} error={request.error} retry={() => void request.refetch()} />
+          ),
+      )}
       <div
         role="tabpanel"
         id="code-compatibility-rule-panel"
@@ -833,6 +837,287 @@ function describeBranches(branches: TechnicalCondition[][], names: CatalogLabels
     .join('; o bien ');
 }
 
+type RuleBranches = TechnicalCondition[][];
+type CatalogValue = TechnicalCatalog['values'][number];
+
+function groupTechnicalValues(values: CatalogValue[]) {
+  const groups = new Map<string, CatalogValue[]>();
+  for (const value of values) {
+    const group = groups.get(value.attribute);
+    if (group) group.push(value);
+    else groups.set(value.attribute, [value]);
+  }
+  return groups;
+}
+
+function electricFuel(values: CatalogValue[]) {
+  return values.find(
+    (value) =>
+      value.label
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toUpperCase() === 'ELECTRICO',
+  );
+}
+
+function containsOnlyEngines(branch: TechnicalCondition[], electric?: CatalogValue) {
+  if (branch.length !== 1) return false;
+  const [condition] = branch;
+  return (
+    condition.attribute === 'engine_make' ||
+    (condition.attribute === 'fuel' && condition.values.every((value) => value === electric?.id))
+  );
+}
+
+function selectedValues(current: string[], value: string, checked: boolean) {
+  return checked ? [...current, value] : current.filter((id) => id !== value);
+}
+
+function engineSelectionBranches(motors: string[], useElectric: boolean, electric?: CatalogValue) {
+  const branches: RuleBranches = [];
+  if (motors.length) branches.push([{ attribute: 'engine_make', values: motors }]);
+  if (useElectric && electric) branches.push([{ attribute: 'fuel', values: [electric.id] }]);
+  return branches;
+}
+
+function EngineBranchEditor({
+  branches,
+  engines,
+  electric,
+  onChange,
+  onAdvanced,
+}: {
+  branches: RuleBranches;
+  engines: CatalogValue[];
+  electric?: CatalogValue;
+  onChange: (branches: RuleBranches) => void;
+  onAdvanced: () => void;
+}) {
+  const motors = branches
+    .filter(([condition]) => condition.attribute === 'engine_make')
+    .flatMap(([condition]) => condition.values);
+  const selectedElectric = branches.some(
+    ([condition]) =>
+      condition.attribute === 'fuel' && condition.values.includes(electric?.id ?? ''),
+  );
+  const options = [
+    ...engines.map((value) => ({ id: value.id, label: value.label, electric: false })),
+    ...(electric ? [{ id: electric.id, label: 'Eléctrico', electric: true }] : []),
+  ];
+  return (
+    <fieldset className="technical-branches cw-engine-picker">
+      <legend>Motores permitidos</legend>
+      <div className="technical-value-chips">
+        {options.map((option) => (
+          <label key={option.id}>
+            <input
+              type="checkbox"
+              checked={option.electric ? selectedElectric : motors.includes(option.id)}
+              onChange={(event) => {
+                const checked = event.target.checked;
+                const nextMotors = option.electric
+                  ? motors
+                  : selectedValues(motors, option.id, checked);
+                onChange(
+                  engineSelectionBranches(
+                    nextMotors,
+                    option.electric ? checked : selectedElectric,
+                    electric,
+                  ),
+                );
+              }}
+            />
+            {option.label}
+          </label>
+        ))}
+      </div>
+      <button type="button" className="text-button" onClick={onAdvanced}>
+        Otras características
+      </button>
+    </fieldset>
+  );
+}
+
+function ConditionValueChips({
+  label,
+  options,
+  values,
+  onChange,
+}: {
+  label: string;
+  options: CatalogValue[];
+  values: string[];
+  onChange: (values: string[]) => void;
+}) {
+  return (
+    <div className="technical-value-chips" role="group" aria-label={label}>
+      {options.map((option) => (
+        <label key={option.id}>
+          <input
+            type="checkbox"
+            checked={values.includes(option.id)}
+            onChange={(event) => onChange(selectedValues(values, option.id, event.target.checked))}
+          />
+          {option.label}
+        </label>
+      ))}
+      {!options.length && <small>Sin valores de catálogo</small>}
+    </div>
+  );
+}
+
+function RuleConditionValues({
+  condition,
+  label,
+  options,
+  onChange,
+}: {
+  condition: TechnicalCondition;
+  label: string;
+  options: CatalogValue[];
+  onChange: (values: string[]) => void;
+}) {
+  if (condition.attribute === 'padron') {
+    return (
+      <label>
+        Padrones
+        <input
+          value={condition.values.join(', ')}
+          onChange={(event) =>
+            onChange(
+              event.target.value
+                .split(',')
+                .map((value) => value.trim())
+                .filter(Boolean),
+            )
+          }
+        />
+      </label>
+    );
+  }
+  if (options.length <= 8) {
+    return (
+      <ConditionValueChips
+        label={label}
+        options={options}
+        values={condition.values}
+        onChange={onChange}
+      />
+    );
+  }
+  return (
+    <MultiSelectFilter
+      label={label}
+      emptyLabel="Selecciona valores"
+      options={options.map((value) => ({ value: value.id, label: value.label }))}
+      selected={condition.values}
+      onChange={onChange}
+    />
+  );
+}
+
+function RuleConditionEditor({
+  condition,
+  attributes,
+  position,
+  joined,
+  options,
+  onChange,
+  onRemove,
+}: {
+  condition: TechnicalCondition;
+  attributes: TechnicalCatalog['attributes'];
+  position: string;
+  joined: boolean;
+  options: CatalogValue[];
+  onChange: (condition: TechnicalCondition) => void;
+  onRemove: () => void;
+}) {
+  return (
+    <div className="technical-condition">
+      <label>
+        {joined ? 'Y' : 'Característica'}
+        <select
+          value={condition.attribute}
+          onChange={(event) => onChange({ attribute: event.target.value, values: [] })}
+        >
+          {attributes.map((attribute) => (
+            <option key={attribute.key} value={attribute.key}>
+              {attribute.label}
+            </option>
+          ))}
+          <option value="padron">Padrón</option>
+        </select>
+      </label>
+      <RuleConditionValues
+        condition={condition}
+        label={'Valores permitidos ' + position}
+        options={options}
+        onChange={(values) => onChange({ ...condition, values })}
+      />
+      <button
+        className="text-button"
+        aria-label={'Quitar condición ' + position}
+        onClick={onRemove}
+      >
+        Quitar
+      </button>
+    </div>
+  );
+}
+
+function emptyCondition(): TechnicalCondition {
+  return { attribute: 'engine_make', values: [] };
+}
+
+function RuleBranch({
+  branch,
+  index,
+  attributes,
+  options,
+  onChange,
+  onRemove,
+}: {
+  branch: TechnicalCondition[];
+  index: number;
+  attributes: TechnicalCatalog['attributes'];
+  options: Map<string, CatalogValue[]>;
+  onChange: (branch: TechnicalCondition[]) => void;
+  onRemove: () => void;
+}) {
+  return (
+    <div className="technical-branch">
+      <div className="technical-branch-title">
+        <strong>{index ? 'O' : 'Configuración 1'}</strong>
+        <button
+          className="text-button"
+          aria-label={'Quitar configuración ' + (index + 1)}
+          onClick={onRemove}
+        >
+          Quitar
+        </button>
+      </div>
+      {branch.map((condition, position) => (
+        <RuleConditionEditor
+          key={position}
+          condition={condition}
+          attributes={attributes}
+          position={index + 1 + '.' + (position + 1)}
+          joined={position !== 0}
+          options={options.get(condition.attribute) ?? []}
+          onChange={(next) =>
+            onChange(branch.map((value, inner) => (inner === position ? next : value)))
+          }
+          onRemove={() => onChange(branch.filter((_, inner) => inner !== position))}
+        />
+      ))}
+      <button className="text-button" onClick={() => onChange([...branch, emptyCondition()])}>
+        + Condición
+      </button>
+    </div>
+  );
+}
+
 function BranchEditor({
   title,
   branches,
@@ -840,197 +1125,47 @@ function BranchEditor({
   catalog,
 }: {
   title: string;
-  branches: TechnicalCondition[][];
-  onChange: (value: TechnicalCondition[][]) => void;
+  branches: RuleBranches;
+  onChange: (value: RuleBranches) => void;
   catalog: TechnicalCatalog;
 }) {
   const [advanced, setAdvanced] = useState(false);
-  const electric = catalog.values.find(
-    (value) =>
-      value.attribute === 'fuel' &&
-      value.label
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .toUpperCase() === 'ELECTRICO',
-  );
-  const simple =
+  const options = useMemo(() => groupTechnicalValues(catalog.values), [catalog.values]);
+  const electric = electricFuel(options.get('fuel') ?? []);
+  if (
     title === 'Compatible con' &&
-    branches.every(
-      (branch) =>
-        branch.length === 1 &&
-        (branch[0].attribute === 'engine_make' ||
-          (branch[0].attribute === 'fuel' &&
-            branch[0].values.every((value) => value === electric?.id))),
-    );
-  if (simple && !advanced) {
-    const selected = branches
-      .filter((branch) => branch[0].attribute === 'engine_make')
-      .flatMap((branch) => branch[0].values);
-    const selectedElectric = branches.some(
-      (branch) => branch[0].attribute === 'fuel' && branch[0].values.includes(electric?.id ?? ''),
-    );
-    const engines = catalog.values.filter((value) => value.attribute === 'engine_make');
+    !advanced &&
+    branches.every((branch) => containsOnlyEngines(branch, electric))
+  ) {
     return (
-      <fieldset className="technical-branches cw-engine-picker">
-        <legend>Motores permitidos</legend>
-        <div className="technical-value-chips">
-          {[
-            ...engines.map((value) => ({ id: value.id, label: value.label, electric: false })),
-            ...(electric ? [{ id: electric.id, label: 'Eléctrico', electric: true }] : []),
-          ].map((option) => (
-            <label key={option.id}>
-              <input
-                type="checkbox"
-                checked={option.electric ? selectedElectric : selected.includes(option.id)}
-                onChange={(event) => {
-                  const motors = option.electric
-                    ? selected
-                    : event.target.checked
-                      ? [...selected, option.id]
-                      : selected.filter((id) => id !== option.id);
-                  const useElectric = option.electric ? event.target.checked : selectedElectric;
-                  onChange([
-                    ...(motors.length ? [[{ attribute: 'engine_make', values: motors }]] : []),
-                    ...(useElectric && electric
-                      ? [[{ attribute: 'fuel', values: [electric.id] }]]
-                      : []),
-                  ]);
-                }}
-              />
-              {option.label}
-            </label>
-          ))}
-        </div>
-        <button type="button" className="text-button" onClick={() => setAdvanced(true)}>
-          Otras características
-        </button>
-      </fieldset>
+      <EngineBranchEditor
+        branches={branches}
+        engines={options.get('engine_make') ?? []}
+        electric={electric}
+        onChange={onChange}
+        onAdvanced={() => setAdvanced(true)}
+      />
     );
   }
-  const update = (i: number, j: number, next: TechnicalCondition) =>
-    onChange(
-      branches.map((branch, index) =>
-        index === i ? branch.map((condition, inner) => (inner === j ? next : condition)) : branch,
-      ),
-    );
   return (
     <fieldset className="technical-branches">
       <legend>{title}</legend>
       {branches.map((branch, i) => (
-        <div className="technical-branch" key={i}>
-          <div className="technical-branch-title">
-            <strong>{i ? 'O' : 'Configuración 1'}</strong>
-            <button
-              className="text-button"
-              aria-label={`Quitar configuración ${i + 1}`}
-              onClick={() => onChange(branches.filter((_, index) => index !== i))}
-            >
-              Quitar
-            </button>
-          </div>
-          {branch.map((condition, j) => {
-            const options = catalog.values.filter(
-              (value) => value.attribute === condition.attribute,
-            );
-            return (
-              <div className="technical-condition" key={j}>
-                <label>
-                  {j ? 'Y' : 'Característica'}
-                  <select
-                    value={condition.attribute}
-                    onChange={(e) => update(i, j, { attribute: e.target.value, values: [] })}
-                  >
-                    {catalog.attributes.map((attribute) => (
-                      <option key={attribute.key} value={attribute.key}>
-                        {attribute.label}
-                      </option>
-                    ))}
-                    <option value="padron">Padrón</option>
-                  </select>
-                </label>
-                {condition.attribute === 'padron' ? (
-                  <label>
-                    Padrones
-                    <input
-                      value={condition.values.join(', ')}
-                      onChange={(e) =>
-                        update(i, j, {
-                          ...condition,
-                          values: e.target.value
-                            .split(',')
-                            .map((value) => value.trim())
-                            .filter(Boolean),
-                        })
-                      }
-                    />
-                  </label>
-                ) : options.length <= 8 ? (
-                  <div
-                    className="technical-value-chips"
-                    role="group"
-                    aria-label={`Valores permitidos ${i + 1}.${j + 1}`}
-                  >
-                    {options.map((option) => (
-                      <label key={option.id}>
-                        <input
-                          type="checkbox"
-                          checked={condition.values.includes(option.id)}
-                          onChange={(e) =>
-                            update(i, j, {
-                              ...condition,
-                              values: e.target.checked
-                                ? [...condition.values, option.id]
-                                : condition.values.filter((value) => value !== option.id),
-                            })
-                          }
-                        />
-                        {option.label}
-                      </label>
-                    ))}
-                    {!options.length && <small>Sin valores de catálogo</small>}
-                  </div>
-                ) : (
-                  <MultiSelectFilter
-                    label={`Valores permitidos ${i + 1}.${j + 1}`}
-                    emptyLabel="Selecciona valores"
-                    options={options.map((value) => ({ value: value.id, label: value.label }))}
-                    selected={condition.values}
-                    onChange={(values) => update(i, j, { ...condition, values })}
-                  />
-                )}
-                <button
-                  className="text-button"
-                  aria-label={`Quitar condición ${i + 1}.${j + 1}`}
-                  onClick={() =>
-                    onChange(
-                      branches.map((value, index) =>
-                        index === i ? value.filter((_, inner) => inner !== j) : value,
-                      ),
-                    )
-                  }
-                >
-                  Quitar
-                </button>
-              </div>
-            );
-          })}
-          <button
-            className="text-button"
-            onClick={() =>
-              onChange(
-                branches.map((value, index) =>
-                  index === i ? [...value, { attribute: 'engine_make', values: [] }] : value,
-                ),
-              )
-            }
-          >
-            + Condición
-          </button>
-        </div>
+        <RuleBranch
+          key={i}
+          branch={branch}
+          index={i}
+          attributes={catalog.attributes}
+          options={options}
+          onRemove={() => onChange(branches.filter((_, index) => index !== i))}
+          onChange={(next) =>
+            onChange(branches.map((value, index) => (index === i ? next : value)))
+          }
+        />
       ))}
       <button
         className="button secondary"
-        onClick={() => onChange([...branches, [{ attribute: 'engine_make', values: [] }]])}
+        onClick={() => onChange([...branches, [emptyCondition()]])}
       >
         + Alternativa
       </button>
@@ -1038,22 +1173,7 @@ function BranchEditor({
   );
 }
 
-function RuleEditor({
-  component,
-  system,
-  code,
-  codes,
-  policy: initialPolicy,
-  policies: initialPolicies,
-  catalog,
-  description,
-  onCancel,
-  onSaved,
-  onBusyChange,
-  initialCodes,
-  variants: initialVariants,
-  variant,
-}: {
+type RuleEditorProps = {
   variant?: ComponentVariant | null;
   variants: ComponentVariant[];
   initialCodes?: string[];
@@ -1068,323 +1188,586 @@ function RuleEditor({
   onCancel: () => void;
   onSaved: () => void;
   onBusyChange: (busy: boolean) => void;
-}) {
-  const invalidate = useTechnicalInvalidation();
-  const [policy] = useState(initialPolicy);
-  const [policies] = useState(initialPolicies);
-  const [variants] = useState(initialVariants);
-  const isVariant = variant !== undefined;
-  const [name, setName] = useState(variant?.name ?? '');
-  const [variantId, setVariantId] = useState(
-    policy?.association_conflict ? '' : (policy?.variant_id ?? ''),
-  );
-  const [inherit, setInherit] = useState(policy?.inherit_variant ?? false);
-  const componentAlternatives =
+};
+
+function ruleExclusions(
+  policy: CompatibilityPolicy | undefined,
+  variant: ComponentVariant | null | undefined,
+  subject: CompatibilityPolicy | undefined,
+  subjectVariant: ComponentVariant | undefined,
+) {
+  if (policy?.association_conflict) return policy.target_exclusions ?? [];
+  const sources = [variant, policy, subject, subjectVariant];
+  return sources.map((source) => source?.exclusions).find((conditions) => conditions != null) ?? [];
+}
+
+function initialRuleCodes(isVariant: boolean, initialCodes: string[] | undefined, code: string) {
+  if (isVariant) return [];
+  return initialCodes?.length ? initialCodes : [code];
+}
+
+function inheritedComponentAlternatives(
+  policy: CompatibilityPolicy | undefined,
+  policies: CompatibilityPolicy[],
+  system: string,
+) {
+  return (
     policy?.component_alternatives ??
-    policies.find((p) => p.system === system)?.component_alternatives ??
-    [];
-  const [inheritComponent, setInheritComponent] = useState(Boolean(policy?.inherited_component));
-  const selectedVariant = variants.find((v) => v.id === variantId && v.system === system);
-  const [alternatives, setAlternatives] = useState<TechnicalCondition[][]>(
-    variant?.alternatives ?? policy?.alternatives ?? [[{ attribute: 'engine_make', values: [] }]],
+    policies.find((item) => item.system === system)?.component_alternatives ??
+    []
   );
-  const subject = policies.find((value) => !value.association_conflict && value.system === system);
-  const subjectVariant = variants.find((value) => value.system === system);
-  const [exclusions, setExclusions] = useState<TechnicalCondition[][]>(
-    policy?.association_conflict
-      ? (policy.target_exclusions ?? [])
-      : (variant?.exclusions ??
-          policy?.exclusions ??
-          subject?.exclusions ??
-          subjectVariant?.exclusions ??
-          []),
+}
+
+function referenceSubjectVersion(
+  subject: CompatibilityPolicy | undefined,
+  variant: ComponentVariant | null | undefined,
+  subjectVariant: ComponentVariant | undefined,
+) {
+  return (
+    subject?.subject_version ?? variant?.subject_version ?? subjectVariant?.subject_version ?? null
   );
-  const [active, setActive] = useState(
-    variant?.active ?? policy?.own_active ?? policy?.active ?? true,
+}
+
+function useRuleReferences(props: RuleEditorProps) {
+  const [policy] = useState(props.policy);
+  const [policies] = useState(props.policies);
+  const [variants] = useState(props.variants);
+  const [policyByCode] = useState(() => new Map(policies.map((item) => [item.code, item])));
+  const systemVariants = useMemo(
+    () => variants.filter((variant) => variant.system === props.system),
+    [variants, props.system],
   );
-  const [reason, setReason] = useState('');
-  const [selectedCodes, setSelectedCodes] = useState(
-    isVariant ? [] : initialCodes?.length ? initialCodes : [code],
+  const subject = policies.find(
+    (item) => !item.association_conflict && item.system === props.system,
   );
-  const [previewPage, setPreviewPage] = useState(0);
-  const body = (target: string) => {
-    const current = policies.find((value) => value.code === target);
-    return {
-      component,
-      system,
-      code: target,
-      alternatives: !isVariant && !selectedVariant && inheritComponent ? [] : alternatives,
-      inherit_component: !isVariant && !selectedVariant && inheritComponent,
-      exclusions,
-      active,
-      reason,
-      variant_id: !isVariant && selectedVariant ? selectedVariant.id : null,
-      inherit_variant: !isVariant && !!selectedVariant && inherit,
-      variant_expected_version: !isVariant && selectedVariant ? selectedVariant.version : null,
-      expected_version: current?.version || null,
-      subject_expected_version: current?.association_conflict
-        ? (current.target_subject_version ?? null)
-        : (current?.subject_version ??
-          (subject?.association_conflict
-            ? subject.target_subject_version
-            : subject?.subject_version) ??
-          variant?.subject_version ??
-          subjectVariant?.subject_version ??
-          null),
-    };
+  const subjectVariant = systemVariants[0];
+  return {
+    policy,
+    policyByCode,
+    variants,
+    systemVariants,
+    subject,
+    subjectVariant,
+    componentAlternatives: inheritedComponentAlternatives(policy, policies, props.system),
+    subjectVersion: referenceSubjectVersion(subject, props.variant, subjectVariant),
   };
-  const valid =
-    Boolean(system) &&
-    ((!isVariant && inheritComponent && !selectedVariant && componentAlternatives.length > 0) ||
-      (!isVariant && inherit && !!selectedVariant) ||
-      ((!active || alternatives.length > 0) &&
-        alternatives.every(
-          (branch) => branch.length > 0 && branch.every((condition) => condition.values.length > 0),
-        ))) &&
-    exclusions.every(
-      (branch) => branch.length > 0 && branch.every((condition) => condition.values.length > 0),
-    );
-  const snapshot = JSON.stringify({ ...body(code), reason: '' });
+}
+
+type RuleReferences = ReturnType<typeof useRuleReferences>;
+
+function initialRuleVariant(policy?: CompatibilityPolicy) {
+  return policy?.association_conflict ? '' : (policy?.variant_id ?? '');
+}
+
+function useRuleVariantSelection(props: RuleEditorProps, references: RuleReferences) {
+  const { policy, systemVariants } = references;
+  const isVariant = props.variant !== undefined;
+  const [name, setName] = useState(props.variant?.name ?? '');
+  const [variantId, setVariantId] = useState(() => initialRuleVariant(policy));
+  const [inherit, setInherit] = useState(policy?.inherit_variant ?? false);
+  const [inheritComponent, setInheritComponent] = useState(Boolean(policy?.inherited_component));
+  const selectedVariant = systemVariants.find((item) => item.id === variantId);
+  return {
+    isVariant,
+    name,
+    setName,
+    variantId,
+    setVariantId,
+    inherit,
+    setInherit,
+    inheritComponent,
+    setInheritComponent,
+    selectedVariant,
+  };
+}
+
+function initialRuleAlternatives(
+  variant: ComponentVariant | null | undefined,
+  policy: CompatibilityPolicy | undefined,
+) {
+  return variant?.alternatives ?? policy?.alternatives ?? [[emptyCondition()]];
+}
+
+function initialRuleActive(
+  variant: ComponentVariant | null | undefined,
+  policy: CompatibilityPolicy | undefined,
+) {
+  return variant?.active ?? policy?.own_active ?? policy?.active ?? true;
+}
+
+function useRuleConditions(variant: RuleEditorProps['variant'], references: RuleReferences) {
+  const { policy, subject, subjectVariant } = references;
+  const [alternatives, setAlternatives] = useState(() => initialRuleAlternatives(variant, policy));
+  const [exclusions, setExclusions] = useState(() =>
+    ruleExclusions(policy, variant, subject, subjectVariant),
+  );
+  const [active, setActive] = useState(() => initialRuleActive(variant, policy));
+  const [reason, setReason] = useState('');
+  return {
+    alternatives,
+    setAlternatives,
+    exclusions,
+    setExclusions,
+    active,
+    setActive,
+    reason,
+    setReason,
+  };
+}
+
+function useRuleDraft(props: RuleEditorProps) {
+  const references = useRuleReferences(props);
+  const selection = useRuleVariantSelection(props, references);
+  const conditions = useRuleConditions(props.variant, references);
+  const [selectedCodes, setSelectedCodes] = useState(() =>
+    initialRuleCodes(selection.isVariant, props.initialCodes, props.code),
+  );
+  return { ...references, ...selection, ...conditions, selectedCodes, setSelectedCodes };
+}
+
+type RuleDraft = ReturnType<typeof useRuleDraft>;
+
+function validBranches(branches: RuleBranches) {
+  return branches.every(
+    (branch) => branch.length > 0 && branch.every((condition) => condition.values.length > 0),
+  );
+}
+
+function inheritsComponent(draft: RuleDraft) {
+  return !draft.isVariant && !draft.selectedVariant && draft.inheritComponent;
+}
+
+function inheritsVariant(draft: RuleDraft) {
+  return !draft.isVariant && draft.inherit && Boolean(draft.selectedVariant);
+}
+
+function validRule(system: string, draft: RuleDraft) {
+  if (!system || !validBranches(draft.exclusions)) return false;
+  if (inheritsComponent(draft) && draft.componentAlternatives.length > 0) return true;
+  if (inheritsVariant(draft)) return true;
+  return (!draft.active || draft.alternatives.length > 0) && validBranches(draft.alternatives);
+}
+
+function expectedSubjectVersion(current: CompatibilityPolicy | undefined, draft: RuleDraft) {
+  if (current?.association_conflict) return current.target_subject_version ?? null;
+  return current?.subject_version ?? draft.subjectVersion;
+}
+
+function declarationVariant(draft: RuleDraft) {
+  const variant = draft.isVariant ? undefined : draft.selectedVariant;
+  return {
+    variant_id: variant?.id ?? null,
+    inherit_variant: Boolean(variant) && draft.inherit,
+    variant_expected_version: variant?.version ?? null,
+  };
+}
+
+function declarationBody(target: string, props: RuleEditorProps, draft: RuleDraft) {
+  const current = draft.policyByCode.get(target);
+  const useComponent = inheritsComponent(draft);
+  return {
+    component: props.component,
+    system: props.system,
+    code: target,
+    alternatives: useComponent ? [] : draft.alternatives,
+    inherit_component: useComponent,
+    exclusions: draft.exclusions,
+    active: draft.active,
+    reason: draft.reason,
+    ...declarationVariant(draft),
+    expected_version: current?.version || null,
+    subject_expected_version: expectedSubjectVersion(current, draft),
+  };
+}
+
+function useRulePreview(snapshot: string, valid: boolean, paginated: boolean) {
   const [request, setRequest] = useState(snapshot);
+  const [offset, setOffset] = useState(0);
   useEffect(() => {
-    setPreviewPage(0);
+    if (paginated) setOffset(0);
     const timer = window.setTimeout(() => setRequest(snapshot), 300);
     return () => window.clearTimeout(timer);
-  }, [snapshot]);
-  const preview = useQuery({
-    queryKey: ['compatibility-preview', request, previewPage],
+  }, [snapshot, paginated]);
+  const ready = valid && request === snapshot;
+  const route = paginated ? base + '/simular?offset=' + offset : base + '/simular';
+  const queryKey = paginated
+    ? ['compatibility-preview', request, offset]
+    : ['compatibility-preview', request];
+  const query = useQuery({
+    queryKey,
     queryFn: ({ signal }) =>
-      appApi<CompatibilityPreview>(`${base}/simular?offset=${previewPage}`, {
-        method: 'POST',
-        body: request,
-        signal,
-      }),
-    enabled: valid && request === snapshot,
+      appApi<CompatibilityPreview>(route, { method: 'POST', body: request, signal }),
+    enabled: ready,
     retry: false,
-    gcTime: 60_000,
+    gcTime: paginated ? 60_000 : undefined,
   });
+  return {
+    query,
+    data: ready && query.isSuccess && !query.isFetching ? query.data : undefined,
+    offset,
+    setOffset,
+  };
+}
+
+type RulePreview = ReturnType<typeof useRulePreview>;
+
+function saveRule(props: RuleEditorProps, draft: RuleDraft) {
+  const { variant, code } = props;
+  if (!draft.isVariant) {
+    return appApi(base + '/lote', {
+      method: 'POST',
+      body: JSON.stringify({
+        declarations: draft.selectedCodes.map((target) => declarationBody(target, props, draft)),
+      }),
+    });
+  }
+  const path = variant ? base + '/variantes/' + variant.id : base + '/variantes';
+  return appApi(path, {
+    method: variant ? 'PUT' : 'POST',
+    body: JSON.stringify({
+      ...declarationBody(code, props, draft),
+      name: draft.name,
+      expected_version: variant?.version ?? null,
+      assignments: draft.selectedCodes.map((target) => ({
+        code: target,
+        expected_version: draft.policyByCode.get(target)?.version ?? null,
+      })),
+    }),
+  });
+}
+
+function VariantCreationFields({ props, draft }: { props: RuleEditorProps; draft: RuleDraft }) {
+  if (props.variant) return null;
+  return (
+    <>
+      <label>
+        Nombre de la variante
+        <input
+          value={draft.name}
+          maxLength={300}
+          placeholder="Aceite 15W40"
+          onChange={(event) => draft.setName(event.target.value)}
+        />
+      </label>
+      <MultiSelectFilter
+        label="Códigos"
+        emptyLabel="Elegir códigos"
+        selected={draft.selectedCodes}
+        options={props.codes.map((code) => ({ value: code, label: code }))}
+        onChange={draft.setSelectedCodes}
+      />
+    </>
+  );
+}
+
+function ownRuleAlternatives(policy: CompatibilityPolicy | undefined, fallback: RuleBranches) {
+  return policy?.own_alternatives?.length ? policy.own_alternatives : fallback;
+}
+
+function VariantUseField({ draft, variant }: { draft: RuleDraft; variant: ComponentVariant }) {
+  return (
+    <label>
+      Uso
+      <select
+        value={draft.inherit ? 'shared' : 'own'}
+        onChange={(event) => {
+          const shared = event.target.value === 'shared';
+          draft.setInherit(shared);
+          if (!shared)
+            draft.setAlternatives(ownRuleAlternatives(draft.policy, variant.alternatives));
+        }}
+      >
+        <option value="shared">Uso compartido</option>
+        <option value="own">Compatibilidad específica</option>
+      </select>
+    </label>
+  );
+}
+
+function RuleVariantSelection({ draft }: { draft: RuleDraft }) {
+  return (
+    <>
+      <label>
+        Variante
+        <select
+          value={draft.variantId}
+          onChange={(event) => {
+            const id = event.target.value;
+            const next = draft.variants.find((item) => item.id === id);
+            draft.setVariantId(id);
+            draft.setInherit(Boolean(next));
+            if (next) draft.setAlternatives(next.alternatives);
+          }}
+        >
+          <option value="">Sin variante</option>
+          {draft.systemVariants.map((variant) => (
+            <option key={variant.id} value={variant.id}>
+              {variant.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {draft.selectedVariant && <VariantUseField draft={draft} variant={draft.selectedVariant} />}
+    </>
+  );
+}
+
+function ComponentUseField({ draft }: { draft: RuleDraft }) {
+  if (draft.isVariant || draft.selectedVariant || !draft.componentAlternatives.length) return null;
+  return (
+    <label>
+      Compatibilidad
+      <select
+        value={draft.inheritComponent ? 'shared' : 'own'}
+        onChange={(event) => {
+          const shared = event.target.value === 'shared';
+          draft.setInheritComponent(shared);
+          if (!shared)
+            draft.setAlternatives(ownRuleAlternatives(draft.policy, draft.componentAlternatives));
+        }}
+      >
+        <option value="shared">Usar la del componente</option>
+        <option value="own">Compatibilidad específica</option>
+      </select>
+    </label>
+  );
+}
+
+function InheritedRuleSummary({ draft, catalog }: { draft: RuleDraft; catalog: TechnicalCatalog }) {
+  const policy = (
+    draft.selectedVariant
+      ? { ...draft.policy, ...draft.selectedVariant }
+      : {
+          ...draft.policy,
+          active: true,
+          alternatives: draft.componentAlternatives,
+          exclusions: draft.exclusions,
+        }
+  ) as CompatibilityPolicy;
+  return <CodeCompatibilitySummary loading={false} policy={policy} catalog={catalog} />;
+}
+
+function RuleConditions({ draft, catalog }: { draft: RuleDraft; catalog: TechnicalCatalog }) {
+  const showInherited = inheritsVariant(draft) || inheritsComponent(draft);
+  return (
+    <>
+      {draft.policy?.association_conflict && (
+        <p className="technical-warning">Clasificación modificada. La regla requiere revisión.</p>
+      )}
+      <ComponentUseField draft={draft} />
+      {showInherited ? (
+        <InheritedRuleSummary catalog={catalog} draft={draft} />
+      ) : (
+        <BranchEditor
+          title="Compatible con"
+          branches={draft.alternatives}
+          onChange={draft.setAlternatives}
+          catalog={catalog}
+        />
+      )}
+    </>
+  );
+}
+
+function RulePreviewResults({
+  preview,
+  catalog,
+  paginated,
+  label,
+}: {
+  preview: RulePreview;
+  catalog: TechnicalCatalog;
+  paginated: boolean;
+  label: string;
+}) {
+  if (!preview.data) return null;
+  const { items, total, counts, states } = preview.data;
+  return (
+    <section aria-label={label}>
+      <CompatibilitySample items={items} total={total} />
+      <details>
+        <summary>Ver {total} vehículos</summary>
+        {paginated && <StateCounts counts={counts} states={states} />}
+        <CompatibilityTable items={items} catalog={catalog} />
+        {paginated && total > 25 && (
+          <Pager offset={preview.offset} total={total} onChange={preview.setOffset} />
+        )}
+      </details>
+    </section>
+  );
+}
+
+function RulePreviewStatus({
+  preview,
+  catalog,
+  valid,
+}: {
+  preview: RulePreview;
+  catalog: TechnicalCatalog;
+  valid: boolean;
+}) {
+  return (
+    <>
+      {preview.query.error && (
+        <ErrorBox error={preview.query.error} retry={() => void preview.query.refetch()} />
+      )}
+      {valid && !preview.data && !preview.query.error && (
+        <small role="status">Revisando vehículos…</small>
+      )}
+      <RulePreviewResults
+        preview={preview}
+        catalog={catalog}
+        paginated
+        label="Previsualización de compatibilidad"
+      />
+    </>
+  );
+}
+
+function AdditionalRuleCodes({
+  code,
+  codes,
+  draft,
+}: {
+  code: string;
+  codes: string[];
+  draft: RuleDraft;
+}) {
+  if (draft.isVariant) return null;
+  return (
+    <>
+      <fieldset className="technical-code-grid">
+        <legend>Aplicar también a</legend>
+        {codes
+          .filter((value) => value !== code)
+          .map((value) => (
+            <label key={value} className="technical-checkbox">
+              <input
+                type="checkbox"
+                checked={draft.selectedCodes.includes(value)}
+                onChange={(event) => {
+                  const checked = event.target.checked;
+                  draft.setSelectedCodes((current) => selectedValues(current, value, checked));
+                }}
+              />
+              {value}
+            </label>
+          ))}
+      </fieldset>
+      {draft.selectedCodes.length > 1 && (
+        <p className="technical-warning">
+          Se reemplazarán las reglas de {draft.selectedCodes.join(', ')}.
+        </p>
+      )}
+    </>
+  );
+}
+
+function RuleMoreOptions({ props, draft }: { props: RuleEditorProps; draft: RuleDraft }) {
+  return (
+    <details className="technical-more-options">
+      <summary>Más opciones</summary>
+      <BranchEditor
+        title="No aplica · todos los códigos del componente"
+        branches={draft.exclusions}
+        onChange={draft.setExclusions}
+        catalog={props.catalog}
+      />
+      <label className="technical-checkbox">
+        <input
+          type="checkbox"
+          checked={draft.active}
+          onChange={(event) => draft.setActive(event.target.checked)}
+        />
+        Regla activa
+      </label>
+      <label>
+        Motivo
+        <input
+          value={draft.reason}
+          maxLength={2000}
+          onChange={(event) => draft.setReason(event.target.value)}
+        />
+      </label>
+      <AdditionalRuleCodes code={props.code} codes={props.codes} draft={draft} />
+    </details>
+  );
+}
+
+function RuleEditorActions({
+  draft,
+  pending,
+  previewed,
+  system,
+  onCancel,
+  onSave,
+  error,
+}: {
+  draft: RuleDraft;
+  pending: boolean;
+  previewed: boolean;
+  system: string;
+  onCancel: () => void;
+  onSave: () => void;
+  error: Error | null;
+}) {
+  const missingNameOrCodes = draft.isVariant ? !draft.name.trim() : !draft.selectedCodes.length;
+  const saveLabel = draft.isVariant ? 'Guardar variante' : 'Guardar uso';
+  return (
+    <>
+      {!system && <p className="technical-warning">Asigna un sistema al componente.</p>}
+      {error && <ErrorBox error={error} />}
+      <div className="technical-actions technical-save-bar">
+        <button className="button secondary" disabled={pending} onClick={onCancel}>
+          Cancelar
+        </button>
+        <button
+          className="button primary"
+          disabled={!previewed || pending || missingNameOrCodes}
+          onClick={onSave}
+        >
+          {pending ? 'Guardando…' : saveLabel}
+        </button>
+      </div>
+    </>
+  );
+}
+
+function RuleEditor(props: RuleEditorProps) {
+  const { description, catalog, code, system, onSaved, onBusyChange, onCancel } = props;
+  const draft = useRuleDraft(props);
+  const invalidate = useTechnicalInvalidation();
+  const valid = validRule(system, draft);
+  const snapshot = JSON.stringify({ ...declarationBody(code, props, draft), reason: '' });
+  const preview = useRulePreview(snapshot, valid, true);
   const save = useMutation({
-    mutationFn: () =>
-      isVariant
-        ? appApi(`${base}/variantes${variant ? `/${variant.id}` : ''}`, {
-            method: variant ? 'PUT' : 'POST',
-            body: JSON.stringify({
-              ...body(code),
-              name,
-              expected_version: variant?.version ?? null,
-              assignments: selectedCodes.map((target) => ({
-                code: target,
-                expected_version: policies.find((p) => p.code === target)?.version ?? null,
-              })),
-            }),
-          })
-        : appApi(`${base}/lote`, {
-            method: 'POST',
-            body: JSON.stringify({ declarations: selectedCodes.map(body) }),
-          }),
+    mutationFn: () => saveRule(props, draft),
     onSuccess: () => {
       invalidate();
       onSaved();
     },
   });
   useEffect(() => onBusyChange(save.isPending), [save.isPending, onBusyChange]);
-  const previewCurrent = valid && request === snapshot && preview.isSuccess && !preview.isFetching;
   return (
     <div className="technical-rule-editor technical-rule-simple">
       {description && <p className="technical-code-description">{description}</p>}
-      {isVariant ? (
-        <>
-          {!variant && (
-            <label>
-              Nombre de la variante
-              <input
-                value={name}
-                maxLength={300}
-                placeholder="Aceite 15W40"
-                onChange={(e) => setName(e.target.value)}
-              />
-            </label>
-          )}
-          {!variant && (
-            <MultiSelectFilter
-              label="Códigos"
-              emptyLabel="Elegir códigos"
-              selected={selectedCodes}
-              options={codes.map((c) => ({ value: c, label: c }))}
-              onChange={setSelectedCodes}
-            />
-          )}
-        </>
+      {draft.isVariant ? (
+        <VariantCreationFields props={props} draft={draft} />
       ) : (
-        <>
-          <label>
-            Variante
-            <select
-              value={variantId}
-              onChange={(e) => {
-                const next = variants.find((v) => v.id === e.target.value);
-                setVariantId(e.target.value);
-                setInherit(!!next);
-                if (next) setAlternatives(next.alternatives);
-              }}
-            >
-              <option value="">Sin variante</option>
-              {variants
-                .filter((v) => v.system === system)
-                .map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.name}
-                  </option>
-                ))}
-            </select>
-          </label>
-          {selectedVariant && (
-            <label>
-              Uso
-              <select
-                value={inherit ? 'shared' : 'own'}
-                onChange={(e) => {
-                  setInherit(e.target.value === 'shared');
-                  if (e.target.value === 'own')
-                    setAlternatives(
-                      policy?.own_alternatives?.length
-                        ? policy.own_alternatives
-                        : selectedVariant.alternatives,
-                    );
-                }}
-              >
-                <option value="shared">Uso compartido</option>
-                <option value="own">Compatibilidad específica</option>
-              </select>
-            </label>
-          )}
-        </>
+        <RuleVariantSelection draft={draft} />
       )}
-      {policy?.association_conflict && (
-        <p className="technical-warning">Clasificación modificada. La regla requiere revisión.</p>
-      )}
-      {!isVariant && !selectedVariant && componentAlternatives.length > 0 && (
-        <label>
-          Compatibilidad
-          <select
-            value={inheritComponent ? 'shared' : 'own'}
-            onChange={(event) => {
-              const shared = event.target.value === 'shared';
-              setInheritComponent(shared);
-              if (!shared)
-                setAlternatives(
-                  policy?.own_alternatives?.length
-                    ? policy.own_alternatives
-                    : componentAlternatives,
-                );
-            }}
-          >
-            <option value="shared">Usar la del componente</option>
-            <option value="own">Compatibilidad específica</option>
-          </select>
-        </label>
-      )}
-      {!isVariant && ((inherit && selectedVariant) || (!selectedVariant && inheritComponent)) ? (
-        <CodeCompatibilitySummary
-          loading={false}
-          policy={
-            (selectedVariant
-              ? { ...policy, ...selectedVariant }
-              : {
-                  ...policy,
-                  active: true,
-                  alternatives: componentAlternatives,
-                  exclusions,
-                }) as CompatibilityPolicy
-          }
-          catalog={catalog}
-        />
-      ) : (
-        <BranchEditor
-          title="Compatible con"
-          branches={alternatives}
-          onChange={setAlternatives}
-          catalog={catalog}
-        />
-      )}
-      {preview.error && <ErrorBox error={preview.error} retry={() => void preview.refetch()} />}
-      {valid && !previewCurrent && !preview.error && (
-        <small role="status">Revisando vehículos…</small>
-      )}
-      {previewCurrent && (
-        <section aria-label="Previsualización de compatibilidad">
-          <CompatibilitySample items={preview.data.items} total={preview.data.total} />
-          <details>
-            <summary>Ver {preview.data.total} vehículos</summary>
-            <StateCounts counts={preview.data.counts} states={preview.data.states} />
-            <CompatibilityTable items={preview.data.items} catalog={catalog} />
-            {preview.data.total > 25 && (
-              <Pager offset={previewPage} total={preview.data.total} onChange={setPreviewPage} />
-            )}
-          </details>
-        </section>
-      )}
-      <details className="technical-more-options">
-        <summary>Más opciones</summary>
-        <BranchEditor
-          title="No aplica · todos los códigos del componente"
-          branches={exclusions}
-          onChange={setExclusions}
-          catalog={catalog}
-        />
-        <label className="technical-checkbox">
-          <input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} />
-          Regla activa
-        </label>
-        <label>
-          Motivo
-          <input value={reason} maxLength={2000} onChange={(e) => setReason(e.target.value)} />
-        </label>
-        {!isVariant && (
-          <fieldset className="technical-code-grid">
-            <legend>Aplicar también a</legend>
-            {codes
-              .filter((value) => value !== code)
-              .map((value) => (
-                <label key={value} className="technical-checkbox">
-                  <input
-                    type="checkbox"
-                    checked={selectedCodes.includes(value)}
-                    onChange={(e) =>
-                      setSelectedCodes((current) =>
-                        e.target.checked
-                          ? [...current, value]
-                          : current.filter((item) => item !== value),
-                      )
-                    }
-                  />
-                  {value}
-                </label>
-              ))}
-          </fieldset>
-        )}
-        {!isVariant && selectedCodes.length > 1 && (
-          <p className="technical-warning">
-            Se reemplazarán las reglas de {selectedCodes.join(', ')}.
-          </p>
-        )}
-      </details>
-      {!system && <p className="technical-warning">Asigna un sistema al componente.</p>}
-      {save.error && <ErrorBox error={save.error} />}
-      <div className="technical-actions technical-save-bar">
-        <button className="button secondary" disabled={save.isPending} onClick={onCancel}>
-          Cancelar
-        </button>
-        <button
-          className="button primary"
-          disabled={
-            !previewCurrent || save.isPending || (isVariant ? !name.trim() : !selectedCodes.length)
-          }
-          onClick={() => save.mutate()}
-        >
-          {save.isPending ? 'Guardando…' : isVariant ? 'Guardar variante' : 'Guardar uso'}
-        </button>
-      </div>
+      <RuleConditions draft={draft} catalog={catalog} />
+      <RulePreviewStatus preview={preview} valid={valid} catalog={catalog} />
+      <RuleMoreOptions props={props} draft={draft} />
+      <RuleEditorActions
+        draft={draft}
+        pending={save.isPending}
+        previewed={Boolean(preview.data)}
+        system={system}
+        onCancel={onCancel}
+        onSave={() => save.mutate()}
+        error={save.error}
+      />
     </div>
   );
 }
@@ -1417,23 +1800,9 @@ export function ComponentRuleDialog({
     exclusions,
     active: true,
   });
-  const [request, setRequest] = useState(snapshot);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setRequest(snapshot), 300);
-    return () => window.clearTimeout(timer);
-  }, [snapshot]);
-  const valid = alternatives.every(
-    (branch) => branch.length > 0 && branch.every((condition) => condition.values.length > 0),
-  );
-  const preview = useQuery({
-    queryKey: ['compatibility-preview', request],
-    queryFn: ({ signal }) =>
-      appApi<CompatibilityPreview>(base + '/simular', { method: 'POST', body: request, signal }),
-    enabled: valid && !!code && snapshot === request,
-    retry: false,
-  });
+  const valid = validBranches(alternatives);
+  const preview = useRulePreview(snapshot, valid && Boolean(code), false);
   const save = useMutation({ mutationFn: () => onSave(alternatives) });
-  const current = preview.isSuccess && request === snapshot && !preview.isFetching;
   return (
     <Modal
       title="Compatibilidad del componente"
@@ -1451,16 +1820,13 @@ export function ComponentRuleDialog({
           onChange={setAlternatives}
           catalog={catalog}
         />
-        {preview.error && <ErrorBox error={preview.error} />}{' '}
-        {current && (
-          <section aria-label="Vista previa de compatibilidad">
-            <CompatibilitySample items={preview.data.items} total={preview.data.total} />
-            <details>
-              <summary>Ver {preview.data.total} vehículos</summary>
-              <CompatibilityTable items={preview.data.items} catalog={catalog} />
-            </details>
-          </section>
-        )}
+        {preview.query.error && <ErrorBox error={preview.query.error} />}{' '}
+        <RulePreviewResults
+          label="Vista previa de compatibilidad"
+          preview={preview}
+          catalog={catalog}
+          paginated={false}
+        />
         {!code && <p className="cw-caption">Asocia un código para previsualizar los vehículos.</p>}
         {save.error && <ErrorBox error={save.error} />}
         <div className="cw-inline-actions">
@@ -1469,7 +1835,7 @@ export function ComponentRuleDialog({
           </button>
           <button
             className="button primary"
-            disabled={!valid || save.isPending || (!current && !!code)}
+            disabled={!valid || save.isPending || (!preview.data && Boolean(code))}
             onClick={() => save.mutate()}
           >
             Guardar compatibilidad
