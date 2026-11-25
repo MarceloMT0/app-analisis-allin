@@ -1,4 +1,5 @@
 import { test, expect, type Page } from './officeFixture';
+import { readFile } from 'node:fs/promises';
 import { documentCatalog } from '../src/analysisCardCatalog';
 import { defaultTile } from '../src/analysisDashboardLayout';
 
@@ -36,6 +37,7 @@ async function fixture(page: Page, id: `doc_${string}`, geometry = { w: 12, h: 8
           systems: ['MOTOR'],
           conditions: ['NUEVO'],
           severities: ['Alta'],
+          maintenance_types: ['MP1', 'MP2'],
           components: [{ component: 'FILTRO', system: 'MOTOR' }],
         },
       });
@@ -195,7 +197,50 @@ test('table pages, local wildcard searches and persisted query are independent o
   await card.getByRole('button', { name: /Filtros de/ }).click();
   await page.getByRole('searchbox', { name: 'Buscar en esta tarjeta', exact: true }).fill('*filt*');
   await expect.poll(() => reads.at(-1)?.searchParams.get('query')).toBe('*filt*');
+  await page.getByRole('searchbox', { name: 'Producto o código', exact: true }).fill('QA*.N');
+  await expect.poll(() => reads.at(-1)?.searchParams.get('code')).toBe('QA*.N');
+  expect(reads.at(-1)?.searchParams.get('query')).toBe('*filt*');
   expect(writes).toEqual([]);
+});
+
+test('card tables and CSV reuse decimal formatters across each displayed page', async ({
+  page,
+}) => {
+  const id = 'doc_01_movements';
+  await fixture(page, id);
+  await page.addInitScript(() => {
+    Intl.NumberFormat = new Proxy(Intl.NumberFormat, {
+      construct(target, args, newTarget) {
+        if (args[0] === 'es-PE' && args[1]?.maximumFractionDigits === 2)
+          performance.mark('allin-decimal-formatter');
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+  });
+  await page.goto(root, { waitUntil: 'domcontentloaded' });
+  const card = page.locator(`[data-widget=${id}]`);
+  await expect(card).toContainText('12,000');
+  const countFormatters = () =>
+    page.evaluate(() => performance.getEntriesByName('allin-decimal-formatter').length);
+  const initialAllocations = await countFormatters();
+  await card.getByRole('button', { name: 'Ver datos', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('table')).toBeVisible();
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    dialog.getByRole('button', { name: 'Descargar esta página CSV', exact: true }).click(),
+  ]);
+  const csv = await readFile((await download.path())!, 'utf8');
+  expect(csv.charCodeAt(0)).toBe(0xfeff);
+  expect(csv).toContain('"Padrón","Fecha","Componente","Costo conocido","Recorrido km","Cantidad"');
+  expect(csv).toContain('"0","2026-10-01","FILTRO","Sin precio","12,000","6.5"');
+  expect(csv.trim().split('\r\n')).toHaveLength(26);
+  const allocations = await countFormatters();
+  await test.info().attach('Decimal formatter allocations', {
+    body: JSON.stringify({ initialAllocations, allocations }),
+    contentType: 'application/json',
+  });
+  expect(allocations).toBe(initialAllocations);
 });
 
 test('non-migrated data never appear as a zero', async ({ page }) => {
@@ -333,6 +378,34 @@ test('card filters display and clear an exact blank system restored from an old 
   await expect.poll(() => reads.at(-1)?.searchParams.get('system')).toBe('MOTOR');
   await system.selectOption({ label: 'Todos los sistemas' });
   await expect.poll(() => reads.at(-1)?.searchParams.has('system')).toBe(false);
+});
+
+test('maintenance and ranking fields preserve the old selection and query their own fields', async ({
+  page,
+}) => {
+  const id = 'doc_08_rate_family';
+  const { reads } = await fixture(page, id);
+  const cardFilters = JSON.stringify({ [id]: { maintenance: 'MP6' } });
+  await page.goto(`${root}&${new URLSearchParams({ cardFilters })}`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page
+    .locator(`[data-widget=${id}]`)
+    .getByRole('button', { name: /Filtros de/ })
+    .click();
+  const dialog = page.getByRole('dialog');
+  const maintenance = dialog.getByRole('combobox', { name: 'Tipo de MP', exact: true });
+  await expect(maintenance).toHaveValue('MP6');
+  await maintenance.selectOption('MP2');
+  await expect.poll(() => reads.at(-1)?.searchParams.get('maintenance')).toBe('MP2');
+  await maintenance.selectOption({ label: 'Todos los MP' });
+  await expect.poll(() => reads.at(-1)?.searchParams.has('maintenance')).toBe(false);
+  await dialog
+    .getByRole('combobox', { name: 'Grupos del ranking', exact: true })
+    .selectOption('20');
+  await expect.poll(() => reads.at(-1)?.searchParams.get('top')).toBe('20');
+  await dialog.getByRole('searchbox', { name: 'Orden de trabajo', exact: true }).fill('OT*21');
+  await expect.poll(() => reads.at(-1)?.searchParams.get('work_order')).toBe('OT*21');
 });
 
 test('case selection resets pagination after the case scope changes and keeps the exact selection', async ({

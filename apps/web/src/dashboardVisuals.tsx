@@ -101,29 +101,34 @@ const distanceColumns = new Set([
   'difference',
   'daily_average',
 ]);
+const cellNumber = new Intl.NumberFormat('es-PE', { maximumFractionDigits: 2 });
+const cellPrice = new Intl.NumberFormat('es-PE', {
+  style: 'currency',
+  currency: 'PEN',
+  maximumFractionDigits: 2,
+});
+
+function formatNumericCell(value: number, unit: string, column: string) {
+  if (isKilometerUnit(unit) || distanceColumns.has(column) || column.endsWith('_km'))
+    return kilometers(value);
+  return (unit === 'PEN' ? cellPrice : cellNumber).format(value);
+}
+
+function formatSeriesCell(values: unknown[], unit: string) {
+  return values
+    .map((value) => {
+      if (typeof value !== 'object' || !value) return formatCell(value, unit);
+      const item = value as { label?: unknown; value?: unknown };
+      return `${String(item.label || '')}: ${formatCell(item.value, unit)}`;
+    })
+    .join(' · ');
+}
+
 export function formatCell(value: unknown, unit = '', column = ''): string {
   if (value === null || value === undefined) return unit === 'PEN' ? 'Sin precio' : 'Sin dato';
-  if (
-    typeof value === 'number' &&
-    (isKilometerUnit(unit) || distanceColumns.has(column) || column.endsWith('_km'))
-  )
-    return kilometers(value);
-  if (typeof value === 'number')
-    return new Intl.NumberFormat(
-      'es-PE',
-      unit === 'PEN'
-        ? { style: 'currency', currency: 'PEN', maximumFractionDigits: 2 }
-        : { maximumFractionDigits: 2 },
-    ).format(value);
+  if (typeof value === 'number') return formatNumericCell(value, unit, column);
   if (typeof value === 'boolean') return value ? 'Sí' : 'No';
-  if (Array.isArray(value))
-    return value
-      .map((v) =>
-        typeof v === 'object' && v
-          ? `${String(v.label || '')}: ${formatCell(v.value, unit)}`
-          : formatCell(v, unit),
-      )
-      .join(' · ');
+  if (Array.isArray(value)) return formatSeriesCell(value, unit);
   return String(value);
 }
 function tableUnit(column: string, data: VisualRead): string {
