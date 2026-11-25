@@ -102,9 +102,9 @@ def _quantity_rates(
     by_unit: dict[str, list[tuple[HistoricalLifeInterval, float]]] = defaultdict(list)
     missing = 0
     for interval in observations:
-        if not interval.valid or not interval.evidence["quantity_applicable"]:
+        if not interval.valid or not interval.evidence.get("quantity_applicable"):
             continue
-        quantities = interval.evidence["start_quantities"]
+        quantities = interval.evidence.get("start_quantities", [])
         incomplete = not quantities
         for item in quantities:
             quantity = erp.num(item["quantity"])
@@ -264,6 +264,18 @@ def historical_chain_intervals(identity, events, family, policy, quantities):
     return intervals
 
 
+def observation_buckets(intervals):
+    """Index each interval by its published family, code and condition scopes."""
+    buckets: dict[tuple[str, str, str, str, str], list[HistoricalLifeInterval]] = defaultdict(list)
+    for interval in intervals:
+        for family, code in _scopes(interval.family, interval.code):
+            for condition in {interval.condition, GLOBAL_CONDITION}:
+                buckets[(interval.component, interval.system, family, code, condition)].append(
+                    interval
+                )
+    return buckets
+
+
 def calculate_historical_life(
     inputs: HistoricalLifeInputs,
     *,
@@ -303,13 +315,7 @@ def calculate_historical_life(
         else [interval for chain in chains for interval in historical_chain_intervals(*chain)]
     )
 
-    buckets: dict[tuple[str, str, str, str, str], list[HistoricalLifeInterval]] = defaultdict(list)
-    for interval in intervals:
-        for family, code in _scopes(interval.family, interval.code):
-            for condition in {interval.condition, GLOBAL_CONDITION}:
-                buckets[(interval.component, interval.system, family, code, condition)].append(
-                    interval
-                )
+    buckets = observation_buckets(intervals)
 
     snapshots: dict[tuple[str, str], dict[str, Any]] = {}
     frequency_cache: dict[tuple[str, str, str], float | None] = {}

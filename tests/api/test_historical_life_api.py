@@ -186,6 +186,46 @@ def test_historical_scope_filters_and_exact_published_summary(historical_databas
     assert all(row["code"] != "SIN-INTERVALOS.N" for row in all_codes["items"])
 
 
+def test_site_summary_keeps_global_and_specific_intervals_disjoint(historical_database):
+    from allin_persistence.models import DerivedSiteMembership
+    from allin_persistence.performance_models import PublishedQueryData
+    from sqlalchemy import select
+
+    factory, run_id, _ = historical_database
+    with factory.begin() as session:
+        session.add(
+            PublishedQueryData(
+                calculation_run_id=run_id,
+                kind="sites-ready",
+                identity="",
+                payload={"sites_available": True},
+            )
+        )
+        intervals = session.scalars(
+            select(DerivedHistoricalLifeInterval).where(
+                DerivedHistoricalLifeInterval.system == "ELECTRICO"
+            )
+        )
+        for interval in intervals:
+            session.add(
+                DerivedSiteMembership(
+                    calculation_run_id=run_id,
+                    domain="historical",
+                    identity=str(interval.id),
+                    site="BERLIN" if interval.valid else "COGORNO",
+                )
+            )
+    path = "/analisis/vida-historica"
+    params = dict(component="ALTERNADOR", system="ELECTRICO", site="BERLIN")
+    global_summary = request(path, params).json()["summary"]
+    assert global_summary["valid_intervals"] == 1 and global_summary["excluded_intervals"] == 0
+    selected = request(path, dict(**params, family="FAMILIA A", code="ALT.N", condition="NUEVO"))
+    assert selected.json()["summary"]["valid_intervals"] == 1
+    assert (
+        request(path, dict(**params, family="FAMILIA B")).json()["summary"]["valid_intervals"] == 0
+    )
+
+
 def test_empty_system_is_an_exact_published_scope(historical_database):
     _, run_id, _ = historical_database
     params = {"calculation_id": str(run_id), "component": "ALTERNADOR", "system": ""}

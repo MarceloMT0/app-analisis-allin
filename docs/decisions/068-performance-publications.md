@@ -471,6 +471,23 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   compatibilidad y mesa con la comprobación de filtro de caja para un código
   sin regla. Queda por medir la latencia con el volumen operativo.
 
+- **Vida histórica por Sede.** La API agrupa los intervalos seleccionados una vez
+  con las mismas claves que usa el worker. Antes recorría todos los intervalos
+  por cada resumen publicado. En cuatro pares de ensayos con 5.000 intervalos
+  y 332 grupos coincidieron cantidad, medianas, percentiles y ausencias. La
+  mediana de ese tramo pasó de 218,2 a 60,8 ms. Una evidencia antigua sin
+  cantidades conserva las estadísticas de kilometraje.
+
+- **Presentación web.** Al retirar exports y estilos sin lectores en la interfaz
+  vigente, la compilación redujo el CSS de inicio de 135,69 a 132,71 kB y el de
+  Catálogo de 38,73 a 37,71 kB. Quitar la rama clásica de Líquidos redujo su
+  JavaScript de 36,69 a 36,12 kB. Las mediciones son tamaños de compilación.
+
+- **Demanda histórica en el worker, por medir.** La agrupación de observaciones
+  prepara un valor provisional para `events.setdefault` aunque exista el evento.
+  Medir asignaciones y tiempo en una muestra con eventos repetidos para decidir
+  si compensa especializar la inserción.
+
 - **Recorrido desde el último MP (2026-11-24).** La publicación preventiva
   registra el kilometraje aplicable al último MP también ante un extraordinario
   vencido. El núcleo reutiliza la búsqueda binaria sobre el historial diario que
