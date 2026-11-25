@@ -175,6 +175,24 @@ def test_inactive_compatibility_declaration_does_not_approve_old_plan_use():
     assert result["configuration"]["families"][0]["compatibility"] == {"undefined": 2}
 
 
+def test_catalog_uses_plan_family_scope_until_a_technical_rule_declares_its_own_scope():
+    vehicles = fleet("FPT", "FPT")
+    vehicles["1"]["fields"]["family"] = {"state": "known", "value": "B", "value_id": "family-b"}
+    target = item(
+        plan_usages=[SimpleNamespace(family="A", activity_types=["CAMBIO"], frequency_km=12_000)]
+    )
+    plan_only = review({}, vehicles=vehicles, target=target)
+    assert plan_only["frequency_km"] == 12_000
+    assert [group["family"] for group in plan_only["configuration"]["families"]] == ["A"]
+
+    declared = review({}, policy(), vehicles, target)
+    assert declared["frequency_state"] == "variable"
+    assert [
+        (group["family"], group["frequency_km"], group["compatibility"])
+        for group in declared["configuration"]["families"]
+    ] == [("A", 12_000, {"compatible": 1}), ("B", 10_000, {"compatible": 1})]
+
+
 def test_current_observations_target_the_actual_rule_or_affected_vehicles():
     technical = review(rule=policy(), vehicles=fleet(None, "FPT"))
     observation = next(
@@ -210,13 +228,14 @@ def test_frequency_technical_observation_identifies_only_vehicles_missing_requir
             ]
         },
     }
-    vehicles = fleet("FPT", "FPT")
+    vehicles = fleet("FPT", "FPT", "FPT")
     vehicles["1"]["fields"]["gearbox_make"]["state"] = "unknown"
+    vehicles["2"]["fields"]["gearbox_make"]["state"] = "unknown"
     result = review(settings, policy(), vehicles)
     observation = next(
         value for value in result["observations"] if value["kind"] == "frequency_technical_missing"
     )
-    assert observation["padrons"] == ("1",)
+    assert observation["padrons"] == ("1", "2")
 
 
 def test_retired_family_values_never_override_component_variant_or_code_frequency():
