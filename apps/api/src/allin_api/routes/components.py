@@ -1505,21 +1505,7 @@ def _enqueue_compatibility(session, batch, actor, entity_type, entity_id):
         enqueue(session, batch.id, actor.id, entity_type, entity_id)
 
 
-@router.post("/agrupados/correccion", response_model=ControlledComponentDetailRead)
-def save_controlled_component(
-    request: ControlledComponentCorrectionWrite,
-    session: DatabaseSession,
-) -> ControlledComponentDetailRead:
-    batch = _latest_batch(session)
-    if request.expected_batch_key is not None and request.expected_batch_key != batch.batch_key:
-        raise HTTPException(
-            409, "Las fuentes cambiaron. Actualiza las sugerencias antes de asociar."
-        )
-    actor = _ensure_actor(session)
-    session.refresh(actor, with_for_update=True)
-    old_component = normalized_component(request.current_component)
-    new_component = normalized_component(request.component)
-    new_system = normalized_component(request.system)
+def _editable_group(session, batch, old_component, new_component):
     groups, items = _controlled_group_rows(session, batch)
     current_group = next((group for group in groups if group.component == old_component), None)
     if current_group is None:
@@ -1529,13 +1515,17 @@ def save_controlled_component(
             status_code=409,
             detail="Ya existe otro componente con ese nombre. Ábrelo para agregarle códigos.",
         )
+    return current_group, items
 
+
+def _checked_component_codes(session, request, current_group, items):
     desired_codes = [normalized_code(value) for value in request.codes]
     if any(not value for value in desired_codes) or len(set(desired_codes)) != len(desired_codes):
         raise HTTPException(status_code=422, detail="Los códigos deben ser únicos y válidos.")
     desired = set(desired_codes)
     current = set(current_group.codes)
-    if (desired - current) & inactive_codes(session):
+    added = desired - current
+    if added and added.intersection(inactive_codes(session)):
         raise HTTPException(422, "Un código inactivo no puede agregarse. Reactívalo primero.")
     expected = {normalized_code(value) for value in request.expected_codes}
     if current != expected:
@@ -1550,60 +1540,63 @@ def save_controlled_component(
             status_code=422,
             detail=f"El código {unknown[0]} no existe en el catálogo cargado.",
         )
-    desired_plan_families = {
-        normalize_family(family)
-        for code in desired
-        for family in items_by_code[code].families
-        if normalize_family(family)
+    return current, desired, items_by_code
+
+
+def _independent_control(session, batch, request, new_component, desired, items_by_code):
+    raw_policy = request.independent_policy
+    if raw_policy is None:
+        return None
+    if any(normalize_family(family) for code in desired for family in items_by_code[code].families):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "El control independiente solo está disponible para componentes "
+                "que no pertenecen a un plan activo."
+            ),
+        )
+    available_families = {
+        family
+        for family in session.scalars(
+            select(ImportedVehicle.family).where(ImportedVehicle.batch_id == batch.id)
+        )
+        if family
     }
-    normalized_independent_policy: CoreIndependentPolicy | None = None
-    if request.independent_policy:
-        if desired_plan_families:
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    "El control independiente solo está disponible para componentes "
-                    "que no pertenecen a un plan activo."
+    try:
+        return normalize_independent_component_policy(
+            CoreIndependentPolicy(
+                component=new_component,
+                default_frequency_km=raw_policy.default_frequency_km,
+                vary_by_code=raw_policy.vary_by_code,
+                vary_by_family=raw_policy.vary_by_family,
+                restrict_codes_by_family=raw_policy.restrict_codes_by_family,
+                frequency_rules=tuple(
+                    IndependentFrequencyRule(
+                        code=value.code,
+                        family=value.family,
+                        frequency_km=value.frequency_km,
+                    )
+                    for value in raw_policy.frequency_rules
                 ),
-            )
-        available_families = {
-            family
-            for family in session.scalars(
-                select(ImportedVehicle.family).where(ImportedVehicle.batch_id == batch.id)
-            )
-            if family
-        }
-        raw_policy = request.independent_policy
-        try:
-            normalized_independent_policy = normalize_independent_component_policy(
-                CoreIndependentPolicy(
-                    component=new_component,
-                    default_frequency_km=raw_policy.default_frequency_km,
-                    vary_by_code=raw_policy.vary_by_code,
-                    vary_by_family=raw_policy.vary_by_family,
-                    restrict_codes_by_family=raw_policy.restrict_codes_by_family,
-                    frequency_rules=tuple(
-                        IndependentFrequencyRule(
-                            code=value.code,
-                            family=value.family,
-                            frequency_km=value.frequency_km,
-                        )
-                        for value in raw_policy.frequency_rules
-                    ),
-                    code_families=tuple(
-                        ComponentCodeFamilies(
-                            code=value.code,
-                            families=tuple(value.families),
-                        )
-                        for value in raw_policy.code_families
-                    ),
-                    version=raw_policy.expected_version,
+                code_families=tuple(
+                    ComponentCodeFamilies(
+                        code=value.code,
+                        families=tuple(value.families),
+                    )
+                    for value in raw_policy.code_families
                 ),
-                codes=desired,
-                families=available_families,
-            )
-        except ComponentOverrideConflict as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+                version=raw_policy.expected_version,
+            ),
+            codes=desired,
+            families=available_families,
+        )
+    except ComponentOverrideConflict as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _checked_suggested_codes(
+    request, current, desired, items_by_code, old_component, new_component
+):
     expected_versions = {
         normalized_code(code): version for code, version in request.classification_versions.items()
     }
@@ -1626,7 +1619,10 @@ def save_controlled_component(
         new_component != old_component or desired - current != required or current - desired
     ):
         raise HTTPException(422, "Asociar sugerencias solo permite añadir los códigos revisados.")
+    return required
 
+
+def _frequency_changes(request, current_group):
     frequency_changes = {normalize_family(value.family): value for value in request.frequencies}
     if len(frequency_changes) != len(request.frequencies):
         raise HTTPException(status_code=422, detail="Cada familia debe aparecer una sola vez.")
@@ -1636,6 +1632,10 @@ def save_controlled_component(
             status_code=422,
             detail="La frecuencia indicada no pertenece a una familia de este componente.",
         )
+    return frequency_changes
+
+
+def _quota_changes(session, batch, request):
     quota_changes = {
         normalize_family(value.family): value for value in request.output_quota_policies
     }
@@ -1643,6 +1643,8 @@ def save_controlled_component(
         raise HTTPException(
             status_code=422, detail="Cada familia puede tener un solo cupo para este componente."
         )
+    if not quota_changes:
+        return quota_changes
     available_families = {
         normalize_family(value)
         for value in session.scalars(
@@ -1654,7 +1656,50 @@ def save_controlled_component(
         raise HTTPException(
             status_code=422, detail="Uno de los cupos usa una familia que no existe en la flota."
         )
+    return quota_changes
 
+
+def _reassign_equivalent_codes(session, actor, record, items_by_code, modifications, reason):
+    targets = {record.code, *record.equivalent_codes}
+    assignments: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for code in targets:
+        item = items_by_code.get(code)
+        fallback = (
+            (item.effective_component, item.effective_system)
+            if item
+            else (record.component, record.system)
+        )
+        assignments[modifications.get(code, fallback)].add(code)
+    primary_assignment = next(
+        assignment for assignment, codes in assignments.items() if record.code in codes
+    )
+    primary_codes = assignments.pop(primary_assignment)
+    _set_classification_record(
+        session,
+        actor,
+        code=record.code,
+        component=primary_assignment[0],
+        system=primary_assignment[1],
+        equivalent_codes=sorted(primary_codes - {record.code}),
+        reason=reason,
+    )
+    for assignment, codes in assignments.items():
+        root = sorted(codes)[0]
+        _set_classification_record(
+            session,
+            actor,
+            code=root,
+            component=assignment[0],
+            system=assignment[1],
+            equivalent_codes=sorted(codes - {root}),
+            reason=reason,
+        )
+    return targets & modifications.keys()
+
+
+def _reclassify_group_codes(
+    session, actor, request, current, desired, required, items_by_code, new_component, new_system
+):
     _, _, active_records = _active_rules(session)
     modifications = {code: (new_component, new_system) for code in (required or desired)} | {
         code: ("", "") for code in current - desired
@@ -1673,41 +1718,11 @@ def save_controlled_component(
     }
     covered: set[str] = set()
     for record in touched_records.values():
-        targets = {record.code, *record.equivalent_codes}
-        assignments: dict[tuple[str, str], set[str]] = defaultdict(set)
-        for code in targets:
-            item = items_by_code.get(code)
-            fallback = (
-                (item.effective_component, item.effective_system)
-                if item
-                else (record.component, record.system)
+        covered.update(
+            _reassign_equivalent_codes(
+                session, actor, record, items_by_code, modifications, request.reason
             )
-            assignments[modifications.get(code, fallback)].add(code)
-        primary_assignment = next(
-            assignment for assignment, codes in assignments.items() if record.code in codes
         )
-        primary_codes = assignments.pop(primary_assignment)
-        _set_classification_record(
-            session,
-            actor,
-            code=record.code,
-            component=primary_assignment[0],
-            system=primary_assignment[1],
-            equivalent_codes=sorted(primary_codes - {record.code}),
-            reason=request.reason,
-        )
-        for assignment, codes in assignments.items():
-            root = sorted(codes)[0]
-            _set_classification_record(
-                session,
-                actor,
-                code=root,
-                component=assignment[0],
-                system=assignment[1],
-                equivalent_codes=sorted(codes - {root}),
-                reason=request.reason,
-            )
-        covered.update(targets & set(modifications))
     for code, assignment in modifications.items():
         if code in covered:
             continue
@@ -1721,6 +1736,10 @@ def save_controlled_component(
             reason=request.reason,
         )
 
+
+def _apply_group_frequencies(
+    session, actor, request, old_component, new_component, frequency_changes
+):
     old_frequencies = {
         normalize_family(record.family): record
         for record in session.scalars(
@@ -1737,33 +1756,23 @@ def save_controlled_component(
                 status_code=409,
                 detail="Una frecuencia cambió. Vuelve a abrir el componente antes de guardar.",
             )
-    processed_families: set[str] = set()
+    renamed = new_component != old_component
     for family, record in old_frequencies.items():
         change = frequency_changes.get(family)
-        target_value = float(change.frequency_km) if change else float(record.frequency_km)
-        if new_component == old_component:
-            if change:
-                _set_frequency_record(
-                    session,
-                    actor,
-                    component=new_component,
-                    family=family,
-                    frequency_km=target_value,
-                    reason=request.reason,
-                )
-        else:
-            _set_frequency_record(
-                session,
-                actor,
-                component=new_component,
-                family=family,
-                frequency_km=target_value,
-                reason=request.reason,
-            )
+        if change is None and not renamed:
+            continue
+        _set_frequency_record(
+            session,
+            actor,
+            component=new_component,
+            family=family,
+            frequency_km=float(change.frequency_km if change else record.frequency_km),
+            reason=request.reason,
+        )
+        if renamed:
             _deactivate_frequency_record(session, actor, record, request.reason)
-        processed_families.add(family)
     for family, change in frequency_changes.items():
-        if family in processed_families:
+        if family in old_frequencies:
             continue
         _set_frequency_record(
             session,
@@ -1774,16 +1783,8 @@ def save_controlled_component(
             reason=request.reason,
         )
 
-    if normalized_independent_policy and request.independent_policy:
-        _set_independent_policy_record(
-            session,
-            actor,
-            current_component=old_component,
-            policy=normalized_independent_policy,
-            reason=request.reason,
-            expected_version=request.independent_policy.expected_version,
-        )
 
+def _apply_group_quotas(session, actor, request, old_component, new_component, quota_changes):
     old_quotas = {
         normalize_family(row.family): row
         for row in session.scalars(
@@ -1830,6 +1831,10 @@ def save_controlled_component(
         if family not in quota_changes:
             _deactivate_output_quota_record(session, actor, record, request.reason)
 
+
+def _sync_compatibility_subject(
+    session, actor, old_component, new_component, new_system, required, desired
+):
     session.flush()
     for subject in session.scalars(
         select(CompatibilitySubject)
@@ -1867,7 +1872,9 @@ def save_controlled_component(
     ):
         session.add(CompatibilitySubject(component=new_component, system=new_system, exclusions=[]))
         session.flush()
-    _catalog(session, batch)
+
+
+def _apply_group_variants(session, batch, actor, request, desired, new_component, new_system):
     if request.variant_assignments:
         from allin_persistence.compatibility import save_policy
 
@@ -1905,6 +1912,65 @@ def save_controlled_component(
                 )
         except ValueError as exc:
             raise HTTPException(409 if "versión" in str(exc).lower() else 422, str(exc)) from exc
+
+
+@router.post("/agrupados/correccion", response_model=ControlledComponentDetailRead)
+def save_controlled_component(
+    request: ControlledComponentCorrectionWrite,
+    session: DatabaseSession,
+) -> ControlledComponentDetailRead:
+    batch = _latest_batch(session)
+    if request.expected_batch_key is not None and request.expected_batch_key != batch.batch_key:
+        raise HTTPException(
+            409, "Las fuentes cambiaron. Actualiza las sugerencias antes de asociar."
+        )
+    actor = _ensure_actor(session)
+    session.refresh(actor, with_for_update=True)
+    old_component = normalized_component(request.current_component)
+    new_component = normalized_component(request.component)
+    new_system = normalized_component(request.system)
+    current_group, items = _editable_group(session, batch, old_component, new_component)
+    current, desired, items_by_code = _checked_component_codes(
+        session, request, current_group, items
+    )
+    normalized_independent_policy = _independent_control(
+        session, batch, request, new_component, desired, items_by_code
+    )
+    required = _checked_suggested_codes(
+        request, current, desired, items_by_code, old_component, new_component
+    )
+    frequency_changes = _frequency_changes(request, current_group)
+    quota_changes = _quota_changes(session, batch, request)
+    _reclassify_group_codes(
+        session,
+        actor,
+        request,
+        current,
+        desired,
+        required,
+        items_by_code,
+        new_component,
+        new_system,
+    )
+    _apply_group_frequencies(
+        session, actor, request, old_component, new_component, frequency_changes
+    )
+    if normalized_independent_policy and request.independent_policy:
+        _set_independent_policy_record(
+            session,
+            actor,
+            current_component=old_component,
+            policy=normalized_independent_policy,
+            reason=request.reason,
+            expected_version=request.independent_policy.expected_version,
+        )
+
+    _apply_group_quotas(session, actor, request, old_component, new_component, quota_changes)
+    _sync_compatibility_subject(
+        session, actor, old_component, new_component, new_system, required, desired
+    )
+    _catalog(session, batch)
+    _apply_group_variants(session, batch, actor, request, desired, new_component, new_system)
     if request.recalculate:
         _enqueue(session, batch, actor, f"controlled:{new_component}")
     else:
