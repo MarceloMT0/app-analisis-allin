@@ -544,6 +544,17 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   229,18 a 211,61 ms en siete pares de ensayos. Se comprobaron 300 fusiones
   de contextos con intervalos opcionales y evidencia ordenada.
 
+- **Preparación de salidas ERP.** El cálculo reutiliza la frecuencia resuelta
+  para una misma familia, código y componente. Con 18.000 movimientos netos,
+  la mediana de siete pares pasó de 344,74 a 289,50 ms sin materializar hechos
+  y de 637,37 a 535,46 ms al materializarlos. Coincidieron las siete salidas
+  del cálculo y sus evidencias en 2.560 comparaciones.
+
+- **Gráficos y lecturas de Flota.** El gráfico de Líquidos prepara la serie
+  antes de mover el puntero. Ficha separa las consultas de Salidas ERP y Trabajos
+  según el panel abierto. El cambio de Sede distingue las opciones provistas por
+  el lector de las que requieren consultar el catálogo de sedes.
+
 - **Escritura y lectura de compatibilidad.** Guardar una regla pasó de dos lecturas
   del catálogo técnico a una. Una variante con dos asignaciones pasó de cuatro a una.
   Consultar declaraciones solía hacer seis lecturas incluso si no había coincidencias.
@@ -578,6 +589,9 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   una lectura conjunta que respete sus errores independientes. La firma de
   bloques de Análisis incluye el módulo completo de Sede. Medir qué
   publicaciones invalida un cambio que solo afecte a preparar evidencias de Sede.
+  Cuando Histórico y Repeticiones reutilizan el mismo origen, comprobar cuánto
+  se ahorra al resolver una sola vez la referencia de Análisis y el marcador
+  de disponibilidad de sedes para ese origen.
 
 - **Tablas Excel.** La importación reutiliza el índice del ZIP durante la
   búsqueda de una tabla. Al buscar en la última de 500 hojas sintéticas, la

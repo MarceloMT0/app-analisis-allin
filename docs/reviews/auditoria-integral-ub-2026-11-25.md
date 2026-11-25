@@ -56,6 +56,74 @@ identificó una diferencia fuera de esos ejemplos. Con la configuración local,
 buscar «STRASSE» coincide con «straße» en Python y SQLite, mientras que PostgreSQL
 distingue esas dos formas.
 
+## Segunda auditoría de verificación
+
+Se contrastó la base `ac8fcd5` con la revisión de la rama. El análisis de la API
+comparó el documento OpenAPI completo. Las 137 rutas y sus esquemas coincidieron.
+También coincidieron 144 respuestas HTTP con datos sintéticos en Análisis, Ficha,
+Preventivos y Stock. La matriz incluyó filtros, sedes, publicaciones reutilizadas,
+identidades inválidas y consultas sobre publicaciones preparadas y anteriores.
+
+El núcleo conservó el resultado en 1.205 comparaciones de movimientos ERP,
+redondeo, Catálogo y demanda. En una prueba de publicación, se inyectó un fallo
+después de escribir la instantánea de Stock y antes de confirmar. Otra sesión
+continuó leyendo la publicación anterior. El rollback descartó los cambios
+incompletos y el reintento publicó el lote completo.
+En PostgreSQL 17 coincidieron 31 superficies publicadas en el contraste entre
+las dos revisiones y los recálculos completo y parcial, incluidos el marcador de
+Stock, la compatibilidad, las huellas canónicas y los kilometrajes.
+
+### Comprobaciones del conjunto
+
+- Sobre `ca4c4f0` pasaron 884 pruebas Python y 323 de navegador instrumentadas.
+  Se reutilizó la cobertura de la instalación y reversión de las 42 migraciones
+  porque el historial de Alembic es idéntico en ambos cortes.
+- Crapper midió 1.951 funciones en `ca4c4f0`. De ellas, 356 tenían CRAP de 10
+  o más y 269 alcanzaban complejidad ciclomática de 10 o más. Mutator inventarió
+  16.446 sitios. Las 6.591 coincidencias con líneas ejecutadas en LCOV
+  representan cobertura de líneas. La verificación exhaustiva sigue pendiente.
+- Dryer señaló los mismos siete pares históricos en `ca4c4f0` y `b22a35c`.
+  Alembic comprobó el esquema PostgreSQL local. También pasaron Ruff, la
+  compilación de la web y la revisión de formato.
+- En la suite normal de `b22a35c`, 325 pruebas pasaron y una perdió un recurso
+  de Chromium con `ERR_NO_BUFFER_SPACE`. La prueba pasó cinco veces seguidas
+  al repetirla sola en el mismo commit.
+- La web de `7346232` pasó las 327 pruebas normales y el build de producción.
+  El commit `2bda456` conserva ese árbol web y añade la corrección de
+  importaciones. En esa revisión también pasaron 17 pruebas de importación,
+  capturas, recuperación y publicación.
+
+### Hallazgos
+
+- **Ficha.** Si el usuario editaba un dato técnico y luego buscaba en Salidas ERP
+  del mismo vehículo, la protección de cambios pendientes bloqueaba el filtro.
+  La prueba pasó en el código previo y falló en `b22a35c`. La corrección
+  `7346232` aplica el filtro dentro de Ficha, conserva el borrador y pide
+  confirmación si el usuario sale. Pasaron 52 pruebas instrumentadas de
+  Ficha, compatibilidad e historial.
+- **Importaciones.** La detección de un archivo modificado con el mismo
+  identificador rechaza correctamente la operación. En esa salida anticipada
+  el worker dejaba abierto el motor de base de datos. La corrección
+  `2bda456` libera el motor tanto en lotes preparados como publicados.
+  Pasaron ocho pruebas focalizadas de importación y recuperación.
+- **Recuperación del worker.** Un artefacto comprimido con cabecera válida y
+  contenido dañado puede producir `zlib.error` y abortar el cálculo antes de
+  reconstruir la caché. Se reprodujo también en `ac8fcd5`.
+- **Marcador de Demanda.** Un enlace de producto que contiene un objeto vacío
+  genera una consulta de necesidades con los valores literales `undefined`
+  para código y unidad. Se reprodujo también en `ac8fcd5`. La lista puede
+  permanecer vacía aunque se haya enviado la petición.
+- **Selección de Líquidos.** Una respuesta tardía a «Actualizar datos» puede
+  restaurar la selección que estaba activa al iniciar la consulta. El ensayo
+  eligió otro líquido mientras esperaba la respuesta y la nueva publicación
+  volvió a elegir el anterior pese a ofrecer ambos. También se reproduce en
+  `ac8fcd5`.
+- **Bloqueo de publicación.** Si se produce una excepción entre la adquisición
+  del bloqueo en PostgreSQL y la entrada del cliente al bloque de liberación,
+  otra conexión no puede adquirirlo hasta que termine la primera sesión. Se
+  comprobó inyectando la excepción tras la consulta de adquisición. El caso
+  se reproduce en ambas revisiones.
+
 ## Correcciones comprobadas
 
 | Superficie | Problema o cambio | Evidencia |
