@@ -29,6 +29,12 @@ logger = logging.getLogger("allin.worker.performance")
 current_phases = ContextVar("allin_worker_phases", default=None)
 REFERENCE_UNSET = object()
 _JSON_SCALAR_TYPES = frozenset((str, bool, int, float, type(None)))
+_ARTIFACT_SCALAR_PARSERS = {
+    "date": date.fromisoformat,
+    "datetime": datetime.fromisoformat,
+    "Decimal": Decimal,
+    "UUID": UUID,
+}
 CORE = "allin_core."
 PERSISTENCE = "allin_persistence."
 ERP_RULES = tuple(
@@ -192,13 +198,7 @@ def decode(value):
         return {decode(k): decode(v) for k, v in value["items"]}
     if kind in ("tuple", "set"):
         return (tuple if kind == "tuple" else set)(decode(v) for v in value["items"])
-    parsers = {
-        "date": date.fromisoformat,
-        "datetime": datetime.fromisoformat,
-        "Decimal": Decimal,
-        "UUID": UUID,
-    }
-    return parsers[kind](value["value"])
+    return _ARTIFACT_SCALAR_PARSERS[kind](value["value"])
 
 
 def _read_artifact(payload):

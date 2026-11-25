@@ -8,6 +8,7 @@ from allin_core.historical_life import HistoricalLifeEvent
 from allin_core.maintenance_package import PlanSourceRow
 from allin_persistence import CalculationRun
 from allin_persistence.performance_models import CalculationProductReference, PhaseArtifact
+from allin_worker import phase_cache
 from allin_worker.phase_cache import CachedPhases, canonical, decode
 from test_compatibility_api import db as db
 
@@ -163,6 +164,35 @@ def test_previous_payload_ignores_broken_deflate(db):
             assert phases.previous_payload(phase, entry=0, with_source=True) is None
         finally:
             phases.close()
+
+
+def test_previous_payload_keeps_explicit_origin_with_a_newer_published_phase(db, monkeypatch):
+    factory, _, batch_id = db
+    with factory.begin() as session:
+        original = _new_cache(session, batch_id)
+        try:
+            original.call("synthetic", ("original",), lambda: [date(2026, 9, 3)])
+        finally:
+            original.close()
+
+        newer = _new_cache(session, batch_id)
+        try:
+            newer.call("synthetic", ("newer",), lambda: [date(2026, 9, 4)])
+            assert newer.previous_payload("synthetic", with_source=True) == (
+                newer.run.id,
+                [date(2026, 9, 4)],
+            )
+            timings = {}
+            timestamps = iter((100.0, 100.125, 100.375))
+            with monkeypatch.context() as patch:
+                patch.setattr(phase_cache, "perf_counter", lambda: next(timestamps))
+                assert newer.previous_payload(
+                    "synthetic", source_run_id=original.run.id, entry=0, timings=timings
+                ) == date(2026, 9, 3)
+            assert timings == {"previous_fetch_ms": 125.0, "previous_decode_ms": 250.0}
+            assert newer.previous_payload("synthetic", source_run_id=UUID(int=0)) is None
+        finally:
+            newer.close()
 
 
 def test_load_repairs_broken_deflate_without_moving_artifact_origin(db):
