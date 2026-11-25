@@ -3,6 +3,7 @@
 import math
 from collections import defaultdict
 from datetime import date, timedelta
+from itertools import pairwise
 from statistics import mean, median
 
 from allin_core.text_search import text_search
@@ -67,58 +68,72 @@ def statistics(values):
     )
 
 
-def recurrence(rows):
-    """One ERP event per bus/exact component/date/OT, even with multiple codes.
-
-    These are separations between ERP outputs, not recognised component changes.
-    A missing/negative odometer delta is absent, not a valid zero distance.
-    """
+def _recurrence_events(rows):
     events = {}
     for row in rows:
-        if not row.get("date") or not row.get("component") or not row.get("padron"):
+        if not all(row.get(field) for field in ("date", "component", "padron")):
             continue
-        key = tuple(row.get(k, "") for k in ("padron", "component", "system", "date", "work_order"))
-        event = events.setdefault(
-            key, {**row, "codes": set(), "odometers": set(), "conditions": set()}
+        identity = tuple(
+            row.get(field, "") for field in ("padron", "component", "system", "date", "work_order")
         )
+        event = events.get(identity)
+        if event is None:
+            event = events[identity] = {
+                **row,
+                "codes": set(),
+                "odometers": set(),
+                "conditions": set(),
+            }
         event["codes"].add(row.get("code", ""))
         if finite(row.get("odometer")):
             event["odometers"].add(row["odometer"])
         event["conditions"].add(row.get("condition", ""))
+    return events.values()
+
+
+def _event_odometer(event):
+    readings = event["odometers"]
+    return next(iter(readings)) if len(readings) == 1 else None
+
+
+def _recurrence_distance(previous, current):
+    before, after = _event_odometer(previous), _event_odometer(current)
+    return after - before if before is not None and after is not None and after >= before else None
+
+
+def _recurrence_row(previous, current):
+    row = {
+        key: value
+        for key, value in current.items()
+        if key not in ("codes", "odometers", "conditions")
+    }
+    start, end = date.fromisoformat(previous["date"]), date.fromisoformat(current["date"])
+    conditions = previous["conditions"]
+    row.update(
+        start=previous["date"],
+        days=(end - start).days,
+        distance=_recurrence_distance(previous, current),
+        code=" · ".join(sorted(current["codes"])),
+        condition=next(iter(conditions)) if len(conditions) == 1 else "Mixto",
+    )
+    return row
+
+
+def _ordered_recurrence(group):
+    group.sort(key=lambda row: (row["date"], row.get("work_order", ""), sorted(row["codes"])))
+    return pairwise(group)
+
+
+def recurrence(rows):
+    """One ERP event per bus, exact component, date and work order."""
     groups = defaultdict(list)
-    for row in events.values():
-        groups[tuple(row[k] for k in ("padron", "component", "system"))].append(row)
-    intervals = []
-    for group in groups.values():
-        group.sort(key=lambda r: (r["date"], r.get("work_order", ""), sorted(r["codes"])))
-        for previous, current in zip(group, group[1:], strict=False):
-            before = next(iter(previous["odometers"])) if len(previous["odometers"]) == 1 else None
-            after = next(iter(current["odometers"])) if len(current["odometers"]) == 1 else None
-            distance = (
-                after - before
-                if before is not None and after is not None and after >= before
-                else None
-            )
-            intervals.append(
-                {
-                    k: v
-                    for k, v in {
-                        **current,
-                        "start": previous["date"],
-                        "days": (
-                            date.fromisoformat(current["date"])
-                            - date.fromisoformat(previous["date"])
-                        ).days,
-                        "distance": distance,
-                        "code": " · ".join(sorted(current["codes"])),
-                        "condition": next(iter(previous["conditions"]))
-                        if len(previous["conditions"]) == 1
-                        else "Mixto",
-                    }.items()
-                    if k not in ("codes", "odometers", "conditions")
-                }
-            )
-    return intervals
+    for event in _recurrence_events(rows):
+        groups[tuple(event[key] for key in ("padron", "component", "system"))].append(event)
+    return [
+        _recurrence_row(previous, current)
+        for group in groups.values()
+        for previous, current in _ordered_recurrence(group)
+    ]
 
 
 _GROUPED_DIMENSIONS = {
@@ -190,34 +205,48 @@ def measure(rows, field, operation="sum"):
     return _numeric_measure(rows, field, operation)
 
 
+def _matches_dashboard_scope(row, where, unit, maintenance, condition, case):
+    return (
+        all(row.get(key) == value for key, value in where.items())
+        and (unit is None or row.get("unit", "") == unit)
+        and (not maintenance or row.get("maintenance") == maintenance)
+        and (not condition or str(row.get("condition", "")).upper() == condition)
+        and (not case or str(row.get("case")) == case)
+    )
+
+
+def _matches_dashboard_search(row, query, code, order):
+    if not query.unrestricted:
+        searchable = ("padron", "component", "description", "family", "maintenance")
+        if not query.matches(" ".join(str(row.get(key, "")) for key in searchable)):
+            return False
+    if not code.unrestricted:
+        if not code.matches(str(row.get("code") or "") + " " + str(row.get("description") or "")):
+            return False
+    return order.matches(row.get("work_order", ""))
+
+
 def filtered(rows, spec, filters):
     where = spec.get("where", {})
     query = text_search(filters.get("query", ""))
     code = text_search(filters.get("code", ""))
     order = text_search(filters.get("work_order", ""))
+    unit = None if spec["domain"] in ("cross", "cross_parts") else filters.get("unit")
+    maintenance = filters.get("maintenance")
+    condition = filters.get("condition")
+    case = filters.get("case_id")
+    scope = (
+        where,
+        unit,
+        maintenance,
+        condition.upper() if condition else "",
+        str(case) if case else "",
+    )
     return [
-        r
-        for r in rows
-        if all(r.get(k) == v for k, v in where.items())
-        and (
-            spec["domain"] in ("cross", "cross_parts")
-            or filters.get("unit") is None
-            or r.get("unit", "") == filters["unit"]
-        )
-        and (not filters.get("maintenance") or r.get("maintenance") == filters["maintenance"])
-        and (
-            not filters.get("condition")
-            or str(r.get("condition", "")).upper() == filters["condition"].upper()
-        )
-        and query.matches(
-            " ".join(
-                str(r.get(k, ""))
-                for k in ("padron", "component", "description", "family", "maintenance")
-            )
-        )
-        and code.matches(str(r.get("code") or "") + " " + str(r.get("description") or ""))
-        and order.matches(r.get("work_order", ""))
-        and (not filters.get("case_id") or str(r.get("case")) == str(filters["case_id"]))
+        row
+        for row in rows
+        if _matches_dashboard_scope(row, *scope)
+        and _matches_dashboard_search(row, query, code, order)
     ]
 
 
@@ -342,53 +371,70 @@ def _describe_coverage(result, rows, op):
     )
 
 
+def _verified_case_unit(rows):
+    units = {row["unit"] for row in rows if row.get("unit")}
+    if len(units) != 1:
+        raise MissingDashboardFacts("Selecciona un caso con una unidad verificable.")
+    return next(iter(units))
+
+
 def _use_compatible_units(result, rows, field, dim):
-    if field in ("observed", "reference", "limit") and rows:
-        units = {r.get("unit") for r in rows if r.get("unit")}
-        if len(units) != 1:
-            raise MissingDashboardFacts("Selecciona un caso con una unidad verificable.")
-        result["unit"] = next(iter(units))
-    if field == "quantity" and not dim and len({r.get("unit") for r in rows}) > 1:
-        raise MissingDashboardFacts(
-            "Selecciona una unidad o consulta cantidades por producto y unidad."
-        )
-    if field == "quantity" and rows:
+    if not rows:
+        return
+    if field in ("observed", "reference", "limit"):
+        result["unit"] = _verified_case_unit(rows)
+    elif field == "quantity":
+        if not dim and len({row.get("unit") for row in rows}) > 1:
+            raise MissingDashboardFacts(
+                "Selecciona una unidad o consulta cantidades por producto y unidad."
+            )
         result["unit"] = rows[0].get("unit", "")
 
 
+def _indicator_variation(result, rows, previous, field):
+    current, prior = measure(rows, field), measure(previous, field)
+    result.update(
+        value=(current - prior) / abs(prior) * 100 if prior and current is not None else None,
+        unit="%",
+        rows=[dict(label="Actual", value=current), dict(label="Anterior", value=prior)],
+    )
+    if prior in (None, 0):
+        result["warnings"].append("Sin base anterior comparable para calcular un porcentaje.")
+
+
+def _indicator_single(result, rows, field):
+    values = {row[field] for row in rows if row.get(field) is not None}
+    result["value"] = next(iter(values)) if len(values) == 1 else None
+    if len(values) > 1:
+        result["warnings"].append("Hay varios valores; consulta su desglose.")
+
+
+def _evaluation_indicator(rows, field):
+    known = [row for row in rows if row.get("evaluated")]
+    if field == "evaluated":
+        return len(known)
+    if field == "unverifiable":
+        return len(rows) - len(known)
+    if field == "coverage":
+        return len(known) / len(rows) * 100 if rows else None
+    return mean([row["compliance"] for row in known]) if known else None
+
+
+def _indicator_groups(rows, dim):
+    return len({dimension(row, dim) for row in rows if dim == "component" or row.get(dim)})
+
+
 def _describe_indicator(result, rows, previous, spec, field, op, dim):
-    warnings = result["warnings"]
     if dim:
-        result["value"] = len({dimension(r, dim) for r in rows if dim == "component" or r.get(dim)})
+        result["value"] = _indicator_groups(rows, dim)
     elif op in ("variation", "comparison"):
-        current, prior = measure(rows, field), measure(previous, field)
-        result.update(
-            value=(current - prior) / abs(prior) * 100 if prior and current is not None else None,
-            unit="%",
-            rows=[dict(label="Actual", value=current), dict(label="Anterior", value=prior)],
-        )
-        if prior in (None, 0):
-            warnings.append("Sin base anterior comparable para calcular un porcentaje.")
+        _indicator_variation(result, rows, previous, field)
     elif field == "distinct":
-        result["value"] = len({dimension(r, spec["dimension"]) for r in rows})
+        result["value"] = len({dimension(row, spec["dimension"]) for row in rows})
     elif op == "single":
-        values = {r.get(field) for r in rows if r.get(field) is not None}
-        result["value"] = next(iter(values)) if len(values) == 1 else None
-        if len(values) > 1:
-            warnings.append("Hay varios valores; consulta su desglose.")
+        _indicator_single(result, rows, field)
     elif field in ("compliance", "coverage", "evaluated", "unverifiable"):
-        known = [r for r in rows if r.get("evaluated")]
-        result["value"] = (
-            len(known)
-            if field == "evaluated"
-            else len(rows) - len(known)
-            if field == "unverifiable"
-            else len(known) / len(rows) * 100
-            if field == "coverage" and rows
-            else mean([r["compliance"] for r in known])
-            if known
-            else None
-        )
+        result["value"] = _evaluation_indicator(rows, field)
     else:
         result["value"] = measure(rows, field, op)
     return result
@@ -641,33 +687,52 @@ def _fill_empty_periods(output, dim, field, warnings):
     return filled
 
 
-def _transform_grouped_values(result, output, op):
-    if op == "share":
-        total = sum(r["value"] for r in output if finite(r.get("value")))
-        for item in output:
-            item["cost"] = item["value"]
-            item["value"] = item["value"] / total * 100 if finite(item["value"]) and total else None
-        result["unit"] = "%"
-    elif op == "leader":
-        result.update(
-            value=output[0]["value"] if output else None,
-            leader=output[0]["label"] if output else None,
-        )
-        output = output[:1]
-    elif op == "moving_average":
-        for i, row in enumerate(output):
-            values = [r["value"] for r in output[max(0, i - 2) : i + 1] if finite(r["value"])]
-            row["series"] = [
-                dict(label="Observado", value=row["value"]),
-                dict(label="Media móvil · 3 períodos", value=mean(values) if values else None),
-            ]
-    elif op == "cumulative":
-        cumulative = 0
-        for row in output:
-            if row["value"] is not None:
-                cumulative += row["value"]
-                row["value"] = cumulative
+def _group_shares(result, output):
+    total = sum(row["value"] for row in output if finite(row.get("value")))
+    for row in output:
+        value = row["value"]
+        row["cost"] = value
+        row["value"] = value / total * 100 if finite(value) and total else None
+    result["unit"] = "%"
     return output
+
+
+def _group_leader(result, output):
+    leader = output[0] if output else {"value": None, "label": None}
+    result.update(value=leader["value"], leader=leader["label"])
+    return output[:1]
+
+
+def _group_moving_average(result, output):
+    for index, row in enumerate(output):
+        values = [r["value"] for r in output[max(0, index - 2) : index + 1] if finite(r["value"])]
+        row["series"] = [
+            dict(label="Observado", value=row["value"]),
+            dict(label="Media móvil · 3 períodos", value=mean(values) if values else None),
+        ]
+    return output
+
+
+def _group_cumulative(result, output):
+    cumulative = 0
+    for row in output:
+        if row["value"] is not None:
+            cumulative += row["value"]
+            row["value"] = cumulative
+    return output
+
+
+_GROUP_TRANSFORMS = {
+    "share": _group_shares,
+    "leader": _group_leader,
+    "moving_average": _group_moving_average,
+    "cumulative": _group_cumulative,
+}
+
+
+def _transform_grouped_values(result, output, op):
+    transform = _GROUP_TRANSFORMS.get(op)
+    return transform(result, output) if transform else output
 
 
 def _group_visual_rows(result, grouped, old_groups, spec, op):
@@ -757,49 +822,74 @@ def describe(spec, rows, filters, *, date_from=None, date_to=None, cutoff=None):
     return bounded(result, filters, visual)
 
 
+def _line_series_bounds(output, top, warnings):
+    if not any(row.get("series") for row in output):
+        return
+    values = defaultdict(float)
+    for row in output:
+        for cell in row.get("series", []):
+            if finite(cell.get("value")):
+                values[cell["label"]] += abs(cell["value"])
+    chosen = set(sorted(values, key=lambda key: (-values[key], key))[:top])
+    if len(chosen) < len(values):
+        warnings.append(f"Se muestran {len(chosen)} de {len(values)} series.")
+    for row in output:
+        row["series"] = [cell for cell in row.get("series", []) if cell["label"] in chosen]
+
+
+def _pareto_rows(output, top):
+    total = sum(row["value"] for row in output if finite(row.get("value")) and row["value"] > 0)
+    cumulative = 0
+    for row in output:
+        cumulative += max(0, row.get("value") or 0)
+        row["cumulative"] = cumulative / total * 100 if total else None
+    if len(output) <= top:
+        return output
+    return output[:top] + [
+        dict(
+            label="Otros",
+            value=sum(row.get("value") or 0 for row in output[top:]),
+            cumulative=100 if total else None,
+        )
+    ]
+
+
+_PLOT_LIMITS = {
+    "histogram": 30,
+    "box": 30,
+    "matrix": 30,
+    "scatter": 500,
+    "columns": 500,
+    "line": 500,
+    "calendar": 500,
+}
+
+
+def _bounded_plot(result, output, visual):
+    limit = _PLOT_LIMITS[visual]
+    result["rows"] = output[:limit]
+    if len(output) > limit:
+        result["warnings"].append(
+            f"Visualización limitada a {limit} de {len(output)} grupos/puntos."
+        )
+    if visual == "matrix":
+        for row in result["rows"]:
+            row["series"] = row.get("series", [])[:30]
+
+
 def bounded(result, filters, visual):
     output = result["rows"]
     result["total"] = len(output)
     top = filters.get("top", 10)
-    if visual == "line" and any(r.get("series") for r in output):
-        values = defaultdict(float)
-        for row in output:
-            for cell in row.get("series", []):
-                if finite(cell.get("value")):
-                    values[cell["label"]] += abs(cell["value"])
-        chosen = set(sorted(values, key=lambda k: (-values[k], k))[:top])
-        if len(chosen) < len(values):
-            result["warnings"].append(f"Se muestran {len(chosen)} de {len(values)} series.")
-        for row in output:
-            row["series"] = [s for s in row.get("series", []) if s["label"] in chosen]
+    if visual == "line":
+        _line_series_bounds(output, top, result["warnings"])
     if visual == "pareto":
-        total = sum(r["value"] for r in output if finite(r.get("value")) and r["value"] > 0)
-        cumulative = 0
-        for row in output:
-            cumulative += max(0, row.get("value") or 0)
-            row["cumulative"] = cumulative / total * 100 if total else None
-        if len(output) > top:
-            output = output[:top] + [
-                dict(
-                    label="Otros",
-                    value=sum(r.get("value") or 0 for r in output[top:]),
-                    cumulative=100 if total else None,
-                )
-            ]
-        result["rows"] = output
+        result["rows"] = _pareto_rows(output, top)
     elif visual in ("table", "timeline"):
         offset = filters.get("offset", 0)
         result.update(rows=output[offset : offset + 25], offset=offset, limit=25)
-    elif visual in ("histogram", "box", "calendar", "columns", "line", "matrix", "scatter"):
-        limit = 500 if visual in ("scatter", "columns", "line", "calendar") else 30
-        result["rows"] = output[:limit]
-        if len(output) > limit:
-            result["warnings"].append(
-                f"Visualización limitada a {limit} de {len(output)} grupos/puntos."
-            )
-        if visual == "matrix":
-            for row in result["rows"]:
-                row["series"] = row.get("series", [])[:30]
+    elif visual in _PLOT_LIMITS:
+        _bounded_plot(result, output, visual)
     else:
         result["rows"] = output[:top]
     return result
