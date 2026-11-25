@@ -142,7 +142,17 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
           date_to: i === count - 2 ? '2026-09-30' : '2026-10-28',
           partial: i === count - 1,
           no_distance_in_month: i === count - 2,
-          consumption: row,
+          consumption:
+            i === 0
+              ? {
+                  ...row,
+                  rate_per_15000_km: null,
+                  family_rate: { ...reference, value: null },
+                  window_start: '2026-08-01',
+                  window_end: '2026-08-30',
+                  issues: ['Lectura pendiente'],
+                }
+              : row,
         })),
       },
     });
@@ -174,10 +184,29 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
   expect(evidenceCalls).toBe(0);
   await dialog.getByLabel('Histórico', { exact: true }).selectOption('3');
   await expect(dialog.locator('tbody tr')).toHaveCount(3);
+  const months = dialog
+    .getByRole('group', { name: 'Consultar valores por mes' })
+    .getByRole('button');
+  await months.first().focus();
+  await expect(dialog.getByRole('tooltip')).toContainText('Sin tasa comparable');
+  await expect(dialog.getByRole('tooltip')).toContainText('Referencia insuficiente');
+  await expect(dialog.getByRole('tooltip')).toContainText('Lectura pendiente');
+  await expect(dialog.getByRole('tooltip')).toContainText('Ventana del bus');
+  await months.first().press('End');
+  await expect(months.last()).toBeFocused();
+  await months.last().press('Home');
+  await expect(months.first()).toBeFocused();
+  await months.first().press('ArrowRight');
+  await expect(months.nth(1)).toBeFocused();
+  await expect(dialog.getByRole('tooltip')).toBeVisible();
+  await months.nth(1).press('Escape');
+  await expect(dialog.getByRole('tooltip')).toHaveCount(0);
+  await expect(dialog).toBeVisible();
   const inactive = dialog.getByRole('row').filter({ hasText: '2026-09' });
   await expect(inactive.getByRole('cell', { name: '0 Sin recorrido en el mes' })).toBeVisible();
   const active = dialog.getByRole('row').filter({ hasText: '2026-10' });
   await expect(active.getByRole('cell', { name: /91[.,]5/, exact: true })).toBeVisible();
+  await months.last().hover();
   await dialog.getByRole('button', { name: /Consultar sep?tiembre de 2026/ }).hover();
   const tooltip = dialog.getByRole('tooltip');
   await expect(tooltip.getByText('0 GLN', { exact: true })).toBeVisible();
@@ -396,7 +425,7 @@ test('recent outputs open the ranking before filtered detail and work orders', a
           total: { quantity: 8, family_quantity: family, fleet_quantity: fleet, distance_km: 690 },
           items: Array.from({ length: days }, (_, i) => ({
             day: day(i + first),
-            quantity: i + first === 12 ? 8 : 0,
+            quantity: i + first === 12 ? 8 : i + first === 14 ? -3 : i === 0 ? null : 0,
             family_quantity: family,
             fleet_quantity: fleet,
             distance_km: 70,
@@ -455,8 +484,16 @@ test('recent outputs open the ranking before filtered detail and work orders', a
   await expect(rows).toHaveCount(1);
   await rows.first().click();
   await expect(recent.getByRole('heading', { name: 'Total de los últimos 14 días' })).toBeVisible();
+  await expect(
+    recent
+      .getByRole('img', { name: /^Evolución diaria/ })
+      .locator('text')
+      .filter({ hasText: /^-3$/ }),
+  ).toHaveCount(1);
   const days = recent.getByRole('group', { name: 'Consultar valores por día' });
   await expect(days.getByRole('button')).toHaveCount(14);
+  await days.getByRole('button').first().hover();
+  await expect(recent.getByRole('tooltip')).toContainText('Cantidad por revisar');
   await days.getByRole('button', { name: /12 nov/ }).click();
   await expect(recent.getByRole('combobox', { name: 'Día', exact: true })).toHaveValue(
     '2026-11-12',

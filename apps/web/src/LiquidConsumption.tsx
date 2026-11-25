@@ -202,7 +202,7 @@ export function LiquidDetail({
         {history.isPending && <p role="status">Cargando histórico…</p>}
         {history.data && (
           <>
-            <ConsumptionChart history={history.data} metric="rate" unit={base.unit} />
+            <ConsumptionChart history={history.data} unit={base.unit} />
             <div className="liquid-table-scroll">
               <table className="liquid-table" aria-label="Histórico mensual del líquido">
                 <thead>
