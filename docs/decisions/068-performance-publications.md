@@ -508,6 +508,42 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   para 900. Medir si agrupar las referencias por familia y flota permite conservar
   los empates, el redondeo y la exclusión del propio padrón con menos recorridos.
 
+- **Cuotas instaladas y configuración de Catálogo.** El cálculo de cuotas
+  reutiliza el índice de odómetro y acumula una vez la evidencia de cada episodio.
+  En siete pares de ensayos, 500 eventos pasaron de 104,16 a 3,91 ms y 2.000
+  eventos de 2.213,17 a 20,88 ms. En Catálogo se reutiliza el resultado de
+  cada perfil técnico y se conserva el detalle de los padrones afectados.
+  Con 2.000 vehículos del mismo perfil, la mediana pasó de 10,11 a 5,23 ms.
+  Coincidieron 440 series de cuotas y 2.200 configuraciones completas.
+
+- **Preparación de Preventivos.** La instantánea operativa se guarda una vez,
+  con todas sus dependencias, en la transacción de publicación. Se evitaron
+  dos actualizaciones y una segunda resolución del perfil técnico. Las firmas
+  conservan su representación canónica. Codificar 500 filas con 6.000 claves
+  de texto pasó de 19,54 a 12,34 ms. PostgreSQL 17 reprodujo los cálculos
+  completo y parcial para cinco tipos de cambio operativo.
+
+- **Mesa de componentes.** Abrir la configuración consulta las frecuencias
+  sin recuperar las palabras clave de cada variante. La bandeja obtiene las
+  palabras clave en una consulta cuando tiene códigos candidatos. El detalle
+  indexa las frecuencias heredadas por código y las asignaciones se limitan
+  al componente abierto.
+
+- **Lectura de vehículos.** Ficha y Preventivos obtienen el vehículo y su
+  estado publicado en una consulta, incluso cuando el vehículo todavía carece
+  de resultado. Las pruebas HTTP comprueban el padrón devuelto y el número
+  de lecturas en ambas rutas.
+
+- **Huellas de frecuencias.** Al preparar las vistas preventivas, los vehículos
+  con el mismo mapa de frecuencias reutilizan su huella. Con 1.000 vehículos,
+  1.000 frecuencias y cinco vehículos con excepciones, la construcción de huellas
+  pasó de 1.000 serializaciones a seis y de 3.708,68 a 22,13 ms. Coincidieron
+  las huellas efectivas, incluidas las excepciones que anulan un cambio general.
+
+- **Contextos de vehículos.** Combinar 70.000 eventos para 2.000 padrones pasó de
+  229,18 a 211,61 ms en siete pares de ensayos. Se comprobaron 300 fusiones
+  de contextos con intervalos opcionales y evidencia ordenada.
+
 - **Escritura y lectura de compatibilidad.** Guardar una regla pasó de dos lecturas
   del catálogo técnico a una. Una variante con dos asignaciones pasó de cuatro a una.
   Consultar declaraciones solía hacer seis lecturas incluso si no había coincidencias.

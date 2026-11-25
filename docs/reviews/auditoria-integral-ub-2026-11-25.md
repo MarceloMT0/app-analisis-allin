@@ -43,6 +43,13 @@ forma determinista al detener el reloj del navegador tras abrir el diálogo.
 La corrección en `9cde0d1` pasó 20 repeticiones normales y 20 instrumentadas.
 Mutator inventarió 16.761 sitios en este corte.
 
+En el cuarto corte, `358b11d`, pasaron las 851 pruebas Python y las 303 de
+navegador. Se añadió la cobertura del recorrido de las 42 migraciones en
+PostgreSQL temporal. Crapper midió 1.769 funciones, de las que 372 seguían
+con CRAP de 10 o más y 290 tenían complejidad ciclomática de al menos 10.
+Dryer volvió a señalar únicamente los siete pares históricos. Mutator inventarió
+16.720 sitios. El análisis exhaustivo de mutaciones sigue pendiente.
+
 En búsqueda se compararon 42 casos compartidos y cuatro casos de columnas y
 JSON con PostgreSQL 17.11. Los 46 coincidieron. Una comprobación adicional
 identificó una diferencia fuera de esos ejemplos. Con la configuración local,
@@ -76,6 +83,11 @@ La comprobación de duplicados seguirá señalando esos siete parecidos.
 La comparación con el commit inicial confirmó que se conservaron todos los
 archivos de migración. Alembic comprobó el esquema de PostgreSQL local
 y no encontró cambios de estructura pendientes.
+
+También se probó el recorrido completo en una base temporal vacía de
+PostgreSQL 17. Alembic aplicó las 42 migraciones, revirtió las 42 y volvió
+a aplicarlas. Tras cada instalación comprobó que el esquema coincidía con
+los modelos de la aplicación. Todo el ensayo se hizo sobre esa base temporal.
 
 | Revisiones de Alembic | Similitud | Qué hace cada revisión |
 | --- | ---: | --- |
