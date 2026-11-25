@@ -1109,6 +1109,40 @@ def test_native_https_checks_direct_routes_assets_and_permissions(load_cli, monk
     assert report["https_assets_direct_links_auth"] == "pass"
 
 
+def test_native_probe_retries_readiness_before_loading_the_local_certificate(
+    load_cli, monkeypatch, tmp_path
+):
+    command = load_cli("probe_native")
+    certificate = tmp_path / "pki/pki/authorities/local/root.crt"
+    certificate.parent.mkdir(parents=True)
+    certificate.write_text("synthetic", encoding="utf-8")
+    monkeypatch.setattr(command, "WORK", tmp_path)
+    pauses = []
+    outcomes = iter((httpx.ConnectError("test startup"), 503, 200))
+
+    def health(url):
+        assert url == "http://127.0.0.1:18002/health"
+        status = next(outcomes)
+        if isinstance(status, Exception):
+            raise status
+        return SimpleNamespace(status_code=status)
+
+    context = object()
+    files = []
+
+    def load_certificate(*, cafile):
+        files.append(Path(cafile))
+        return context
+
+    monkeypatch.setattr(command.httpx, "get", health)
+    monkeypatch.setattr(command.ssl, "create_default_context", load_certificate)
+    monkeypatch.setattr(command.time, "sleep", pauses.append)
+
+    assert command._wait_for_native_api() is context
+    assert pauses == [1, 1]
+    assert files == [certificate]
+
+
 def test_electric_oil_normalization_removes_only_the_original_exclusion_once(
     load_cli, monkeypatch, tmp_path, capsys, db
 ):
