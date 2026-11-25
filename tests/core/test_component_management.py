@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 from allin_core import (
     ComponentClassificationOverride,
@@ -66,6 +68,85 @@ def test_independent_policy_requires_compatibility_for_every_code():
             codes={"ALT-A.N", "ALT-B.N"},
             families={"FAMILIA A"},
         )
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({"component": " "}, "El control independiente necesita un componente."),
+        ({"default_frequency_km": float("inf")}, "La frecuencia base debe ser mayor que cero."),
+        (
+            {"frequency_rules": (IndependentFrequencyRule(1, "ALT.N", "A"),)},
+            "Activa la variación por código antes de agregar esa frecuencia.",
+        ),
+        (
+            {
+                "vary_by_code": True,
+                "frequency_rules": (IndependentFrequencyRule(1, "", "A"),),
+            },
+            "Activa la variación por familia antes de agregar esa frecuencia.",
+        ),
+        (
+            {"vary_by_code": True, "frequency_rules": (IndependentFrequencyRule(1),)},
+            "La excepción necesita un código.",
+        ),
+        (
+            {"vary_by_family": True, "frequency_rules": (IndependentFrequencyRule(1),)},
+            "La excepción necesita una familia.",
+        ),
+        (
+            {
+                "vary_by_family": True,
+                "frequency_rules": (IndependentFrequencyRule(1, family="Z"),),
+            },
+            "La familia Z no pertenece a la flota.",
+        ),
+        (
+            {"frequency_rules": (IndependentFrequencyRule(float("nan")),)},
+            "Toda excepción debe ser mayor que cero.",
+        ),
+        (
+            {
+                "vary_by_code": True,
+                "frequency_rules": (
+                    IndependentFrequencyRule(1, "alt.n "),
+                    IndependentFrequencyRule(2, " ALT.N"),
+                ),
+            },
+            "Cada excepción de frecuencia debe ser única.",
+        ),
+        (
+            {"code_families": (ComponentCodeFamilies("ALT.N", ("Z",)),)},
+            "La compatibilidad contiene una familia desconocida.",
+        ),
+        (
+            {
+                "restrict_codes_by_family": True,
+                "code_families": (ComponentCodeFamilies(" ALT.N ", (" ",)),),
+            },
+            "Selecciona al menos una familia válida para el código ALT.N.",
+        ),
+        (
+            {
+                "restrict_codes_by_family": True,
+                "code_families": (ComponentCodeFamilies("ALT.N", ("A",)),),
+                "vary_by_code": True,
+                "vary_by_family": True,
+                "frequency_rules": (IndependentFrequencyRule(1, "ALT.N", "B"),),
+            },
+            "El código ALT.N no es válido para la familia B.",
+        ),
+    ],
+)
+def test_independent_policy_rejects_invalid_dimensions_without_changing_error_precedence(
+    options, expected
+):
+    policy = replace(IndependentComponentPolicy("Alternador", 10_000), **options)
+    with pytest.raises(ComponentOverrideConflict) as rejected:
+        normalize_independent_component_policy(
+            policy, codes=iter(["alt.n", " ALT.N "]), families=iter([" A ", "B", ""])
+        )
+    assert str(rejected.value) == expected
 
 
 def test_master_seed_uses_uniform_frequency_as_base():

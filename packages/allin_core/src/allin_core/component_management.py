@@ -194,104 +194,108 @@ def infer_independent_policy_from_master(
     )
 
 
+def _require_independent_dimensions(policy, code, family):
+    if not policy.vary_by_code and code:
+        raise ComponentOverrideConflict(
+            "Activa la variación por código antes de agregar esa frecuencia."
+        )
+    if not policy.vary_by_family and family:
+        raise ComponentOverrideConflict(
+            "Activa la variación por familia antes de agregar esa frecuencia."
+        )
+    if policy.vary_by_code and not code:
+        raise ComponentOverrideConflict("La excepción necesita un código.")
+    if policy.vary_by_family and not family:
+        raise ComponentOverrideConflict("La excepción necesita una familia.")
+
+
+def _normalize_independent_rule(raw, policy, allowed_codes, allowed_families):
+    code = normalized_code(raw.code)
+    family = normalize_family(raw.family)
+    _require_independent_dimensions(policy, code, family)
+    if code and code not in allowed_codes:
+        raise ComponentOverrideConflict(f"El código {code} no pertenece al componente.")
+    if family and family not in allowed_families:
+        raise ComponentOverrideConflict(f"La familia {family} no pertenece a la flota.")
+    if not isfinite(raw.frequency_km) or raw.frequency_km <= 0:
+        raise ComponentOverrideConflict("Toda excepción debe ser mayor que cero.")
+    return IndependentFrequencyRule(code=code, family=family, frequency_km=float(raw.frequency_km))
+
+
+def _independent_frequency_rules(policy, allowed_codes, allowed_families):
+    rules = {}
+    for raw in policy.frequency_rules:
+        rule = _normalize_independent_rule(raw, policy, allowed_codes, allowed_families)
+        target = rule.code, rule.family
+        if target in rules:
+            raise ComponentOverrideConflict("Cada excepción de frecuencia debe ser única.")
+        rules[target] = rule
+    return rules
+
+
+def _independent_code_families(policy, allowed_codes, allowed_families):
+    compatibility = {}
+    for raw in policy.code_families:
+        code = normalized_code(raw.code)
+        families = set(filter(None, map(normalize_family, raw.families)))
+        if code not in allowed_codes:
+            raise ComponentOverrideConflict(f"El código {code} no pertenece al componente.")
+        if code in compatibility:
+            raise ComponentOverrideConflict("Cada código debe tener una sola lista de familias.")
+        if families - allowed_families:
+            raise ComponentOverrideConflict("La compatibilidad contiene una familia desconocida.")
+        if policy.restrict_codes_by_family and not families:
+            raise ComponentOverrideConflict(
+                f"Selecciona al menos una familia válida para el código {code}."
+            )
+        compatibility[code] = ComponentCodeFamilies(code=code, families=tuple(sorted(families)))
+    return compatibility
+
+
+def _validate_independent_compatibility(policy, allowed_codes, rules, compatibility):
+    if not policy.restrict_codes_by_family:
+        if compatibility:
+            raise ComponentOverrideConflict(
+                "Activa la restricción por familia antes de definir compatibilidades."
+            )
+        return
+    if compatibility.keys() != allowed_codes:
+        raise ComponentOverrideConflict(
+            "Define las familias válidas para todos los códigos del componente."
+        )
+    if policy.vary_by_code and policy.vary_by_family:
+        for rule in rules.values():
+            if rule.family not in compatibility[rule.code].families:
+                raise ComponentOverrideConflict(
+                    f"El código {rule.code} no es válido para la familia {rule.family}."
+                )
+
+
 def normalize_independent_component_policy(
     policy: IndependentComponentPolicy,
     *,
     codes: Iterable[str],
     families: Iterable[str],
 ) -> IndependentComponentPolicy:
-    """Validate and normalize one independent-control policy.
-
-    A base frequency always exists. Optional rules only replace that value for
-    the enabled dimensions, keeping frequency resolution deterministic.
-    """
-
+    """Validate dimensions, frequency and applicability for independent control."""
     component = normalized_component(policy.component)
-    allowed_codes = {normalized_code(value) for value in codes if normalized_code(value)}
-    allowed_families = {normalize_family(value) for value in families if normalize_family(value)}
+    allowed_codes = set(filter(None, map(normalized_code, codes)))
+    allowed_families = set(filter(None, map(normalize_family, families)))
     if not component:
         raise ComponentOverrideConflict("El control independiente necesita un componente.")
     if not isfinite(policy.default_frequency_km) or policy.default_frequency_km <= 0:
         raise ComponentOverrideConflict("La frecuencia base debe ser mayor que cero.")
-
-    rules: list[IndependentFrequencyRule] = []
-    seen_rule_keys: set[tuple[str, str]] = set()
-    for raw in policy.frequency_rules:
-        code = normalized_code(raw.code)
-        family = normalize_family(raw.family)
-        if not policy.vary_by_code and code:
-            raise ComponentOverrideConflict(
-                "Activa la variación por código antes de agregar esa frecuencia."
-            )
-        if not policy.vary_by_family and family:
-            raise ComponentOverrideConflict(
-                "Activa la variación por familia antes de agregar esa frecuencia."
-            )
-        if policy.vary_by_code and not code:
-            raise ComponentOverrideConflict("La excepción necesita un código.")
-        if policy.vary_by_family and not family:
-            raise ComponentOverrideConflict("La excepción necesita una familia.")
-        if code and code not in allowed_codes:
-            raise ComponentOverrideConflict(f"El código {code} no pertenece al componente.")
-        if family and family not in allowed_families:
-            raise ComponentOverrideConflict(f"La familia {family} no pertenece a la flota.")
-        if not isfinite(raw.frequency_km) or raw.frequency_km <= 0:
-            raise ComponentOverrideConflict("Toda excepción debe ser mayor que cero.")
-        key = (code, family)
-        if key in seen_rule_keys:
-            raise ComponentOverrideConflict("Cada excepción de frecuencia debe ser única.")
-        seen_rule_keys.add(key)
-        rules.append(
-            IndependentFrequencyRule(
-                code=code,
-                family=family,
-                frequency_km=float(raw.frequency_km),
-            )
-        )
-
-    compatibility: list[ComponentCodeFamilies] = []
-    seen_codes: set[str] = set()
-    for raw in policy.code_families:
-        code = normalized_code(raw.code)
-        normalized_families = tuple(
-            sorted({normalize_family(value) for value in raw.families if normalize_family(value)})
-        )
-        if code not in allowed_codes:
-            raise ComponentOverrideConflict(f"El código {code} no pertenece al componente.")
-        if code in seen_codes:
-            raise ComponentOverrideConflict("Cada código debe tener una sola lista de familias.")
-        if any(value not in allowed_families for value in normalized_families):
-            raise ComponentOverrideConflict("La compatibilidad contiene una familia desconocida.")
-        if policy.restrict_codes_by_family and not normalized_families:
-            raise ComponentOverrideConflict(
-                f"Selecciona al menos una familia válida para el código {code}."
-            )
-        seen_codes.add(code)
-        compatibility.append(ComponentCodeFamilies(code=code, families=normalized_families))
-    if policy.restrict_codes_by_family and seen_codes != allowed_codes:
-        raise ComponentOverrideConflict(
-            "Define las familias válidas para todos los códigos del componente."
-        )
-    if not policy.restrict_codes_by_family and compatibility:
-        raise ComponentOverrideConflict(
-            "Activa la restricción por familia antes de definir compatibilidades."
-        )
-
-    compatibility_map = {item.code: set(item.families) for item in compatibility}
-    if policy.restrict_codes_by_family and policy.vary_by_code and policy.vary_by_family:
-        for rule in rules:
-            if rule.family not in compatibility_map.get(rule.code, set()):
-                raise ComponentOverrideConflict(
-                    f"El código {rule.code} no es válido para la familia {rule.family}."
-                )
+    rules = _independent_frequency_rules(policy, allowed_codes, allowed_families)
+    compatibility = _independent_code_families(policy, allowed_codes, allowed_families)
+    _validate_independent_compatibility(policy, allowed_codes, rules, compatibility)
     return IndependentComponentPolicy(
         component=component,
         default_frequency_km=float(policy.default_frequency_km),
         vary_by_code=policy.vary_by_code,
         vary_by_family=policy.vary_by_family,
         restrict_codes_by_family=policy.restrict_codes_by_family,
-        frequency_rules=tuple(sorted(rules, key=lambda value: (value.code, value.family))),
-        code_families=tuple(sorted(compatibility, key=lambda value: value.code)),
+        frequency_rules=tuple(rules[key] for key in sorted(rules)),
+        code_families=tuple(compatibility[code] for code in sorted(compatibility)),
         version=policy.version,
     )
 
