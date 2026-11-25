@@ -123,7 +123,11 @@ def test_current_frequency_hierarchy_restore_concurrency_and_worker_input(db):
         assert operational_frequencies(session, batch)["OIL10"][0] == 15000
 
 
-def test_general_frequency_exception_previews_and_publishes_only_for_inherited_codes(db):
+def test_general_frequency_exception_previews_and_publishes_only_for_inherited_codes(
+    db, monkeypatch
+):
+    from allin_api.routes import component_workspace
+
     factory, _, batch = db
     base = change(action="frequency", frequency_km=15000)
     rule = {
@@ -131,22 +135,34 @@ def test_general_frequency_exception_previews_and_publishes_only_for_inherited_c
         "conditions": [{"attribute": "padron", "values": ["1"]}],
         "frequency_km": 12000,
     }
-    preview = request(
-        "POST",
-        BASE + "/frecuencias/simular",
-        json={
-            **SCOPE,
-            "scope": "component",
-            "code": "OIL10",
-            "expected_version": base["version"],
-            "frequency_exceptions": [rule],
-        },
-    )
+    inputs = {
+        **SCOPE,
+        "scope": "component",
+        "code": "OIL10",
+        "expected_version": base["version"],
+        "frequency_exceptions": [rule],
+    }
+    preview = request("POST", BASE + "/frecuencias/simular", json=inputs)
     assert preview.status_code == 200, preview.text
     assert [(row["padron"], row["km"], row["origin"]) for row in preview.json()["items"][:2]] == [
         ("1", 12000, "exception"),
         ("2", 15000, "component"),
     ]
+    evaluations = []
+    resolve = component_workspace.resolve_vehicle_frequency
+
+    def count_evaluations(*args, **kwargs):
+        evaluations.append(1)
+        return resolve(*args, **kwargs)
+
+    monkeypatch.setattr(component_workspace, "resolve_vehicle_frequency", count_evaluations)
+    second = request(
+        "POST", BASE + "/frecuencias/simular", json={**inputs, "offset": 1, "limit": 1}
+    )
+    assert second.status_code == 200, second.text
+    assert second.json()["items"] == preview.json()["items"][1:2]
+    assert second.json()["total"] == preview.json()["total"]
+    assert len(evaluations) == 1
     assert change(action="frequency_exceptions", scope="component", frequency_exceptions=[rule])[
         "frequency_exceptions"
     ] == {"component": [rule]}
