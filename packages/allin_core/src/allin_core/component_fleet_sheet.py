@@ -61,11 +61,16 @@ def _component_key(component: Any, system: Any) -> tuple[str, str]:
     return (_identity(component), _identity(system))
 
 
-def _group_fleet_components(vehicle_sheets):
-    grouped: dict[tuple[str, str], dict[str, Any]] = {}
+def _published_vehicle_sheets(vehicle_sheets):
     for source in vehicle_sheets:
         sheet = source.get("sheet") or {}
-        for item in sheet.get("components") or []:
+        yield source, sheet, sheet.get("components") or []
+
+
+def _group_fleet_components(vehicle_sheets):
+    grouped: dict[tuple[str, str], dict[str, Any]] = {}
+    for source, _, components in _published_vehicle_sheets(vehicle_sheets):
+        for item in components:
             component = normalize_identifier(item.get("component"))
             system = normalize_identifier(item.get("system"))
             if not component:
@@ -123,56 +128,63 @@ def build_component_fleet_index(vehicle_sheets: list[dict[str, Any]]) -> list[di
     )
 
 
+def _vehicle_snapshot(source, sheet):
+    return {
+        "padron": normalize_identifier(source.get("padron")),
+        "plate": normalize_identifier(source.get("plate")) or None,
+        "family": normalize_identifier(source.get("family")) or None,
+        "operational_status": normalize_identifier(source.get("operational_status")) or None,
+        "current_odometer_km": sheet.get("current_odometer_km"),
+        "last_reading_date": sheet.get("last_reading_date"),
+        "cutoff_date": sheet.get("cutoff_date"),
+    }
+
+
+def _single_component_matches(vehicle_sheets, requested):
+    for source, sheet, components in _published_vehicle_sheets(vehicle_sheets):
+        for item in components:
+            if _component_key(item.get("component"), item.get("system")) == requested:
+                yield source, sheet, item
+
+
+def _component_fleet_detail_row(source, sheet, item):
+    return {
+        **_vehicle_snapshot(source, sheet),
+        "state": item.get("state") or "Revisar",
+        "planned": bool(item.get("planned")),
+        "catalog_codes": sorted(item.get("catalog_codes") or []),
+        "plan_codes": sorted(item.get("plan_codes") or []),
+        "last_codes": sorted(item.get("last_codes") or []),
+        "progress": item.get("progress") or {},
+    }
+
+
+def _detail_order(item):
+    remaining = item["progress"].get("remaining_km")
+    return (
+        STATE_PRIORITY.get(item["state"], 99),
+        remaining if remaining is not None else float("inf"),
+        _padron_sort_key(item["padron"]),
+    )
+
+
 def build_component_fleet_detail(
     vehicle_sheets: list[dict[str, Any]], *, component: str, system: str
 ) -> dict[str, Any] | None:
     """Return the per-vehicle view for one component/system identity."""
-
     requested = _component_key(component, system)
-    items: list[dict[str, Any]] = []
-    display_component = normalize_identifier(component)
-    display_system = normalize_identifier(system)
-    for source in vehicle_sheets:
-        sheet = source.get("sheet") or {}
-        for item in sheet.get("components") or []:
-            if _component_key(item.get("component"), item.get("system")) != requested:
-                continue
-            display_component = normalize_identifier(item.get("component")) or display_component
-            display_system = normalize_identifier(item.get("system")) or display_system
-            items.append(
-                {
-                    "padron": normalize_identifier(source.get("padron")),
-                    "plate": normalize_identifier(source.get("plate")) or None,
-                    "family": normalize_identifier(source.get("family")) or None,
-                    "operational_status": normalize_identifier(source.get("operational_status"))
-                    or None,
-                    "current_odometer_km": sheet.get("current_odometer_km"),
-                    "last_reading_date": sheet.get("last_reading_date"),
-                    "cutoff_date": sheet.get("cutoff_date"),
-                    "state": item.get("state") or "Revisar",
-                    "planned": bool(item.get("planned")),
-                    "catalog_codes": sorted(item.get("catalog_codes") or []),
-                    "plan_codes": sorted(item.get("plan_codes") or []),
-                    "last_codes": sorted(item.get("last_codes") or []),
-                    "progress": item.get("progress") or {},
-                }
-            )
-    if not items:
+    items = []
+    display = None
+    for source, sheet, display in _single_component_matches(vehicle_sheets, requested):
+        items.append(_component_fleet_detail_row(source, sheet, display))
+    if display is None:
         return None
-    items.sort(
-        key=lambda item: (
-            STATE_PRIORITY.get(item["state"], 99),
-            item["progress"].get("remaining_km")
-            if item["progress"].get("remaining_km") is not None
-            else float("inf"),
-            _padron_sort_key(item["padron"]),
-        )
-    )
+    items.sort(key=_detail_order)
     counts = Counter(item["state"] for item in items)
     return {
         "rules_version": COMPONENT_FLEET_SHEET_VERSION,
-        "component": display_component,
-        "system": display_system,
+        "component": normalize_identifier(display.get("component")),
+        "system": normalize_identifier(display.get("system")),
         "vehicle_count": len(items),
         "attention_count": sum(counts.get(state, 0) for state in ATTENTION_STATES),
         "state_counts": dict(
@@ -204,6 +216,78 @@ def planned_component_selections(index):
     return [selected[key] for key in sorted(selected)]
 
 
+def _rank_critical_component(item):
+    progress = item.get("progress") or {}
+    percent = progress.get("percent")
+    remaining_km = progress.get("remaining_km")
+    return {
+        **item,
+        "excess_percent": round(max(float(percent) - 100, 0), 1) if percent is not None else None,
+        "overdue_km": round(max(-float(remaining_km), 0), 3) if remaining_km is not None else None,
+    }
+
+
+def _critical_component_order(item):
+    return (
+        STATE_PRIORITY.get(item.get("state") or "Revisar", 99),
+        _descending_number(item.get("progress", {}).get("percent")),
+        item.get("system", "").upper(),
+        item.get("component", "").upper(),
+    )
+
+
+def _ranked_critical_vehicles(vehicle_sheets, selected, state_labels):
+    for source, sheet, published in _published_vehicle_sheets(vehicle_sheets):
+        components = [
+            item
+            for item in published
+            if _component_key(item.get("component"), item.get("system")) in selected
+        ]
+        if any((item.get("state") or "Revisar") in state_labels for item in components):
+            yield _critical_vehicle_summary(source, sheet, components)
+
+
+def _critical_vehicle_summary(source, sheet, components):
+    ranked = sorted(map(_rank_critical_component, components), key=_critical_component_order)
+    overdue = [item for item in ranked if item.get("state") == "Vencido"]
+    return {
+        **_vehicle_snapshot(source, sheet),
+        "matched_count": len(ranked),
+        "overdue_count": len(overdue),
+        "upcoming_count": sum(item.get("state") == "Proximo" for item in ranked),
+        "review_count": sum(item.get("state") == "Revisar" for item in ranked),
+        "worst_percent": _largest_number(
+            [item.get("progress", {}).get("percent") for item in ranked]
+        ),
+        "worst_excess_percent": _largest_number([item.get("excess_percent") for item in overdue]),
+        "worst_overdue_km": _largest_number([item.get("overdue_km") for item in overdue]),
+        "components": ranked,
+    }
+
+
+def _critical_vehicle_order(sort):
+    if sort == CriticalComponentSort.PERCENT_DESC:
+        return lambda item: (
+            _descending_number(item["worst_percent"]),
+            -item["overdue_count"],
+            _padron_sort_key(item["padron"]),
+        )
+    if sort == CriticalComponentSort.OVERDUE_KM_DESC:
+        return lambda item: (
+            _descending_number(item["worst_overdue_km"]),
+            -item["overdue_count"],
+            _padron_sort_key(item["padron"]),
+        )
+    if sort == CriticalComponentSort.PADRON_ASC:
+        return lambda item: _padron_sort_key(item["padron"])
+    return lambda item: (
+        -item["overdue_count"],
+        _descending_number(item["worst_excess_percent"]),
+        _descending_number(item["worst_overdue_km"]),
+        _padron_sort_key(item["padron"]),
+    )
+
+
 def build_critical_component_comparison(
     vehicle_sheets: list[dict[str, Any]],
     *,
@@ -218,105 +302,15 @@ def build_critical_component_comparison(
     states. Missing component/vehicle relationships are not invented.
     """
 
-    selected: dict[tuple[str, str], tuple[str, str]] = {}
-    for component, system in selections:
-        normalized_component = normalize_identifier(component)
-        normalized_system = normalize_identifier(system)
-        if normalized_component:
-            selected.setdefault(
-                _component_key(normalized_component, normalized_system),
-                (normalized_component, normalized_system),
-            )
+    selected = {
+        key for component, system in selections if (key := _component_key(component, system))[0]
+    }
     state_filters = included_states or [CriticalComponentState.OVERDUE]
     state_labels = {CRITICAL_STATE_LABELS[value] for value in state_filters}
-    rows: list[dict[str, Any]] = []
-    for source in vehicle_sheets:
-        sheet = source.get("sheet") or {}
-        components = [
-            item
-            for item in sheet.get("components") or []
-            if _component_key(item.get("component"), item.get("system")) in selected
-        ]
-        has_included_state = any(
-            (item.get("state") or "Revisar") in state_labels for item in components
-        )
-        if not components or not has_included_state:
-            continue
-        ranked_components: list[dict[str, Any]] = []
-        for item in components:
-            progress = item.get("progress") or {}
-            percent = progress.get("percent")
-            remaining_km = progress.get("remaining_km")
-            ranked_components.append(
-                {
-                    **item,
-                    "excess_percent": (
-                        round(max(float(percent) - 100, 0), 1) if percent is not None else None
-                    ),
-                    "overdue_km": (
-                        round(max(-float(remaining_km), 0), 3) if remaining_km is not None else None
-                    ),
-                }
-            )
-        ranked_components.sort(
-            key=lambda item: (
-                STATE_PRIORITY.get(item.get("state") or "Revisar", 99),
-                _descending_number(item.get("progress", {}).get("percent")),
-                item.get("system", "").upper(),
-                item.get("component", "").upper(),
-            )
-        )
-        overdue = [item for item in ranked_components if item.get("state") == "Vencido"]
-        row = {
-            "padron": normalize_identifier(source.get("padron")),
-            "plate": normalize_identifier(source.get("plate")) or None,
-            "family": normalize_identifier(source.get("family")) or None,
-            "operational_status": normalize_identifier(source.get("operational_status")) or None,
-            "current_odometer_km": sheet.get("current_odometer_km"),
-            "last_reading_date": sheet.get("last_reading_date"),
-            "cutoff_date": sheet.get("cutoff_date"),
-            "matched_count": len(ranked_components),
-            "overdue_count": len(overdue),
-            "upcoming_count": sum(item.get("state") == "Proximo" for item in ranked_components),
-            "review_count": sum(item.get("state") == "Revisar" for item in ranked_components),
-            "worst_percent": _largest_number(
-                [item.get("progress", {}).get("percent") for item in ranked_components]
-            ),
-            "worst_excess_percent": _largest_number(
-                [item.get("excess_percent") for item in overdue]
-            ),
-            "worst_overdue_km": _largest_number([item.get("overdue_km") for item in overdue]),
-            "components": ranked_components,
-        }
-        rows.append(row)
-
-    if sort == CriticalComponentSort.PERCENT_DESC:
-        rows.sort(
-            key=lambda item: (
-                _descending_number(item["worst_percent"]),
-                -item["overdue_count"],
-                _padron_sort_key(item["padron"]),
-            )
-        )
-    elif sort == CriticalComponentSort.OVERDUE_KM_DESC:
-        rows.sort(
-            key=lambda item: (
-                _descending_number(item["worst_overdue_km"]),
-                -item["overdue_count"],
-                _padron_sort_key(item["padron"]),
-            )
-        )
-    elif sort == CriticalComponentSort.PADRON_ASC:
-        rows.sort(key=lambda item: _padron_sort_key(item["padron"]))
-    else:
-        rows.sort(
-            key=lambda item: (
-                -item["overdue_count"],
-                _descending_number(item["worst_excess_percent"]),
-                _descending_number(item["worst_overdue_km"]),
-                _padron_sort_key(item["padron"]),
-            )
-        )
+    rows = sorted(
+        _ranked_critical_vehicles(vehicle_sheets, selected, state_labels),
+        key=_critical_vehicle_order(sort),
+    )
     return {
         "rules_version": CRITICAL_COMPONENT_COMPARISON_VERSION,
         "selection_count": len(selected),

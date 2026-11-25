@@ -90,12 +90,13 @@ def test_index_keeps_component_system_identity_and_summarizes_fleet():
 def test_detail_orders_attention_first_and_exposes_published_progress():
     rows = [
         vehicle("20", "Filtro", "Motor", "Vigente", 2000),
-        vehicle("10", "Filtro", "Motor", "Vencido", -2000),
+        vehicle("10", "FILTRO", "MOTOR", "Vencido", -2000),
     ]
 
     detail = build_component_fleet_detail(rows, component=" filtro ", system="motor")
 
     assert detail is not None
+    assert (detail["component"], detail["system"]) == ("FILTRO", "MOTOR")
     assert detail["vehicle_count"] == 2
     assert [item["padron"] for item in detail["items"]] == ["10", "20"]
     assert detail["items"][0]["progress"]["remaining_km"] == -2000
@@ -160,6 +161,30 @@ def test_critical_comparison_can_include_upcoming_and_sort_by_percentage():
 
     assert [item["padron"] for item in result["items"]] == ["20", "10", "30"]
     assert result["items"][2]["upcoming_count"] == 1
+
+
+def test_critical_comparison_preserves_numeric_padron_and_distance_orders():
+    rows = [
+        comparison_vehicle("10", [("Aceite", "Motor", "Vencido", -5000, 180)]),
+        comparison_vehicle("2", [("Aceite", "Motor", "Vencido", -8000, 150)]),
+        comparison_vehicle("1", [("Aceite", "Cabina", "Vencido", -10000, 200)]),
+        comparison_vehicle("A", [("Aceite", "Motor", "Proximo", 100, 95)]),
+    ]
+    filters = {
+        "selections": [("Aceite", "Motor"), (" ACEITE ", "motor"), ("", "")],
+        "included_states": [CriticalComponentState.OVERDUE, CriticalComponentState.UPCOMING],
+    }
+    by_distance = build_critical_component_comparison(
+        rows, **filters, sort=CriticalComponentSort.OVERDUE_KM_DESC
+    )
+    assert by_distance["selection_count"] == 1
+    assert [item["padron"] for item in by_distance["items"]] == ["2", "10", "A"]
+    assert [item["worst_overdue_km"] for item in by_distance["items"]] == [8000, 5000, None]
+
+    by_padron = build_critical_component_comparison(
+        rows, **filters, sort=CriticalComponentSort.PADRON_ASC
+    )
+    assert [item["padron"] for item in by_padron["items"]] == ["2", "10", "A"]
 
 
 def test_fleet_search_includes_codes_and_respects_wildcards_and_exact_systems():
