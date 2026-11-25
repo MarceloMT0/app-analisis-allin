@@ -81,35 +81,93 @@ def plan_quantity(row: dict[str, Any], mp: str) -> tuple[float | None, str | Non
     return round(value, 6), None
 
 
-def build_package_catalog(
-    plan_rows: list[PlanSourceRow], master_rows: list[PlanSourceRow]
-) -> dict[tuple[str, str], tuple[PlannedItem, ...]]:
+def _master_precedence(source):
+    row = source.values
+    return (
+        not is_active(row.get("Activo en Ficha")),
+        not bool(normalize_identifier(row.get("Componente Controlado"))),
+        not bool(normalize_identifier(row.get("Sistema"))),
+    )
+
+
+def _master_package_evidence(rows):
+    chosen = min(rows, key=_master_precedence)
+    components = {
+        component.upper()
+        for source in rows
+        if (component := normalize_identifier(source.values.get("Componente Controlado")))
+    }
+    return chosen.values, len(components) > 1, tuple(source.row_number for source in rows)
+
+
+def _package_master_index(master_rows):
     candidates: dict[str, list[PlanSourceRow]] = {}
     for source in master_rows:
         code = normalize_identifier(source.values.get("Codigo Producto")).upper()
         if code:
             candidates.setdefault(code, []).append(source)
-    masters = {}
-    for code, rows in candidates.items():
-        chosen = sorted(
-            rows,
-            key=lambda source: (
-                not is_active(source.values.get("Activo en Ficha")),
-                not bool(normalize_identifier(source.values.get("Componente Controlado"))),
-                not bool(normalize_identifier(source.values.get("Sistema"))),
-            ),
-        )[0]
-        components = {
-            normalize_identifier(source.values.get("Componente Controlado")).upper()
-            for source in rows
-            if normalize_identifier(source.values.get("Componente Controlado"))
-        }
-        masters[code] = (
-            chosen.values,
-            len(components) > 1,
-            tuple(source.row_number for source in rows),
-        )
+    return {code: _master_package_evidence(rows) for code, rows in candidates.items()}
 
+
+def _plan_item_template(source, masters):
+    row = source.values
+    code = normalize_identifier(row.get("CODIGO_PRODUCTO")).upper()
+    activity_types = tuple(
+        dict.fromkeys(
+            part.strip()
+            for part in normalize_identifier(row.get("TIPOS_ACTIVIDAD")).upper().split("|")
+            if part.strip()
+        )
+    )
+    item_kind = _activity_kind(activity_types, code)
+    master, ambiguous, master_rows_used = masters.get(code, ({}, False, ()))
+    return (
+        {
+            "source_row": source.row_number,
+            "master_source_rows": master_rows_used,
+            "kind": item_kind,
+            "code": code,
+            "description": normalize_identifier(row.get("DESCRIPCION_ERP"))
+            or normalize_identifier(master.get("Descripcion ERP")),
+            "component": ""
+            if ambiguous
+            else normalize_identifier(master.get("Componente Controlado")),
+            "system": normalize_identifier(master.get("Sistema")),
+            "activity": normalize_identifier(row.get("ACTIVIDADES")),
+            "activity_types": activity_types,
+            "unit": normalize_identifier(row.get("UNIDAD")),
+        },
+        bool(master),
+        ambiguous,
+    )
+
+
+def _activity_kind(activity_types, code):
+    if "CAMBIO" not in activity_types:
+        return "task"
+    return "pending" if not code or "COTIZAR" in code else "change"
+
+
+def _planned_item_warnings(template, classified, ambiguous, quantity_warning):
+    kind, activity_types = template["kind"], template["activity_types"]
+    warnings = []
+    if kind == "pending":
+        warnings.append("Codigo de repuesto pendiente en el plan.")
+    if ambiguous:
+        warnings.append("Clasificacion ambigua en el maestro; se conserva el codigo del plan.")
+    if kind != "task" and quantity_warning:
+        warnings.append(quantity_warning)
+    if kind == "change" and not classified:
+        warnings.append("Codigo sin clasificacion en el maestro; se mantiene en el plan.")
+    if not activity_types or activity_types == ("SIN TIPO",):
+        warnings.append("Tipo de actividad pendiente de definir en el plan.")
+    return tuple(warnings)
+
+
+def build_package_catalog(
+    plan_rows: list[PlanSourceRow], master_rows: list[PlanSourceRow]
+) -> dict[tuple[str, str], tuple[PlannedItem, ...]]:
+    masters = _package_master_index(master_rows)
     catalog: dict[tuple[str, str], list[PlannedItem]] = {}
     for source in plan_rows:
         row = source.values
@@ -118,51 +176,12 @@ def build_package_catalog(
         family = normalize_family(row.get("FAMILIA"))
         if not family:
             continue
-        code = normalize_identifier(row.get("CODIGO_PRODUCTO")).upper()
-        activity_types = tuple(
-            dict.fromkeys(
-                part.strip()
-                for part in normalize_identifier(row.get("TIPOS_ACTIVIDAD")).upper().split("|")
-                if part.strip()
-            )
-        )
-        invalid_code = not code or "COTIZAR" in code
-        master, ambiguous, master_rows_used = masters.get(code, ({}, False, ()))
-        is_change = "CAMBIO" in activity_types
-        kind = "pending" if is_change and invalid_code else "change" if is_change else "task"
+        template, classified, ambiguous = _plan_item_template(source, masters)
         for mp in parse_plan_mps(row.get("MP_APLICA")):
             quantity, quantity_warning = plan_quantity(row, mp)
-            warnings = []
-            if is_change and invalid_code:
-                warnings.append("Codigo de repuesto pendiente en el plan.")
-            if ambiguous:
-                warnings.append(
-                    "Clasificacion ambigua en el maestro; se conserva el codigo del plan."
-                )
-            if is_change and quantity_warning:
-                warnings.append(quantity_warning)
-            if is_change and not master and not invalid_code:
-                warnings.append("Codigo sin clasificacion en el maestro; se mantiene en el plan.")
-            if not activity_types or activity_types == ("SIN TIPO",):
-                warnings.append("Tipo de actividad pendiente de definir en el plan.")
+            warnings = _planned_item_warnings(template, classified, ambiguous, quantity_warning)
             catalog.setdefault((family, mp), []).append(
-                PlannedItem(
-                    source_row=source.row_number,
-                    master_source_rows=master_rows_used,
-                    kind=kind,
-                    code=code,
-                    description=normalize_identifier(row.get("DESCRIPCION_ERP"))
-                    or normalize_identifier(master.get("Descripcion ERP")),
-                    component=""
-                    if ambiguous
-                    else normalize_identifier(master.get("Componente Controlado")),
-                    system=normalize_identifier(master.get("Sistema")),
-                    activity=normalize_identifier(row.get("ACTIVIDADES")),
-                    activity_types=activity_types,
-                    quantity=quantity,
-                    unit=normalize_identifier(row.get("UNIDAD")),
-                    warnings=tuple(warnings),
-                )
+                PlannedItem(**template, quantity=quantity, warnings=warnings)
             )
     return {key: tuple(items) for key, items in catalog.items()}
 

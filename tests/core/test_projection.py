@@ -203,6 +203,40 @@ def test_projection_keeps_separate_kilometer_review_reasons(series, expected_iss
     assert not result["demand"]
 
 
+def test_projection_reports_out_of_range_date_for_a_tiny_positive_daily_average():
+    package, master = sources()
+    series = [replace(item, distance_km=1e-308) for item in readings(61)]
+    result = build_preventive_projection(
+        [status()], package, {"564": series}, master, date(2026, 3, 3), **selection()
+    )
+    vehicle = result["vehicles"][0]
+    assert vehicle["projected_date"] is None
+    assert vehicle["issues"] == ["FECHA_FUERA_DE_RANGO"]
+    assert not result["demand"]
+
+
+@pytest.mark.parametrize(("remaining", "projected"), [(149.99, "2026-03-04"), (150, "2026-03-05")])
+def test_projection_rounds_half_a_travel_day_up(remaining, projected):
+    package, master = sources()
+    target = replace(status(), remaining_km=remaining)
+    result = project(package, master, statuses=[target])
+    assert result["vehicles"][0]["projected_date"] == projected
+
+
+@pytest.mark.parametrize(
+    ("remaining", "projected", "issues"),
+    [(0, "2026-03-03", []), (0.5, None, ["SIN_KILOMETRAJE"])],
+)
+def test_only_a_due_mp_skips_the_need_for_recent_readings(remaining, projected, issues):
+    package, master = sources()
+    target = replace(status(), remaining_km=remaining)
+    result = build_preventive_projection(
+        [target], package, {}, master, date(2026, 3, 3), **selection()
+    )
+    assert result["vehicles"][0]["projected_date"] == projected
+    assert result["vehicles"][0]["issues"] == issues
+
+
 def test_projection_keeps_resolved_demand_without_unknown_price():
     package, master = sources()
     master[0].values["Precio Referencial"] = None

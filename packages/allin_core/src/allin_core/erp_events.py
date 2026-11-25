@@ -287,55 +287,61 @@ def salidas_netas_por_anulacion(
     return netas, conciliacion
 
 
+def _master_components_by_code(master_rows):
+    components = defaultdict(set)
+    for row in master_rows:
+        if not is_active(row.get("Activo en Ficha")):
+            continue
+        code = upper_key(row.get("Codigo Producto"))
+        component = upper_key(row.get("Componente Controlado"))
+        if code and component:
+            components[code].add(component)
+    return components
+
+
+def _plan_change_frequencies(rows):
+    for row in rows:
+        if not is_active(row.get("ACTIVO_PLAN")):
+            continue
+        activities = {part.strip() for part in upper_key(row.get("TIPOS_ACTIVIDAD")).split("|")}
+        if "CAMBIO" not in activities:
+            continue
+        family = normalized_family_key(row.get("FAMILIA"))
+        code = upper_key(row.get("CODIGO_PRODUCTO"))
+        frequency = num(row.get("FRECUENCIA_KM"))
+        if family and code:
+            yield family, code, frequency if frequency > 0 else None
+
+
+def _uniform_component_frequency(values):
+    if not values or None in values:
+        return None
+    distinct = {round(value, 6) for value in values}
+    return values[0] if len(distinct) == 1 else None
+
+
 def build_family_component_frequency_lookup(
     rows: list[dict[str, Any]], master_rows: list[dict[str, Any]]
 ):
     """Frecuencias del plan; fallback por componente solo con codigos uniformes."""
-    exact_values: dict[tuple[str, str], set[float]] = defaultdict(set)
-    component_values: dict[tuple[str, str], list[float | None]] = defaultdict(list)
-    components_by_code: dict[str, set[str]] = defaultdict(set)
-    for master_row in master_rows:
-        if not is_active(master_row.get("Activo en Ficha")):
-            continue
-        master_code = upper_key(master_row.get("Codigo Producto"))
-        master_component = upper_key(master_row.get("Componente Controlado"))
-        if master_code and master_component:
-            components_by_code[master_code].add(master_component)
-
-    for r in rows:
-        if not is_active(r.get("ACTIVO_PLAN")):
-            continue
-        activity_types = {
-            part.strip() for part in upper_key(r.get("TIPOS_ACTIVIDAD")).split("|") if part.strip()
-        }
-        if "CAMBIO" not in activity_types:
-            continue
-        family = normalized_family_key(r.get("FAMILIA"))
-        code = upper_key(r.get("CODIGO_PRODUCTO"))
-        raw_frequency = r.get("FRECUENCIA_KM")
-        frequency = num(raw_frequency) if raw_frequency not in {None, ""} else 0.0
-        if not family or not code:
-            continue
-        if frequency > 0:
-            exact_values[(family, code)].add(float(frequency))
-        for component in components_by_code.get(code, set()):
-            component_values[(family, component)].append(
-                float(frequency) if frequency > 0 else None
-            )
-
+    exact_values = defaultdict(set)
+    component_values = defaultdict(list)
+    components_by_code = _master_components_by_code(master_rows)
+    for family, code, frequency in _plan_change_frequencies(rows):
+        if frequency is not None:
+            exact_values[(family, code)].add(frequency)
+        for component in components_by_code.get(code, ()):
+            component_values[(family, component)].append(frequency)
     exact = {
         lookup_key: next(iter(values))
         for lookup_key, values in exact_values.items()
         if len(values) == 1
     }
-    by_component = {}
-    for lookup_key, values in component_values.items():
-        numeric = [value for value in values if value is not None]
-        if len(numeric) != len(values) or not numeric:
-            continue
-        unique_values = {round(value, 6) for value in numeric}
-        if len(unique_values) == 1:
-            by_component[lookup_key] = numeric[0]
+    by_component = {
+        lookup_key: frequency
+        for lookup_key, values in component_values.items()
+        if (frequency := _uniform_component_frequency(values)) is not None
+    }
     return exact, by_component
 
 

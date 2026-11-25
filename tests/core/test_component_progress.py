@@ -718,3 +718,25 @@ def test_erp_event_frequency_preserves_separate_families_for_the_same_code():
         ("OT-A-2", 100, "Plan familiar por codigo"),
         ("OT-B", 200, "Plan familiar por codigo"),
     ]
+
+
+def test_family_frequency_uses_rounded_uniformity_only_for_the_component():
+    near = 100.0000001
+    masters = [master().values, master(**{"Codigo Producto": "OTHER.N"}).values]
+    plans = [
+        plan(FRECUENCIA_KM=near).values,
+        plan(FRECUENCIA_KM=100.0000002).values,
+        plan(CODIGO_PRODUCTO="OTHER.N", FRECUENCIA_KM=100).values,
+        plan(FAMILIA="Otra", FRECUENCIA_KM=100).values,
+        plan(FAMILIA="Otra", CODIGO_PRODUCTO="OTHER.N", FRECUENCIA_KM=None).values,
+        plan(FAMILIA="Distinta", FRECUENCIA_KM=100).values,
+        plan(FAMILIA="Distinta", CODIGO_PRODUCTO="OTHER.N", FRECUENCIA_KM=100.000004).values,
+    ]
+    exact, component = erp.build_family_component_frequency_lookup(plans, masters)
+    assert exact == {
+        ("QA", "OTHER.N"): 100,
+        ("OTRA", "FILTER.N"): 100,
+        ("DISTINTA", "FILTER.N"): 100,
+        ("DISTINTA", "OTHER.N"): 100.000004,
+    }
+    assert component == {("QA", "FILTRO"): near}

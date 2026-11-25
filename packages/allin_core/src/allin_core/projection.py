@@ -100,6 +100,10 @@ def _convert_quantity(quantity: Any, source_unit: Any, target_unit: Any):
         return amount, _COUNT_UNITS[target], None, None
     if source == target:
         return amount, target, None, None
+    return _convert_volume(amount, source, target)
+
+
+def _convert_volume(amount, source, target):
     source_factor = gallon_factor(source)
     target_factor = gallon_factor(target)
     if source_factor is not None and target_factor is not None:
@@ -339,6 +343,174 @@ def aggregate_projection_needs(needs, cutoff: date, period_days: int = 90):
     )
 
 
+def _remaining_date(remaining, average, last_date, cutoff):
+    try:
+        days = math.floor(remaining / average + 0.5)
+        return max(cutoff, last_date + timedelta(days=days)), None
+    except (OverflowError, ValueError):
+        return None, "FECHA_FUERA_DE_RANGO"
+
+
+def _project_vehicle_schedule(status, readings, cutoff):
+    if normalize_identifier(status.operational_status).upper() != "OPERATIVO":
+        return None, None, ["BUS_NO_OPERATIVO"]
+    if status.target_odometer_km is None or status.remaining_km is None:
+        return None, None, [issue.code for issue in status.issues] or ["MP_NO_PROYECTABLE"]
+    average, last_date, issue = _daily_average(readings, cutoff)
+    if status.remaining_km <= 0:
+        return cutoff, average, []
+    if issue:
+        return None, average, [issue]
+    projected, issue = _remaining_date(status.remaining_km, average, last_date, cutoff)
+    return projected, average, [issue] if issue else []
+
+
+def _projection_cost(selected, quantity, unit, price, price_unit):
+    if price is None:
+        return None, "CODIGO_NUEVO_SIN_PRECIO" if selected else None
+    if quantity is None:
+        return None, None
+    priced_quantity, _, _, issue = _convert_quantity(quantity, unit, price_unit)
+    if issue:
+        return None, "PRECIO_UNIDAD_NO_VERIFICABLE"
+    return round(float(priced_quantity * Decimal(str(price))), 2), None
+
+
+def _selection_evidence(selected):
+    if selected is None:
+        return dict(date=None, work_order="", padron="", code="", unit="", description="")
+    return dict(
+        date=selected.movement_date.isoformat(),
+        work_order=selected.work_order,
+        padron=selected.padron,
+        code=selected.code,
+        unit=selected.unit,
+        description=selected.description,
+    )
+
+
+def _projection_line(status, projected, item, masters, select):
+    component, system = normalized(item.get("component")), normalized(item.get("system"))
+    selected, origin = select(status.padron, component, system)
+    issues = list(item.get("warnings", []))
+    if not component:
+        issues.append("COMPONENTE_AMBIGUO")
+    if selected is None:
+        issues.append("CODIGO_COMPATIBLE_NO_RESUELTO")
+    code = selected.code if selected else ""
+    selected_master = masters.get(normalized(code), [])
+    description = _selected_description(selected, selected_master) if selected else ""
+    quantity, costs = _projection_quantity_and_price(item, selected, selected_master, issues)
+    return {
+        "need_id": f"{status.padron}|{status.next_maintenance_type}|{item.get('source_row', '')}",
+        "source_row": item.get("source_row"),
+        "padron": status.padron,
+        "family": status.family,
+        "maintenance_type": status.next_maintenance_type,
+        "projected_date": projected.isoformat(),
+        "original_code": normalize_identifier(item.get("code")).upper(),
+        "code": code,
+        "component": item.get("component", ""),
+        "system": item.get("system", ""),
+        "description": description,
+        **quantity,
+        "selection_origin": origin,
+        "selection_evidence": _selection_evidence(selected),
+        "conversion": costs["conversion"],
+        "reference_price": costs["reference_price"],
+        "price_unit": costs["price_unit"],
+        "currency": costs["currency"],
+        "estimated_cost": costs["estimated_cost"],
+        "issues": list(dict.fromkeys(issues)),
+    }
+
+
+def _projection_quantity_and_price(item, selected, masters, issues):
+    source_quantity = item.get("quantity")
+    source_unit = item.get("unit") or ""
+    target_unit = selected.unit if selected and selected.unit else source_unit
+    quantity, unit, conversion, conversion_issue = _convert_quantity(
+        source_quantity, source_unit, target_unit
+    )
+    if conversion_issue:
+        issues.append(conversion_issue)
+    return (
+        {
+            "quantity": float(quantity) if quantity is not None else None,
+            "unit": unit or normalize_identifier(target_unit),
+            "planned_quantity": source_quantity,
+            "planned_unit": source_unit,
+        },
+        {"conversion": conversion, **_projection_price(selected, masters, quantity, unit, issues)},
+    )
+
+
+def _projection_price(selected, masters, quantity, unit, issues):
+    price, price_unit = _selected_price(masters) if selected else (None, "")
+    cost, issue = _projection_cost(selected, quantity, unit, price, price_unit)
+    if issue:
+        issues.append(issue)
+    return {
+        "reference_price": price,
+        "price_unit": price_unit,
+        "currency": "PEN" if cost is not None else "",
+        "estimated_cost": cost,
+    }
+
+
+def _projection_vehicle(status, package, readings, cutoff, horizon_days, masters, select):
+    projected, average, issues = _project_vehicle_schedule(status, readings, cutoff)
+    if projected is not None and package.get("status") in {
+        "no_next_mp",
+        "no_family_plan",
+        "no_package",
+    }:
+        issues.append("MP_SIN_PAQUETE_COMPONENTES")
+    within_horizon = projected is not None and projected <= cutoff + timedelta(days=horizon_days)
+    lines = (
+        [
+            _projection_line(status, projected, item, masters, select)
+            for item in package.get("changes", [])
+        ]
+        if within_horizon and not issues
+        else []
+    )
+    return {
+        "padron": status.padron,
+        "family": status.family,
+        "preventive_state": status.display_state,
+        "maintenance_type": status.next_maintenance_type,
+        "target_odometer_km": status.target_odometer_km,
+        "remaining_km": status.remaining_km,
+        "last_reading_date": status.last_odometer_date.isoformat()
+        if status.last_odometer_date
+        else None,
+        "daily_average_km": round(average, 3) if average is not None else None,
+        "projected_date": projected.isoformat() if projected else None,
+        "within_horizon": within_horizon,
+        "issues": issues,
+        "lines": lines,
+    }
+
+
+def _projection_publication(vehicles, needs, cutoff, horizon_days):
+    demand, unresolved = aggregate_projection_needs(needs, cutoff, horizon_days)
+    periods = {
+        str(period): aggregate_projection_needs(needs, cutoff, period) for period in (30, 60, 90)
+    }
+    return {
+        "rules_version": PROJECTION_RULES_VERSION,
+        "cutoff_date": cutoff.isoformat(),
+        "horizon_days": horizon_days,
+        "vehicles": vehicles,
+        "demand": demand,
+        "needs": needs,
+        "unresolved": unresolved,
+        "demand_periods": {period: pair[0] for period, pair in periods.items()},
+        "unresolved_periods": {period: pair[1] for period, pair in periods.items()},
+    }
+
+
 def build_preventive_projection(
     statuses: list[PreventiveStatus],
     packages: dict[str, dict[str, Any]],
@@ -360,159 +532,32 @@ def build_preventive_projection(
     policies = _policy_index(compatibility_policies)
     masters = _master_index(master_rows)
     compatibility_cache = {}
-    vehicles: list[dict[str, Any]] = []
-    needs: list[dict[str, Any]] = []
-    for status in statuses:
-        issues: list[str] = []
-        projected_date: date | None = None
-        average: float | None = None
-        if normalize_identifier(status.operational_status).upper() != "OPERATIVO":
-            issues.append("BUS_NO_OPERATIVO")
-        elif status.target_odometer_km is None or status.remaining_km is None:
-            issues.extend(issue.code for issue in status.issues)
-            if not issues:
-                issues.append("MP_NO_PROYECTABLE")
-        else:
-            average, last_date, average_issue = _daily_average(
-                readings.get(status.padron, []), cutoff
-            )
-            if status.remaining_km <= 0:
-                projected_date = cutoff
-            elif average_issue:
-                issues.append(average_issue)
-            elif average is not None and last_date is not None:
-                days = math.floor(status.remaining_km / average + 0.5)
-                try:
-                    projected_date = max(cutoff, last_date + timedelta(days=days))
-                except OverflowError:
-                    issues.append("FECHA_FUERA_DE_RANGO")
-        package = packages.get(status.padron, {})
-        if projected_date is not None and package.get("status") in {
-            "no_next_mp",
-            "no_family_plan",
-            "no_package",
-        }:
-            issues.append("MP_SIN_PAQUETE_COMPONENTES")
-        within_horizon = projected_date is not None and projected_date <= cutoff + timedelta(
-            days=horizon_days
+
+    def select(padron, component, system):
+        return select_compatible_replacement(
+            padron,
+            component,
+            system,
+            by_vehicle,
+            by_fleet,
+            technical_profiles,
+            catalog,
+            policies,
+            compatibility_cache,
+            resolve_candidate,
         )
-        lines: list[dict[str, Any]] = []
-        if within_horizon and not issues:
-            for item in package.get("changes", []):
-                component = normalized(item.get("component"))
-                system = normalized(item.get("system"))
-                selected, origin = select_compatible_replacement(
-                    status.padron,
-                    component,
-                    system,
-                    by_vehicle,
-                    by_fleet,
-                    technical_profiles,
-                    catalog,
-                    policies,
-                    compatibility_cache,
-                    resolve_candidate,
-                )
-                original = normalize_identifier(item.get("code")).upper()
-                row_issues = list(item.get("warnings", []))
-                code = selected.code if selected else ""
-                if not component:
-                    row_issues.append("COMPONENTE_AMBIGUO")
-                if selected is None:
-                    row_issues.append("CODIGO_COMPATIBLE_NO_RESUELTO")
-                selected_master = masters.get(normalized(code), [])
-                description = _selected_description(selected, selected_master) if selected else ""
-                source_quantity = item.get("quantity")
-                source_unit = item.get("unit") or ""
-                target_unit = selected.unit if selected and selected.unit else source_unit
-                resolved_quantity, resolved_unit, conversion, conversion_issue = _convert_quantity(
-                    source_quantity, source_unit, target_unit
-                )
-                if conversion_issue:
-                    row_issues.append(conversion_issue)
-                price, price_unit = _selected_price(selected_master) if selected else (None, "")
-                cost = None
-                if resolved_quantity is not None and price is not None:
-                    priced_quantity, _, _, price_issue = _convert_quantity(
-                        resolved_quantity, resolved_unit, price_unit
-                    )
-                    if price_issue is None:
-                        cost = round(float(priced_quantity * Decimal(str(price))), 2)
-                    else:
-                        row_issues.append("PRECIO_UNIDAD_NO_VERIFICABLE")
-                if selected and cost is None and price is None:
-                    row_issues.append("CODIGO_NUEVO_SIN_PRECIO")
-                evidence = {
-                    "date": selected.movement_date.isoformat() if selected else None,
-                    "work_order": selected.work_order if selected else "",
-                    "padron": selected.padron if selected else "",
-                    "code": selected.code if selected else "",
-                    "unit": selected.unit if selected else "",
-                    "description": selected.description if selected else "",
-                }
-                line = {
-                    "need_id": (
-                        f"{status.padron}|{status.next_maintenance_type}|"
-                        f"{item.get('source_row', '')}"
-                    ),
-                    "source_row": item.get("source_row"),
-                    "padron": status.padron,
-                    "family": status.family,
-                    "maintenance_type": status.next_maintenance_type,
-                    "projected_date": projected_date.isoformat(),
-                    "original_code": original,
-                    "code": code,
-                    "component": item.get("component", ""),
-                    "system": item.get("system", ""),
-                    "description": description,
-                    "quantity": float(resolved_quantity) if resolved_quantity is not None else None,
-                    "unit": resolved_unit or normalize_identifier(target_unit),
-                    "planned_quantity": source_quantity,
-                    "planned_unit": source_unit,
-                    "selection_origin": origin,
-                    "selection_evidence": evidence,
-                    "conversion": conversion,
-                    "reference_price": price,
-                    "price_unit": price_unit,
-                    "currency": "PEN" if cost is not None else "",
-                    "estimated_cost": cost,
-                    "issues": list(dict.fromkeys(row_issues)),
-                }
-                lines.append(line)
-                needs.append(line)
-        vehicles.append(
-            {
-                "padron": status.padron,
-                "family": status.family,
-                "preventive_state": status.display_state,
-                "maintenance_type": status.next_maintenance_type,
-                "target_odometer_km": status.target_odometer_km,
-                "remaining_km": status.remaining_km,
-                "last_reading_date": status.last_odometer_date.isoformat()
-                if status.last_odometer_date
-                else None,
-                "daily_average_km": round(average, 3) if average is not None else None,
-                "projected_date": projected_date.isoformat() if projected_date else None,
-                "within_horizon": within_horizon,
-                "issues": issues,
-                "lines": lines,
-            }
+
+    vehicles = [
+        _projection_vehicle(
+            status,
+            packages.get(status.padron, {}),
+            readings.get(status.padron, []),
+            cutoff,
+            horizon_days,
+            masters,
+            select,
         )
-    demand, unresolved = aggregate_projection_needs(needs, cutoff, horizon_days)
-    return {
-        "rules_version": PROJECTION_RULES_VERSION,
-        "cutoff_date": cutoff.isoformat(),
-        "horizon_days": horizon_days,
-        "vehicles": vehicles,
-        "demand": demand,
-        "needs": needs,
-        "unresolved": unresolved,
-        "demand_periods": {
-            str(period): aggregate_projection_needs(needs, cutoff, period)[0]
-            for period in (30, 60, 90)
-        },
-        "unresolved_periods": {
-            str(period): aggregate_projection_needs(needs, cutoff, period)[1]
-            for period in (30, 60, 90)
-        },
-    }
+        for status in statuses
+    ]
+    needs = [line for vehicle in vehicles for line in vehicle["lines"]]
+    return _projection_publication(vehicles, needs, cutoff, horizon_days)
