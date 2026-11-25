@@ -30,3 +30,61 @@ test('exige acceso y muestra el perfil de consulta', async ({ page }) => {
     'Stock: 2026-10-28 · Almacenado',
   );
 });
+
+test('la oficina informa un cambio de contraseña rechazado y mantiene el formulario', async ({
+  page,
+}) => {
+  await page.route('**/auth/me', (route) =>
+    route.fulfill({ json: { enabled: true, role: 'admin', username: 'QA', csrf_token: 'qa' } }),
+  );
+  await page.route('**/system/sources', (route) => route.fulfill({ json: [] }));
+  await page.route('**/auth/password', (route) => {
+    expect(route.request().headers()['x-allin-csrf']).toBe('qa');
+    return route.fulfill({ status: 422, json: { detail: 'Contraseña rechazada' } });
+  });
+  await page.goto('/app');
+  const toolbar = page.getByLabel('Sesión de oficina');
+  await toolbar.getByRole('button', { name: 'Contraseña', exact: true }).click();
+  await toolbar.getByLabel('Contraseña actual').fill('old-synthetic');
+  await toolbar.getByLabel('Contraseña nueva').fill('new-synthetic-password');
+  await toolbar.getByRole('button', { name: 'Cambiar contraseña' }).click();
+  await expect(
+    toolbar.getByText('No se pudo completar el acceso. Inténtalo más tarde.'),
+  ).toBeVisible();
+  await expect(toolbar.getByLabel('Contraseña nueva')).toHaveValue('new-synthetic-password');
+});
+
+test('un reintento de carga sin respuesta pide revisar la ejecución y evita reenviarlo', async ({
+  page,
+}) => {
+  let writes = 0;
+  await page.route('**/auth/me', (route) =>
+    route.fulfill({ json: { enabled: true, role: 'admin', username: 'QA', csrf_token: 'qa' } }),
+  );
+  await page.route('**/system/sources', (route) => route.fulfill({ json: [] }));
+  await page.route('**/system/ingestions', (route) =>
+    route.fulfill({
+      json: [
+        {
+          id: 'qa-review',
+          source: 'stock',
+          status: 'review_required',
+          target_day: '2026-11-25',
+          error: null,
+        },
+      ],
+    }),
+  );
+  await page.route('**/system/ingestions/qa-review/retry', (route) => {
+    writes++;
+    return route.abort();
+  });
+  await page.goto('/app');
+  const toolbar = page.getByLabel('Sesión de oficina');
+  await toolbar.getByText('Actualización de datos', { exact: true }).click();
+  await toolbar.getByRole('button', { name: 'Reintentar carga' }).click();
+  await expect(toolbar.getByRole('alert')).toHaveText(
+    'No se pudo confirmar el reintento. Revisa la ejecución antes de intentarlo otra vez.',
+  );
+  expect(writes).toBe(1);
+});

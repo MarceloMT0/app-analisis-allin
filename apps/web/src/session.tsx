@@ -52,33 +52,8 @@ type Ingestion = {
   target_day: string;
   error: string | null;
 };
-function Freshness({ admin }: { admin: boolean }) {
-  const [open, setOpen] = useState(false);
-  const [retryError, setRetryError] = useState('');
-  const ingestions = useQuery<Ingestion[]>({
-    queryKey: ['office-ingestions'],
-    enabled: admin && open,
-    queryFn: async ({ signal }) => {
-      const response = await fetch('/system/ingestions', { signal });
-      if (!response.ok) throw new Error('Seguimiento no disponible');
-      return response.json() as Promise<Ingestion[]>;
-    },
-    refetchInterval: 60_000,
-  });
-  async function retry(id: string) {
-    const response = await fetch(`/system/ingestions/${id}/retry`, {
-      method: 'POST',
-      headers: sessionHeaders(),
-    });
-    if (!response.ok) {
-      const body = (await response.json()) as { detail?: string };
-      setRetryError(body.detail ?? 'No se pudo reintentar.');
-    } else {
-      setRetryError('');
-      await ingestions.refetch();
-    }
-  }
-  const query = useQuery<SourceState[]>({
+function useOfficeSources() {
+  return useQuery<SourceState[]>({
     queryKey: ['office-sources'],
     queryFn: async () => {
       const response = await fetch('/system/sources');
@@ -87,43 +62,115 @@ function Freshness({ admin }: { admin: boolean }) {
     },
     refetchInterval: 60_000,
   });
+}
+
+function SourceDates() {
+  const query = useOfficeSources();
+  if (query.isError) return <p>Estado no disponible. Se conserva la última publicación.</p>;
+  return query.data?.map((row) => (
+    <p key={row.source}>
+      {sourceNames[row.source]}: {row.last_success_day ?? 'sin verificación automática'} ·{' '}
+      {sourceStates[row.status] ?? 'Estado por revisar'}
+    </p>
+  ));
+}
+
+function useOfficeIngestions(open: boolean) {
+  return useQuery<Ingestion[]>({
+    queryKey: ['office-ingestions'],
+    enabled: open,
+    queryFn: async ({ signal }) => {
+      const response = await fetch('/system/ingestions', { signal });
+      if (!response.ok) throw new Error('Seguimiento no disponible');
+      return response.json() as Promise<Ingestion[]>;
+    },
+    refetchInterval: 60_000,
+  });
+}
+
+async function ingestionRetryError(id: string) {
+  try {
+    const response = await fetch(`/system/ingestions/${id}/retry`, {
+      method: 'POST',
+      headers: sessionHeaders(),
+    });
+    if (response.ok) return '';
+    const body: { detail?: string } | null = await response.json().catch(() => null);
+    return body?.detail ?? 'No se pudo reintentar.';
+  } catch {
+    return 'No se pudo confirmar el reintento. Revisa la ejecución antes de intentarlo otra vez.';
+  }
+}
+
+function useIngestionRetry(refetch: () => Promise<unknown>) {
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
+  async function retry(id: string) {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    try {
+      const failure = await ingestionRetryError(id);
+      setError(failure);
+      if (!failure) await refetch();
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }
+  return { error, busy, retry };
+}
+
+function IngestionRow({
+  row,
+  onRetry,
+  busy,
+}: {
+  row: Ingestion;
+  onRetry: (id: string) => Promise<void>;
+  busy: boolean;
+}) {
+  return (
+    <p>
+      {sourceNames[row.source]} · {row.target_day} ·{' '}
+      {sourceStates[row.status] ?? 'Estado por revisar'}
+      {row.error && <span> · {row.error}</span>}
+      {row.status === 'review_required' && (
+        <button disabled={busy} onClick={() => void onRetry(row.id)}>
+          Reintentar carga
+        </button>
+      )}
+    </p>
+  );
+}
+
+function OfficeIngestions({ open }: { open: boolean }) {
+  const ingestions = useOfficeIngestions(open);
+  const { error, busy, retry } = useIngestionRetry(ingestions.refetch);
+  return (
+    <>
+      <a href="/app/preventivos/importaciones">Revisar importaciones</a>
+      {ingestions.data?.slice(0, 12).map((row) => (
+        <IngestionRow key={row.id} row={row} onRetry={retry} busy={busy} />
+      ))}
+      <p role="alert">{error}</p>
+    </>
+  );
+}
+
+function Freshness({ admin }: { admin: boolean }) {
+  const [open, setOpen] = useState(false);
   return (
     <details onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>Actualización de datos</summary>
-      {query.isError ? (
-        <p>Estado no disponible. Se conserva la última publicación.</p>
-      ) : (
-        query.data?.map((row) => (
-          <p key={row.source}>
-            {sourceNames[row.source]}: {row.last_success_day ?? 'sin verificación automática'} ·{' '}
-            {sourceStates[row.status] ?? 'Estado por revisar'}
-          </p>
-        ))
-      )}
-      {admin && (
-        <>
-          <a href="/app/preventivos/importaciones">Revisar importaciones</a>
-          {ingestions.data?.slice(0, 12).map((row) => (
-            <p key={row.id}>
-              {sourceNames[row.source]} · {row.target_day} ·{' '}
-              {sourceStates[row.status] ?? 'Estado por revisar'}
-              {row.error && <span> · {row.error}</span>}
-              {row.status === 'review_required' && (
-                <button onClick={() => void retry(row.id)}>Reintentar carga</button>
-              )}
-            </p>
-          ))}
-          <p role="alert">{retryError}</p>
-        </>
-      )}
+      <SourceDates />
+      {admin && <OfficeIngestions open={open} />}
     </details>
   );
 }
 
-export function SessionBoundary({ children }: { children: ReactNode }) {
-  const client = useQueryClient();
-  const [error, setError] = useState('');
-  const [passwordForm, setPasswordForm] = useState(false);
+function useOfficeSession() {
   const query = useQuery({
     queryKey: ['session'],
     queryFn: () => auth('me'),
@@ -132,6 +179,10 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
     refetchInterval: 60_000,
   });
   currentSession = query.data;
+  return query;
+}
+
+function useSessionHeight(enabled: boolean) {
   const sessionBar = useRef<HTMLElement>(null);
   useEffect(() => {
     const bar = sessionBar.current;
@@ -148,7 +199,14 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
       observer.disconnect();
       document.documentElement.style.removeProperty('--office-session-height');
     };
-  }, [query.data?.enabled]);
+  }, [enabled]);
+  return sessionBar;
+}
+
+function useSessionActions() {
+  const client = useQueryClient();
+  const [error, setError] = useState('');
+
   async function login(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -165,12 +223,14 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
       setError((reason as Error).message);
     }
   }
+
   async function logout() {
     await auth('logout', {});
     currentSession = undefined;
     client.clear();
     window.location.reload();
   }
+
   async function changePassword(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -184,64 +244,106 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
       setError((reason as Error).message);
     }
   }
+  return { error, login, logout, changePassword };
+}
+
+function LoginPrompt({
+  login,
+  error,
+}: {
+  login: (event: FormEvent<HTMLFormElement>) => Promise<void>;
+  error?: string;
+}) {
+  return (
+    <main className="office-login">
+      <h1>appAllin</h1>
+      <p>Accede con tu cuenta de oficina.</p>
+      <form onSubmit={login}>
+        <label>
+          Usuario
+          <input name="username" autoComplete="username" required maxLength={80} />
+        </label>
+        <label>
+          Contraseña
+          <input
+            name="password"
+            type="password"
+            autoComplete="current-password"
+            required
+            maxLength={200}
+          />
+        </label>
+        <button type="submit">Ingresar</button>
+      </form>
+      <p role="alert">{error}</p>
+    </main>
+  );
+}
+
+function ChangePasswordForm({
+  changePassword,
+  error,
+}: Pick<ReturnType<typeof useSessionActions>, 'changePassword' | 'error'>) {
+  return (
+    <form onSubmit={changePassword}>
+      <input
+        aria-label="Contraseña actual"
+        name="current"
+        type="password"
+        autoComplete="current-password"
+        required
+      />
+      <input
+        aria-label="Contraseña nueva"
+        name="next"
+        type="password"
+        autoComplete="new-password"
+        minLength={12}
+        required
+      />
+      <button type="submit">Cambiar contraseña</button>
+      <span role="alert">{error}</span>
+    </form>
+  );
+}
+
+function SessionBar({
+  session,
+  actions,
+  bar,
+}: {
+  session: Session;
+  actions: ReturnType<typeof useSessionActions>;
+  bar: ReturnType<typeof useSessionHeight>;
+}) {
+  const [passwordForm, setPasswordForm] = useState(false);
+  const admin = session.role === 'admin';
+  return (
+    <aside ref={bar} className="office-session" aria-label="Sesión de oficina">
+      <span>
+        {session.username} · {admin ? 'Administrador' : 'Solo consulta'}
+      </span>
+      <Freshness admin={admin} />
+      <button onClick={() => setPasswordForm((visible) => !visible)}>Contraseña</button>
+      <button onClick={() => void actions.logout()}>Cerrar sesión</button>
+      {passwordForm && (
+        <ChangePasswordForm changePassword={actions.changePassword} error={actions.error} />
+      )}
+    </aside>
+  );
+}
+
+export function SessionBoundary({ children }: { children: ReactNode }) {
+  const query = useOfficeSession();
+  const actions = useSessionActions();
+  const bar = useSessionHeight(Boolean(query.data?.enabled));
   if (query.isPending) return <main className="office-login">Conectando con appAllin…</main>;
   if (!query.data || query.isError)
-    return (
-      <main className="office-login">
-        <h1>appAllin</h1>
-        <p>Accede con tu cuenta de oficina.</p>
-        <form onSubmit={login}>
-          <label>
-            Usuario
-            <input name="username" autoComplete="username" required maxLength={80} />
-          </label>
-          <label>
-            Contraseña
-            <input
-              name="password"
-              type="password"
-              autoComplete="current-password"
-              required
-              maxLength={200}
-            />
-          </label>
-          <button type="submit">Ingresar</button>
-        </form>
-        <p role="alert">{error || query.error?.message}</p>
-      </main>
-    );
+    return <LoginPrompt login={actions.login} error={actions.error || query.error?.message} />;
   if (!query.data.enabled) return children;
   return (
     <>
-      <aside ref={sessionBar} className="office-session" aria-label="Sesión de oficina">
-        <span>
-          {query.data.username} · {query.data.role === 'admin' ? 'Administrador' : 'Solo consulta'}
-        </span>
-        <Freshness admin={query.data.role === 'admin'} />
-        <button onClick={() => setPasswordForm(!passwordForm)}>Contraseña</button>
-        <button onClick={() => void logout()}>Cerrar sesión</button>
-        {passwordForm && (
-          <form onSubmit={changePassword}>
-            <input
-              aria-label="Contraseña actual"
-              name="current"
-              type="password"
-              autoComplete="current-password"
-              required
-            />
-            <input
-              aria-label="Contraseña nueva"
-              name="next"
-              type="password"
-              autoComplete="new-password"
-              minLength={12}
-              required
-            />
-            <button type="submit">Cambiar contraseña</button>
-            <span role="alert">{error}</span>
-          </form>
-        )}
-      </aside>
+      <SessionBar session={query.data} actions={actions} bar={bar} />
       {children}
     </>
   );
