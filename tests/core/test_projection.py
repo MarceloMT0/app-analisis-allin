@@ -2,6 +2,7 @@ from dataclasses import replace
 from datetime import date, timedelta
 from types import SimpleNamespace
 
+import pytest
 from allin_core import (
     AnalysisMovement,
     OdometerReading,
@@ -177,6 +178,28 @@ def test_projection_does_not_invent_date_without_sixty_continuous_days():
     vehicle = result["vehicles"][0]
     assert vehicle["projected_date"] is None
     assert vehicle["issues"] == ["PROMEDIO_INSUFICIENTE"]
+    assert not result["demand"]
+
+
+@pytest.mark.parametrize(
+    ("series", "expected_issue"),
+    [
+        ([], "SIN_KILOMETRAJE"),
+        (readings(40), "KILOMETRAJE_DESACTUALIZADO"),
+        ([OdometerReading(date(2026, 3, 3), 5_000)], "PROMEDIO_INSUFICIENTE"),
+        (readings(61)[:20] + readings(61)[21:], "PROMEDIO_INSUFICIENTE"),
+        ([replace(item, distance_km=0) for item in readings(61)], "PROMEDIO_NO_POSITIVO"),
+    ],
+    ids=["missing", "stale", "baseline-only", "gap", "no-travel"],
+)
+def test_projection_keeps_separate_kilometer_review_reasons(series, expected_issue):
+    package, master = sources()
+    result = build_preventive_projection(
+        [status()], package, {"564": series}, master, date(2026, 3, 3), **selection()
+    )
+    vehicle = result["vehicles"][0]
+    assert vehicle["projected_date"] is None
+    assert vehicle["issues"] == [expected_issue]
     assert not result["demand"]
 
 
