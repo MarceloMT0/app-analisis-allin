@@ -17,19 +17,21 @@ class HistoricalPublicationBlocks:
 def publish_historical_rows(session, run, intervals, blocks, chunk_size):
     if not intervals:
         return {"intervals": 0, "intervals_copied": 0}
-    model = DerivedHistoricalLifeInterval
-    if session.get_bind().dialect.name != "postgresql":
-        for start in range(0, len(intervals), chunk_size):
-            session.execute(
-                insert(model),
-                [
-                    dict(asdict(interval), calculation_run_id=run.id, batch_id=run.batch_id)
-                    for interval in intervals[start : start + chunk_size]
-                ],
-            )
-        return {"intervals": len(intervals), "intervals_copied": 0}
+    if session.get_bind().dialect.name == "postgresql":
+        return _publish_postgresql_intervals(session, run, intervals, blocks)
+    for start in range(0, len(intervals), chunk_size):
+        session.execute(
+            insert(DerivedHistoricalLifeInterval),
+            [
+                dict(asdict(interval), calculation_run_id=run.id, batch_id=run.batch_id)
+                for interval in intervals[start : start + chunk_size]
+            ],
+        )
+    return {"intervals": len(intervals), "intervals_copied": 0}
 
-    table = model.__table__
+
+def _publish_postgresql_intervals(session, run, intervals, blocks):
+    table = DerivedHistoricalLifeInterval.__table__
     stage = "allin_historical_rows_upload"
     fields = tuple(
         column.name
