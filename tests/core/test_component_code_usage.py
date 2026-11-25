@@ -203,7 +203,7 @@ def test_only_external_replacement_closes_existing_exact_code_use():
             **fields,
             "id": "install",
             "condition": "new",
-            "performed_on": "2026-09-04",
+            "performed_on": "2026-09-05",
             "odometer_km": 1170,
             "code": "OTHER.N",
         },
@@ -224,4 +224,17 @@ def test_only_external_replacement_closes_existing_exact_code_use():
     assert rows["FILTER.N"]["distance_km"] == 170
     assert rows["FILTER.N"]["end"]["intervention_id"] == "install"
     assert rows["OTHER.N"]["distance_km"] == 30
+
+
+def test_closed_installed_code_can_use_confirmed_anchors_at_equal_odometer():
+    base = context(
+        sales=[],
+        cutoff=date(2026, 9, 5),
+        readings=[OdometerReading(date(2026, 9, 1), 1000)],
+    )
+    changes = [confirmation(2, "FILTER.N", 1040), confirmation(3, "OTHER.N", 1040)]
+    rows = {row["code"]: row for row in build_component_code_usages(base, changes)}
+    assert rows["FILTER.N"]["status"] == "reemplazado"
+    assert rows["FILTER.N"]["distance_km"] == 0
+    assert rows["OTHER.N"]["status"] == "revisar"
     assert empty_code_usage("FILTER.N")["distance_km"] is None
