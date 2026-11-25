@@ -589,6 +589,14 @@ def test_panel_reads_only_summary_columns_without_per_vehicle_queries(session_fa
         event.remove(engine, "before_cursor_execute", observed)
 
 
+def test_panel_priority_before_first_calculation_returns_imported_vehicles(session_factory):
+    response = asyncio.run(_request("GET", "/preventivos/panel", params={"sort": "priority"}))
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["calculation_id"] is None
+    assert [item["padron"] for item in body["items"]] == ["500"]
+
+
 def test_panel_paginates_all_vehicles_and_escapes_search(session_factory) -> None:
     with session_factory() as session:
         batch_id = session.scalar(select(ImportBatch.id))

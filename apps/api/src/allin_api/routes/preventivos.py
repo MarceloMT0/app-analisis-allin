@@ -127,6 +127,16 @@ def _vehicle_summary(
     )
 
 
+def preventive_publication(session: DatabaseSession, calculation_id: UUID | None = None):
+    if calculation_id is None:
+        batch = _latest_batch(session)
+        return batch, _latest_calculation_run(session, batch.id)
+    run = published_run(session, calculation_id, "preventive_status")
+    if run is None:
+        raise HTTPException(404, "La publicación solicitada no está disponible.")
+    return session.get(ImportBatch, run.batch_id), run
+
+
 def _latest_calculation_run(session: Session, batch_id: UUID) -> CalculationRun | None:
     run = latest_run(session, "preventive_status", batch_id)
     from allin_persistence.telemetry import publication
@@ -392,16 +402,7 @@ def get_padron_detail(
     padron: str, session: DatabaseSession, calculation_id: UUID | None = None
 ) -> PadronDetail:
     normalized_padron = normalize_identifier(padron)
-    if calculation_id is not None:
-        calculation_run = published_run(session, calculation_id, "preventive_status")
-        if calculation_run is None:
-            raise HTTPException(
-                status_code=404, detail="La publicación solicitada no está disponible."
-            )
-        batch = session.get(ImportBatch, calculation_run.batch_id)
-    else:
-        batch = _latest_batch(session)
-        calculation_run = _latest_calculation_run(session, batch.id)
+    batch, calculation_run = preventive_publication(session, calculation_id)
     vehicle = session.scalar(
         select(ImportedVehicle).where(
             ImportedVehicle.batch_id == batch.id,

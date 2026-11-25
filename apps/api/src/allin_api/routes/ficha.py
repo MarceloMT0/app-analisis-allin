@@ -58,6 +58,7 @@ from allin_api.routes.preventivos import (
     _latest_calculation_run,
     _preventive_status_read,
     _rounded_optional,
+    preventive_publication,
 )
 
 router = APIRouter(prefix="/ficha", tags=["ficha"])
@@ -168,16 +169,6 @@ def _vehicle_read(
     )
 
 
-def _ficha_publication(session, calculation_id=None):
-    if calculation_id is None:
-        batch = _latest_batch(session)
-        return batch, _latest_calculation_run(session, batch.id)
-    run = published_run(session, calculation_id, "preventive_status")
-    if run is None:
-        raise HTTPException(404, "La publicación solicitada no está disponible.")
-    return session.get(ImportBatch, run.batch_id), run
-
-
 @router.get("/padrones/{padron}/ultimas-salidas", response_model=FichaRecentOutputsRead)
 def get_recent_component_outputs(
     padron: str,
@@ -187,7 +178,7 @@ def get_recent_component_outputs(
     system: Annotated[str, Query(max_length=200)] = "",
     site: Annotated[list[str] | None, Query()] = None,
 ) -> FichaRecentOutputsRead:
-    batch, run = _ficha_publication(session, calculation_id)
+    batch, run = preventive_publication(session, calculation_id)
     vehicle = normalize_identifier(padron)
     if not session.scalar(
         select(ImportedVehicle.id).where(
@@ -243,7 +234,7 @@ def get_vehicle_outputs(
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
 ) -> FichaVehicleOutputsRead:
-    batch, run = _ficha_publication(session, calculation_id)
+    batch, run = preventive_publication(session, calculation_id)
     vehicle = normalize_identifier(padron)
     if not session.scalar(
         select(ImportedVehicle.id).where(
@@ -375,7 +366,7 @@ def list_ficha_components(
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
 ) -> FichaComponentPanelRead:
-    batch, run = _ficha_publication(session, calculation_id)
+    batch, run = preventive_publication(session, calculation_id)
     available = False
     if run is None:
         items, total, systems = [], 0, []
@@ -483,7 +474,7 @@ def compare_ficha_components(
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
 ) -> FichaCriticalComparisonRead:
     manual = _manual_comparison_selection(scope, components or [], systems or [])
-    batch, run = _ficha_publication(session, calculation_id)
+    batch, run = preventive_publication(session, calculation_id)
     source_rows, selections = _comparison_inputs(session, batch, run, scope, manual)
     comparison = build_critical_component_comparison(
         source_rows,
@@ -568,7 +559,7 @@ def get_ficha_component(
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
 ) -> FichaComponentDetailRead:
-    batch, run = _ficha_publication(session, calculation_id)
+    batch, run = preventive_publication(session, calculation_id)
     prepared = (
         get_payload(session, run.id, "ficha-detail", identity(component, system)) if run else None
     )
@@ -725,7 +716,7 @@ def list_ficha_vehicles(
 def get_ficha_vehicle(
     padron: str, session: DatabaseSession, calculation_id: UUID | None = None
 ) -> FichaVehicleDetailRead:
-    batch, run = _ficha_publication(session, calculation_id)
+    batch, run = preventive_publication(session, calculation_id)
     normalized_padron = normalize_identifier(padron)
     vehicle = session.scalar(
         select(ImportedVehicle).where(
