@@ -1,6 +1,9 @@
 import json
+import os
+import sys
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -31,6 +34,42 @@ def _new_cache(session, batch_id, *, force=False):
 def _broken_deflate(payload):
     # The gzip header stays valid. The first DEFLATE block has a reserved type.
     return payload[:10] + b"\xff" + payload[11:]
+
+
+def test_cache_report_includes_native_process_memory():
+    assert phase_cache.peak_memory_bytes() > 0
+
+
+def test_unix_worker_peak_is_reported_in_bytes(monkeypatch):
+    fake_resource = SimpleNamespace(
+        RUSAGE_SELF=0, getrusage=lambda _: SimpleNamespace(ru_maxrss=42)
+    )
+    monkeypatch.setitem(sys.modules, "resource", fake_resource)
+    with monkeypatch.context() as context:
+        context.setattr(os, "name", "posix")
+        peak = phase_cache.peak_memory_bytes()
+    assert peak == 42 * 1024
+
+
+def test_phase_timings_record_completed_and_failed_calls(monkeypatch):
+    ticks = iter((1.0, 1.25, 2.0, 2.125))
+    monkeypatch.setattr(phase_cache, "perf_counter", lambda: next(ticks))
+    observer = SimpleNamespace(metrics={})
+    token = phase_cache.current_phases.set(observer)
+
+    @phase_cache.timed_phase("synthetic")
+    def compute(fail):
+        if fail:
+            raise RuntimeError("QA")
+        return 17
+
+    try:
+        assert compute(False) == 17
+        with pytest.raises(RuntimeError, match="QA"):
+            compute(True)
+    finally:
+        phase_cache.current_phases.reset(token)
+    assert observer.metrics == {"synthetic": {"ms": 375.0, "calls": 2}}
 
 
 def test_historical_event_fast_path_keeps_the_canonical_tuple_bytes():
