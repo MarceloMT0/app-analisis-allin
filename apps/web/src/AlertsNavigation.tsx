@@ -19,7 +19,7 @@ function followAlertView(event: MouseEvent<HTMLAnchorElement>, href: string) {
   navigate(href);
 }
 
-export function AlertsNavigation({ settings = false }: { settings?: boolean }) {
+export function AlertsNavigation({ settings }: { settings?: boolean }) {
   return (
     <nav className="sa-navigation" aria-label="Vistas de Alertas">
       {alertViews.map(({ href, label, Icon, settings: settingsView }) => (
@@ -27,7 +27,7 @@ export function AlertsNavigation({ settings = false }: { settings?: boolean }) {
           key={href}
           href={href}
           onClick={(event) => followAlertView(event, href)}
-          aria-current={settingsView === settings ? 'page' : undefined}
+          aria-current={settingsView === Boolean(settings) ? 'page' : undefined}
         >
           <Icon size={18} aria-hidden="true" /> {label}
         </PartsLink>

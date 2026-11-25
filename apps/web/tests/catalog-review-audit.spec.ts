@@ -26,6 +26,7 @@ test('a saved technical catalog page still shows the last results after values a
   );
   await page.getByRole('button', { name: 'Anterior', exact: true }).click();
   await expect(table.getByRole('row')).toHaveCount(51);
+  expect(new URL(page.url()).searchParams.has('offset')).toBe(false);
   await expect(page.getByRole('navigation', { name: 'Valores técnicos' })).toContainText(
     '1–50 de 52',
   );
@@ -78,4 +79,57 @@ test('Alertas links mark the current view and return to the saved inbox filters'
   expect(filters.get('kind')).toBe('overdue');
   expect(filters.get('query')).toBe('ERP*');
   expect(filters.get('alertsCalculation')).toBe('run-qa');
+});
+
+test('an observation switches to another affected bus without losing its review context', async ({
+  page,
+}) => {
+  const code = 'QA-OBS';
+  const returnTo = '/app/catalogo/codigos?view=revision&offset=25';
+  const issue = {
+    kind: 'compatibility_missing_data',
+    message: 'Datos técnicos pendientes.',
+    family: '',
+    activity: '',
+    source_row: null,
+    padrons: ['QA-17', 'QA-23'],
+  };
+  await page.route(`**/componentes/${code}`, (route) =>
+    route.fulfill({
+      json: {
+        item: {
+          code,
+          observations: [issue],
+          effective_component: 'MOTOR',
+          effective_system: 'MOTOR',
+        },
+      },
+    }),
+  );
+  await page.route('**/ficha/padrones/**', (route) =>
+    route.fulfill({ status: 404, json: { detail: 'Ficha sintética' } }),
+  );
+  await page.goto(
+    `/app/flota/vehiculos/QA-17?${new URLSearchParams({
+      vehicleSection: 'technical',
+      reviewCode: code,
+      reviewIssue: issue.kind,
+      reviewReturn: returnTo,
+    })}`,
+  );
+  const context = page.getByRole('region', { name: 'Observación a revisar', exact: true });
+  await expect(context).toContainText(issue.message);
+  const vehicle = context.getByRole('combobox', { name: 'Vehículo con datos pendientes' });
+  await expect(vehicle).toHaveValue('QA-17');
+  await vehicle.selectOption('QA-23');
+  await expect(page).toHaveURL(/\/app\/flota\/vehiculos\/QA-23\?/);
+  await expect(vehicle).toHaveValue('QA-23');
+  const params = new URL(page.url()).searchParams;
+  expect(params.get('vehicleSection')).toBe('technical');
+  expect(params.get('reviewPadron')).toBe('QA-23');
+  expect(params.get('reviewCode')).toBe(code);
+  await expect(context.getByRole('link', { name: 'Volver a Con observaciones' })).toHaveAttribute(
+    'href',
+    returnTo,
+  );
 });

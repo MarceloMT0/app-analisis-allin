@@ -61,13 +61,13 @@ function filteredCatalogValues(
   const matches = textSearch(query);
   return values.filter((value) => {
     if (attribute && value.attribute !== attribute) return false;
-    return matches.fields([value.label, ...(aliasLabels.get(value.id) ?? [])]);
+    return matches.fields([value.label, ...(aliasLabels.get(value.id) || [])]);
   });
 }
 
 function catalogOffset(rawOffset: number, total: number) {
   const requested = Math.floor(rawOffset / pageSize);
-  const last = Math.floor(Math.max(total - 1, 0) / pageSize);
+  const last = Math.max(0, Math.ceil(total / pageSize) - 1);
   return Math.min(requested, last) * pageSize;
 }
 
