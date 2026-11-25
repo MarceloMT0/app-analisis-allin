@@ -3,8 +3,9 @@ from __future__ import annotations
 import re
 from bisect import bisect_right
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
+from itertools import islice
 from typing import Any
 
 from allin_core.identifiers import (
@@ -18,6 +19,7 @@ STATUS_OPERATIVE = "OPERATIVO"
 TEXT_NO_PLAN = "Sin plan de mantenimiento"
 TEXT_NO_RECORD = "Sin registro"
 MIN_CUTOFF_SOURCE_RECORDS_PER_DAY = 20
+_DUE_TOLERANCE_KM = 0.001
 
 
 def normalize_family(value: Any) -> str:
@@ -386,6 +388,285 @@ def _empty_status(
     )
 
 
+def _daily_odometer_history(readings):
+    ordered = sorted(readings, key=lambda item: (item.reading_date, item.source_order))
+    cumulative = 0.0
+    daily_history = []
+    for reading in ordered:
+        cumulative += float(reading.distance_km)
+        if daily_history and daily_history[-1][0] == reading.reading_date:
+            daily_history[-1] = (reading.reading_date, cumulative)
+        else:
+            daily_history.append((reading.reading_date, cumulative))
+    return daily_history
+
+
+def _principal_maintenance_events(events):
+    principal = []
+    for event in events:
+        maintenance = normalize_maintenance_type(event.maintenance_type)
+        if maintenance != "MP0":
+            principal.append(replace(event, maintenance_type=maintenance))
+    return sorted(
+        principal,
+        key=lambda item: (item.performed_on, item.source == "app", item.source_order),
+    )
+
+
+def _last_maintenance_fields(event):
+    if event is None:
+        return {
+            "last_maintenance_type": TEXT_NO_RECORD,
+            "last_maintenance_date": None,
+            "last_work_order": None,
+            "last_maintenance_source": None,
+        }
+    return {
+        "last_maintenance_type": event.maintenance_type,
+        "last_maintenance_date": event.performed_on,
+        "last_work_order": event.work_order,
+        "last_maintenance_source": event.source,
+    }
+
+
+def _first_crossing(daily_history, target, default=None):
+    return next((reading_date for reading_date, total in daily_history if total >= target), default)
+
+
+def _vehicle_states(operational_status, base_state, display_state):
+    if normalize_identifier(operational_status).upper() != STATUS_OPERATIVE:
+        return "Inoperativo", "Inoperativo"
+    return base_state, display_state
+
+
+def _special_target_state(remaining, due, daily_history, last_odometer_date, cutoff_date):
+    if remaining < -_DUE_TOLERANCE_KM:
+        crossing = _first_crossing(daily_history, due.target_odometer_km)
+        if crossing is None or crossing > cutoff_date:
+            issue = PreventiveIssue(
+                "CRUCE_MP_EXTRAORDINARIO_NO_LOCALIZADO",
+                "El hito del MP extraordinario fue superado, pero su fecha de cruce no es válida.",
+            )
+            return "Revisar", "Revisar", crossing, remaining, (issue,)
+        state = f"Vencido {due.maintenance_type}"
+        return state, state, crossing, remaining, ()
+    if abs(remaining) <= _DUE_TOLERANCE_KM:
+        crossing = _first_crossing(daily_history, due.target_odometer_km, last_odometer_date)
+        state = f"Corresponde {due.maintenance_type}"
+        return state, state, crossing, 0.0, ()
+    return "Al dia", f"Proximo {due.maintenance_type}", None, remaining, ()
+
+
+def _special_anchor(event, remaining, daily_history, current_odometer):
+    if event is None or not remaining < 0:
+        return None, None, None
+    _, anchor_date, odometer, source = _maintenance_anchor(event, daily_history)
+    if (
+        anchor_date is not None
+        and odometer is not None
+        and 0 < odometer <= current_odometer
+        and (event.performed_on - anchor_date).days <= 7
+    ):
+        return anchor_date, odometer, source
+    return None, None, None
+
+
+def _extraordinary_status(common, daily_history, due, latest_event, cutoff_date):
+    current = common["current_odometer_km"]
+    remaining = due.target_odometer_km - current
+    base_state, display_state, crossing, remaining, issues = _special_target_state(
+        remaining, due, daily_history, common["last_odometer_date"], cutoff_date
+    )
+    base_state, display_state = _vehicle_states(
+        common["operational_status"], base_state, display_state
+    )
+    anchor_date, anchor_km, anchor_source = _special_anchor(
+        latest_event, remaining, daily_history, current
+    )
+    return PreventiveStatus(
+        **common,
+        **_last_maintenance_fields(latest_event),
+        last_maintenance_odometer_km=anchor_km,
+        odometer_anchor_date=anchor_date,
+        odometer_anchor_source=anchor_source,
+        next_maintenance_type=due.maintenance_type,
+        interval_km=None,
+        target_odometer_km=due.target_odometer_km,
+        remaining_km=remaining,
+        base_state=base_state,
+        display_state=display_state,
+        crossing_date=crossing,
+        issues=issues,
+    )
+
+
+def _ordinary_sequence_issues(event, sequence_rule, cutoff_date):
+    issues = []
+    last_maintenance, next_maintenance = event.maintenance_type, sequence_rule.next_maintenance
+    last_order = maintenance_order(last_maintenance)
+    next_order = maintenance_order(next_maintenance)
+    if last_order is not None and next_order is not None and next_order > last_order + 1:
+        missing_orders = ", ".join(str(value) for value in range(last_order + 1, next_order))
+        issues.append(
+            PreventiveIssue(
+                "SECUENCIA_INCOMPLETA",
+                "Secuencia del plan incompleta: "
+                f"despues de {last_maintenance} sigue {next_maintenance}; "
+                f"falta orden {missing_orders}.",
+            )
+        )
+    if (cutoff_date - event.performed_on).days > 365:
+        issues.append(
+            PreventiveIssue(
+                "MP_REGISTRO_ANTIGUO",
+                "El ultimo MP registrado tiene mas de 365 dias; revisar vigencia del dato.",
+            )
+        )
+    return issues
+
+
+def _ordinary_anchor_issue(event, anchor_date, anchor_odometer, current_odometer):
+    if anchor_date is None or anchor_odometer is None:
+        return PreventiveIssue(
+            "KM_ANCLA_NO_DISPONIBLE",
+            (
+                "Todavia no existe kilometraje importado para la fecha del ultimo MP."
+                if event.source == "app" and event.odometer_km is None
+                else "No existe kilometraje anterior o igual a la fecha del ultimo MP."
+            ),
+        )
+    gap = (event.performed_on - anchor_date).days
+    if event.source != "app" and gap > 7:
+        return PreventiveIssue(
+            "KM_ANCLA_DESACTUALIZADO",
+            f"La lectura anterior al ultimo MP tiene {gap} dias de diferencia.",
+        )
+    if anchor_odometer <= 0 or current_odometer <= 0:
+        return PreventiveIssue(
+            "KM_INVALIDO",
+            "El kilometraje del ultimo MP o el kilometraje actual no es positivo.",
+        )
+    if current_odometer < anchor_odometer:
+        return PreventiveIssue(
+            "KM_REGRESIVO",
+            "El kilometraje actual es menor que el kilometraje registrado en el ultimo MP.",
+        )
+    return None
+
+
+def _ordinary_target_state(common, daily_history, target, remaining, cutoff_date, issues):
+    next_maintenance = common["next_maintenance_type"]
+    if remaining < -_DUE_TOLERANCE_KM:
+        crossing = _first_crossing(daily_history, target)
+        if crossing is None:
+            issues.append(
+                PreventiveIssue(
+                    "CRUCE_KM_NO_LOCALIZADO",
+                    "El kilometraje objetivo fue superado, pero no se pudo "
+                    "localizar la fecha de cruce.",
+                )
+            )
+            return "Revisar", "Revisar", crossing, remaining
+        if crossing > cutoff_date:
+            issues.append(
+                PreventiveIssue(
+                    "CRUCE_POSTERIOR_CORTE",
+                    "La fecha de cruce del MP es posterior a FECHA_CORTE.",
+                )
+            )
+            return "Revisar", "Revisar", crossing, remaining
+        state = f"Vencido {next_maintenance}"
+        return state, state, crossing, remaining
+    if abs(remaining) <= _DUE_TOLERANCE_KM:
+        crossing = _first_crossing(daily_history, target, common["last_odometer_date"])
+        state = f"Corresponde {next_maintenance}"
+        return state, state, crossing, 0.0
+    display = (
+        f"Proximo {next_maintenance}"
+        if remaining <= max(1000.0, common["interval_km"] * 0.2)
+        else "Al dia"
+    )
+    return "Al dia", display, None, remaining
+
+
+def _ordinary_status(common, daily_history, event, sequence_rule, cutoff_date):
+    issues = _ordinary_sequence_issues(event, sequence_rule, cutoff_date)
+    common = (
+        common
+        | _last_maintenance_fields(event)
+        | {
+            "next_maintenance_type": sequence_rule.next_maintenance,
+            "interval_km": sequence_rule.interval_km,
+        }
+    )
+    current = common["current_odometer_km"]
+    index, anchor_date, anchor_odometer, anchor_source = _maintenance_anchor(event, daily_history)
+    anchor = {
+        "last_maintenance_odometer_km": anchor_odometer,
+        "odometer_anchor_date": anchor_date,
+        "odometer_anchor_source": anchor_source,
+    }
+    issue = _ordinary_anchor_issue(event, anchor_date, anchor_odometer, current)
+    if issue is not None:
+        empty = _empty_status(**common, base_state="Revisar", issues=(*issues, issue))
+        return replace(empty, **anchor)
+
+    target = anchor_odometer + sequence_rule.interval_km
+    remaining = target - current
+    base_state, display_state, crossing, remaining = _ordinary_target_state(
+        common, islice(daily_history, index + 1, None), target, remaining, cutoff_date, issues
+    )
+    base_state, display_state = _vehicle_states(
+        common["operational_status"], base_state, display_state
+    )
+    return PreventiveStatus(
+        **common,
+        **anchor,
+        target_odometer_km=target,
+        remaining_km=remaining,
+        base_state=base_state,
+        display_state=display_state,
+        crossing_date=crossing,
+        issues=tuple(issues),
+    )
+
+
+def _status_without_ordinary_mp(common, latest_event):
+    if latest_event is None:
+        return _empty_status(
+            **common,
+            next_maintenance_type=TEXT_NO_RECORD,
+            base_state=TEXT_NO_RECORD,
+            issues=(PreventiveIssue("BUS_SIN_ULTIMO_MP", "No existe un ultimo MP registrado."),),
+        )
+    return _empty_status(
+        **common,
+        **_last_maintenance_fields(latest_event),
+        base_state="Revisar",
+        issues=(
+            PreventiveIssue(
+                "BUS_SIN_ULTIMO_MP_ORDINARIO",
+                "Hay mantenimientos registrados, pero falta un MP ordinario "
+                "para continuar el ciclo.",
+            ),
+        ),
+    )
+
+
+def _due_extraordinary(plan, events, family_key, current, daily_history):
+    special_names = {
+        rule.special_maintenance
+        for (rule_family, _), rules in plan.specials.items()
+        if rule_family == family_key
+        for rule in rules
+    }
+    last_special = next(
+        (event for event in reversed(events) if event.maintenance_type in special_names), None
+    )
+    checkpoint = _odometer_at_event(last_special, daily_history) if last_special else None
+    return due_special_maintenance(plan, family_key, current, checkpoint)
+
+
 def calculate_preventive_status(
     *,
     padron: str,
@@ -396,441 +677,42 @@ def calculate_preventive_status(
     plan: PreventivePlan,
     cutoff_date: date,
 ) -> PreventiveStatus:
-    normalized_padron = normalize_identifier(padron)
     family_key = normalize_family(family)
-    status_key = normalize_identifier(operational_status).upper()
-
-    ordered_readings = sorted(readings, key=lambda item: (item.reading_date, item.source_order))
-    cumulative = 0.0
-    daily_history: list[tuple[date, float]] = []
-    for reading in ordered_readings:
-        cumulative += float(reading.distance_km)
-        if daily_history and daily_history[-1][0] == reading.reading_date:
-            daily_history[-1] = (reading.reading_date, cumulative)
-        else:
-            daily_history.append((reading.reading_date, cumulative))
-    current_odometer = daily_history[-1][1] if daily_history else 0.0
-    last_odometer_date = daily_history[-1][0] if daily_history else None
-
-    if family_key not in {key[0] for key in plan.sequence}:
+    daily_history = _daily_odometer_history(readings)
+    last_odometer_date, current = daily_history[-1] if daily_history else (None, 0.0)
+    common = {
+        "padron": normalize_identifier(padron),
+        "family": family,
+        "operational_status": operational_status,
+        "current_odometer_km": current,
+        "last_odometer_date": last_odometer_date,
+    }
+    family_rules = {
+        mp: rule for (rule_family, mp), rule in plan.sequence.items() if rule_family == family_key
+    }
+    if not family_rules:
         return _empty_status(
-            padron=normalized_padron,
-            family=family,
-            operational_status=operational_status,
-            current_odometer_km=current_odometer,
-            last_odometer_date=last_odometer_date,
+            **common,
             next_maintenance_type=TEXT_NO_PLAN,
             base_state=TEXT_NO_PLAN,
             issues=(
                 PreventiveIssue(
-                    "FAMILIA_SIN_PLAN_MP",
-                    "No existe un plan preventivo activo para la familia.",
+                    "FAMILIA_SIN_PLAN_MP", "No existe un plan preventivo activo para la familia."
                 ),
             ),
         )
 
-    principal_events = [
-        MaintenanceEvent(
-            performed_on=event.performed_on,
-            maintenance_type=normalize_maintenance_type(event.maintenance_type),
-            work_order=event.work_order,
-            source=event.source,
-            source_order=event.source_order,
-            odometer_km=event.odometer_km,
-        )
-        for event in maintenance_events
-        if normalize_maintenance_type(event.maintenance_type) != "MP0"
-    ]
-    principal_events.sort(
-        key=lambda item: (
-            item.performed_on,
-            1 if item.source == "app" else 0,
-            item.source_order,
-        )
-    )
-    special_names = {
-        rule.special_maintenance
-        for (rule_family, _base), rules in plan.specials.items()
-        if rule_family == family_key
-        for rule in rules
-    }
-    last_special_event = next(
-        (event for event in reversed(principal_events) if event.maintenance_type in special_names),
+    principal_events = _principal_maintenance_events(maintenance_events)
+    latest = principal_events[-1] if principal_events else None
+    due = _due_extraordinary(plan, principal_events, family_key, current, daily_history)
+    if due is not None:
+        return _extraordinary_status(common, daily_history, due, latest, cutoff_date)
+
+    ordinary = next(
+        (event for event in reversed(principal_events) if event.maintenance_type in family_rules),
         None,
     )
-    special_checkpoint = (
-        _odometer_at_event(last_special_event, daily_history) if last_special_event else None
-    )
-    due_special = due_special_maintenance(
-        plan,
-        family_key,
-        current_odometer,
-        special_checkpoint,
-    )
-    if due_special is not None:
-        remaining = due_special.target_odometer_km - current_odometer
-        epsilon = 0.001
-        crossing_date = None
-        base_state = "Al dia"
-        display_state = f"Proximo {due_special.maintenance_type}"
-        issues: list[PreventiveIssue] = []
-        if remaining < -epsilon:
-            crossing_date = next(
-                (
-                    reading_date
-                    for reading_date, total in daily_history
-                    if total >= due_special.target_odometer_km
-                ),
-                None,
-            )
-            if crossing_date is None or crossing_date > cutoff_date:
-                base_state = "Revisar"
-                display_state = "Revisar"
-                issues.append(
-                    PreventiveIssue(
-                        "CRUCE_MP_EXTRAORDINARIO_NO_LOCALIZADO",
-                        "El hito del MP extraordinario fue superado, "
-                        "pero su fecha de cruce no es válida.",
-                    )
-                )
-            else:
-                base_state = f"Vencido {due_special.maintenance_type}"
-                display_state = base_state
-        elif abs(remaining) <= epsilon:
-            crossing_date = next(
-                (
-                    reading_date
-                    for reading_date, total in daily_history
-                    if total >= due_special.target_odometer_km
-                ),
-                last_odometer_date,
-            )
-            remaining = 0.0
-            base_state = f"Corresponde {due_special.maintenance_type}"
-            display_state = base_state
-        if status_key != STATUS_OPERATIVE:
-            base_state = "Inoperativo"
-            display_state = "Inoperativo"
-        latest_event = principal_events[-1] if principal_events else None
-        anchor_date = anchor_km = anchor_source = None
-        if latest_event and remaining < 0:
-            _, candidate_date, candidate_km, candidate_source = _maintenance_anchor(
-                latest_event, daily_history
-            )
-            if (
-                candidate_date is not None
-                and candidate_km is not None
-                and 0 < candidate_km <= current_odometer
-                and (latest_event.performed_on - candidate_date).days <= 7
-            ):
-                anchor_date, anchor_km, anchor_source = (
-                    candidate_date,
-                    candidate_km,
-                    candidate_source,
-                )
-        return PreventiveStatus(
-            padron=normalized_padron,
-            family=family,
-            operational_status=operational_status,
-            current_odometer_km=current_odometer,
-            last_odometer_date=last_odometer_date,
-            last_maintenance_type=(
-                latest_event.maintenance_type if latest_event else TEXT_NO_RECORD
-            ),
-            last_maintenance_date=latest_event.performed_on if latest_event else None,
-            last_work_order=latest_event.work_order if latest_event else None,
-            last_maintenance_source=latest_event.source if latest_event else None,
-            last_maintenance_odometer_km=anchor_km,
-            odometer_anchor_date=anchor_date,
-            odometer_anchor_source=anchor_source,
-            next_maintenance_type=due_special.maintenance_type,
-            interval_km=None,
-            target_odometer_km=due_special.target_odometer_km,
-            remaining_km=remaining,
-            base_state=base_state,
-            display_state=display_state,
-            crossing_date=crossing_date,
-            issues=tuple(issues),
-        )
-
-    ordinary_names = {
-        current for rule_family, current in plan.sequence if rule_family == family_key
-    }
-    ordinary_events = [
-        event for event in principal_events if event.maintenance_type in ordinary_names
-    ]
-    if not principal_events:
-        return _empty_status(
-            padron=normalized_padron,
-            family=family,
-            operational_status=operational_status,
-            current_odometer_km=current_odometer,
-            last_odometer_date=last_odometer_date,
-            next_maintenance_type=TEXT_NO_RECORD,
-            base_state=TEXT_NO_RECORD,
-            issues=(
-                PreventiveIssue(
-                    "BUS_SIN_ULTIMO_MP",
-                    "No existe un ultimo MP registrado.",
-                ),
-            ),
-        )
-
-    if not ordinary_events:
-        latest_event = principal_events[-1]
-        return _empty_status(
-            padron=normalized_padron,
-            family=family,
-            operational_status=operational_status,
-            current_odometer_km=current_odometer,
-            last_odometer_date=last_odometer_date,
-            last_maintenance_type=latest_event.maintenance_type,
-            last_maintenance_date=latest_event.performed_on,
-            last_work_order=latest_event.work_order,
-            last_maintenance_source=latest_event.source,
-            base_state="Revisar",
-            issues=(
-                PreventiveIssue(
-                    "BUS_SIN_ULTIMO_MP_ORDINARIO",
-                    "Hay mantenimientos registrados, pero falta un MP ordinario "
-                    "para continuar el ciclo.",
-                ),
-            ),
-        )
-
-    last_event = ordinary_events[-1]
-    last_maintenance = last_event.maintenance_type
-    sequence_rule = plan.sequence.get((family_key, last_maintenance))
-    if sequence_rule is None:
-        return _empty_status(
-            padron=normalized_padron,
-            family=family,
-            operational_status=operational_status,
-            current_odometer_km=current_odometer,
-            last_odometer_date=last_odometer_date,
-            last_maintenance_type=last_maintenance,
-            last_maintenance_date=last_event.performed_on,
-            last_work_order=last_event.work_order,
-            last_maintenance_source=last_event.source,
-            base_state="Revisar",
-            issues=(
-                PreventiveIssue(
-                    "ULTIMO_MP_FUERA_SECUENCIA",
-                    f"El ultimo MP {last_maintenance} no pertenece al plan activo de la familia.",
-                ),
-            ),
-        )
-
-    issues: list[PreventiveIssue] = []
-    last_order = maintenance_order(last_maintenance)
-    next_order = maintenance_order(sequence_rule.next_maintenance)
-    if last_order is not None and next_order is not None and next_order > last_order + 1:
-        missing_orders = ", ".join(str(value) for value in range(last_order + 1, next_order))
-        issues.append(
-            PreventiveIssue(
-                "SECUENCIA_INCOMPLETA",
-                "Secuencia del plan incompleta: "
-                f"despues de {last_maintenance} sigue {sequence_rule.next_maintenance}; "
-                f"falta orden {missing_orders}.",
-            )
-        )
-    if (cutoff_date - last_event.performed_on).days > 365:
-        issues.append(
-            PreventiveIssue(
-                "MP_REGISTRO_ANTIGUO",
-                "El ultimo MP registrado tiene mas de 365 dias; revisar vigencia del dato.",
-            )
-        )
-
-    anchor_index, anchor_date, anchor_odometer, anchor_source = _maintenance_anchor(
-        last_event, daily_history
-    )
-
-    common = {
-        "padron": normalized_padron,
-        "family": family,
-        "operational_status": operational_status,
-        "current_odometer_km": current_odometer,
-        "last_odometer_date": last_odometer_date,
-        "last_maintenance_type": last_maintenance,
-        "last_maintenance_date": last_event.performed_on,
-        "last_work_order": last_event.work_order,
-        "last_maintenance_source": last_event.source,
-        "next_maintenance_type": sequence_rule.next_maintenance,
-        "interval_km": sequence_rule.interval_km,
-    }
-    if anchor_date is None or anchor_odometer is None:
-        return _empty_status(
-            **common,
-            base_state="Revisar",
-            issues=tuple(
-                [
-                    *issues,
-                    PreventiveIssue(
-                        "KM_ANCLA_NO_DISPONIBLE",
-                        (
-                            "Todavia no existe kilometraje importado para la fecha del ultimo MP."
-                            if last_event.source == "app" and last_event.odometer_km is None
-                            else "No existe kilometraje anterior o igual a la fecha del ultimo MP."
-                        ),
-                    ),
-                ]
-            ),
-        )
-
-    anchor_gap = (last_event.performed_on - anchor_date).days
-    if last_event.source != "app" and anchor_gap > 7:
-        result = _empty_status(
-            **common,
-            base_state="Revisar",
-            issues=tuple(
-                [
-                    *issues,
-                    PreventiveIssue(
-                        "KM_ANCLA_DESACTUALIZADO",
-                        f"La lectura anterior al ultimo MP tiene {anchor_gap} dias de diferencia.",
-                    ),
-                ]
-            ),
-        )
-        return _with_anchor(result, anchor_odometer, anchor_date, anchor_source)
-
-    if anchor_odometer <= 0 or current_odometer <= 0:
-        result = _empty_status(
-            **common,
-            base_state="Revisar",
-            issues=tuple(
-                [
-                    *issues,
-                    PreventiveIssue(
-                        "KM_INVALIDO",
-                        "El kilometraje del ultimo MP o el kilometraje actual no es positivo.",
-                    ),
-                ]
-            ),
-        )
-        return _with_anchor(result, anchor_odometer, anchor_date, anchor_source)
-
-    if current_odometer < anchor_odometer:
-        result = _empty_status(
-            **common,
-            base_state="Revisar",
-            issues=tuple(
-                [
-                    *issues,
-                    PreventiveIssue(
-                        "KM_REGRESIVO",
-                        "El kilometraje actual es menor que el kilometraje "
-                        "registrado en el ultimo MP.",
-                    ),
-                ]
-            ),
-        )
-        return _with_anchor(result, anchor_odometer, anchor_date, anchor_source)
-
-    target_odometer = anchor_odometer + sequence_rule.interval_km
-    next_maintenance = sequence_rule.next_maintenance
-    remaining = target_odometer - current_odometer
-    base_state = "Al dia"
-    crossing_date = None
-    epsilon = 0.001
-
-    if remaining < -epsilon:
-        crossing_date = next(
-            (
-                reading_date
-                for reading_date, total in daily_history[anchor_index + 1 :]
-                if total >= target_odometer
-            ),
-            None,
-        )
-        if crossing_date is None:
-            base_state = "Revisar"
-            issues.append(
-                PreventiveIssue(
-                    "CRUCE_KM_NO_LOCALIZADO",
-                    "El kilometraje objetivo fue superado, pero no se pudo "
-                    "localizar la fecha de cruce.",
-                )
-            )
-        elif crossing_date > cutoff_date:
-            base_state = "Revisar"
-            issues.append(
-                PreventiveIssue(
-                    "CRUCE_POSTERIOR_CORTE",
-                    "La fecha de cruce del MP es posterior a FECHA_CORTE.",
-                )
-            )
-        else:
-            base_state = f"Vencido {next_maintenance}"
-    elif abs(remaining) <= epsilon:
-        crossing_date = next(
-            (
-                reading_date
-                for reading_date, total in daily_history[anchor_index + 1 :]
-                if total >= target_odometer
-            ),
-            last_odometer_date,
-        )
-        base_state = f"Corresponde {next_maintenance}"
-        remaining = 0.0
-
-    display_state = base_state
-    if base_state == "Al dia" and remaining <= max(1000.0, sequence_rule.interval_km * 0.2):
-        display_state = f"Proximo {next_maintenance}"
-    if status_key != STATUS_OPERATIVE:
-        base_state = "Inoperativo"
-        display_state = "Inoperativo"
-
-    return PreventiveStatus(
-        padron=normalized_padron,
-        family=family,
-        operational_status=operational_status,
-        current_odometer_km=current_odometer,
-        last_odometer_date=last_odometer_date,
-        last_maintenance_type=last_maintenance,
-        last_maintenance_date=last_event.performed_on,
-        last_work_order=last_event.work_order,
-        last_maintenance_source=last_event.source,
-        last_maintenance_odometer_km=anchor_odometer,
-        odometer_anchor_date=anchor_date,
-        odometer_anchor_source=anchor_source,
-        next_maintenance_type=next_maintenance,
-        interval_km=sequence_rule.interval_km,
-        target_odometer_km=target_odometer,
-        remaining_km=remaining,
-        base_state=base_state,
-        display_state=display_state,
-        crossing_date=crossing_date,
-        issues=tuple(issues),
-    )
-
-
-def _with_anchor(
-    result: PreventiveStatus,
-    odometer: float,
-    anchor_date: date,
-    source: str | None,
-) -> PreventiveStatus:
-    return PreventiveStatus(
-        padron=result.padron,
-        family=result.family,
-        operational_status=result.operational_status,
-        current_odometer_km=result.current_odometer_km,
-        last_odometer_date=result.last_odometer_date,
-        last_maintenance_type=result.last_maintenance_type,
-        last_maintenance_date=result.last_maintenance_date,
-        last_work_order=result.last_work_order,
-        last_maintenance_source=result.last_maintenance_source,
-        last_maintenance_odometer_km=odometer,
-        odometer_anchor_date=anchor_date,
-        odometer_anchor_source=source,
-        next_maintenance_type=result.next_maintenance_type,
-        interval_km=result.interval_km,
-        target_odometer_km=result.target_odometer_km,
-        remaining_km=result.remaining_km,
-        base_state=result.base_state,
-        display_state=result.display_state,
-        crossing_date=result.crossing_date,
-        issues=result.issues,
-    )
+    if ordinary is None:
+        return _status_without_ordinary_mp(common, latest)
+    rule = family_rules[ordinary.maintenance_type]
+    return _ordinary_status(common, daily_history, ordinary, rule, cutoff_date)

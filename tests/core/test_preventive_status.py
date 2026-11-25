@@ -39,6 +39,54 @@ def test_latest_reliable_source_date_requires_twenty_records_in_both_sources(
     assert latest_reliable_source_date(outputs, odometers) == expected
 
 
+@pytest.mark.parametrize(
+    "reading_days,event,cutoff,issue,anchor",
+    [
+        (
+            [(1, 10_000), (15, 500)],
+            MaintenanceEvent(date(2026, 1, 12), "MP1", "OT-A", "excel", 1),
+            date(2026, 1, 15),
+            "KM_ANCLA_DESACTUALIZADO",
+            10_000,
+        ),
+        (
+            [(1, 10_000), (15, 500)],
+            MaintenanceEvent(date(2026, 1, 12), "MP1", "OT-B", "app", 1, odometer_km=18_000),
+            date(2026, 1, 15),
+            "KM_REGRESIVO",
+            18_000,
+        ),
+        (
+            [(1, 10_000), (15, 12_000)],
+            MaintenanceEvent(date(2026, 1, 1), "MP1", "OT-C", "excel", 1),
+            date(2026, 1, 14),
+            "CRUCE_POSTERIOR_CORTE",
+            10_000,
+        ),
+    ],
+)
+def test_preventive_review_preserves_anchor_for_invalid_comparisons(
+    reading_days, event, cutoff, issue, anchor
+):
+    result = calculate_preventive_status(
+        padron="500",
+        family="Familia A",
+        operational_status="OPERATIVO",
+        readings=[
+            OdometerReading(date(2026, 1, day), distance, index)
+            for index, (day, distance) in enumerate(reading_days, 1)
+        ],
+        maintenance_events=[event],
+        plan=_plan(),
+        cutoff_date=cutoff,
+    )
+
+    assert result.base_state == result.display_state == "Revisar"
+    assert result.last_maintenance_odometer_km == anchor
+    assert result.last_work_order == event.work_order
+    assert [reason.code for reason in result.issues] == [issue]
+
+
 def _plan():
     return build_preventive_plan(
         [
