@@ -65,6 +65,24 @@ def test_quantities_never_merge_different_units_and_unknown_cost_is_null():
         )
 
 
+def test_preventive_quantity_groups_keep_exact_component_system_for_navigation():
+    card = CATALOG["doc_12_quantity_component"]
+    output = describe(
+        card,
+        [
+            dict(component="A", system="", unit="UN", quantity=1),
+            dict(component="A", system="MOTOR", unit="UN", quantity=2),
+            dict(component="A", system="MOTOR", unit="L", quantity=3),
+        ],
+        {},
+    )
+    assert [(r["label"], r["component"], r["system"], r["value"]) for r in output["rows"]] == [
+        ("A · MOTOR · L", "A", "MOTOR", 3),
+        ("A · MOTOR · UN", "A", "MOTOR", 2),
+        ("A · Sin sistema · UN", "A", "", 1),
+    ]
+
+
 def test_states_matrix_contains_states_instead_of_counts():
     result = describe(
         dict(
@@ -144,6 +162,19 @@ def test_history_comparisons_separate_new_and_repaired():
         describe({**card, "visual": "indicator", "dimension": None}, rows, {})
 
 
+def test_history_by_padron_keeps_bus_identity_when_split_by_condition():
+    card = CATALOG["doc_04_life_padron"]
+    rows = [
+        dict(padron="800", condition="NUEVO", distance=100),
+        dict(padron="800", condition="REPARADO", distance=20),
+    ]
+    result = describe(card, rows, {})
+    assert [(r["label"], r["padron"], r["value"]) for r in result["rows"]] == [
+        ("800 · NUEVO", "800", 100),
+        ("800 · REPARADO", "800", 20),
+    ]
+
+
 def test_month_gaps_and_missing_prices_are_different():
     card = {**spec(), "visual": "line", "dimension": "month", "measure": "cost"}
     result = describe(
@@ -163,3 +194,39 @@ def test_cost_shares_use_the_full_known_total_and_keep_unknown_prices():
     result = describe(card, rows, {"top": 1})
     assert result["unit"] == "%" and result["rows"][0]["value"] == 75
     assert result["unpriced"] == 1 and result["total"] == 3
+
+
+@pytest.mark.parametrize(
+    "operation,value,labels,counts",
+    [
+        ("evaluation_coverage", 2 / 3 * 100, ["Evaluables", "Sin evaluación"], [2, 1]),
+        ("overdue_coverage", 50, ["Vencidos evaluables", "Otros evaluables"], [1, 1]),
+    ],
+)
+def test_coverage_distinguishes_evaluation_and_overdue_denominators(
+    operation, value, labels, counts
+):
+    rows = [
+        dict(evaluable=True, overdue=True),
+        dict(evaluable=True, overdue=False),
+        dict(evaluable=False, overdue=True),
+    ]
+    card = {**spec(), "visual": "indicator", "dimension": None, "operation": operation}
+    result = describe(card, rows, {})
+    assert result["value"] == pytest.approx(value)
+    assert result["unit"] == "%"
+    assert [(r["label"], r["value"]) for r in result["rows"]] == list(
+        zip(labels, counts, strict=True)
+    )
+    assert result["total"] == 2
+
+
+def test_histogram_keeps_unit_and_real_sample_counts():
+    card = {**spec(), "visual": "histogram", "measure": "distance"}
+    result = describe(card, [{"distance": value} for value in (10, 20, 30, None)], {})
+    assert result["x_unit"] == "km" and result["unit"] == "observaciones"
+    assert [(r["low"], r["high"], r["value"]) for r in result["rows"]] == [
+        (10, 20, 1),
+        (20, 30, 2),
+    ]
+    assert result["sample"] == 4 and result["total"] == 2

@@ -10,8 +10,10 @@ legacy. List-shaped compatibility results are wrapped by component_progress.
 from __future__ import annotations
 
 from bisect import bisect_right
-from collections import defaultdict
+from collections import defaultdict, deque
 from datetime import date
+from itertools import groupby
+from operator import itemgetter
 from typing import Any
 
 from allin_core.identifiers import normalize_identifier as key
@@ -22,6 +24,7 @@ from allin_core.preventive_status import normalize_family as normalized_family_k
 TXT_PENDIENTE = "Pendiente por clasificar"
 TXT_SIN_FRECUENCIA = "Sin frecuencia"
 ERP_CONDITION_VERSION = "erp-condition-v2"
+_QUANTITY_TOLERANCE = 0.000001
 
 
 def upper_key(value: Any) -> str:
@@ -138,13 +141,48 @@ def is_anulacion_salida(r: dict[str, Any]) -> bool:
     return "ANUL" in form
 
 
-def salidas_netas_por_anulacion(
+def _consume_cancellation(eligible, future, remaining):
+    while remaining > _QUANTITY_TOLERANCE:
+        # The latest future date remains the fallback when earlier stock is exhausted.
+        dates = eligible or future
+        if not dates:
+            return remaining
+        rows = dates[-1][1]
+        output = rows[0]
+        applied = min(output["_qty_neta"], remaining)
+        output["_qty_neta"] -= applied
+        remaining -= applied
+        if not output["_qty_neta"] > _QUANTITY_TOLERANCE:
+            rows.popleft()
+            if not rows:
+                dates.pop()
+    return 0.0
+
+
+def _apply_cancellations(outputs, cancellations):
+    cancellable = (row for row in outputs if row["_qty_neta"] > _QUANTITY_TOLERANCE)
+    # Both inputs are chronological. Their existing same-day order is preserved.
+    future = deque(
+        (day, deque(rows)) for day, rows in groupby(cancellable, key=itemgetter("_fecha"))
+    )
+    eligible = []
+    excess = 0.0
+    for cancellation in cancellations:
+        while future and future[0][0] <= cancellation["_fecha"]:
+            eligible.append(future.popleft())
+        excess += _consume_cancellation(eligible, future, cancellation["_qty_original"])
+    return excess
+
+
+def _movement_unit(row):
+    return upper_key(row.get("Unidad") or row.get("Unidad Medida"))
+
+
+def _group_reconciliation_rows(
     rows: list[dict[str, Any]],
     flota_by_padron: dict[str, list[Any]],
-    *,
-    separate_units: bool = False,
-) -> tuple[list[dict[str, Any]], list[list[Any]]]:
-    """Reconcile cancellations; liquid quantity statistics require matching original units."""
+    separate_units: bool,
+):
     salidas_by_key: dict[tuple[str, ...], list[dict[str, Any]]] = defaultdict(list)
     anulaciones_by_key: dict[tuple[str, ...], list[dict[str, Any]]] = defaultdict(list)
 
@@ -154,14 +192,17 @@ def salidas_netas_por_anulacion(
         if p not in flota_by_padron or d is None:
             continue
         code = upper_key(r.get("Codigo Producto"))
+        if not code:
+            continue
         ot = key(r.get("Orden Mantenimiento"))
-        qty_raw = num(r.get("Cantidad"))
+        qty = num(r.get("Cantidad"))
         is_cancellation = is_anulacion_salida(r)
         # Las anulaciones pueden llegar con signo positivo o negativo. El
         # formulario define el sentido del movimiento; el signo no debe hacer
         # que se descarte antes de conciliarlo.
-        qty = abs(qty_raw) if is_cancellation else qty_raw
-        if not code or (not is_cancellation and qty <= 0):
+        if is_cancellation:
+            qty = abs(qty)
+        elif qty <= 0:
             continue
         item = dict(r)
         item["_fecha"] = d
@@ -172,12 +213,36 @@ def salidas_netas_por_anulacion(
         item["_qty_neta"] = qty
         match_key = (ot, p, code)
         if separate_units:
-            match_key += (upper_key(r.get("Unidad") or r.get("Unidad Medida")),)
+            match_key += (_movement_unit(r),)
         if is_cancellation:
             anulaciones_by_key[match_key].append(item)
         else:
             salidas_by_key[match_key].append(item)
+    return salidas_by_key, anulaciones_by_key
 
+
+def _reconciliation_state(output_quantity, cancel_quantity, net_quantity, excess):
+    if cancel_quantity <= _QUANTITY_TOLERANCE:
+        return "ANULACION_CANTIDAD_CERO"
+    if output_quantity <= 0:
+        return "ANULACION_SIN_SALIDA"
+    if excess > _QUANTITY_TOLERANCE:
+        return "ANULACION_EXCEDE_SALIDA"
+    if net_quantity <= _QUANTITY_TOLERANCE:
+        return "SALIDA_TOTALMENTE_ANULADA"
+    return "SALIDA_PARCIALMENTE_ANULADA"
+
+
+def salidas_netas_por_anulacion(
+    rows: list[dict[str, Any]],
+    flota_by_padron: dict[str, list[Any]],
+    *,
+    separate_units: bool = False,
+) -> tuple[list[dict[str, Any]], list[list[Any]]]:
+    """Reconcile cancellations; liquid quantity statistics require matching original units."""
+    salidas_by_key, anulaciones_by_key = _group_reconciliation_rows(
+        rows, flota_by_padron, separate_units
+    )
     netas: list[dict[str, Any]] = []
     conciliacion: list[list[Any]] = []
     all_keys = set(salidas_by_key) | set(anulaciones_by_key)
@@ -189,45 +254,17 @@ def salidas_netas_por_anulacion(
         anul_items = sorted(anulaciones_by_key.get(match_key, []), key=lambda x: x["_fecha"])
         salida_qty = sum(item["_qty_original"] for item in salida_items)
         anul_qty = sum(item["_qty_original"] for item in anul_items)
-        anul_excedente = 0.0
-
-        for anul in anul_items:
-            restante = anul["_qty_original"]
-            while restante > 0.000001:
-                candidatos = [
-                    s
-                    for s in salida_items
-                    if s["_qty_neta"] > 0.000001 and s["_fecha"] <= anul["_fecha"]
-                ]
-                if not candidatos:
-                    candidatos = [s for s in salida_items if s["_qty_neta"] > 0.000001]
-                if not candidatos:
-                    anul_excedente += restante
-                    break
-                salida = max(candidatos, key=lambda x: x["_fecha"])
-                aplicado = min(salida["_qty_neta"], restante)
-                salida["_qty_neta"] -= aplicado
-                restante -= aplicado
+        anul_excedente = _apply_cancellations(salida_items, anul_items) if anul_items else 0.0
 
         net_qty = 0.0
         for item in salida_items:
-            if item["_qty_neta"] > 0.000001:
+            if item["_qty_neta"] > _QUANTITY_TOLERANCE:
                 out = dict(item)
                 out["Cantidad"] = item["_qty_neta"]
                 net_qty += item["_qty_neta"]
                 netas.append(out)
 
         if anul_items:
-            if anul_qty <= 0.000001:
-                estado = "ANULACION_CANTIDAD_CERO"
-            elif salida_qty <= 0:
-                estado = "ANULACION_SIN_SALIDA"
-            elif anul_excedente > 0.000001:
-                estado = "ANULACION_EXCEDE_SALIDA"
-            elif net_qty <= 0.000001:
-                estado = "SALIDA_TOTALMENTE_ANULADA"
-            else:
-                estado = "SALIDA_PARCIALMENTE_ANULADA"
             ot, p, code = match_key[:3]
             conciliacion.append(
                 [
@@ -240,7 +277,7 @@ def salidas_netas_por_anulacion(
                     round(anul_excedente, 6),
                     len(salida_items),
                     len(anul_items),
-                    estado,
+                    _reconciliation_state(salida_qty, anul_qty, net_qty, anul_excedente),
                 ]
             )
 

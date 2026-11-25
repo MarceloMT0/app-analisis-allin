@@ -495,6 +495,75 @@ def test_net_reconciliation_handles_excess_and_no_matching_sale():
     assert {row[-1] for row in audit} == {"ANULACION_EXCEDE_SALIDA", "ANULACION_SIN_SALIDA"}
 
 
+def test_reconciliation_keeps_date_priority_ties_fallback_and_order_scope():
+    def movement(number, day, quantity, **values):
+        return sale(
+            Cantidad=quantity,
+            **{"Fecha Movimiento": date(2026, 9, day), "_source_row": number, **values},
+        ).values
+
+    rows = [
+        movement(5, 10, 6),
+        movement(1, 5, 2, Descripcion="Z"),
+        movement(2, 5, 4, Descripcion="A"),
+        movement(3, 5, 2, Descripcion="A"),
+        movement(4, 7, 3),
+        movement(9, 8, 3, **{"Orden Mantenimiento": "INDEPENDIENTE"}),
+        movement(8, 8, -2, **{"Descripcion Formulario": "ANULACION"}),
+        movement(7, 5, -5, **{"Descripcion Formulario": "ANULACION"}),
+        movement(6, 4, -2, **{"Descripcion Formulario": "ANULACION"}),
+    ]
+    net, audit = erp.salidas_netas_por_anulacion(rows, {"QA-1": []})
+    assert [(row["_source_row"], row["Cantidad"]) for row in net] == [
+        (9, 3),
+        (3, 1),
+        (1, 2),
+        (4, 1),
+        (5, 4),
+    ]
+    assert audit == [
+        ["QA-OT", "QA-1", "FILTER.N", 17, 9, 8, 0, 5, 3, "SALIDA_PARCIALMENTE_ANULADA"]
+    ]
+    assert rows[0]["Cantidad"] == 6
+
+
+def test_reconciliation_groups_units_only_when_requested():
+    rows = [
+        sale(Cantidad=5, Unidad="L").values,
+        sale(Cantidad=-3, Unidad="GLN", **{"Descripcion Formulario": "ANULACION"}).values,
+    ]
+    fleet = {"QA-1": []}
+    net, _ = erp.salidas_netas_por_anulacion(rows, fleet)
+    assert [(row["Unidad"], row["Cantidad"]) for row in net] == [("L", 2)]
+    net, audit = erp.salidas_netas_por_anulacion(rows, fleet, separate_units=True)
+    assert [(row["Unidad"], row["Cantidad"]) for row in net] == [("L", 5)]
+    assert audit[0][-1] == "ANULACION_SIN_SALIDA"
+
+
+@pytest.mark.parametrize(
+    "outputs,cancellations,expected",
+    [
+        ([(1, 2e-6), (2, 1e-6)], [(3, 2e-6)], []),
+        ([(1, 5e-6)], [(2, 1e-6)], [5e-6]),
+        ([(1, 5e-6), (2, 2.25e-6)], [(2, 1.25e-6), (3, 2e-6)], [3e-6]),
+    ],
+)
+def test_reconciliation_skips_outputs_and_residuals_at_quantity_tolerance(
+    outputs, cancellations, expected
+):
+    def movement(day, quantity, form):
+        return sale(
+            Cantidad=quantity,
+            **{"Fecha Movimiento": date(2026, 9, day), "Descripcion Formulario": form},
+        ).values
+
+    rows = [movement(day, quantity, "SALIDA") for day, quantity in outputs]
+    rows.extend(movement(day, -quantity, "ANULACION") for day, quantity in cancellations)
+    net, _ = erp.salidas_netas_por_anulacion(rows, {"QA-1": []})
+
+    assert [row["Cantidad"] for row in net] == pytest.approx(expected)
+
+
 def test_extracted_erp_rules_match_frozen_generator_on_synthetic_group_and_cancellation():
     path = Path(__file__).resolve().parents[2] / "legacy/source/crear_ficha_local_v1.py"
     spec = importlib.util.spec_from_file_location("component_reference", path)

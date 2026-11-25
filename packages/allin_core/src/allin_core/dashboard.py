@@ -209,17 +209,7 @@ def filtered(rows, spec, filters):
     ]
 
 
-def describe(spec, rows, filters, *, date_from=None, date_to=None, cutoff=None):
-    """Return bounded visual rows plus full-scope totals/coverage before slicing."""
-    visual, field = spec["visual"], spec.get("measure", "count")
-    default_op = (
-        "median"
-        if spec["domain"] in ("historical", "recurrence", "life_reference")
-        and field not in ("count", "distinct")
-        else "sum"
-    )
-    op, dim, series = spec.get("operation", default_op), spec.get("dimension"), spec.get("series")
-    rows = filtered(rows, spec, filters)
+def _validate_selection(spec, rows, filters, op, field):
     if spec.get("single") or op == "single":
         if spec.get("single_case"):
             if not filters.get("case_id"):
@@ -236,6 +226,9 @@ def describe(spec, rows, filters, *, date_from=None, date_to=None, cutoff=None):
         raise MissingDashboardFacts(
             "El costo se consulta por caso para no duplicar ventanas superpuestas."
         )
+
+
+def _select_period(spec, rows, op, date_from, date_to):
     # Comparisons include the immediately preceding equally long calendar-day range.
     previous = []
     if op in ("comparison", "variation"):
@@ -248,6 +241,10 @@ def describe(spec, rows, filters, *, date_from=None, date_to=None, cutoff=None):
         rows = [r for r in rows if str(r.get("date", "")) >= date_from]
     if date_to and spec["time"] == "period" and spec["domain"] not in ("cases", "liquids"):
         rows = [r for r in rows if str(r.get("date", "")) <= date_to]
+    return rows, previous
+
+
+def _split_history_conditions(spec, rows, field, visual):
     conditions = {r.get("condition") for r in rows if r.get("condition")}
     split_condition = (
         spec["domain"] in ("historical", "life_reference")
@@ -258,54 +255,63 @@ def describe(spec, rows, filters, *, date_from=None, date_to=None, cutoff=None):
         raise MissingDashboardFacts(
             "Selecciona Nuevo o Reparado para consultar esta medida de vida histórica."
         )
+    return split_condition
+
+
+def _result_with_totals(domain, rows, field):
     warnings = []
-    if spec["domain"] in ("cross", "cross_parts"):
+    if domain in ("cross", "cross_parts"):
         warnings.append(
             "Estado al corte y demanda del horizonte local; la coincidencia no prueba causalidad."
         )
-    if spec["domain"] == "cross":
+    if domain == "cross":
         warnings.append(
             "Los casos conservan el período histórico seleccionado; "
             "el estado de MP no se reconstruye."
         )
-    if spec["domain"] in ("cases", "liquids"):
+    if domain in ("cases", "liquids"):
         warnings.append(
             "Los casos intersectan el período. La evidencia puede comenzar antes; "
             "no confirma instalación."
         )
-    result = dict(
+    priced = sum(r.get("cost") is not None for r in rows)
+    return dict(
         value=None,
         unit=UNITS.get(field, ""),
         rows=[],
         total=0,
         sample=len(rows),
         warnings=warnings,
-        unpriced=sum(r.get("cost") is None for r in rows),
-        priced=sum(r.get("cost") is not None for r in rows),
+        unpriced=len(rows) - priced,
+        priced=priced,
     )
-    if op in ("evaluation_coverage", "overdue_coverage"):
-        evaluable = [r for r in rows if r.get("evaluable")]
-        numerator = (
-            len(evaluable)
-            if op == "evaluation_coverage"
-            else sum(r.get("overdue", False) for r in evaluable)
-        )
-        denominator = len(rows) if op == "evaluation_coverage" else len(evaluable)
-        result.update(
-            value=numerator / denominator * 100 if denominator else None,
-            unit="%",
-            rows=[
-                dict(
-                    label="Evaluables" if op == "evaluation_coverage" else "Vencidos evaluables",
-                    value=numerator,
-                ),
-                dict(
-                    label="Sin evaluación" if op == "evaluation_coverage" else "Otros evaluables",
-                    value=denominator - numerator,
-                ),
-            ],
-        )
-        return bounded(result, filters, visual)
+
+
+def _describe_coverage(result, rows, op):
+    evaluable = [r for r in rows if r.get("evaluable")]
+    numerator = (
+        len(evaluable)
+        if op == "evaluation_coverage"
+        else sum(r.get("overdue", False) for r in evaluable)
+    )
+    denominator = len(rows) if op == "evaluation_coverage" else len(evaluable)
+    result.update(
+        value=numerator / denominator * 100 if denominator else None,
+        unit="%",
+        rows=[
+            dict(
+                label="Evaluables" if op == "evaluation_coverage" else "Vencidos evaluables",
+                value=numerator,
+            ),
+            dict(
+                label="Sin evaluación" if op == "evaluation_coverage" else "Otros evaluables",
+                value=denominator - numerator,
+            ),
+        ],
+    )
+
+
+def _use_compatible_units(result, rows, field, dim):
     if field in ("observed", "reference", "limit") and rows:
         units = {r.get("unit") for r in rows if r.get("unit")}
         if len(units) != 1:
@@ -317,320 +323,394 @@ def describe(spec, rows, filters, *, date_from=None, date_to=None, cutoff=None):
         )
     if field == "quantity" and rows:
         result["unit"] = rows[0].get("unit", "")
-    if visual == "indicator" and not dim:
-        if op in ("variation", "comparison"):
-            current, prior = measure(rows, field), measure(previous, field)
-            result.update(
-                value=(current - prior) / abs(prior) * 100
-                if prior and current is not None
-                else None,
-                unit="%",
-                rows=[dict(label="Actual", value=current), dict(label="Anterior", value=prior)],
-            )
-            if prior in (None, 0):
-                warnings.append("Sin base anterior comparable para calcular un porcentaje.")
-        elif field == "distinct":
-            result["value"] = len({dimension(r, spec["dimension"]) for r in rows})
-        elif op == "single":
-            values = {r.get(field) for r in rows if r.get(field) is not None}
-            result["value"] = next(iter(values)) if len(values) == 1 else None
-            if len(values) > 1:
-                warnings.append("Hay varios valores; consulta su desglose.")
-        elif field in ("compliance", "coverage", "evaluated", "unverifiable"):
-            known = [r for r in rows if r.get("evaluated")]
-            result["value"] = (
-                len(known)
-                if field == "evaluated"
-                else len(rows) - len(known)
-                if field == "unverifiable"
-                else len(known) / len(rows) * 100
-                if field == "coverage" and rows
-                else mean([r["compliance"] for r in known])
-                if known
-                else None
-            )
-        elif op in ("evaluation_coverage", "overdue_coverage"):
-            evaluable = [r for r in rows if r.get("evaluable")]
-            numerator = (
-                len(evaluable)
-                if op == "evaluation_coverage"
-                else sum(r.get("overdue", False) for r in evaluable)
-            )
-            denominator = len(rows) if op == "evaluation_coverage" else len(evaluable)
-            result.update(value=numerator / denominator * 100 if denominator else None, unit="%")
-        else:
-            result["value"] = measure(rows, field, op)
-        return result
-    if field == "distinct" and visual == "indicator":
+
+
+def _describe_indicator(result, rows, previous, spec, field, op, dim):
+    warnings = result["warnings"]
+    if dim:
         result["value"] = len({dimension(r, dim) for r in rows if dim == "component" or r.get(dim)})
-        return result
-    if (visual == "table" and not dim) or visual == "timeline":
-        output = sorted(
-            rows,
-            key=lambda r: (
-                str(r.get("date") or ""),
-                str(r.get("padron", "")),
-                str(r.get("code", "")),
-            ),
-            reverse=True,
+    elif op in ("variation", "comparison"):
+        current, prior = measure(rows, field), measure(previous, field)
+        result.update(
+            value=(current - prior) / abs(prior) * 100 if prior and current is not None else None,
+            unit="%",
+            rows=[dict(label="Actual", value=current), dict(label="Anterior", value=prior)],
         )
-        columns = spec.get("columns") or [
-            k
-            for k in (
-                "date",
-                "padron",
-                "family",
-                "component",
-                "system",
-                "code",
-                "description",
-                "quantity",
-                "unit",
-                "cost",
-                "state",
-                "maintenance",
-                "work_order",
-                "remaining",
-                "distance",
-                "reason",
-                "result",
-                "origin",
-            )
-            if any(k in r for r in output)
-        ]
-        if not columns:
-            columns = list(dict.fromkeys(k for r in output for k in r))
-        result.update(rows=[{k: r.get(k) for k in columns} for r in output], columns=columns)
-    elif visual == "histogram":
-        result["x_unit"] = result["unit"]
-        result["unit"] = "observaciones"
-        values = [r[field] for r in rows if finite(r.get(field))]
-        n = min(15, max(1, math.ceil(math.sqrt(len(values)))))
-        if values:
-            low, high = min(values), max(values)
-            width = (high - low) / n if high != low else 1
-            bins = [0] * n
-            for value in values:
-                bins[min(n - 1, int((value - low) / width))] += 1
-            result["rows"] = [
-                dict(
-                    label=f"{low + i * width:,.1f}–{low + (i + 1) * width:,.1f}",
-                    value=count,
-                    low=low + i * width,
-                    high=low + (i + 1) * width,
-                )
-                for i, count in enumerate(bins)
-            ]
-    elif visual == "scatter" and spec.get("x") == "date":
+        if prior in (None, 0):
+            warnings.append("Sin base anterior comparable para calcular un porcentaje.")
+    elif field == "distinct":
+        result["value"] = len({dimension(r, spec["dimension"]) for r in rows})
+    elif op == "single":
+        values = {r.get(field) for r in rows if r.get(field) is not None}
+        result["value"] = next(iter(values)) if len(values) == 1 else None
+        if len(values) > 1:
+            warnings.append("Hay varios valores; consulta su desglose.")
+    elif field in ("compliance", "coverage", "evaluated", "unverifiable"):
+        known = [r for r in rows if r.get("evaluated")]
+        result["value"] = (
+            len(known)
+            if field == "evaluated"
+            else len(rows) - len(known)
+            if field == "unverifiable"
+            else len(known) / len(rows) * 100
+            if field == "coverage" and rows
+            else mean([r["compliance"] for r in known])
+            if known
+            else None
+        )
+    else:
+        result["value"] = measure(rows, field, op)
+    return result
+
+
+def _describe_table(result, rows, spec):
+    output = sorted(
+        rows,
+        key=lambda r: (
+            str(r.get("date") or ""),
+            str(r.get("padron", "")),
+            str(r.get("code", "")),
+        ),
+        reverse=True,
+    )
+    columns = spec.get("columns") or [
+        k
+        for k in (
+            "date",
+            "padron",
+            "family",
+            "component",
+            "system",
+            "code",
+            "description",
+            "quantity",
+            "unit",
+            "cost",
+            "state",
+            "maintenance",
+            "work_order",
+            "remaining",
+            "distance",
+            "reason",
+            "result",
+            "origin",
+        )
+        if any(k in r for r in output)
+    ]
+    if not columns:
+        columns = list(dict.fromkeys(k for r in output for k in r))
+    result.update(rows=[{k: r.get(k) for k in columns} for r in output], columns=columns)
+
+
+def _describe_histogram(result, rows, field):
+    result["x_unit"] = result["unit"]
+    result["unit"] = "observaciones"
+    values = [r[field] for r in rows if finite(r.get(field))]
+    n = min(15, max(1, math.ceil(math.sqrt(len(values)))))
+    if values:
+        low, high = min(values), max(values)
+        width = (high - low) / n if high != low else 1
+        bins = [0] * n
+        for value in values:
+            bins[min(n - 1, int((value - low) / width))] += 1
         result["rows"] = [
             dict(
-                label=f"{r.get('padron', '')} · {r.get('date', '')}",
-                x=r.get("date"),
-                value=r.get(field),
+                label=f"{low + i * width:,.1f}–{low + (i + 1) * width:,.1f}",
+                value=count,
+                low=low + i * width,
+                high=low + (i + 1) * width,
             )
-            for r in rows
-            if r.get("date") and finite(r.get(field))
+            for i, count in enumerate(bins)
         ]
-        result["x_unit"] = "fecha"
+
+
+def _describe_date_scatter(result, rows, field):
+    result["rows"] = [
+        dict(
+            label=f"{r.get('padron', '')} · {r.get('date', '')}",
+            x=r.get("date"),
+            value=r.get(field),
+        )
+        for r in rows
+        if r.get("date") and finite(r.get(field))
+    ]
+    result["x_unit"] = "fecha"
+
+
+def _group_current_rows(rows, field, dim, split_condition):
+    grouped = defaultdict(list)
+    for row in rows:
+        key = dimension(row, dim) if dim else "Muestra"
+        if split_condition and dim != "condition":
+            key = (
+                (*key, str(row.get("condition") or "Sin condición"))
+                if isinstance(key, tuple)
+                else (key, str(row.get("condition") or "Sin condición"))
+            )
+        if field == "quantity" and dim != "code_unit":
+            fields = key if isinstance(key, tuple) else (label(key),)
+            key = (*fields, str(row.get("unit") or "Sin unidad"))
+        grouped[key].append(row)
+    return grouped
+
+
+def _group_summary(group, key, field, op, dim):
+    item = dict(label=label(key), value=measure(group, field, op), n=len(group))
+    if field == "cost":
+        item.update(
+            priced=sum(r.get("cost") is not None for r in group),
+            unpriced=sum(r.get("cost") is None for r in group),
+        )
+    if dim in ("code", "code_unit"):
+        latest = (
+            max(
+                group,
+                key=lambda r: (
+                    str(r.get("date") or ""),
+                    str(r.get("work_order") or ""),
+                    str(r.get("description") or ""),
+                ),
+            )
+            if group
+            else {}
+        )
+        item.update(
+            code=latest.get("code"),
+            unit=latest.get("unit"),
+            description=latest.get("description"),
+        )
+        if latest.get("description"):
+            item["label"] = str(latest["description"]) + " · " + label(key)
+    if dim == "component":
+        item.update(component=key[0], system=key[1])
+    elif dim == "padron":
+        item["padron"] = key[0] if isinstance(key, tuple) else key
+    return item
+
+
+def _add_group_statistics(item, group, visual, field, op, warnings):
+    if visual == "box" or op == "statistics":
+        item.update(statistics([r.get(field) for r in group]))
+    if op == "range":
+        values = sorted({r[field] for r in group if finite(r.get(field))})
+        item.update(
+            low=min(values) if values else None,
+            high=max(values) if values else None,
+            values=values,
+        )
+        item["value"] = values[0] if len(values) == 1 else None
+    if op == "support":
+        # Display the count, not a new unapproved sufficiency threshold.
+        item["value"] = len(group)
+        warnings.append("Se muestra el tamaño de muestra; no se inventa un umbral de suficiencia.")
+    if op == "latest":
+        item.update(max(group, key=lambda r: r.get("date", "")))
+    if op == "case_dates":
+        item["label"] = str(group[0].get("date", "")) + " · " + str(group[0].get("padron", ""))
+
+
+def _add_scatter_x(item, group, spec, warnings):
+    x_field = spec.get("x", "count")
+    item["x"] = measure(group, x_field, "median" if x_field != "count" else "sum")
+    if (
+        x_field == "frequency"
+        and len({r.get(x_field) for r in group if finite(r.get(x_field))}) > 1
+    ):
+        item["x"] = None
+        warnings.append("Referencias múltiples: se conserva el rango, sin escoger una sola.")
+
+
+def _group_series(item, group, field, op, series):
+    if series in ("reference", "limit", "needs", "frequency"):
+        item["series"] = [
+            {"label": field, "value": item["value"]},
+            {
+                "label": series,
+                "value": measure(group, series, "median" if series != "needs" else "sum"),
+            },
+        ]
     else:
-        if op == "comparison" and dim == "period":
-            result["rows"] = [
-                dict(label="Anterior", value=measure(previous, field)),
-                dict(label="Actual", value=measure(rows, field)),
-            ]
-            return bounded(result, filters, visual)
-        grouped, old_groups = defaultdict(list), defaultdict(list)
-        for row in rows:
-            key = dimension(row, dim) if dim else "Muestra"
-            if split_condition and dim != "condition":
-                key = (
-                    (*key, str(row.get("condition") or "Sin condición"))
-                    if isinstance(key, tuple)
-                    else (key, str(row.get("condition") or "Sin condición"))
-                )
-            if field == "quantity" and dim != "code_unit":
-                key = (label(key), str(row.get("unit") or "Sin unidad"))
-            grouped[key].append(row)
-        for row in previous:
-            old_groups[dimension(row, dim)].append(row)
-        output = []
-        for key in sorted(set(grouped) | set(old_groups), key=label):
-            group = grouped[key]
-            item = dict(label=label(key), value=measure(group, field, op), n=len(group))
-            if field == "cost":
-                item.update(
-                    priced=sum(r.get("cost") is not None for r in group),
-                    unpriced=sum(r.get("cost") is None for r in group),
-                )
-            if dim in ("code", "code_unit"):
-                latest = (
-                    max(
-                        group,
-                        key=lambda r: (
-                            str(r.get("date") or ""),
-                            str(r.get("work_order") or ""),
-                            str(r.get("description") or ""),
-                        ),
-                    )
-                    if group
-                    else {}
-                )
-                item.update(
-                    code=latest.get("code"),
-                    unit=latest.get("unit"),
-                    description=latest.get("description"),
-                )
-                if latest.get("description"):
-                    item["label"] = str(latest["description"]) + " · " + label(key)
-            if dim == "component":
-                item.update(component=key[0], system=key[1])
-            elif dim == "padron":
-                item["padron"] = key
-            if visual == "box" or op == "statistics":
-                item.update(statistics([r.get(field) for r in group]))
-            if op == "range":
-                values = sorted({r[field] for r in group if finite(r.get(field))})
-                item.update(
-                    low=min(values) if values else None,
-                    high=max(values) if values else None,
-                    values=values,
-                )
-                item["value"] = values[0] if len(values) == 1 else None
-            if op == "support":
-                # Display the count, not a new unapproved sufficiency threshold.
-                item["value"] = len(group)
-                warnings.append(
-                    "Se muestra el tamaño de muestra; no se inventa un umbral de suficiencia."
-                )
-            if op == "latest":
-                item.update(max(group, key=lambda r: r.get("date", "")))
-            if op == "case_dates":
-                item["label"] = (
-                    str(group[0].get("date", "")) + " · " + str(group[0].get("padron", ""))
-                )
-            if visual == "scatter":
-                x_field = spec.get("x", "count")
-                item["x"] = measure(group, x_field, "median" if x_field != "count" else "sum")
-                if (
-                    len({r.get(x_field) for r in group if finite(r.get(x_field))}) > 1
-                    and x_field == "frequency"
-                ):
-                    item["x"] = None
-                    warnings.append(
-                        "Referencias múltiples: se conserva el rango, sin escoger una sola."
-                    )
-            if series:
-                if series in ("reference", "limit", "needs", "frequency"):
-                    item["series"] = [
-                        {"label": field, "value": item["value"]},
-                        {
-                            "label": series,
-                            "value": measure(
-                                group, series, "median" if series != "needs" else "sum"
-                            ),
-                        },
-                    ]
-                else:
-                    sub = defaultdict(list)
-                    for row in group:
-                        sub[dimension(row, series)].append(row)
-                    item["series"] = [
-                        dict(
-                            label=label(k),
-                            value=" · ".join(sorted({str(r.get("state") or "Sin dato") for r in v}))
-                            if op == "states"
-                            else measure(v, field, op),
-                            n=len(v),
-                        )
-                        for k, v in sorted(sub.items(), key=lambda p: label(p[0]))
-                    ]
-            if visual == "waterfall":
-                before = measure(old_groups[key], field)
-                item.update(
-                    previous=before,
-                    current=item["value"],
-                    value=(item["value"] or 0) - (before or 0),
-                )
-                if before is None or item["current"] is None:
-                    item["value"] = None
-            output.append(item)
-        time_axis = dim in ("month", "week", "day", "date") or op == "case_dates"
-        output.sort(
-            key=(lambda r: r["label"])
-            if time_axis
-            else lambda r: (
-                r["value"] is None,
-                -(r["value"] or 0) if finite(r["value"]) else 0,
-                r["label"],
+        sub = defaultdict(list)
+        for row in group:
+            sub[dimension(row, series)].append(row)
+        item["series"] = [
+            dict(
+                label=label(k),
+                value=" · ".join(sorted({str(r.get("state") or "Sin dato") for r in v}))
+                if op == "states"
+                else measure(v, field, op),
+                n=len(v),
+            )
+            for k, v in sorted(sub.items(), key=lambda p: label(p[0]))
+        ]
+
+
+def _compare_group(item, previous, field):
+    before = measure(previous, field)
+    item.update(
+        previous=before,
+        current=item["value"],
+        value=(item["value"] or 0) - (before or 0),
+    )
+    if before is None or item["current"] is None:
+        item["value"] = None
+
+
+def _sort_groups(output, dim, op):
+    time_axis = dim in ("month", "week", "day", "date") or op == "case_dates"
+    output.sort(
+        key=(lambda r: r["label"])
+        if time_axis
+        else lambda r: (
+            r["value"] is None,
+            -(r["value"] or 0) if finite(r["value"]) else 0,
+            r["label"],
+        )
+    )
+
+
+def _fill_empty_periods(output, dim, field, warnings):
+    indexed = {r["label"]: r for r in output}
+    first, last = min(indexed), max(indexed)
+    cursor = date.fromisoformat(first + "-01" if dim == "month" else first)
+    filled = []
+    while (key := cursor.strftime("%Y-%m") if dim == "month" else str(cursor)) <= last:
+        filled.append(
+            indexed.get(
+                key,
+                dict(
+                    label=key,
+                    value=0 if field in ("count", "cost") else None,
+                    n=0,
+                    priced=0,
+                    unpriced=0,
+                ),
             )
         )
-        if dim in ("month", "week", "day") and output and not series:
-            indexed = {r["label"]: r for r in output}
-            first, last = min(indexed), max(indexed)
-            cursor = date.fromisoformat(first + "-01" if dim == "month" else first)
-            filled = []
-            while (key := cursor.strftime("%Y-%m") if dim == "month" else str(cursor)) <= last:
-                filled.append(
-                    indexed.get(
-                        key,
-                        dict(
-                            label=key,
-                            value=0 if field in ("count", "cost") else None,
-                            n=0,
-                            priced=0,
-                            unpriced=0,
-                        ),
-                    )
-                )
-                cursor = (
-                    (
-                        date(cursor.year + 1, 1, 1)
-                        if cursor.month == 12
-                        else date(cursor.year, cursor.month + 1, 1)
-                    )
-                    if dim == "month"
-                    else cursor + timedelta(days=7 if dim == "week" else 1)
-                )
-                if len(filled) >= 500:
-                    warnings.append(
-                        "La serie muestra los primeros 500 períodos; "
-                        "reduce el período para ver más detalle."
-                    )
-                    break
-            output = filled
-        if op == "share":
-            total = sum(r["value"] for r in output if finite(r.get("value")))
-            for item in output:
-                item["cost"] = item["value"]
-                item["value"] = (
-                    item["value"] / total * 100 if finite(item["value"]) and total else None
-                )
-            result["unit"] = "%"
-        if op == "leader":
-            result.update(
-                value=output[0]["value"] if output else None,
-                leader=output[0]["label"] if output else None,
+        cursor = (
+            (
+                date(cursor.year + 1, 1, 1)
+                if cursor.month == 12
+                else date(cursor.year, cursor.month + 1, 1)
             )
-            output = output[:1]
-        if op == "moving_average":
-            for i, row in enumerate(output):
-                values = [r["value"] for r in output[max(0, i - 2) : i + 1] if finite(r["value"])]
-                row["series"] = [
-                    dict(label="Observado", value=row["value"]),
-                    dict(label="Media móvil · 3 períodos", value=mean(values) if values else None),
-                ]
-        if op == "cumulative":
-            cumulative = 0
-            for row in output:
-                if row["value"] is not None:
-                    cumulative += row["value"]
-                    row["value"] = cumulative
+            if dim == "month"
+            else cursor + timedelta(days=7 if dim == "week" else 1)
+        )
+        if len(filled) >= 500:
+            warnings.append(
+                "La serie muestra los primeros 500 períodos; "
+                "reduce el período para ver más detalle."
+            )
+            break
+    return filled
+
+
+def _transform_grouped_values(result, output, op):
+    if op == "share":
+        total = sum(r["value"] for r in output if finite(r.get("value")))
+        for item in output:
+            item["cost"] = item["value"]
+            item["value"] = item["value"] / total * 100 if finite(item["value"]) and total else None
+        result["unit"] = "%"
+    elif op == "leader":
+        result.update(
+            value=output[0]["value"] if output else None,
+            leader=output[0]["label"] if output else None,
+        )
+        output = output[:1]
+    elif op == "moving_average":
+        for i, row in enumerate(output):
+            values = [r["value"] for r in output[max(0, i - 2) : i + 1] if finite(r["value"])]
+            row["series"] = [
+                dict(label="Observado", value=row["value"]),
+                dict(label="Media móvil · 3 períodos", value=mean(values) if values else None),
+            ]
+    elif op == "cumulative":
+        cumulative = 0
+        for row in output:
+            if row["value"] is not None:
+                cumulative += row["value"]
+                row["value"] = cumulative
+    return output
+
+
+def _describe_groups(result, rows, previous, spec, op, split_condition):
+    visual, field = spec["visual"], spec.get("measure", "count")
+    dim, series = spec.get("dimension"), spec.get("series")
+    warnings = result["warnings"]
+    grouped = _group_current_rows(rows, field, dim, split_condition)
+    old_groups = defaultdict(list)
+    for row in previous:
+        old_groups[dimension(row, dim)].append(row)
+    output = []
+    for key in sorted(set(grouped) | set(old_groups), key=label):
+        group = grouped[key]
+        item = _group_summary(group, key, field, op, dim)
+        _add_group_statistics(item, group, visual, field, op, warnings)
         if visual == "scatter":
-            result["x_unit"] = UNITS.get(spec.get("x", "count"), "observaciones")
-        result["rows"] = output
-        if field == "quantity":
-            result["unit"] = "Según producto y unidad"
-    result["warnings"] = list(dict.fromkeys(warnings))
+            _add_scatter_x(item, group, spec, warnings)
+        if series:
+            _group_series(item, group, field, op, series)
+        if visual == "waterfall":
+            _compare_group(item, old_groups[key], field)
+        output.append(item)
+    _sort_groups(output, dim, op)
+    if dim in ("month", "week", "day") and output and not series:
+        output = _fill_empty_periods(output, dim, field, warnings)
+    result["rows"] = _transform_grouped_values(result, output, op)
+    if visual == "scatter":
+        result["x_unit"] = UNITS.get(spec.get("x", "count"), "observaciones")
+    if field == "quantity":
+        result["unit"] = "Según producto y unidad"
+
+
+def _dashboard_operation(spec, field):
+    default_op = (
+        "median"
+        if spec["domain"] in ("historical", "recurrence", "life_reference")
+        and field not in ("count", "distinct")
+        else "sum"
+    )
+    return spec.get("operation", default_op)
+
+
+def _describe_direct_visual(result, rows, previous, spec, field, op):
+    visual, dim = spec["visual"], spec.get("dimension")
+    if (visual == "table" and not dim) or visual == "timeline":
+        _describe_table(result, rows, spec)
+    elif visual == "histogram":
+        _describe_histogram(result, rows, field)
+    elif visual == "scatter" and spec.get("x") == "date":
+        _describe_date_scatter(result, rows, field)
+    elif op == "comparison" and dim == "period":
+        result["rows"] = [
+            dict(label="Anterior", value=measure(previous, field)),
+            dict(label="Actual", value=measure(rows, field)),
+        ]
+    else:
+        return False
+    return True
+
+
+def describe(spec, rows, filters, *, date_from=None, date_to=None, cutoff=None):
+    """Return bounded visual rows plus full-scope totals/coverage before slicing."""
+    visual, field, dim = spec["visual"], spec.get("measure", "count"), spec.get("dimension")
+    op = _dashboard_operation(spec, field)
+    rows = filtered(rows, spec, filters)
+    _validate_selection(spec, rows, filters, op, field)
+    rows, previous = _select_period(spec, rows, op, date_from, date_to)
+    split_condition = _split_history_conditions(spec, rows, field, visual)
+    result = _result_with_totals(spec["domain"], rows, field)
+    if op in ("evaluation_coverage", "overdue_coverage"):
+        _describe_coverage(result, rows, op)
+        return bounded(result, filters, visual)
+
+    _use_compatible_units(result, rows, field, dim)
+    if visual == "indicator" and (not dim or field == "distinct"):
+        return _describe_indicator(result, rows, previous, spec, field, op, dim)
+    if not _describe_direct_visual(result, rows, previous, spec, field, op):
+        _describe_groups(result, rows, previous, spec, op, split_condition)
+    result["warnings"] = list(dict.fromkeys(result["warnings"]))
     return bounded(result, filters, visual)
 
 
