@@ -3,8 +3,11 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
 
-def test_web_preparation_ignores_api_and_tests_but_detects_assets(tmp_path, monkeypatch):
+
+@pytest.fixture
+def prepared_project(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location(
         "preparation", Path(__file__).parents[1] / "scripts/preparation.py"
     )
@@ -27,6 +30,13 @@ def test_web_preparation_ignores_api_and_tests_but_detects_assets(tmp_path, monk
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("initial")
     preparation.MANIFEST.write_text(json.dumps(preparation.current()))
+    return preparation
+
+
+def test_web_preparation_ignores_api_and_tests_but_detects_assets(
+    prepared_project, tmp_path, monkeypatch
+):
+    preparation = prepared_project
     monkeypatch.setattr(sys, "argv", ["preparation.py", "web-build"])
     assert preparation.main() == 0
     original = preparation.web_sources_hash()
@@ -43,3 +53,84 @@ def test_web_preparation_ignores_api_and_tests_but_detects_assets(tmp_path, monk
     shared.write_text("initial")
     (tmp_path / "apps/web/src/main.tsx").write_text("changed frontend")
     assert preparation.main() == 1
+
+
+def test_web_build_walks_only_web_sources(prepared_project, tmp_path, monkeypatch):
+    original_walk = Path.walk
+    traversed = []
+
+    def trace_walk(path, *args, **kwargs):
+        traversed.append(path.relative_to(tmp_path).as_posix())
+        return original_walk(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "walk", trace_walk)
+    monkeypatch.setattr(sys, "argv", ["preparation.py", "web-build"])
+    assert prepared_project.main() == 0
+    assert sorted(traversed) == ["apps/web", "apps/web/dist"]
+
+
+def test_record_keeps_the_previous_manifest_if_publication_fails(
+    prepared_project, tmp_path, monkeypatch
+):
+    previous = prepared_project.MANIFEST.read_bytes()
+    (tmp_path / "apps/web/src/main.tsx").write_text("new source")
+    monkeypatch.setattr(sys, "argv", ["preparation.py", "record"])
+
+    def interrupted_replace(_staged, destination):
+        assert destination == prepared_project.MANIFEST
+        raise OSError("publication failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", interrupted_replace)
+        with pytest.raises(OSError, match="publication failed"):
+            prepared_project.main()
+    assert prepared_project.MANIFEST.read_bytes() == previous
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "alembic.ini",
+        "apps",
+        "manifest.json",
+        "packages",
+        "pyproject.toml",
+        "uv.lock",
+    ]
+
+    assert prepared_project.main() == 0
+    assert json.loads(prepared_project.MANIFEST.read_text()) == prepared_project.current()
+
+
+def test_preparation_checks_artifacts_dependencies_and_schema(
+    prepared_project, tmp_path, monkeypatch
+):
+    marker = tmp_path / "apps/web/node_modules/.package-lock.json"
+    marker.parent.mkdir()
+    marker.write_text("installed")
+    schema_matches = True
+    checks = []
+
+    def schema_current():
+        checks.append(schema_matches)
+        return schema_matches
+
+    monkeypatch.setattr(prepared_project, "schema_current", schema_current)
+    monkeypatch.setattr(sys, "argv", ["preparation.py", "check"])
+    assert prepared_project.main() == 0
+    schema_matches = False
+    assert prepared_project.main() == 1
+
+    monkeypatch.setattr(sys, "argv", ["preparation.py", "web-dependencies"])
+    assert prepared_project.main() == 0
+    (tmp_path / "apps/web/package-lock.json").write_text("updated lock")
+    assert prepared_project.main() == 1
+    marker.unlink()
+    monkeypatch.setattr(sys, "argv", ["preparation.py", "check"])
+    assert prepared_project.main() == 1
+    assert checks == [True, False]
+
+
+@pytest.mark.parametrize("bad_manifest", ["[1, 2]", "{truncated"])
+def test_invalid_manifest_requests_a_rebuild(prepared_project, monkeypatch, bad_manifest):
+    prepared_project.MANIFEST.write_text(bad_manifest)
+    monkeypatch.setattr(sys, "argv", ["preparation.py", "web-build"])
+    assert prepared_project.main() == 1
+    monkeypatch.setattr(sys, "argv", ["preparation.py"])
+    assert prepared_project.main() == 2
