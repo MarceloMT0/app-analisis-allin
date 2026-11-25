@@ -395,8 +395,14 @@ def test_simulation_multiple_motors_and_gearboxes_without_writes(db):
     }
     response = request("POST", PREFIX + "/simular", json=body)
     assert response.status_code == 200, response.text
-    states = {r["padron"]: r["state"] for r in response.json()["items"]}
+    complete = response.json()
+    states = {r["padron"]: r["state"] for r in complete["items"]}
     assert states["1"] == "compatible" and states["2"] == "incompatible"
+    page = request("POST", PREFIX + "/simular", params={"offset": 1, "limit": 1}, json=body)
+    assert page.status_code == 200, page.text
+    assert page.json()["items"] == complete["items"][1:2]
+    assert page.json()["counts"] == complete["counts"]
+    assert page.json()["total"] == complete["total"]
     with factory() as session:
         assert session.scalar(select(func.count()).select_from(RecalculationJob)) == before
     body["alternatives"] = [
@@ -807,6 +813,12 @@ def test_variant_inheritance_own_exception_and_immutable_publication(db):
     panel = request("GET", PREFIX).json()
     member = next(p for p in panel["policies"] if p["code"] == "OIL15")
     assert member["inherit_variant"] and member["variant_version"] == 1
+    draft = {**member, "alternatives": [], "variant_expected_version": member["variant_version"]}
+    preview = request("POST", PREFIX + "/simular", json=draft)
+    assert preview.status_code == 200, preview.text
+    assert {item["padron"]: item["state"] for item in preview.json()["items"]}["1"] == "compatible"
+    stale = request("POST", PREFIX + "/simular", json={**draft, "variant_expected_version": 2})
+    assert stale.status_code == 409
     values = request("GET", "/ficha/catalogo-tecnico").json()["values"]
     cummins = next(
         v["id"] for v in values if v["label"] == "CUMMINS" and v["attribute"] == "engine_make"

@@ -275,75 +275,84 @@ def technical_profile(padron: str, session: DatabaseSession):
     }
 
 
+def _validate_technical_value(session, change):
+    if change.attribute not in ATTRIBUTES:
+        raise HTTPException(422, "Atributo desconocido.")
+    value = session.get(TechnicalValue, change.value_id) if change.value_id else None
+    if change.value_id and (not value or value.attribute != change.attribute):
+        raise HTTPException(422, "El valor no pertenece al atributo.")
+
+
+def _write_technical_correction(session, actor, padron, change):
+    _validate_technical_value(session, change)
+    row = session.scalar(
+        select(VehicleTechnicalCorrection)
+        .where(
+            VehicleTechnicalCorrection.padron == padron,
+            VehicleTechnicalCorrection.attribute == change.attribute,
+        )
+        .with_for_update()
+    )
+    try:
+        check_version(row, change.expected_version)
+    except ValueError as exc:
+        _error(exc)
+    before = (
+        {
+            "value_id": str(row.value_id),
+            "state": row.state,
+            "version": row.version,
+            "active": row.is_active,
+        }
+        if row
+        else None
+    )
+    known_since = change.known_since or datetime.now(UTC)
+    if known_since.tzinfo is None or known_since > datetime.now(UTC):
+        raise HTTPException(422, "La fecha debe tener zona horaria y no ser futura.")
+    if row is None:
+        row = VehicleTechnicalCorrection(
+            padron=padron,
+            attribute=change.attribute,
+            updated_by=actor.id,
+            state=change.state,
+            known_since=known_since,
+            reason=change.reason,
+        )
+        session.add(row)
+    else:
+        row.version += 1
+    row.value_id, row.state, row.is_active = change.value_id, change.state, True
+    row.known_since, row.reason, row.updated_by = known_since, change.reason, actor.id
+    row.updated_at = datetime.now(UTC)
+    session.flush()
+    audit(
+        session,
+        actor.id,
+        "vehicle_technical",
+        row.id,
+        "technical_corrected",
+        before,
+        {
+            **change.model_dump(mode="json"),
+            "padron": row.padron,
+            "version": row.version,
+            "active": True,
+            "known_since": str(row.known_since),
+        },
+    )
+
+
 @technical_router.patch("/padrones/{padron}/datos-tecnicos", response_model=TechnicalProfileRead)
 def correct_profile(padron: str, payload: TechnicalChanges, session: DatabaseSession):
     actor = _writer(session)
     batch = _latest_batch(session)
-    if normalized(padron) not in profiles(session, batch.id):
+    identity = normalized(padron)
+    if identity not in profiles(session, batch.id):
         raise HTTPException(404, "Padrón no encontrado.")
     for change in payload.changes:
-        if change.attribute not in ATTRIBUTES:
-            raise HTTPException(422, "Atributo desconocido.")
-        value = session.get(TechnicalValue, change.value_id) if change.value_id else None
-        if change.value_id and (not value or value.attribute != change.attribute):
-            raise HTTPException(422, "El valor no pertenece al atributo.")
-        row = session.scalar(
-            select(VehicleTechnicalCorrection)
-            .where(
-                VehicleTechnicalCorrection.padron == normalized(padron),
-                VehicleTechnicalCorrection.attribute == change.attribute,
-            )
-            .with_for_update()
-        )
-        try:
-            check_version(row, change.expected_version)
-        except ValueError as exc:
-            _error(exc)
-        before = (
-            {
-                "value_id": str(row.value_id),
-                "state": row.state,
-                "version": row.version,
-                "active": row.is_active,
-            }
-            if row
-            else None
-        )
-        known_since = change.known_since or datetime.now(UTC)
-        if known_since.tzinfo is None or known_since > datetime.now(UTC):
-            raise HTTPException(422, "La fecha debe tener zona horaria y no ser futura.")
-        if row is None:
-            row = VehicleTechnicalCorrection(
-                padron=normalized(padron),
-                attribute=change.attribute,
-                updated_by=actor.id,
-                state=change.state,
-                known_since=known_since,
-                reason=change.reason,
-            )
-            session.add(row)
-        else:
-            row.version += 1
-        row.value_id, row.state, row.is_active = change.value_id, change.state, True
-        row.known_since, row.reason, row.updated_by = known_since, change.reason, actor.id
-        row.updated_at = datetime.now(UTC)
-        session.flush()
-        audit(
-            session,
-            actor.id,
-            "vehicle_technical",
-            row.id,
-            "technical_corrected",
-            before,
-            {
-                **change.model_dump(mode="json"),
-                "padron": row.padron,
-                "version": row.version,
-                "active": True,
-                "known_since": str(row.known_since),
-            },
-        )
-    enqueue(session, batch.id, actor.id, "vehicle_technical", normalized(padron))
+        _write_technical_correction(session, actor, identity, change)
+    enqueue(session, batch.id, actor.id, "vehicle_technical", identity)
     _enqueue_preventive_projection(session, batch, actor, "vehicle_technical", padron)
     session.commit()
     return technical_profile(padron, session)
@@ -522,30 +531,37 @@ def _declaration_association(policy, item, subjects):
     }
 
 
-def _scoped_declarations(session, batch, catalog, component, system):
-    subjects = {
-        (row.component, row.system): row for row in session.scalars(select(CompatibilitySubject))
-    }
+def _declaration_scope(catalog, subjects, component, system):
     component_key = normalized(component) if component else None
     system_key = normalized(system) if system else None
     scoped = component_key is not None or system_key is not None
-    matching_subjects = (
-        {row.id for key, row in subjects.items() if _scope_matches(key, component_key, system_key)}
-        if scoped
-        else None
-    )
+    if not scoped:
+        return catalog, None, component_key, system_key
+    matching_subjects = {
+        row.id for key, row in subjects.items() if _scope_matches(key, component_key, system_key)
+    }
     declaration_catalog = {
         code: item
         for code, item in catalog.items()
         if _scope_matches(_catalog_identity(item), component_key, system_key)
     }
+    return declaration_catalog, matching_subjects, component_key, system_key
+
+
+def _scoped_declarations(session, batch, catalog, component, system):
+    subjects = {
+        (row.component, row.system): row for row in session.scalars(select(CompatibilitySubject))
+    }
+    declaration_catalog, matching_subjects, component_key, system_key = _declaration_scope(
+        catalog, subjects, component, system
+    )
     current_codes = set(declaration_catalog) if component else set()
     found = declarations(
         session,
         batch.id,
         catalog=declaration_catalog,
         subject_ids=matching_subjects,
-        codes=set(declaration_catalog) if scoped else None,
+        codes=set(declaration_catalog) if matching_subjects is not None else None,
     )
     policies = [
         _declaration_association(policy, catalog.get(policy["code"]), subjects)
@@ -576,6 +592,70 @@ def _panel_variants(session, component, system, matches):
     ]
 
 
+def _unconfigured_compatibility_candidate(code, counts, policies, catalog):
+    if not code or counts:
+        return None
+    identity = normalized(code)
+    if any(policy["code"] == identity for policy in policies):
+        return None
+    return catalog.get(identity)
+
+
+def _compatibility_results_page(
+    session,
+    run,
+    section,
+    component,
+    system,
+    code,
+    padron,
+    state,
+    offset,
+    limit,
+    engine,
+    gearbox,
+    chassis,
+    current_codes,
+    policies,
+    declaration_catalog,
+):
+    items, total, counts = [], 0, {}
+    if run and section != "configuration":
+        technical = [
+            (key, value)
+            for key, value in (
+                ("engine_make", engine),
+                ("gearbox_make", gearbox),
+                ("chassis", chassis),
+            )
+            if value
+        ]
+        query = _published_compatibilities(
+            run, component, system, code, padron, current_codes, technical
+        )
+        items, total, counts = _compatibility_page(session, query, state, offset, limit)
+        candidate = _unconfigured_compatibility_candidate(
+            code, counts, policies, declaration_catalog
+        )
+        if candidate:
+            items, total, counts = _undeclared_page(
+                session, run, candidate, code, padron, state, offset, limit, technical
+            )
+    return items, total, counts
+
+
+def _compatibility_candidates(session, component, declaration_catalog):
+    candidates = []
+    if component:
+        inactive = inactive_codes(session)
+        candidates = [
+            {"code": item.code, "description": item.erp_name}
+            for item in declaration_catalog.values()
+            if item.code not in inactive
+        ]
+    return candidates
+
+
 def _compatibility_read(
     session: DatabaseSession,
     component: str = "",
@@ -598,35 +678,25 @@ def _compatibility_read(
     policies, current_codes, declaration_catalog = _scoped_declarations(
         session, batch, catalog, component, system
     )
-    items, total, counts = [], 0, {}
-    if run and section != "configuration":
-        technical = [
-            (key, value)
-            for key, value in (
-                ("engine_make", engine),
-                ("gearbox_make", gearbox),
-                ("chassis", chassis),
-            )
-            if value
-        ]
-        query = _published_compatibilities(
-            run, component, system, code, padron, current_codes, technical
-        )
-        items, total, counts = _compatibility_page(session, query, state, offset, limit)
-        if code and not counts and not any(p["code"] == normalized(code) for p in policies):
-            candidate = declaration_catalog.get(normalized(code))
-            if candidate:
-                items, total, counts = _undeclared_page(
-                    session, run, candidate, code, padron, state, offset, limit, technical
-                )
-    candidates = []
-    if component:
-        inactive = inactive_codes(session)
-        candidates = [
-            {"code": item.code, "description": item.erp_name}
-            for item in declaration_catalog.values()
-            if item.code not in inactive
-        ]
+    items, total, counts = _compatibility_results_page(
+        session,
+        run,
+        section,
+        component,
+        system,
+        code,
+        padron,
+        state,
+        offset,
+        limit,
+        engine,
+        gearbox,
+        chassis,
+        current_codes,
+        policies,
+        declaration_catalog,
+    )
+    candidates = _compatibility_candidates(session, component, declaration_catalog)
     proposals = (
         _cached_oil_proposals(session, batch, catalog=catalog)
         if section == "all" and normalized(component) == "ACEITE MOTOR"
@@ -863,6 +933,54 @@ def update_declaration(identity: UUID, payload: Declaration, session: DatabaseSe
     return _save(payload, session, identity)
 
 
+def _preview_variant(session, payload, subject):
+    variant = session.get(ComponentVariant, payload.variant_id)
+    if not variant or not subject or variant.subject_id != subject.id:
+        raise ValueError("La variante no pertenece al componente seleccionado.")
+    check_version(variant, payload.variant_expected_version)
+    return variant
+
+
+def _inherit_preview_rule(session, payload, subject, rule):
+    if payload.inherit_variant:
+        variant = _preview_variant(session, payload, subject)
+        rule["alternatives"] = variant.alternatives
+        rule["active"] = payload.active and variant.is_active
+    elif payload.inherit_component and subject and not rule["alternatives"] and rule["active"]:
+        from allin_persistence import ComponentWorkspaceSettings
+
+        config = session.get(ComponentWorkspaceSettings, subject.id)
+        if config:
+            rule["alternatives"] = config.default_alternatives
+
+
+def _preview_compatibility_rule(session, payload, subject):
+    rule = payload.model_dump(mode="json")
+    exclusions = rule["exclusions"]
+    if exclusions is None:
+        exclusions = subject.exclusions if subject else []
+    try:
+        _inherit_preview_rule(session, payload, subject, rule)
+        validate_conditions(session, rule["alternatives"])
+        validate_conditions(session, exclusions)
+    except ValueError as exc:
+        _error(exc)
+    return rule, exclusions
+
+
+def _preview_compatibility_page(vehicles, payload, rule, exclusions, offset, limit):
+    items, counts = [], {}
+    until = offset + limit
+    for index, (padron, profile) in enumerate(vehicles):
+        result = evaluate(profile["fields"], rule, exclusions)
+        counts[result["state"]] = counts.get(result["state"], 0) + 1
+        if offset <= index < until:
+            items.append(
+                {"padron": padron, "plate": profile["plate"], "code": payload.code, **result}
+            )
+    return items, counts
+
+
 @router.post("/simular", response_model=CompatibilityPreviewRead)
 def preview(
     payload: Declaration,
@@ -880,46 +998,18 @@ def preview(
         normalized(payload.system),
     ):
         raise HTTPException(422, "El código no pertenece al componente seleccionado.")
-    rule = payload.model_dump(mode="json")
     subject = session.scalar(
         select(CompatibilitySubject).where(
             CompatibilitySubject.component == normalized(payload.component),
             CompatibilitySubject.system == normalized(payload.system),
         )
     )
-    exclusions = (
-        rule["exclusions"]
-        if rule["exclusions"] is not None
-        else subject.exclusions
-        if subject
-        else []
-    )
-    try:
-        if payload.inherit_variant:
-            variant = session.get(ComponentVariant, payload.variant_id)
-            if not variant or not subject or variant.subject_id != subject.id:
-                raise ValueError("La variante no pertenece al componente seleccionado.")
-            check_version(variant, payload.variant_expected_version)
-            rule["alternatives"] = variant.alternatives
-            rule["active"] = payload.active and variant.is_active
-        elif payload.inherit_component and subject and not rule["alternatives"] and rule["active"]:
-            from allin_persistence import ComponentWorkspaceSettings
-
-            config = session.get(ComponentWorkspaceSettings, subject.id)
-            if config:
-                rule["alternatives"] = config.default_alternatives
-        validate_conditions(session, rule["alternatives"])
-        validate_conditions(session, exclusions)
-    except ValueError as exc:
-        _error(exc)
-    items, counts = [], {}
-    for padron, profile in sorted(profiles(session, batch.id).items()):
-        result = evaluate(profile["fields"], rule, exclusions)
-        counts[result["state"]] = counts.get(result["state"], 0) + 1
-        items.append({"padron": padron, "plate": profile["plate"], "code": payload.code, **result})
+    rule, exclusions = _preview_compatibility_rule(session, payload, subject)
+    vehicles = sorted(profiles(session, batch.id).items())
+    items, counts = _preview_compatibility_page(vehicles, payload, rule, exclusions, offset, limit)
     return {
-        "items": items[offset : offset + limit],
-        "total": len(items),
+        "items": items,
+        "total": len(vehicles),
         "counts": counts,
         "states": STATES,
         "batch_key": batch.batch_key,
