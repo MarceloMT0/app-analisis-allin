@@ -65,6 +65,85 @@ test('MP protects its draft on Cancel, Escape and outside click without closing 
   expect(writes).toEqual([]);
 });
 
+test('legacy alert attention in a scheduled bus preserves its filter and recovers a conflict', async ({
+  page,
+}) => {
+  await fixture(page);
+  const title = 'Revisar vencimiento de MP';
+  const posted: unknown[] = [];
+  let status = 'reviewed';
+  let reads = 0;
+  await page.route('**/preventivos/padrones/QA-001/alertas*', (route) => {
+    reads++;
+    return route.fulfill({
+      json: [
+        {
+          id: 'legacy-alert',
+          title,
+          detail: 'Lectura pendiente',
+          padron: 'QA-001',
+          severity: 'high',
+          current_status: status,
+          last_action_at: '2026-09-28T13:00:00Z',
+        },
+        {
+          id: 'other',
+          title: 'Otra alerta pendiente',
+          padron: 'QA-001',
+          severity: 'low',
+          current_status: 'pending',
+          last_action_at: null,
+        },
+      ],
+    });
+  });
+  await page.route('**/preventivos/alertas/legacy-alert/acciones', (route) => {
+    posted.push(route.request().postDataJSON());
+    if (posted.length === 1)
+      return route.fulfill({ status: 409, json: { detail: 'La alerta cambió' } });
+    status = 'dismissed';
+    return route.fulfill({ json: { status } });
+  });
+  await page.goto(
+    '/app/mantenimiento/programacion?scheduleCalculation=qa-run&vehicle=QA-001&attention_status=reviewed&alert_page=3',
+    { waitUntil: 'domcontentloaded' },
+  );
+  const bus = page.getByRole('dialog', { name: 'Padrón QA-001', exact: true });
+  await expect(bus.getByRole('tab', { name: 'Próximo MP', exact: true })).toBeVisible();
+  expect(reads).toBe(0);
+  await bus.getByRole('tab', { name: 'Alertas', exact: true }).click();
+  await expect(bus.getByText('Última atención:', { exact: false })).toBeVisible();
+  await expect(bus.getByText('Otra alerta pendiente')).toHaveCount(0);
+  await expect(page).toHaveURL(/scheduleDetailTab=alerts/);
+  expect(new URL(page.url()).searchParams.get('alert_page')).toBe('3');
+  await bus.getByRole('button', { name: `Gestionar alerta ${title} del padrón QA-001` }).click();
+  const action = page.getByRole('dialog', { name: 'Seguimiento de alerta', exact: true });
+  await action.getByRole('combobox', { name: 'Estado de atención' }).selectOption('dismissed');
+  const reason = action.getByRole('textbox', { name: 'Motivo del descarte' });
+  await expect(reason).toHaveAttribute('required', '');
+  await reason.fill('Lectura confirmada');
+  const submit = action.getByRole('button', { name: 'Guardar seguimiento' });
+  await submit.click();
+  await expect(action.getByText('La alerta cambió')).toBeVisible();
+  await expect(reason).toHaveValue('Lectura confirmada');
+  await submit.click();
+  await expect(action).toHaveCount(0);
+  await expect(bus.getByText('Sin alertas en esta selección')).toBeVisible();
+  expect(posted).toEqual(
+    Array.from({ length: 2 }, () => ({
+      status: 'dismissed',
+      comment: null,
+      dismissal_reason: 'Lectura confirmada',
+    })),
+  );
+  await page.goto(
+    '/app/mantenimiento/programacion?scheduleCalculation=qa-run&vehicle=QA-001&scheduleDetailTab=alerts',
+    { waitUntil: 'domcontentloaded' },
+  );
+  await expect(bus.getByText('Otra alerta pendiente')).toBeVisible();
+  await expect(bus.getByText('Sin atención registrada')).toBeVisible();
+});
+
 // Every API request is intercepted. No test writes to the real PostgreSQL database.
 async function fixture(
   page: Page,

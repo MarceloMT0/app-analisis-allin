@@ -426,7 +426,7 @@ export function VehicleDetail({
                   ) : alerts.isPending ? (
                     <Empty title="Cargando alertas…" />
                   ) : (
-                    <AlertList alerts={alerts.data} onSaved={onSaved} compact />
+                    <AlertList alerts={alerts.data} onSaved={onSaved} />
                   )}
                 </>
               )}
