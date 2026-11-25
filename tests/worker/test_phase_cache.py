@@ -1,3 +1,4 @@
+import gzip
 import json
 import os
 import sys
@@ -9,7 +10,7 @@ from uuid import UUID
 import pytest
 from allin_core.historical_life import HistoricalLifeEvent
 from allin_core.maintenance_package import PlanSourceRow
-from allin_persistence import CalculationRun
+from allin_persistence import CalculationRun, ImportBatch
 from allin_persistence.performance_models import CalculationProductReference, PhaseArtifact
 from allin_worker import phase_cache
 from allin_worker.phase_cache import CachedPhases, canonical, decode
@@ -70,6 +71,106 @@ def test_phase_timings_record_completed_and_failed_calls(monkeypatch):
     finally:
         phase_cache.current_phases.reset(token)
     assert observer.metrics == {"synthetic": {"ms": 375.0, "calls": 2}}
+
+
+@pytest.mark.parametrize("invalid", ["phase", "status", "undated"])
+def test_artifacts_require_the_exact_phase_and_a_confirmed_publication(db, invalid):
+    factory, _, batch_id = db
+    with factory.begin() as session:
+        earlier = _new_cache(session, batch_id)
+        try:
+            earlier.call("analysis", (), lambda: "earlier", precomputed_signature="earlier")
+        finally:
+            earlier.close()
+
+        candidate = _new_cache(session, batch_id)
+        try:
+            candidate.call("analysis", (), lambda: "invalid", precomputed_signature="expected")
+            if invalid == "phase":
+                session.get(PhaseArtifact, "expected").phase = "state"
+            elif invalid == "status":
+                candidate.run.status = "calculating"
+            else:
+                candidate.run.published_at = None
+        finally:
+            candidate.close()
+
+        current = _new_cache(session, batch_id)
+        try:
+            assert current.previous_payload("analysis", with_source=True) == (
+                earlier.run.id,
+                "earlier",
+            )
+            assert (
+                current.call("analysis", (), lambda: "current", precomputed_signature="expected")
+                == "current"
+            )
+            assert current.metrics["analysis"]["reason"] == "new signature"
+            assert session.get(PhaseArtifact, "expected").source_run_id == current.run.id
+        finally:
+            current.close()
+
+
+def test_phase_signatures_are_scoped_to_a_batch_unless_explicitly_shared(db):
+    factory, _, first_id = db
+    with factory.begin() as session:
+        other = ImportBatch(
+            batch_key="QA2",
+            source_path="synthetic",
+            status="staged",
+            source_created_at=datetime.now(UTC),
+            manifest={},
+        )
+        session.add(other)
+        session.flush()
+        first = _new_cache(session, first_id)
+        second = _new_cache(session, other.id)
+        try:
+
+            def key(cache, *, across=False):
+                return cache.signature("analysis", ("QA",), rules="rules", across_batches=across)
+
+            assert key(first) != key(second)
+            assert key(first, across=True) == key(second, across=True)
+            assert key(first, across=True) != key(first)
+            assert first.signature("analysis", ("QA",), rules="rules") == key(first)
+
+            def value(text):
+                return text
+
+            assert first.call("analysis", (), value, "first") == "first"
+            assert second.call("analysis", (), value, "second") == "second"
+        finally:
+            second.close()
+            first.close()
+
+
+def test_artifact_timings_measure_encoding_compression_and_persistence(db, monkeypatch):
+    factory, _, batch_id = db
+    with factory.begin() as session:
+        cache = _new_cache(session, batch_id)
+        timings = {}
+        clock = iter((1.0, 2.0, 2.125, 2.375, 2.5, 2.75))
+        monkeypatch.setattr(phase_cache, "perf_counter", lambda: next(clock))
+        try:
+            cache.call(
+                "analysis",
+                (),
+                lambda: [1, 2],
+                precomputed_signature="timed",
+                artifact_metrics=timings,
+            )
+            artifact = session.get(PhaseArtifact, "timed")
+            assert artifact.payload == gzip.compress(canonical([1, 2]), compresslevel=5, mtime=0)
+            assert timings == {
+                "artifact_encode_ms": 125.0,
+                "artifact_compress_ms": 250.0,
+                "artifact_persist_ms": 125.0,
+                "artifact_bytes": len(artifact.payload),
+            }
+            assert cache.metrics["analysis"]["ms"] == 1750.0
+        finally:
+            cache.close()
 
 
 def test_historical_event_fast_path_keeps_the_canonical_tuple_bytes():
@@ -179,6 +280,7 @@ def test_damaged_phase_is_rebuilt_and_full_comparison_preserves_the_repaired_ori
 
         full = _new_cache(session, batch_id, force=True)
         try:
+            assert full.previous_payload(phase) is None
             assert full.call(phase, dependencies, lambda: initial) == initial
         finally:
             full.close()
