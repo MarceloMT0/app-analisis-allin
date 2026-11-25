@@ -175,6 +175,26 @@ def available_maintenance_types(
     return sorted(values, key=lambda value: int(re.search(r"\d+", value).group()))
 
 
+def _package_status(mp, has_family_plan, items, pending):
+    if not re.fullmatch(r"MP\d+", mp):
+        return (
+            "no_next_mp",
+            "No hay un proximo MP calculado. Revisa el ultimo MP y el plan de la familia.",
+        )
+    if not items and not has_family_plan:
+        return (
+            "no_family_plan",
+            "La familia no tiene un plan MP activo. No se asume el plan de otra familia.",
+        )
+    if not items:
+        return "no_package", "Este MP no tiene trabajos ni repuestos activos definidos en el plan."
+    status = "review" if pending or any(item.warnings for item in items) else "ready"
+    return (
+        status,
+        "Contenido del plan para preparar el proximo MP; no confirma trabajos ejecutados.",
+    )
+
+
 def next_maintenance_package(
     family: str,
     maintenance_type: str,
@@ -186,18 +206,7 @@ def next_maintenance_package(
     changes = tuple(item for item in items if item.kind == "change")
     tasks = tuple(item for item in items if item.kind == "task")
     pending = tuple(item for item in items if item.kind == "pending")
-    if not re.fullmatch(r"MP\d+", mp):
-        status = "no_next_mp"
-        message = "No hay un proximo MP calculado. Revisa el ultimo MP y el plan de la familia."
-    elif not items and not has_family_plan:
-        status = "no_family_plan"
-        message = "La familia no tiene un plan MP activo. No se asume el plan de otra familia."
-    elif not items:
-        status = "no_package"
-        message = "Este MP no tiene trabajos ni repuestos activos definidos en el plan."
-    else:
-        status = "review" if pending or any(item.warnings for item in items) else "ready"
-        message = "Contenido del plan para preparar el proximo MP; no confirma trabajos ejecutados."
+    status, message = _package_status(mp, has_family_plan, items, pending)
     return MaintenancePackage(
         PACKAGE_RULES_VERSION, family, maintenance_type, status, message, changes, tasks, pending
     )

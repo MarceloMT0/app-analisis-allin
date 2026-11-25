@@ -422,19 +422,25 @@ def merge_context_vehicles(previous, rebuilt, kept):
     )
 
 
-def _planned_frequency(item, family, padron, context, allow_independent):
+def _plan_or_independent_frequency(item, family, context, allow_independent):
     frequency, frequency_source = erp.resolve_component_frequency(
         family, item.code, item.component, 0, context.exact_frequency, context.component_frequency
     )
-    frequency_issue = ""
-    if not frequency and allow_independent:
-        policy = context.independent_policies.get(item.component.upper())
-        if policy:
-            frequency, frequency_source = resolve_independent_component_frequency(
-                policy, code=item.code, family=family
-            )
-            if frequency is None:
-                frequency_issue = frequency_source
+    if frequency or not allow_independent:
+        return frequency, frequency_source, ""
+    policy = context.independent_policies.get(item.component.upper())
+    if not policy:
+        return frequency, frequency_source, ""
+    frequency, frequency_source = resolve_independent_component_frequency(
+        policy, code=item.code, family=family
+    )
+    return frequency, frequency_source, frequency_source if frequency is None else ""
+
+
+def _planned_frequency(item, family, padron, context, allow_independent):
+    frequency, frequency_source, frequency_issue = _plan_or_independent_frequency(
+        item, family, context, allow_independent
+    )
     operational = context.operational_frequencies.get(
         (padron, item.code), context.operational_frequencies.get(item.code)
     )
@@ -626,6 +632,16 @@ def _frequency_evidence_rows(context, item, family, frequency_source, operationa
     return frequency_source_rows
 
 
+def _component_position_mismatch(description, activity):
+    description, activity = description.upper(), activity.upper()
+    front, rear = "DELANTER" in activity, "POSTERIOR" in activity
+    if front == rear:
+        return False
+    if front:
+        return bool(re.search(r"\bPOST(?:ERIOR|\.)?\b", description))
+    return "DELANTER" in description
+
+
 def _progress_warnings(item, evidence):
     warnings = list(item.warnings)
     if evidence and evidence["codes"] != [item.code]:
@@ -636,12 +652,7 @@ def _progress_warnings(item, evidence):
         )
     if "CAMBIO" in item.activity_types and "INSPECCION" in item.activity_types:
         warnings.append("Actividad mixta: inspección y cambio; revisar qué corresponde a este MP.")
-    description, activity = item.description.upper(), item.activity.upper()
-    if (
-        re.search(r"\bPOST(?:ERIOR|\.)?\b", description)
-        and "DELANTER" in activity
-        and "POSTERIOR" not in activity
-    ) or ("DELANTER" in description and "POSTERIOR" in activity and "DELANTER" not in activity):
+    if _component_position_mismatch(item.description, item.activity):
         warnings.append("Revisar descripción: la posición de la pieza y la actividad no coinciden.")
     return warnings
 

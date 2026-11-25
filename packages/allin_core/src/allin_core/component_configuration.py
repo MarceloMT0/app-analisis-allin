@@ -31,24 +31,24 @@ ORIGINS = {
 }
 
 
+def _frequency_range_state(minimum, maximum, missing):
+    if minimum is None:
+        return "undefined"
+    if missing:
+        return "missing"
+    return "uniform" if minimum == maximum else "variable"
+
+
 def frequency_summary(values, default=None):
-    values = list(values)
-    if not values:
-        values = [default] if default else []
-    positive = [float(v) for v in values if v is not None and float(v) > 0]
+    values = list(values) or ([default] if default else [])
+    positive = [km for value in values if value is not None and (km := float(value)) > 0]
+    minimum = min(positive, default=None)
+    maximum = max(positive, default=None)
     return {
         "frequency_km": uniform_frequency(values),
-        "frequency_min_km": min(positive) if positive else None,
-        "frequency_max_km": max(positive) if positive else None,
-        "frequency_state": (
-            "missing"
-            if positive and len(positive) < len(values)
-            else "uniform"
-            if positive and min(positive) == max(positive)
-            else "variable"
-            if positive
-            else "undefined"
-        ),
+        "frequency_min_km": minimum,
+        "frequency_max_km": maximum,
+        "frequency_state": _frequency_range_state(minimum, maximum, len(positive) < len(values)),
     }
 
 
