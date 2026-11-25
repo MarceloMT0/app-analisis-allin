@@ -274,7 +274,7 @@ def test_failed_publication_rolls_back_episodes_and_keeps_previous(alert_db, mon
 
 
 def test_simulation_matches_save_and_rejects_changed_drafts(alert_db):
-    from allin_worker.operational_alerts import calculate_simulation
+    from allin_worker.calculate_preventivos import run_next_job
 
     factory, url, batch, _ = alert_db
     settings = request("GET", "/alertas/configuracion").json()
@@ -286,7 +286,7 @@ def test_simulation_matches_save_and_rejects_changed_drafts(alert_db):
     )
     assert response.status_code == 202, response.text
     simulation_id = response.json()["id"]
-    calculate_simulation(url, UUID(simulation_id))
+    assert run_next_job(url).status == "completed"
     result = request("GET", f"/alertas/configuracion/simular/{simulation_id}").json()
     assert result["status"] == "completed" and result["result"]["removed"] == 1
     body = {

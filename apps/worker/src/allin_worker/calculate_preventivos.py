@@ -1810,76 +1810,81 @@ def run_next_job(database_url: str) -> WorkerCalculationResult | None:
 
         with factory.begin() as recovery:
             recover_interrupted_jobs(recovery)
-        return _run_next_job(database_url)
+        return _run_next_job(database_url, factory)
 
 
-def _run_next_job(database_url: str) -> WorkerCalculationResult | None:
-    _, session_factory = worker_resources(database_url)
-    with session_factory() as session:
-        job = session.scalar(
-            select(RecalculationJob)
-            .where(
-                RecalculationJob.status == "pending",
-                or_(
-                    RecalculationJob.not_before.is_(None),
-                    RecalculationJob.not_before <= datetime.now(UTC),
-                ),
-            )
-            .order_by(RecalculationJob.requested_at)
-            .with_for_update(skip_locked=True)
-            .limit(1)
+def _claim_job(session: Session) -> RecalculationJob | None:
+    job = session.scalar(
+        select(RecalculationJob)
+        .where(
+            RecalculationJob.status == "pending",
+            or_(
+                RecalculationJob.not_before.is_(None),
+                RecalculationJob.not_before <= datetime.now(UTC),
+            ),
         )
+        .order_by(RecalculationJob.requested_at)
+        .with_for_update(skip_locked=True)
+        .limit(1)
+    )
+    if job is None:
+        return None
+    job.status = "running"
+    # A maintenance edit queued during an import must update the current snapshot.
+    job.requested_batch_id = job.requested_batch_id or job.batch_id
+    job.effective_batch_id = (
+        _latest_published_batch(session).id if job.target_mode == "live" else job.batch_id
+    )
+    job.started_at = datetime.now(UTC)
+    return job
+
+
+def _log_queue_wait(job: RecalculationJob):
+    requested_at = job.requested_at
+    if requested_at.tzinfo is None:
+        requested_at = requested_at.replace(tzinfo=UTC)
+    queue_ms = (job.started_at - requested_at).total_seconds() * 1000
+    logging.getLogger("allin.worker.performance").info(
+        "job=%s type=%s queue_ms=%.2f", job.id, job.job_type, queue_ms
+    )
+
+
+def _calculate_claimed_job(database_url: str, job: RecalculationJob) -> WorkerCalculationResult:
+    batch_id = job.effective_batch_id
+    job_type = job.job_type
+    if job_type == "component_compatibility":
+        return calculate_compatibility(database_url, batch_id, job_id=job.id)
+    if job_type == "preventive_status":
+        return calculate_preventivos(database_url, batch_id, job_id=job.id)
+    if job_type == "operational_alerts":
+        from allin_worker.operational_alerts import calculate_alerts
+
+        return calculate_alerts(
+            database_url,
+            batch_id,
+            reuse=job.trigger_entity_type in ("source_request", "publication"),
+            job_id=job.id,
+        )
+    if job_type == "stock_coverage":
+        from allin_worker.stock import calculate_stock
+
+        return calculate_stock(database_url, job.id)
+    if job_type.startswith("alert_sim:"):
+        from allin_worker.operational_alerts import calculate_simulation
+
+        return calculate_simulation(database_url, UUID(job_type.split(":", 1)[1]), job_id=job.id)
+    raise ValueError("Tipo de trabajo desconocido: " + job_type)
+
+
+def _run_next_job(database_url: str, session_factory) -> WorkerCalculationResult | None:
+    with session_factory() as session:
+        job = _claim_job(session)
         if job is None:
             return None
-        job.status = "running"
-        # A maintenance edit queued during an import must update the current snapshot.
-        job.requested_batch_id = job.requested_batch_id or job.batch_id
-        job.effective_batch_id = (
-            _latest_published_batch(session).id if job.target_mode == "live" else job.batch_id
-        )
-        job.started_at = datetime.now(UTC)
-        requested_at = job.requested_at
-        if requested_at.tzinfo is None:
-            requested_at = requested_at.replace(tzinfo=UTC)
-        queue_ms = (job.started_at - requested_at).total_seconds() * 1000
         session.commit()
-        logging.getLogger("allin.worker.performance").info(
-            "job=%s type=%s queue_ms=%.2f",
-            job.id,
-            job.job_type,
-            queue_ms,
-        )
-        job_id = job.id
-        batch_id = job.effective_batch_id
-        job_type = job.job_type
-        trigger = job.trigger_entity_type
-
+    _log_queue_wait(job)
     try:
-        if job_type == "component_compatibility":
-            return calculate_compatibility(database_url, batch_id, job_id=job_id)
-        elif job_type == "preventive_status":
-            return calculate_preventivos(database_url, batch_id, job_id=job_id)
-        elif job_type == "operational_alerts":
-            from allin_worker.operational_alerts import calculate_alerts
-
-            return calculate_alerts(
-                database_url,
-                batch_id,
-                reuse=trigger in ("source_request", "publication"),
-                job_id=job_id,
-            )
-        elif job_type == "stock_coverage":
-            from allin_worker.stock import calculate_stock
-
-            return calculate_stock(database_url, job_id)
-        elif job_type.startswith("alert_sim:"):
-            from allin_worker.operational_alerts import calculate_simulation
-
-            return calculate_simulation(
-                database_url, UUID(job_type.split(":", 1)[1]), job_id=job_id
-            )
-        else:
-            raise ValueError("Tipo de trabajo desconocido: " + job_type)
+        return _calculate_claimed_job(database_url, job)
     except Exception as exc:
         from allin_worker.operational_alerts import AlertDependenciesPending
 
@@ -1887,11 +1892,11 @@ def _run_next_job(database_url: str) -> WorkerCalculationResult | None:
             from allin_persistence.job_queue import defer_job
 
             with session_factory() as session:
-                defer_job(session, job_id, str(exc))
+                defer_job(session, job.id, str(exc))
                 session.commit()
             return None
         with session_factory() as session:
-            failed_job = session.get(RecalculationJob, job_id)
+            failed_job = session.get(RecalculationJob, job.id)
             if failed_job is not None and failed_job.status == "running":
                 failed_job.status = "failed"
                 failed_job.completed_at = datetime.now(UTC)

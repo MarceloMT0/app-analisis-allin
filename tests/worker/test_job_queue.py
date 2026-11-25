@@ -1,9 +1,13 @@
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from allin_persistence import Actor, RecalculationJob
-from allin_persistence.job_queue import defer_job
+import pytest
+from allin_contracts.alerts import AlertThresholds
+from allin_persistence import Actor, ImportBatch, RecalculationJob
+from allin_persistence.alert_models import OperationalAlertSettings
+from allin_persistence.job_queue import defer_job, enqueue_job
 from allin_persistence.performance_models import RecalculationTrigger
+from allin_worker.calculate_preventivos import run_next_job
 from sqlalchemy import select
 from test_compatibility_api import db as db
 
@@ -38,3 +42,73 @@ def test_unkeyed_job_waits_independently_of_other_pending_jobs(db):
         assert running.completed_at is None
         assert unrelated.status == "pending" and unrelated.not_before is None
         assert session.scalars(select(RecalculationTrigger)).all() == []
+
+
+def test_worker_records_failed_live_job_and_keeps_both_batch_ids(db):
+    factory, url, original = db
+    current = uuid4()
+    with factory.begin() as session:
+        actor = Actor(id=uuid4(), display_name="QA")
+        session.add(actor)
+        session.flush()
+        job = enqueue_job(session, original, actor.id, "unknown", "test", "unknown job")
+        job.not_before = datetime.now(UTC)
+        session.add(
+            ImportBatch(
+                id=current,
+                batch_key="current",
+                source_path="synthetic",
+                status="published",
+                source_created_at=job.not_before,
+                published_at=job.not_before,
+                manifest={},
+            )
+        )
+
+    with pytest.raises(ValueError, match="Tipo de trabajo desconocido"):
+        run_next_job(url)
+
+    with factory() as session:
+        failed = session.get(RecalculationJob, job.id)
+        assert failed.status == "failed" and failed.completed_at is not None
+        assert failed.requested_batch_id == original and failed.effective_batch_id == current
+
+
+def test_worker_defers_alerts_behind_the_actual_source_jobs(db):
+    factory, url, batch_id = db
+    with factory.begin() as session:
+        actor = Actor(id=uuid4(), display_name="QA")
+        session.add(actor)
+        session.flush()
+        session.add(
+            OperationalAlertSettings(
+                scope="global",
+                thresholds=AlertThresholds().model_dump(),
+                activated_at=datetime.now(UTC),
+                updated_by=actor.id,
+            )
+        )
+        job = enqueue_job(
+            session, batch_id, actor.id, "operational_alerts", "test", "sources", pinned=True
+        )
+
+    assert run_next_job(url) is None
+
+    with factory() as session:
+        waiting = session.get(RecalculationJob, job.id)
+        successor = session.scalar(
+            select(RecalculationTrigger).where(
+                RecalculationTrigger.entity_type == "deferred_job",
+                RecalculationTrigger.entity_id == str(job.id),
+            )
+        )
+        pending = session.scalars(
+            select(RecalculationJob).where(RecalculationJob.status == "pending")
+        ).all()
+        assert waiting.status == "failed" and waiting.calculation_run_id is None
+        assert {entry.job_type: entry.target_mode for entry in pending} == {
+            "component_compatibility": "pinned",
+            "operational_alerts": "pinned",
+            "preventive_status": "pinned",
+        }
+        assert session.get(RecalculationJob, successor.job_id).job_type == "operational_alerts"
