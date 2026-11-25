@@ -638,3 +638,83 @@ def test_extracted_erp_rules_match_frozen_generator_on_synthetic_group_and_cance
     expected = reference.build_salidas_eventos(sources, fleet, km)
     assert actual == expected
     assert erp.build_last_change_index(actual[2]) == reference.build_last_change_index(expected[2])
+
+
+@pytest.mark.parametrize("facts", [False, True])
+@pytest.mark.parametrize("minimum", [False, True])
+@pytest.mark.parametrize("expand", [False, True])
+def test_erp_events_preserve_independent_fact_minimum_and_kit_controls(facts, minimum, expand):
+    known = master(
+        **{
+            "GrupoComponente": "Kit",
+            "EXPANDE_GRUPO": "NO",
+            "Cantidad Minima Cambio": 2,
+        }
+    )
+    parent = master(
+        2,
+        **{
+            "Codigo Producto": "KIT.U",
+            "GrupoComponente": "Kit",
+            "Componente Controlado": "Kit",
+            "EXPANDE_GRUPO": "SI",
+        },
+    )
+    sales = [
+        sale(3, **{"Orden Mantenimiento": "01-REFILL", "_source_row": 3}),
+        sale(4, **{"Orden Mantenimiento": "02-KIT", "Codigo Producto": "KIT.U"}),
+        sale(5, **{"Orden Mantenimiento": "03-UNKNOWN", "Codigo Producto": "UNKNOWN"}),
+    ]
+    fleet = {"QA-1": ["QA-1", "", "OPERATIVO", "QA"]}
+    km = {"QA-1": [(date(2026, 9, 1), 1000, 1000)]}
+    sources = {"Maestro": [known.values, parent.values], "Salidas": [row.values for row in sales]}
+    evidence = []
+    raw, pending, events, components, analysis, audit, below_minimum = erp.build_salidas_eventos(
+        sources,
+        fleet,
+        km,
+        include_fact_rows=facts,
+        apply_minimum_quantities=minimum,
+        expand_groups=expand,
+        insufficient_outputs=evidence,
+    )
+    assert bool(raw) == bool(pending) == bool(analysis) == facts
+    if facts:
+        assert raw[-1][-1] == erp.TXT_PENDIENTE
+        assert pending[0][0] == "UNKNOWN"
+        assert {row[5] for row in analysis} == {"FILTER.N", "KIT.U"}
+    assert set(components) == {("FILTRO", "MOTOR"), ("KIT", "MOTOR")}
+    assert audit == []
+    assert bool(below_minimum) == bool(evidence) == minimum
+    if minimum:
+        assert evidence[0]["source_rows"] == [3]
+        assert evidence[0]["minimum_quantity"] == 2
+    expected = []
+    if not minimum:
+        expected.append(("01-REFILL", "Filtro", "Nuevo"))
+    if expand:
+        expected.append(("02-KIT", "Filtro", "Reparado"))
+    expected.append(("02-KIT", "Kit", "Reparado"))
+    assert [(row[1], row[6], row[13]) for row in events] == expected
+
+
+def test_erp_event_frequency_preserves_separate_families_for_the_same_code():
+    sources = {
+        "Maestro": [master().values],
+        "PlanComponentes": [
+            plan(FAMILIA="QA A", FRECUENCIA_KM=100).values,
+            plan(FAMILIA="QA B", FRECUENCIA_KM=200).values,
+        ],
+        "Salidas": [
+            sale(Padron="QA-1", **{"Orden Mantenimiento": "OT-A-1"}).values,
+            sale(Padron="QA-1", **{"Orden Mantenimiento": "OT-A-2"}).values,
+            sale(Padron="QA-2", **{"Orden Mantenimiento": "OT-B"}).values,
+        ],
+    }
+    fleet = {"QA-1": ["QA-1", "", "", " qa   a "], "QA-2": ["QA-2", "", "", "QA B"]}
+    events = erp.build_salidas_eventos(sources, fleet, {})[2]
+    assert [(row[1], row[11], row[12]) for row in events] == [
+        ("OT-A-1", 100, "Plan familiar por codigo"),
+        ("OT-A-2", 100, "Plan familiar por codigo"),
+        ("OT-B", 200, "Plan familiar por codigo"),
+    ]

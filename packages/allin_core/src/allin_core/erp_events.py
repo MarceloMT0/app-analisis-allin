@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import defaultdict, deque
+from dataclasses import dataclass
 from datetime import date
 from itertools import groupby
 from operator import itemgetter
@@ -360,6 +361,348 @@ def resolve_component_frequency(
     return 0.0, TXT_SIN_FRECUENCIA
 
 
+def _master_record(source):
+    return {
+        "code": upper_key(source.get("Codigo Producto")),
+        "comp": key(source.get("Componente Controlado")),
+        "sistema": key(source.get("Sistema")),
+        "freq": num(source.get("Frecuencia Km")),
+        "min_qty": num(source.get("Cantidad Minima Cambio"), 1.0) or 1.0,
+        "price": num(source.get("Precio Referencial"), 0.0),
+        "currency": key(source.get("Moneda")),
+        "group": key(source.get("GrupoComponente")),
+        "expands_group": is_active(source.get("EXPANDE_GRUPO")),
+    }
+
+
+def _master_record_key(row):
+    return (
+        row["code"],
+        row["comp"].upper(),
+        row["sistema"].upper(),
+        row["group"].upper(),
+        row["freq"],
+        row["min_qty"],
+        row["price"],
+        row["currency"].upper(),
+        row["expands_group"],
+    )
+
+
+def _add_master_component(components, row):
+    component, system, frequency = row["comp"], row["sistema"], row["freq"]
+    if not component:
+        return
+    scope = component.upper(), system.upper()
+    previous = components.get(scope)
+    if previous is None:
+        components[scope] = [component, system, frequency]
+    elif frequency and (not previous[2] or frequency < previous[2]):
+        previous[2] = frequency
+
+
+def _event_master_index(master_rows):
+    by_code, by_group, components = defaultdict(list), defaultdict(list), {}
+    seen = set()
+    for source in master_rows:
+        if not is_active(source.get("Activo en Ficha")):
+            continue
+        row = _master_record(source)
+        row_key = _master_record_key(row)
+        if row_key in seen:
+            continue
+        seen.add(row_key)
+        if row["code"]:
+            by_code[row["code"]].append(row)
+        if row["group"]:
+            by_group[row["group"].upper()].append(row)
+        _add_master_component(components, row)
+    return by_code, by_group, components
+
+
+@dataclass(slots=True)
+class _NetOutput:
+    day: date
+    order: str
+    padron: str
+    code: str
+    description: str
+    quantity: float = 0.0
+    movement_count: int = 0
+    evidence: list[dict[str, Any]] | None = None
+
+
+def _group_net_outputs(rows, fleet, master, collect_evidence):
+    grouped = {}
+    for row in rows:
+        padron = key(row.get("Padron"))
+        day = as_date(row.get("Fecha Movimiento"))
+        if padron not in fleet or day is None:
+            continue
+        order = key(row.get("Orden Mantenimiento"))
+        code = upper_key(row.get("Codigo Producto"))
+        description = key(row.get("Descripcion"))
+        output_key = day, order, padron, code, description
+        output = grouped.get(output_key)
+        if output is None:
+            evidence = [] if collect_evidence and code in master else None
+            output = _NetOutput(*output_key, evidence=evidence)
+            grouped[output_key] = output
+        output.quantity += num(row.get("Cantidad"))
+        output.movement_count += 1
+        if output.evidence is not None:
+            output.evidence.append(row)
+    return grouped.values()
+
+
+def _analysis_row(output, master, day_text, family, kilometers):
+    price = master["price"]
+    return [
+        day_text,
+        output.day.strftime("%Y-%m"),
+        output.order,
+        output.padron,
+        family,
+        output.code,
+        output.description,
+        output.quantity,
+        output.movement_count,
+        master["comp"],
+        master["sistema"],
+        master["freq"] or "",
+        price or "",
+        master["currency"],
+        output.quantity * price if price else "",
+        kilometers,
+    ]
+
+
+def _insufficient_evidence(output, master, day_text):
+    rows = output.evidence
+    return {
+        "padron": output.padron,
+        "component": master["comp"],
+        "system": master["sistema"],
+        "date": day_text,
+        "work_order": output.order,
+        "code": output.code,
+        "description": output.description,
+        "quantity": output.quantity,
+        "minimum_quantity": master["min_qty"],
+        "units": sorted({_movement_unit(row) for row in rows}),
+        "movement_count": output.movement_count,
+        "source_rows": sorted({int(row["_source_row"]) for row in rows if row.get("_source_row")}),
+    }
+
+
+def _insufficient_row(output, master, day_text, kilometers):
+    return [
+        day_text,
+        output.order,
+        output.padron,
+        output.code,
+        output.description,
+        output.quantity,
+        master["comp"],
+        master["sistema"],
+        kilometers,
+        condition_from_code(output.code),
+        master["min_qty"],
+    ]
+
+
+def _expanded_master(master, by_group, expand):
+    # A kit expands when the source row has a group and its expansion flag is active.
+    if expand and master["group"] and master["expands_group"]:
+        return by_group.get(master["group"].upper(), (master,))
+    return (master,)
+
+
+def _event_condition(frequencies):
+    if len(frequencies) == 1:
+        code, (frequency, source) = next(iter(frequencies.items()))
+        return condition_from_code(code), frequency or "", source
+    return "Doble salida, revisar", "", "Doble salida, revisar"
+
+
+def _event_row(event):
+    candidates = event["direct"] or event["inherited"]
+    frequencies = {}
+    descriptions, groups, quantity = "", "", 0.0
+    for candidate in candidates.values():
+        descriptions = add_unique(descriptions, candidate["desc"])
+        groups = add_unique(groups, candidate["group"])
+        quantity += candidate["qty"]
+        frequencies[candidate["code"]] = candidate["frequency"]
+    historical_condition, resolution = resolve_historical_event_condition(list(candidates.values()))
+    condition, frequency, source = _event_condition(frequencies)
+    return [
+        event["date"],
+        event["ot"],
+        event["padron"],
+        " | ".join(frequencies),
+        descriptions,
+        quantity,
+        event["comp"],
+        event["sistema"],
+        groups,
+        event["km"],
+        condition,
+        frequency,
+        source,
+        historical_condition,
+        resolution,
+    ]
+
+
+class _OutputEventBuilder:
+    def __init__(
+        self,
+        by_code,
+        by_group,
+        fleet,
+        km_lookup,
+        frequencies,
+        *,
+        include_facts,
+        apply_minimum,
+        expand_groups,
+        insufficient_evidence,
+    ):
+        self.by_code = by_code
+        self.by_group = by_group
+        self.fleet = fleet
+        self.km_lookup = km_lookup
+        self.frequencies = frequencies
+        self.vehicle_families = {}
+        self.resolved_frequencies = {}
+        self.include_facts = include_facts
+        self.apply_minimum = apply_minimum
+        self.expand_groups = expand_groups
+        self.insufficient_evidence = insufficient_evidence
+        self.raw = []
+        self.analysis = []
+        self.pending = {}
+        self.events = {}
+        self.insufficient = {}
+
+    def _add_raw(self, output, day_text, classified):
+        classification = "Clasificado" if classified else TXT_PENDIENTE
+        self.raw.append(
+            [
+                day_text,
+                output.order,
+                output.padron,
+                output.code,
+                output.description,
+                output.quantity,
+                output.movement_count,
+                classification,
+            ]
+        )
+
+    def _add_pending(self, output, day_text):
+        pending = self.pending.get(output.code)
+        if pending is None:
+            pending = [output.code, output.description, 0, 0.0, "", "", TXT_PENDIENTE]
+            self.pending[output.code] = pending
+        pending[2] += 1
+        pending[3] += output.quantity
+        pending[4] = add_unique(pending[4], output.padron)
+        if day_text > pending[5]:
+            pending[5] = day_text
+
+    def _add_insufficient(self, output, master, day_text, kilometers):
+        if self.insufficient_evidence is not None and master["comp"]:
+            self.insufficient_evidence.append(_insufficient_evidence(output, master, day_text))
+        scope = output.padron, master["comp"].upper(), master["sistema"].upper()
+        marker = output.day, num(kilometers), output.order
+        previous = self.insufficient.get(scope)
+        if previous is None or marker > previous[0]:
+            row = _insufficient_row(output, master, day_text, kilometers)
+            self.insufficient[scope] = marker, row
+
+    def _add_event(self, output, day_text, family, kilometers, trigger, target):
+        component, system = target["comp"], target["sistema"]
+        if not component:
+            return
+        scope = component.upper(), system.upper()
+        event_key = output.day, output.order, output.padron, *scope
+        event = self.events.get(event_key)
+        if event is None:
+            event = {
+                "date": day_text,
+                "ot": output.order,
+                "padron": output.padron,
+                "comp": component,
+                "sistema": system,
+                "km": kilometers,
+                "direct": {},
+                "inherited": {},
+            }
+            self.events[event_key] = event
+        direct = scope == (trigger["comp"].upper(), trigger["sistema"].upper())
+        bucket = event["direct"] if direct else event["inherited"]
+        candidate_key = output.code, output.description
+        if candidate_key in bucket:
+            return
+        bucket[candidate_key] = {
+            "code": output.code,
+            "desc": output.description,
+            "qty": output.quantity,
+            "frequency": self._event_frequency(
+                output.padron, family, output.code, scope[0], trigger["freq"]
+            ),
+            "group": target["group"],
+        }
+
+    def _event_frequency(self, padron, family, code, component, fallback):
+        if padron not in self.vehicle_families:
+            self.vehicle_families[padron] = normalized_family_key(family)
+        family_key = self.vehicle_families[padron]
+        lookup = family_key, code, component, fallback
+        if lookup not in self.resolved_frequencies:
+            self.resolved_frequencies[lookup] = resolve_component_frequency(
+                family_key, code, component, fallback, *self.frequencies
+            )
+        return self.resolved_frequencies[lookup]
+
+    def add(self, output):
+        day_text = output.day.isoformat()
+        masters = self.by_code.get(output.code)
+        if self.include_facts:
+            self._add_raw(output, day_text, masters is not None)
+        if masters is None:
+            if self.include_facts:
+                self._add_pending(output, day_text)
+            return
+        vehicle = self.fleet[output.padron]
+        family = vehicle[3] if len(vehicle) > 3 else ""
+        kilometers = km_at_date_fast(self.km_lookup, output.padron, output.day)
+        for master in masters:
+            self._add_master_output(output, master, day_text, family, kilometers)
+
+    def _add_master_output(self, output, master, day_text, family, kilometers):
+        if self.include_facts and master["comp"]:
+            self.analysis.append(_analysis_row(output, master, day_text, family, kilometers))
+        if self.apply_minimum and abs(output.quantity) < master["min_qty"]:
+            self._add_insufficient(output, master, day_text, kilometers)
+            return
+        for target in _expanded_master(master, self.by_group, self.expand_groups):
+            self._add_event(output, day_text, family, kilometers, master, target)
+
+    def result(self, components, audit):
+        self.raw.sort(key=itemgetter(0, 1, 2, 3))
+        self.analysis.sort(key=itemgetter(0, 3, 9, 5))
+        pending = sorted(self.pending.values(), key=lambda row: (-row[2], row[0]))
+        events = sorted(map(_event_row, self.events.values()), key=event_order)
+        insufficient = sorted(
+            (row for _, row in self.insufficient.values()),
+            key=lambda row: (row[2], upper_key(row[7]), upper_key(row[6]), row[0], row[1]),
+        )
+        return self.raw, pending, events, components, self.analysis, audit, insufficient
+
+
 def build_salidas_eventos(
     sources: dict[str, list[dict[str, Any]]],
     flota_by_padron: dict[str, list[Any]],
@@ -373,295 +716,28 @@ def build_salidas_eventos(
 ):
     """Build ERP events; liquid output statistics opt out of change quantity/group rules."""
     km_lookup = build_km_lookup(km_by_padron)
-    exact_plan_frequency, component_plan_frequency = build_family_component_frequency_lookup(
+    frequencies = build_family_component_frequency_lookup(
         sources.get("PlanComponentes", []), sources.get("Maestro", [])
     )
-    master_by_code = defaultdict(list)
-    group_rows = defaultdict(list)
-    components = {}
-    seen_master_rows = set()
-    for r in sources["Maestro"]:
-        if not is_active(r.get("Activo en Ficha")):
-            continue
-        code = upper_key(r.get("Codigo Producto"))
-        comp = key(r.get("Componente Controlado"))
-        sistema = key(r.get("Sistema"))
-        group = key(r.get("GrupoComponente"))
-        row = {
-            "code": code,
-            "comp": comp,
-            "sistema": sistema,
-            "freq": num(r.get("Frecuencia Km")),
-            "min_qty": num(r.get("Cantidad Minima Cambio"), 1.0) or 1.0,
-            "price": num(r.get("Precio Referencial"), 0.0),
-            "currency": key(r.get("Moneda")),
-            "group": group,
-            "expands_group": is_active(r.get("EXPANDE_GRUPO")),
-        }
-        master_key = (
-            code,
-            comp.upper(),
-            sistema.upper(),
-            group.upper(),
-            row["freq"],
-            row["min_qty"],
-            row["price"],
-            row["currency"].upper(),
-            row["expands_group"],
-        )
-        if master_key in seen_master_rows:
-            continue
-        seen_master_rows.add(master_key)
-        if code:
-            master_by_code[code].append(row)
-        if group:
-            group_rows[group.upper()].append(row)
-        if comp:
-            ckey = (comp.upper(), sistema.upper())
-            old = components.get(ckey)
-            if old is None:
-                components[ckey] = [comp, sistema, row["freq"]]
-            else:
-                if row["freq"] and (not old[2] or row["freq"] < old[2]):
-                    old[2] = row["freq"]
-
+    by_code, by_group, components = _event_master_index(sources["Maestro"])
     if salidas_limpias is None or conciliacion_anulaciones is None:
         salidas_limpias, conciliacion_anulaciones = salidas_netas_por_anulacion(
             sources["Salidas"], flota_by_padron
         )
-
-    grouped = {}
-    grouped_evidence = defaultdict(list)
-    for r in salidas_limpias:
-        p = key(r.get("Padron"))
-        d = as_date(r.get("Fecha Movimiento"))
-        if p not in flota_by_padron or d is None:
-            continue
-        code = upper_key(r.get("Codigo Producto"))
-        desc = key(r.get("Descripcion"))
-        ot = key(r.get("Orden Mantenimiento"))
-        gkey = (d, ot, p, code, desc)
-        if gkey not in grouped:
-            grouped[gkey] = [d, ot, p, code, desc, 0.0, 0]
-        grouped[gkey][5] += num(r.get("Cantidad"))
-        grouped[gkey][6] += 1
-        if insufficient_outputs is not None and code in master_by_code:
-            grouped_evidence[gkey].append(r)
-
-    salidas = []
-    ana_salidas = []
-    pendientes_map = {}
-    event_candidates = {}
-    insufficient_by_component: dict[tuple[str, str, str], list[Any]] = {}
-    for d, ot, p, code, desc, qty, movs in grouped.values():
-        clas = "Clasificado" if code in master_by_code else TXT_PENDIENTE
-        if include_fact_rows:
-            salidas.append([date_text(d), ot, p, code, desc, qty, movs, clas])
-        if code not in master_by_code:
-            if include_fact_rows:
-                rec = pendientes_map.setdefault(code, [code, desc, 0, 0.0, "", "", TXT_PENDIENTE])
-                rec[2] += 1
-                rec[3] += qty
-                rec[4] = add_unique(rec[4], p)
-                if not rec[5] or date_text(d) > rec[5]:
-                    rec[5] = date_text(d)
-            continue
-        flota = flota_by_padron.get(p, [])
-        familia = flota[3] if len(flota) > 3 else ""
-        km_salida = km_at_date_fast(km_lookup, p, d)
-        for mr in master_by_code[code]:
-            comp = mr["comp"]
-            sistema = mr["sistema"]
-            if not comp:
-                continue
-            price = mr["price"]
-            currency = mr["currency"]
-            cost = qty * price if price else ""
-            if include_fact_rows:
-                ana_salidas.append(
-                    [
-                        date_text(d),
-                        d.strftime("%Y-%m"),
-                        ot,
-                        p,
-                        familia,
-                        code,
-                        desc,
-                        qty,
-                        movs,
-                        comp,
-                        sistema,
-                        mr["freq"] or "",
-                        price or "",
-                        currency,
-                        cost,
-                        km_salida,
-                    ]
-                )
-        for mr in master_by_code[code]:
-            if apply_minimum_quantities and abs(qty) < mr["min_qty"]:
-                if insufficient_outputs is not None and mr["comp"]:
-                    rows = grouped_evidence[(d, ot, p, code, desc)]
-                    units = sorted(
-                        {upper_key(r.get("Unidad") or r.get("Unidad Medida")) for r in rows}
-                    )
-                    insufficient_outputs.append(
-                        {
-                            "padron": p,
-                            "component": mr["comp"],
-                            "system": mr["sistema"],
-                            "date": d.isoformat(),
-                            "work_order": ot,
-                            "code": code,
-                            "description": desc,
-                            "quantity": qty,
-                            "minimum_quantity": mr["min_qty"],
-                            "units": units,
-                            "movement_count": movs,
-                            "source_rows": sorted(
-                                {int(r["_source_row"]) for r in rows if r.get("_source_row")}
-                            ),
-                        }
-                    )
-                insufficient_key = (p, mr["comp"].upper(), mr["sistema"].upper())
-                insufficient_row = [
-                    date_text(d),
-                    ot,
-                    p,
-                    code,
-                    desc,
-                    qty,
-                    mr["comp"],
-                    mr["sistema"],
-                    km_salida,
-                    condition_from_code(code),
-                    mr["min_qty"],
-                ]
-                previous = insufficient_by_component.get(insufficient_key)
-                if previous is None or (
-                    as_date(insufficient_row[0]),
-                    num(insufficient_row[8]),
-                    key(insufficient_row[1]),
-                ) > (as_date(previous[0]), num(previous[8]), key(previous[1])):
-                    insufficient_by_component[insufficient_key] = insufficient_row
-                continue
-            # GrupoComponente define pertenencia. Solo el componente padre con
-            # EXPANDE_GRUPO=SI genera cambios heredados en los demas miembros.
-            # Una salida individual de disco/plato/collarin no cambia el kit.
-            expanded = (
-                group_rows.get(mr["group"].upper(), [mr])
-                if expand_groups and mr["group"] and mr["expands_group"]
-                else [mr]
-            )
-            for item in expanded:
-                comp = item["comp"]
-                sistema = item["sistema"]
-                if not comp:
-                    continue
-                ekey = (d, ot, p, comp.upper(), sistema.upper())
-                rec = event_candidates.setdefault(
-                    ekey,
-                    {
-                        "date": date_text(d),
-                        "ot": ot,
-                        "padron": p,
-                        "comp": comp,
-                        "sistema": sistema,
-                        "km": km_salida,
-                        "direct": {},
-                        "inherited": {},
-                    },
-                )
-                is_direct = (
-                    comp.upper() == mr["comp"].upper() and sistema.upper() == mr["sistema"].upper()
-                )
-                bucket = rec["direct"] if is_direct else rec["inherited"]
-                candidate_key = (code, desc)
-                if candidate_key not in bucket:
-                    installed_frequency, frequency_source = resolve_component_frequency(
-                        familia,
-                        code,
-                        comp,
-                        mr["freq"],
-                        exact_plan_frequency,
-                        component_plan_frequency,
-                    )
-                    bucket[candidate_key] = {
-                        "code": code,
-                        "desc": desc,
-                        "qty": qty,
-                        "condition": condition_from_code(code),
-                        "freq": installed_frequency,
-                        "frequency_source": frequency_source,
-                        "group": item["group"],
-                    }
-
-    events = []
-    for rec in event_candidates.values():
-        candidates = rec["direct"] if rec["direct"] else rec["inherited"]
-        distinct_codes = []
-        descriptions = ""
-        groups = ""
-        qty_total = 0.0
-        frequency_by_code = {}
-        frequency_source_by_code = {}
-        for candidate in candidates.values():
-            code_value = candidate["code"]
-            if code_value not in distinct_codes:
-                distinct_codes.append(code_value)
-            descriptions = add_unique(descriptions, candidate["desc"])
-            groups = add_unique(groups, candidate["group"])
-            qty_total += candidate["qty"]
-            frequency_by_code[code_value] = candidate["freq"]
-            frequency_source_by_code[code_value] = candidate["frequency_source"]
-
-        code_text = " | ".join(distinct_codes)
-        historical_condition, event_resolution = resolve_historical_event_condition(
-            list(candidates.values())
-        )
-        if len(distinct_codes) == 1:
-            condition = condition_from_code(distinct_codes[0])
-            installed_frequency = frequency_by_code.get(distinct_codes[0], 0) or ""
-            installed_frequency_source = frequency_source_by_code.get(distinct_codes[0], "")
-        else:
-            condition = "Doble salida, revisar"
-            installed_frequency = ""
-            installed_frequency_source = "Doble salida, revisar"
-
-        events.append(
-            [
-                rec["date"],
-                rec["ot"],
-                rec["padron"],
-                code_text,
-                descriptions,
-                qty_total,
-                rec["comp"],
-                rec["sistema"],
-                groups,
-                rec["km"],
-                condition,
-                installed_frequency,
-                installed_frequency_source,
-                historical_condition,
-                event_resolution,
-            ]
-        )
-
-    salidas.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
-    ana_salidas.sort(key=lambda x: (x[0], x[3], x[9], x[5]))
-    pendientes = sorted(pendientes_map.values(), key=lambda x: (-x[2], x[0]))
-    eventos = sorted(events, key=lambda x: (x[2], x[6], x[0], x[1]))
-    insufficient = sorted(
-        insufficient_by_component.values(),
-        key=lambda x: (x[2], upper_key(x[7]), upper_key(x[6]), x[0], x[1]),
+    outputs = _group_net_outputs(
+        salidas_limpias, flota_by_padron, by_code, insufficient_outputs is not None
     )
-    return (
-        salidas,
-        pendientes,
-        eventos,
-        components,
-        ana_salidas,
-        conciliacion_anulaciones,
-        insufficient,
+    builder = _OutputEventBuilder(
+        by_code,
+        by_group,
+        flota_by_padron,
+        km_lookup,
+        frequencies,
+        include_facts=include_fact_rows,
+        apply_minimum=apply_minimum_quantities,
+        expand_groups=expand_groups,
+        insufficient_evidence=insufficient_outputs,
     )
+    for output in outputs:
+        builder.add(output)
+    return builder.result(components, conciliacion_anulaciones)
