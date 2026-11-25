@@ -240,67 +240,72 @@ def policy_read(policy, subject, variant=None):
     )
 
 
-def declarations(session, batch_id=None, catalog=None, *, subject_ids=None, codes=None):
-    """Resolve declarations, optionally loading only a reader's relevant subjects/codes.
-
-    Codes are ORed with subjects so a reassigned product retains its old declaration
-    for review. Unscoped worker and operation calls keep the full contract.
-    """
-    from allin_persistence import ComponentWorkspaceSettings
-
-    scoped = subject_ids is not None or codes is not None
-    policy_query = select(CompatibilityPolicy).order_by(CompatibilityPolicy.code)
+def _selected_policies(session, subject_ids, codes, scoped):
+    query = select(CompatibilityPolicy).order_by(CompatibilityPolicy.code)
     if scoped:
-        policy_query = policy_query.where(
+        if not subject_ids and not codes:
+            return []
+        query = query.where(
             or_(
-                CompatibilityPolicy.subject_id.in_(subject_ids or ()),
+                CompatibilityPolicy.subject_id.in_(subject_ids),
                 CompatibilityPolicy.code.in_(codes or ()),
             )
         )
-    policies = list(session.scalars(policy_query))
-    relevant_subjects = set(subject_ids or ()) | {row.subject_id for row in policies}
-    subject_query = select(CompatibilitySubject)
-    variant_query = select(ComponentVariant)
-    settings_query = select(ComponentWorkspaceSettings)
-    if scoped:
-        subject_query = subject_query.where(CompatibilitySubject.id.in_(relevant_subjects))
-        settings_query = settings_query.where(
-            ComponentWorkspaceSettings.subject_id.in_(relevant_subjects)
-        )
-        variant_query = variant_query.where(
-            ComponentVariant.id.in_({row.variant_id for row in policies if row.variant_id})
-        )
-    subjects = {row.id: row for row in session.scalars(subject_query)}
-    variants = {row.id: row for row in session.scalars(variant_query)}
-    result = [
-        policy_read(row, subjects[row.subject_id], variants.get(row.variant_id)) for row in policies
-    ]
-    settings = {
-        row.subject_id: row for row in session.scalars(settings_query) if row.default_alternatives
-    }
-    existing = {row["code"] for row in result}
-    if settings and batch_id is None:
+    return list(session.scalars(query))
+
+
+def _default_rule_settings(session, subject_ids):
+    from allin_persistence import ComponentWorkspaceSettings
+
+    query = select(ComponentWorkspaceSettings)
+    if subject_ids is not None:
+        query = query.where(ComponentWorkspaceSettings.subject_id.in_(subject_ids))
+    return {row.subject_id: row for row in session.scalars(query) if row.default_alternatives}
+
+
+def _explicit_declarations(session, policies, subjects, settings):
+    variant_ids = {row.variant_id for row in policies if row.variant_id}
+    variants = {}
+    if variant_ids:
+        variants = {
+            row.id: row
+            for row in session.scalars(
+                select(ComponentVariant).where(ComponentVariant.id.in_(variant_ids))
+            )
+        }
+    result = []
+    for row in policies:
+        policy = policy_read(row, subjects[row.subject_id], variants.get(row.variant_id))
+        config = settings.get(row.subject_id)
+        if config is not None:
+            policy["component_alternatives"] = config.default_alternatives
+            if not policy.get("variant_id") and not policy["alternatives"]:
+                policy["alternatives"] = config.default_alternatives
+                policy["inherited_component"] = True
+                policy["component_rule_version"] = config.version
+        result.append(policy)
+    return result
+
+
+def _declaration_catalog(session, batch_id, catalog):
+    if catalog is not None:
+        return catalog
+    if batch_id is None:
         batch_id = session.scalar(
             select(ImportBatch.id)
             .where(ImportBatch.status == "published")
             .order_by(ImportBatch.published_at.desc())
             .limit(1)
         )
-    catalog = (
-        catalog
-        if catalog is not None
-        else (effective_catalog(session, batch_id) if settings and batch_id else {})
-    )
+    return effective_catalog(session, batch_id) if batch_id else {}
+
+
+def _inherit_default_declarations(session, batch_id, catalog, result, subjects, settings):
+    if not settings:
+        return
+    existing = {row["code"] for row in result}
     by_target = {(s.component, s.system): s for s in subjects.values() if s.id in settings}
-    for policy in result:
-        config = settings.get(UUID(policy["subject_id"]))
-        if config:
-            policy["component_alternatives"] = config.default_alternatives
-        if config and not policy.get("variant_id") and not policy["alternatives"]:
-            policy["alternatives"] = config.default_alternatives
-            policy["inherited_component"] = True
-            policy["component_rule_version"] = config.version
-    for code, item in catalog.items():
+    for code, item in _declaration_catalog(session, batch_id, catalog).items():
         subject = by_target.get(
             (normalized(item.effective_component), normalized(item.effective_system))
         )
@@ -327,6 +332,11 @@ def declarations(session, batch_id=None, catalog=None, *, subject_ids=None, code
                 "component_rule_version": config.version,
             }
         )
+
+
+def _validate_declarations(session, result):
+    if not result:
+        return
     maps = catalog_maps(session)
     for policy in result:
         # JSON columns must not be mutated while resolving aliases for a snapshot.
@@ -334,6 +344,35 @@ def declarations(session, batch_id=None, catalog=None, *, subject_ids=None, code
         policy["exclusions"] = json_safe(policy["exclusions"])
         validate_conditions(session, policy["alternatives"], maps)
         validate_conditions(session, policy["exclusions"], maps)
+
+
+def declarations(session, batch_id=None, catalog=None, *, subject_ids=None, codes=None):
+    """Resolve declarations, optionally loading only a reader's relevant subjects/codes.
+
+    Codes are ORed with subjects so a reassigned product retains its old declaration
+    for review. Unscoped worker and operation calls keep the full contract.
+    """
+    scoped = subject_ids is not None or codes is not None
+    requested = set(subject_ids or ())
+    policies = _selected_policies(session, requested, codes, scoped)
+    policy_subject_ids = {row.subject_id for row in policies}
+    relevant = requested | policy_subject_ids
+    if scoped and not relevant:
+        return []
+    settings = _default_rule_settings(session, relevant if scoped else None)
+    if not policies and not settings:
+        return []
+    subjects = {
+        row.id: row
+        for row in session.scalars(
+            select(CompatibilitySubject).where(
+                CompatibilitySubject.id.in_(policy_subject_ids | settings.keys())
+            )
+        )
+    }
+    result = _explicit_declarations(session, policies, subjects, settings)
+    _inherit_default_declarations(session, batch_id, catalog, result, subjects, settings)
+    _validate_declarations(session, result)
     return result
 
 
