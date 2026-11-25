@@ -1,5 +1,5 @@
 import pytest
-from allin_core.compatibility import branches_result, evaluate, oil_grade
+from allin_core.compatibility import branches_result, evaluate, oil_grade, source_profile
 
 
 def field(value=None, state="known"):
@@ -75,3 +75,24 @@ def test_oil_recognition(text, grade):
 
 def test_contradictory_descriptions():
     assert oil_grade(["ACEITE 15W40", "ACEITE 10W40"]) is None
+
+
+def test_source_profile_retains_imported_value_and_attribute_level_override():
+    raw = {"PADRON": " 500 ", "MOTOR": " fpt ", "CHASIS": " U12 ", "COMBUSTIBLE": "DIESEL"}
+    catalog = {("engine_make", "FPT"): {"id": 7, "label": "FPT confirmado"}}
+    corrections = {
+        "engine_make": {"active": True, "value_id": "7", "label": "FPT", "state": "known"},
+        "fuel": {"active": True, "value_id": None, "label": None, "state": "unknown"},
+        "chassis": {"active": False, "value_id": "9", "label": "Otro", "state": "known"},
+    }
+
+    profile = source_profile(raw, catalog, corrections)
+
+    engine = profile["engine_make"]
+    assert engine["value"] == "FPT" and engine["imported"] == " fpt "
+    assert engine["value_id"] == engine["imported_value_id"] == "7"
+    assert engine["corrected"] and not engine["differs_from_excel"]
+    assert profile["fuel"]["value"] is None and profile["fuel"]["differs_from_excel"]
+    assert profile["chassis"]["value"] == "U12" and not profile["chassis"]["corrected"]
+    assert profile["gearbox_model"]["state"] == "unknown"
+    assert profile["padron"]["value"] == "500"

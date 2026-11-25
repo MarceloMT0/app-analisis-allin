@@ -99,6 +99,38 @@ def manual_plan_rows(setting, codes):
     ]
 
 
+def _manual_plan_changes(overrides, scopes):
+    codes_by_scope = defaultdict(set)
+    for code, scope in scopes.items():
+        codes_by_scope[scope].add(code)
+    added = []
+    replaced = {}
+    for key, setting in overrides.items():
+        if setting.mode == "manual":
+            rows = manual_plan_rows(setting, codes_by_scope[key[:2]])
+            added.extend(rows)
+            replaced[key] = {source_activity_key(row.values) for row in rows}
+    return added, replaced
+
+
+def _effective_activity(source, scope, overrides, replaced):
+    row = source.values
+    family = normalize_family(row.get("FAMILIA"))
+    mps = parse_plan_mps(row.get("MP_APLICA"))
+    activity = source_activity_key(row)
+    remaining = []
+    for mp in mps:
+        key = (*scope, family, mp)
+        setting = overrides.get(key)
+        if not setting or (setting.mode == "manual" and activity not in replaced[key]):
+            remaining.append(mp)
+    if remaining == mps:
+        return source
+    if remaining:
+        return PlanSourceRow(source.row_number, {**row, "MP_APLICA": " | ".join(remaining)})
+    return None
+
+
 def apply_component_plan_settings(plan_rows, master_rows, classifications, settings):
     overrides = {
         (row.component, row.system, row.family, row.maintenance_type): row
@@ -115,16 +147,7 @@ def apply_component_plan_settings(plan_rows, master_rows, classifications, setti
         )
         for item in build_component_catalog([], master_rows, classifications)
     }
-    codes_by_scope = defaultdict(set)
-    for code, scope in scopes.items():
-        codes_by_scope[scope].add(code)
-    added = []
-    replaced = {}
-    for key, setting in overrides.items():
-        if setting.mode == "manual":
-            rows = manual_plan_rows(setting, codes_by_scope[key[:2]])
-            added.extend(rows)
-            replaced[key] = {source_activity_key(row.values) for row in rows}
+    added, replaced = _manual_plan_changes(overrides, scopes)
     affected = {key[:2] for key in overrides}
     result = []
     for source in plan_rows:
@@ -133,20 +156,8 @@ def apply_component_plan_settings(plan_rows, master_rows, classifications, setti
         if scope not in affected or not is_active(row.get("ACTIVO_PLAN")):
             result.append(source)
             continue
-        family = normalize_family(row.get("FAMILIA"))
-        mps = parse_plan_mps(row.get("MP_APLICA"))
-        activity = source_activity_key(row)
-        remaining = []
-        for mp in mps:
-            key = (*scope, family, mp)
-            setting = overrides.get(key)
-            if not setting or (setting.mode == "manual" and activity not in replaced[key]):
-                remaining.append(mp)
-        if remaining == mps:
-            result.append(source)
-        elif remaining:
-            result.append(
-                PlanSourceRow(source.row_number, {**row, "MP_APLICA": " | ".join(remaining)})
-            )
+        effective = _effective_activity(source, scope, overrides, replaced)
+        if effective is not None:
+            result.append(effective)
     result.extend(added)
     return result

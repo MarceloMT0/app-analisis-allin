@@ -34,42 +34,51 @@ def normalized(value: Any) -> str:
     return " ".join(str(value).split()).upper() if value is not None else ""
 
 
+def _source_profile_attribute(attribute, label, raw, catalog, correction):
+    normalized_raw = normalized(raw)
+    imported = catalog.get((attribute, normalized_raw))
+    imported_value_id = str(imported["id"]) if imported else None
+    value = imported["label"] if imported else (normalized_raw or None)
+    profile = {
+        "attribute": attribute,
+        "label": label,
+        "imported": raw,
+        "imported_value_id": imported_value_id,
+        "value_id": imported_value_id,
+        "value": value,
+        "state": "known" if value else "unknown",
+        "corrected": False,
+        "differs_from_excel": False,
+        "correction": correction,
+    }
+    if correction and correction["active"]:
+        imported_state = "known" if normalized_raw else "unknown"
+        profile.update(
+            value_id=correction["value_id"],
+            value=correction["label"],
+            state=correction["state"],
+            corrected=True,
+            differs_from_excel=(
+                correction["state"] != imported_state or correction["value_id"] != imported_value_id
+            ),
+        )
+    return profile
+
+
 def source_profile(row: dict, catalog: dict, corrections: dict) -> dict:
     """An override owns only its attribute; raw source values stay untouched."""
-    fields = {}
-    for attribute, (label, column) in ATTRIBUTES.items():
-        raw = row.get(column)
-        imported = catalog.get((attribute, normalized(raw)))
-        correction = corrections.get(attribute)
-        corrected = bool(correction and correction["active"])
-        value_id = str(imported["id"]) if imported else None
-        value = imported["label"] if imported else (normalized(raw) or None)
-        state = "known" if value else "unknown"
-        if corrected:
-            value_id = correction["value_id"]
-            value = correction["label"]
-            state = correction["state"]
-        fields[attribute] = {
-            "attribute": attribute,
-            "label": label,
-            "imported": raw,
-            "imported_value_id": str(imported["id"]) if imported else None,
-            "value_id": value_id,
-            "value": value,
-            "state": state,
-            "corrected": corrected,
-            "differs_from_excel": corrected
-            and (
-                state != ("known" if normalized(raw) else "unknown")
-                or value_id != (str(imported["id"]) if imported else None)
-            ),
-            "correction": correction,
-        }
+    fields = {
+        attribute: _source_profile_attribute(
+            attribute, label, row.get(column), catalog, corrections.get(attribute)
+        )
+        for attribute, (label, column) in ATTRIBUTES.items()
+    }
+    padron = normalized(row.get("PADRON"))
     fields["padron"] = {
         "attribute": "padron",
         "label": "Padrón",
-        "value_id": normalized(row.get("PADRON")),
-        "value": normalized(row.get("PADRON")),
+        "value_id": padron,
+        "value": padron,
         "state": "known",
     }
     return fields

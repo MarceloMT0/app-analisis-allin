@@ -48,25 +48,29 @@ class WorkspaceChange(BaseModel):
     frequency_exceptions: list[FrequencyException] = Field(default_factory=list, max_length=100)
     ficha_tracking: StrictBool | None = None
 
+    def _validate_tracking_scope(self):
+        if "ficha_tracking" not in self.model_fields_set:
+            raise ValueError("Indica Sí, No o restaurar el valor importado.")
+        if self.scope != "component" or self.code or self.variant_id:
+            raise ValueError("El seguimiento se configura por componente y sistema.")
+
+    def _validate_frequency_scope(self):
+        if self.scope == "variant" and (not self.variant_id or not self.variant_expected_version):
+            raise ValueError("Selecciona la variante y su versión vigente.")
+        if self.scope == "code" or (
+            self.scope == "component" and (self.variant_id or self.variant_expected_version)
+        ):
+            raise ValueError("Selecciona la frecuencia general o una variante.")
+
     @model_validator(mode="after")
     def validate_conditions(self):
         if self.action == "tracking":
-            if "ficha_tracking" not in self.model_fields_set:
-                raise ValueError("Indica Sí, No o restaurar el valor importado.")
-            if self.scope != "component" or self.code or self.variant_id:
-                raise ValueError("El seguimiento se configura por componente y sistema.")
+            self._validate_tracking_scope()
             return self
         if not self.system.strip():
             raise ValueError("Selecciona el sistema del componente.")
         if self.action == "frequency_exceptions":
-            if self.scope == "variant" and (
-                not self.variant_id or not self.variant_expected_version
-            ):
-                raise ValueError("Selecciona la variante y su versión vigente.")
-            if self.scope == "code" or (
-                self.scope == "component" and (self.variant_id or self.variant_expected_version)
-            ):
-                raise ValueError("Selecciona la frecuencia general o una variante.")
+            self._validate_frequency_scope()
         if len({r.id for r in self.frequency_exceptions}) != len(self.frequency_exceptions):
             raise ValueError("Las excepciones necesitan identificadores distintos.")
         Declaration(
