@@ -307,6 +307,42 @@ test('secondary reader retries independently, preserves zero/null, supports mobi
   expect(writes).toHaveLength(0);
 });
 
+test('movement details keep zero readings and their attributed source without catalog or vehicle links', async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.route('**/analisis/movimientos/1?*', (route) =>
+    route.fulfill({
+      json: {
+        calculation_id: A,
+        item: {
+          ...movements[0],
+          padron: '',
+          family: '',
+          component: '',
+          system: '',
+          code: '',
+          unit: '',
+          work_order: '',
+          sites: ['__none__'],
+          site_attributions: [{ site: '__none__', quantity: '0', source_rows: [{ row: 42 }] }],
+        },
+      },
+    }),
+  );
+  await page.goto(`${root}&outputsCalculation=${A}&output=1`);
+  const detail = page.getByRole('dialog', { name: 'Detalle de salida' });
+  await expect(detail.getByText('Sin padrón', { exact: true })).toBeVisible();
+  await expect(detail.getByText('0 km', { exact: true })).toBeVisible();
+  await expect(detail.getByText('Sin código', { exact: true })).toBeVisible();
+  await expect(detail.getByText('Sin unidad', { exact: true })).toBeVisible();
+  await expect(detail.getByText('Sin OT', { exact: true })).toBeVisible();
+  await expect(detail.getByText('Sin clasificar', { exact: true })).toBeVisible();
+  await expect(detail.getByRole('link')).toHaveCount(0);
+  await detail.getByText('Detalle de sedes de la salida', { exact: true }).click();
+  await expect(detail.getByText('Filas de origen: 42', { exact: true })).toBeVisible();
+});
+
 test('local consultations keep independent URLs and old routes remain available', async ({
   page,
 }) => {

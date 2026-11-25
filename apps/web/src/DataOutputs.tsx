@@ -45,6 +45,111 @@ function Product({ description }: { description: string }) {
   );
 }
 
+function OutputSummary({ row }: { row: AnalysisOutput }) {
+  return (
+    <div className="data-output-summary">
+      <dl className="data-output-hero">
+        <dt>Cantidad registrada</dt>
+        <dd>
+          {quantity.format(row.quantity)} <small>{row.unit || 'Sin unidad'}</small>
+        </dd>
+      </dl>
+      <dl className="data-output-movement">
+        <div>
+          <dt>Fecha de salida</dt>
+          <dd>{date(row.movement_date)}</dd>
+        </div>
+        <div>
+          <dt>Orden de trabajo</dt>
+          <dd>{row.work_order || 'Sin OT'}</dd>
+        </div>
+      </dl>
+    </div>
+  );
+}
+
+function OutputProduct({ row }: { row: AnalysisOutput }) {
+  return (
+    <section className="data-output-product" aria-label="Producto registrado">
+      <h3>Producto registrado</h3>
+      <Product description={row.description} />
+      <SiteLabels sites={row.sites} />
+      <span>{row.code || 'Sin código'}</span>
+      {!row.component && <small className="muted">Sin clasificar</small>}
+    </section>
+  );
+}
+
+function OutputFacts({ row }: { row: AnalysisOutput }) {
+  const { family, odometer_km: odometer } = row;
+  if (!family && odometer == null) return null;
+  return (
+    <dl className="data-output-facts">
+      {family && (
+        <div>
+          <dt>Familia</dt>
+          <dd>{family}</dd>
+        </div>
+      )}
+      {odometer != null && (
+        <div>
+          <dt>Kilometraje al registro</dt>
+          <dd>{kilometers(odometer)} km</dd>
+        </div>
+      )}
+    </dl>
+  );
+}
+
+function OutputSiteSources({ row }: { row: AnalysisOutput }) {
+  if (!row.site_attributions?.length) return null;
+  return (
+    <details>
+      <summary>Detalle de sedes de la salida</summary>
+      {row.site_attributions.map((a) => (
+        <p key={a.site}>
+          {siteDisplayName(a.site)} · {a.quantity} {row.unit}
+          <small>Filas de origen: {a.source_rows.map((r) => r.row).join(', ')}</small>
+        </p>
+      ))}
+    </details>
+  );
+}
+
+function OutputDetailLinks({
+  row,
+  calculation,
+  returnTo,
+}: {
+  row: AnalysisOutput;
+  calculation: string;
+  returnTo: string;
+}) {
+  const component = new URLSearchParams({
+    entity_component: row.component || '',
+    entity_system: row.system || '',
+    outputsReturn: returnTo,
+  });
+  const bus = new URLSearchParams({ vehicleCalculation: calculation, outputsReturn: returnTo });
+  return (
+    <div className="data-output-detail-actions">
+      {row.padron && (
+        <PartsLink
+          className="button secondary"
+          href={`/app/flota/vehiculos/${encodeURIComponent(row.padron)}?${bus}`}
+        >
+          Abrir ficha del bus <ArrowUpRight size={15} />
+        </PartsLink>
+      )}
+      {row.component && (
+        <PartsLink className="text-button" href={'/app/catalogo/componentes/detalle?' + component}>
+          Abrir componente <ArrowUpRight size={15} />
+        </PartsLink>
+      )}
+    </div>
+  );
+}
+
 function OutputDetail({
   id,
   calculation,
@@ -67,12 +172,6 @@ function OutputDetail({
       ),
   });
   const row = query.data?.item;
-  const component = new URLSearchParams({
-    entity_component: row?.component || '',
-    entity_system: row?.system || '',
-    outputsReturn: returnTo,
-  });
-  const bus = new URLSearchParams({ vehicleCalculation: calculation, outputsReturn: returnTo });
   return (
     <Modal
       open
@@ -96,76 +195,11 @@ function OutputDetail({
           <Empty title="Consultando salida…" />
         ) : (
           <>
-            <div className="data-output-summary">
-              <dl className="data-output-hero">
-                <dt>Cantidad registrada</dt>
-                <dd>
-                  {quantity.format(row.quantity)} <small>{row.unit || 'Sin unidad'}</small>
-                </dd>
-              </dl>
-              <dl className="data-output-movement">
-                <div>
-                  <dt>Fecha de salida</dt>
-                  <dd>{date(row.movement_date)}</dd>
-                </div>
-                <div>
-                  <dt>Orden de trabajo</dt>
-                  <dd>{row.work_order || 'Sin OT'}</dd>
-                </div>
-              </dl>
-            </div>
-            <section className="data-output-product" aria-label="Producto registrado">
-              <h3>Producto registrado</h3>
-              <Product description={row.description} />
-              <SiteLabels sites={row.sites} />
-              <span>{row.code || 'Sin código'}</span>
-              {!row.component && <small className="muted">Sin clasificar</small>}
-            </section>
-            {(row.family || row.odometer_km != null) && (
-              <dl className="data-output-facts">
-                {row.family && (
-                  <div>
-                    <dt>Familia</dt>
-                    <dd>{row.family}</dd>
-                  </div>
-                )}
-                {row.odometer_km != null && (
-                  <div>
-                    <dt>Kilometraje al registro</dt>
-                    <dd>{kilometers(row.odometer_km)} km</dd>
-                  </div>
-                )}
-              </dl>
-            )}
-            {!!row.site_attributions?.length && (
-              <details>
-                <summary>Detalle de sedes de la salida</summary>
-                {row.site_attributions.map((a) => (
-                  <p key={a.site}>
-                    {siteDisplayName(a.site)} · {a.quantity} {row.unit}
-                    <small>Filas de origen: {a.source_rows.map((r) => r.row).join(', ')}</small>
-                  </p>
-                ))}
-              </details>
-            )}
-            <div className="data-output-detail-actions">
-              {row.padron && (
-                <PartsLink
-                  className="button secondary"
-                  href={`/app/flota/vehiculos/${encodeURIComponent(row.padron)}?${bus}`}
-                >
-                  Abrir ficha del bus <ArrowUpRight size={15} />
-                </PartsLink>
-              )}
-              {row.component && (
-                <PartsLink
-                  className="text-button"
-                  href={'/app/catalogo/componentes/detalle?' + component}
-                >
-                  Abrir componente <ArrowUpRight size={15} />
-                </PartsLink>
-              )}
-            </div>
+            <OutputSummary row={row} />
+            <OutputProduct row={row} />
+            <OutputFacts row={row} />
+            <OutputSiteSources row={row} />
+            <OutputDetailLinks row={row} calculation={calculation} returnTo={returnTo} />
           </>
         )}
       </div>

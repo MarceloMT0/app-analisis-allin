@@ -650,3 +650,61 @@ test('recent outputs open the ranking before filtered detail and work orders', a
   ).toBeVisible();
   expect(rankingReads).toBeGreaterThan(0);
 });
+
+test('recent liquid ranking waits for shared coverage and retries without loading a bus detail', async ({
+  page,
+}) => {
+  let covered = false;
+  let healthy = false;
+  const reads: URL[] = [];
+  await page.route('**/preventivos/publicaciones/estado', (route) =>
+    route.fulfill({ json: { publications: {}, active: false, revisions: {} } }),
+  );
+  await page.route('**/ficha/consumo-liquidos/**', (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/opciones')) {
+      return route.fulfill({
+        json: {
+          calculation_id: 'qa',
+          available: true,
+          coverage_start: covered ? '2026-01-01' : null,
+          coverage_end: covered ? '2026-11-17' : null,
+          families: ['VW'],
+          liquids: [{ id: 'oil', component: 'ACEITE MOTOR', system: 'MOTOR', units: ['GLN'] }],
+        },
+      });
+    }
+    reads.push(url);
+    if (!healthy)
+      return route.fulfill({
+        status: 503,
+        json: { detail: 'Ranking temporalmente no disponible' },
+      });
+    return route.fulfill({
+      json: {
+        calculation_id: 'qa',
+        date_from: '2026-11-04',
+        date_to: '2026-11-17',
+        items: [{ padron: '566', family: 'VW', quantity: 8, rank: 1 }],
+        total: 1,
+        offset: 0,
+        limit: 25,
+      },
+    });
+  });
+  await page.goto('/app/flota/consumo-liquidos?liquidView=recent&liquid=oil');
+  const recent = page.getByRole('region', { name: 'Salidas recientes' });
+  await expect(
+    recent.getByText('No hay salidas y kilometraje publicados para un período común'),
+  ).toBeVisible();
+  expect(reads).toEqual([]);
+
+  covered = true;
+  await page.reload();
+  await expect(recent.getByText('Ranking temporalmente no disponible')).toBeVisible();
+  healthy = true;
+  await recent.getByRole('button', { name: 'Reintentar', exact: true }).click();
+  await expect(recent.getByRole('button', { name: 'Abrir salidas del padrón 566' })).toBeVisible();
+  expect(reads.every(({ pathname }) => pathname.endsWith('/recientes/ranking'))).toBe(true);
+  expect(reads.at(-1)?.searchParams.get('liquid_id')).toBe('oil');
+});

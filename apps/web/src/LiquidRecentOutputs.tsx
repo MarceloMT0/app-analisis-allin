@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, BusFront, ChevronDown, ChevronRight } from 'lucide-react';
 import { appApi, date } from './api';
@@ -33,21 +33,7 @@ const peers = (reference: LiquidReference) => volume(reference.value, 'Referenci
 const toKm = (value: number | null) => (value === null ? 'Por revisar' : `${kilometers(value)} km`);
 const prefix = '/ficha/consumo-liquidos/recientes';
 
-export function LiquidRecentOutputs({
-  metadata,
-  liquidId,
-  padron,
-  days,
-  selectedDate,
-  filter,
-  offset,
-  onLiquid,
-  onPadron,
-  onDays,
-  onDay,
-  onFilter,
-  onPage,
-}: {
+type RecentOutputsProps = {
   metadata: LiquidOptions;
   liquidId: string;
   padron: string;
@@ -61,7 +47,9 @@ export function LiquidRecentOutputs({
   onDay: (value: string) => void;
   onFilter: (value: string) => void;
   onPage: (offset: number) => void;
-}) {
+};
+
+function useRecentControls(padron: string, filter: string, onFilter: (value: string) => void) {
   const [search, setSearch] = useState(filter);
   const searchInput = useRef<HTMLInputElement>(null);
   const back = useRef<HTMLButtonElement>(null);
@@ -77,18 +65,20 @@ export function LiquidRecentOutputs({
     (padron ? back.current : searchInput.current)?.focus();
     previousPadron.current = padron;
   }, [padron]);
-  const calculation = metadata.calculation_id || '';
-  const scope = { calculation_id: calculation, liquid_id: liquidId, days };
-  const query = queryParams(scope);
-  const ready = Boolean(calculation && liquidId && metadata.coverage_end);
+  return { search, setSearch, searchInput, back };
+}
+
+type RecentScope = { calculation_id: string; liquid_id: string; days: '7' | '14' };
+
+function useRecentRanking(scope: RecentScope, enabled: boolean, offset: number, filter: string) {
   const rankingRequest = queryParams({
     ...scope,
     offset: String(offset),
     query: filter,
   }).toString();
-  const ranking = useQuery<LiquidRecentRanking>({
-    queryKey: ['liquid-recent', calculation, 'ranking', rankingRequest],
-    enabled: ready && !padron,
+  return useQuery<LiquidRecentRanking>({
+    queryKey: ['liquid-recent', scope.calculation_id, 'ranking', rankingRequest],
+    enabled,
     staleTime: Infinity,
     retry: false,
     placeholderData: (previous, previousQuery) =>
@@ -96,16 +86,101 @@ export function LiquidRecentOutputs({
     queryFn: ({ signal }) =>
       appApi<LiquidRecentRanking>(`${prefix}/ranking?${rankingRequest}`, { signal }),
   });
+}
+
+function RecentRankingPanel({
+  scope,
+  ready,
+  padron,
+  filter,
+  offset,
+  onPadron,
+  onPage,
+  searchPending,
+}: Pick<RecentOutputsProps, 'padron' | 'filter' | 'offset' | 'onPadron' | 'onPage'> & {
+  scope: RecentScope;
+  ready: boolean;
+  searchPending: boolean;
+}) {
+  const ranking = useRecentRanking(scope, ready && !padron, offset, filter);
+  if (padron) return null;
+  return (
+    <>
+      {ranking.error && <ErrorBox error={ranking.error} retry={() => void ranking.refetch()} />}
+      {ranking.isLoading && <Empty title="Consultando ranking…" />}
+      {ranking.data && (
+        <RecentRanking
+          data={ranking.data}
+          onPadron={onPadron}
+          onPage={onPage}
+          busy={ranking.isFetching || searchPending}
+        />
+      )}
+    </>
+  );
+}
+
+function RecentDetailPanel({
+  scope,
+  ready,
+  padron,
+  selectedDate,
+  onDay,
+}: Pick<RecentOutputsProps, 'padron' | 'selectedDate' | 'onDay'> & {
+  scope: RecentScope;
+  ready: boolean;
+}) {
+  const { calculation_id: calculation, liquid_id: liquidId, days } = scope;
   const data = useQuery({
     queryKey: ['liquid-recent', calculation, liquidId, padron, days],
     enabled: ready && Boolean(padron),
     staleTime: Infinity,
     retry: false,
     queryFn: ({ signal }) =>
-      appApi<LiquidRecent>(`${prefix}/padrones/${encodeURIComponent(padron)}?${query}`, { signal }),
+      appApi<LiquidRecent>(
+        `${prefix}/padrones/${encodeURIComponent(padron)}?${queryParams(scope)}`,
+        { signal },
+      ),
   });
   return (
-    <section aria-label="Salidas recientes" className="fleet-liquid-recent">
+    <>
+      {data.error && <ErrorBox error={data.error} retry={() => void data.refetch()} />}
+      {data.isLoading && <Empty title="Consultando salidas recientes…" />}
+      {data.data && (
+        <RecentComparison
+          data={data.data}
+          liquidId={liquidId}
+          selectedDate={selectedDate}
+          onDay={onDay}
+        />
+      )}
+    </>
+  );
+}
+
+function RecentFilters({
+  metadata,
+  liquidId,
+  padron,
+  days,
+  onLiquid,
+  onPadron,
+  onDays,
+  search,
+  setSearch,
+  searchInput,
+  back,
+}: Pick<
+  RecentOutputsProps,
+  'metadata' | 'liquidId' | 'padron' | 'days' | 'onLiquid' | 'onPadron' | 'onDays'
+> & {
+  search: string;
+  setSearch: (value: string) => void;
+  searchInput: RefObject<HTMLInputElement | null>;
+  back: RefObject<HTMLButtonElement | null>;
+}) {
+  return (
+    <>
       {padron && (
         <div className="fleet-liquid-recent-back">
           <button
@@ -161,32 +236,40 @@ export function LiquidRecentOutputs({
           </select>
         </label>
       </div>
+    </>
+  );
+}
+
+export function LiquidRecentOutputs(props: RecentOutputsProps) {
+  const { metadata, liquidId, padron, days, filter, onFilter, offset, selectedDate, onDay } = props;
+  const controls = useRecentControls(padron, filter, onFilter);
+  const calculation = metadata.calculation_id || '';
+  const scope: RecentScope = { calculation_id: calculation, liquid_id: liquidId, days };
+  const ready = Boolean(calculation && liquidId && metadata.coverage_end);
+  return (
+    <section aria-label="Salidas recientes" className="fleet-liquid-recent">
+      <RecentFilters {...props} {...controls} />
       {!liquidId && <Empty title="Selecciona un líquido de esta publicación" />}
       {liquidId && !metadata.coverage_end && (
         <Empty title="No hay salidas y kilometraje publicados para un período común" />
       )}
-      {!padron && ranking.error && (
-        <ErrorBox error={ranking.error} retry={() => void ranking.refetch()} />
-      )}
-      {!padron && ranking.isLoading && <Empty title="Consultando ranking…" />}
-      {!padron && ranking.data && (
-        <RecentRanking
-          data={ranking.data}
-          onPadron={onPadron}
-          onPage={onPage}
-          busy={ranking.isFetching || search !== filter}
-        />
-      )}
-      {data.error && <ErrorBox error={data.error} retry={() => void data.refetch()} />}
-      {data.isLoading && <Empty title="Consultando salidas recientes…" />}
-      {data.data && (
-        <RecentComparison
-          data={data.data}
-          liquidId={liquidId}
-          selectedDate={selectedDate}
-          onDay={onDay}
-        />
-      )}
+      <RecentRankingPanel
+        scope={scope}
+        ready={ready}
+        padron={padron}
+        filter={filter}
+        offset={offset}
+        onPadron={props.onPadron}
+        onPage={props.onPage}
+        searchPending={controls.search !== filter}
+      />
+      <RecentDetailPanel
+        scope={scope}
+        ready={ready}
+        padron={padron}
+        selectedDate={selectedDate}
+        onDay={onDay}
+      />
     </section>
   );
 }
