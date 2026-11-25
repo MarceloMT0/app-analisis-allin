@@ -12,6 +12,7 @@ from test_compatibility_api import db as db
 from test_compatibility_api import request
 
 PATH = "/preventivos/publicaciones/cobertura"
+PRODUCTS = "/preventivos/publicaciones/{}/productos"
 
 
 def test_latest_state_and_coverage_wait_for_a_publication_timestamp(db):
@@ -134,6 +135,9 @@ def test_coverage_uses_pinned_published_metadata_and_reused_analysis_without_raw
                 signature="qa",
             )
         )
+        session.add(
+            CalculationInputSnapshot(calculation_run_id=old.id, signature="input-qa", payload={})
+        )
         for run, day in [(origin, "2026-10-30"), (latest, "2026-11-04")]:
             session.add(
                 PublishedQueryData(
@@ -158,7 +162,7 @@ def test_coverage_uses_pinned_published_metadata_and_reused_analysis_without_raw
                         payload={"sheet": {"last_reading_date": reading}},
                     )
                 )
-        old_id, latest_id = old.id, latest.id
+        origin_id, old_id, latest_id = origin.id, old.id, latest.id
         session.commit()
     statements = []
     engine = factory.kw["bind"]
@@ -190,6 +194,20 @@ def test_coverage_uses_pinned_published_metadata_and_reused_analysis_without_raw
             "salidas_through": "2026-11-04",
             "kilometraje_through": "2026-11-03",
         }
+        products = request("GET", PRODUCTS.format(old_id))
+        assert products.status_code == 200, products.text
+        assert products.json() == {
+            "calculation_id": str(old_id),
+            "rules_version": "qa",
+            "input_signature": "input-qa",
+            "products": [
+                {"product": "analysis", "source_calculation_id": str(origin_id), "signature": "qa"}
+            ],
+        }
+        empty = request("GET", PRODUCTS.format(latest_id))
+        assert empty.status_code == 200, empty.text
+        assert empty.json()["input_signature"] is None
+        assert empty.json()["products"] == []
     finally:
         event.remove(engine, "before_cursor_execute", collect)
     assert not any(
@@ -245,3 +263,5 @@ def test_coverage_never_substitutes_publish_date_for_missing_data_and_validates_
     for identity in [identities[1], identities[2], uuid4()]:
         assert request("GET", PATH, params={"calculation_id": identity}).status_code == 404
     assert request("GET", PATH, params={"calculation_id": "invalid"}).status_code == 422
+    assert request("GET", PRODUCTS.format(uuid4())).status_code == 404
+    assert request("GET", PRODUCTS.format("invalid")).status_code == 422

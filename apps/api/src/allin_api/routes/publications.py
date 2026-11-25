@@ -4,7 +4,11 @@ from uuid import UUID
 
 from allin_contracts.workspace_reads import PublicationCoverageRead, PublicationStateRead
 from allin_persistence import CalculationRun, ExcelImportJob, ImportBatch, RecalculationJob
-from allin_persistence.performance_models import CalculationInputSnapshot, PublishedQueryData
+from allin_persistence.performance_models import (
+    CalculationInputSnapshot,
+    CalculationProductReference,
+    PublishedQueryData,
+)
 from allin_persistence.products import product_run_id
 from allin_persistence.publications import published_run
 from allin_persistence.published_queries import get_payload
@@ -61,76 +65,75 @@ def publication_state(session: DatabaseSession):
     }
 
 
+def _alert_coverage_source(session, run):
+    snapshot = session.get(CalculationInputSnapshot, run.id)
+    try:
+        source_id = UUID(str((snapshot.payload if snapshot else {})["preventive_run_id"]))
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(404, "La publicación no conserva sus fuentes de cobertura.") from None
+    source = published_run(session, source_id, "preventive_status")
+    if source is None or source.batch_id != run.batch_id:
+        raise HTTPException(404, "La publicación de origen no está disponible.")
+    return source
+
+
+def _coverage_publication(session, requested_id):
+    if requested_id is None:
+        batch = _latest_batch(session)
+        return batch, _latest_calculation_run(session, batch.id), {}
+
+    from allin_persistence.stock import stock_publication
+
+    stock = stock_publication(session, requested_id)
+    metadata = stock[1] if stock else {}
+    effective_id = UUID(metadata["preventive_calculation_id"]) if stock else requested_id
+    run = published_run(session, effective_id, "preventive_status", "operational_alerts")
+    if run is None:
+        raise HTTPException(404, "La publicación solicitada no está disponible.")
+    if run.calculation_type == "operational_alerts":
+        run = _alert_coverage_source(session, run)
+    return session.get(ImportBatch, run.batch_id), run, metadata
+
+
+def _published_output_through(session, run):
+    options = get_payload(session, run.id, "analysis-options")
+    if options is None:
+        origin = product_run_id(session, run.id, "analysis")
+        options = get_payload(session, origin, "analysis-options")
+    return (options or {}).get("max_date")
+
+
+def _published_mileage_through(session, run):
+    if not get_payload(session, run.id, "ready"):
+        return None
+    source = product_run_id(session, run.id, "ficha_queries")
+    return session.scalar(
+        select(
+            func.max(PublishedQueryData.payload["sheet"]["last_reading_date"].as_string())
+        ).where(
+            PublishedQueryData.calculation_run_id == source,
+            PublishedQueryData.kind == "ficha-vehicle",
+        )
+    )
+
+
 @router.get("/cobertura", response_model=PublicationCoverageRead)
 def publication_coverage(session: DatabaseSession, calculation_id: UUID | None = None):
     """Latest record dates in the selected immutable publication, without raw-source scans."""
-    stock_metadata = None
-    requested_calculation_id = calculation_id
-    if calculation_id is not None:
-        from allin_persistence.stock import stock_publication
-
-        stock = stock_publication(session, calculation_id)
-        if stock:
-            stock_metadata = stock[1]
-            calculation_id = UUID(stock_metadata["preventive_calculation_id"])
-        run = published_run(session, calculation_id, "preventive_status", "operational_alerts")
-        if run is None:
-            raise HTTPException(404, "La publicación solicitada no está disponible.")
-        if run.calculation_type == "operational_alerts":
-            snapshot = session.get(CalculationInputSnapshot, run.id)
-            try:
-                source_id = UUID(str((snapshot.payload if snapshot else {})["preventive_run_id"]))
-            except (KeyError, TypeError, ValueError):
-                raise HTTPException(
-                    404, "La publicación no conserva sus fuentes de cobertura."
-                ) from None
-            source = published_run(session, source_id, "preventive_status")
-            if source is None or source.batch_id != run.batch_id:
-                raise HTTPException(404, "La publicación de origen no está disponible.")
-            run = source
-        batch = session.get(ImportBatch, run.batch_id)
-    else:
-        batch = _latest_batch(session)
-        run = _latest_calculation_run(session, batch.id)
-    options = None
-    mileage = None
-    if run:
-        options = get_payload(session, run.id, "analysis-options")
-        if options is None:
-            options = get_payload(
-                session, product_run_id(session, run.id, "analysis"), "analysis-options"
-            )
-        if get_payload(session, run.id, "ready"):
-            mileage = session.scalar(
-                select(
-                    func.max(PublishedQueryData.payload["sheet"]["last_reading_date"].as_string())
-                ).where(
-                    PublishedQueryData.calculation_run_id
-                    == product_run_id(session, run.id, "ficha_queries"),
-                    PublishedQueryData.kind == "ficha-vehicle",
-                )
-            )
+    batch, run, stock = _coverage_publication(session, calculation_id)
     return PublicationCoverageRead(
-        stock_captured_at=stock_metadata.get("captured_at") if stock_metadata else None,
-        demand_cutoff=stock_metadata.get("cutoff") if stock_metadata else None,
-        stock_scope=stock_metadata.get("scope") if stock_metadata else None,
-        calculation_id=requested_calculation_id or (run.id if run else None),
+        stock_captured_at=stock.get("captured_at"),
+        demand_cutoff=stock.get("cutoff"),
+        stock_scope=stock.get("scope"),
+        calculation_id=calculation_id or (run.id if run else None),
         batch_key=batch.batch_key,
-        salidas_through=(options or {}).get("max_date"),
-        kilometraje_through=mileage,
+        salidas_through=_published_output_through(session, run) if run else None,
+        kilometraje_through=_published_mileage_through(session, run) if run else None,
     )
 
 
 @router.get("/{calculation_id}/productos")
 def publication_products(calculation_id: str, session: DatabaseSession):
-    from uuid import UUID
-
-    from allin_persistence.performance_models import (
-        CalculationInputSnapshot,
-        CalculationProductReference,
-    )
-    from fastapi import HTTPException
-
     try:
         identity = UUID(calculation_id)
     except ValueError:
