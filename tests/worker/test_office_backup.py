@@ -143,3 +143,21 @@ def test_backup_preserves_its_verified_local_copy_when_external_folder_is_missin
     office.decrypt(local / name, recovered, key)
     assert recovered.read_bytes() == b"sample export"
     assert not external.exists()
+
+
+@pytest.mark.parametrize("operation", ["export_data", "decrypt"])
+def test_backup_reports_the_original_failure_before_the_temporary_file_exists(
+    tmp_path, backup_workspace, monkeypatch, operation
+):
+    local, external, _ = backup_workspace
+
+    def interrupted(*_args):
+        raise RuntimeError("synthetic backup interrupted")
+
+    monkeypatch.setattr(office, operation, interrupted)
+    with pytest.raises(RuntimeError, match="synthetic backup interrupted"):
+        office.backup(tmp_path, tmp_path, "synthetic")
+
+    assert not list(local.glob("*.zip"))
+    assert not (local / "last-backup.json").exists()
+    assert not external.exists()
