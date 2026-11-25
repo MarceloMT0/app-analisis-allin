@@ -647,7 +647,6 @@ export default function FleetLiquids() {
               onClose={() =>
                 update(Object.fromEntries(detailKeys.map((key) => [key, null])), false)
               }
-              modern
               row={selected}
               component={liquid?.component}
               state={detailState}

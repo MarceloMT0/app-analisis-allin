@@ -114,6 +114,7 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
     });
   });
   await page.goto('/app/ficha/consumo-liquidos');
+  await expect(page).toHaveURL(/\/app\/flota\/consumo-liquidos/);
   const workspace = page.locator('.fleet-liquids');
   await expect(workspace.getByLabel('Unidad', { exact: true })).toHaveCount(0);
   await expect(workspace.getByLabel('Periodo')).toHaveCount(0);
@@ -154,6 +155,11 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
   await dialog.getByRole('button', { name: 'Ocultar salidas' }).click();
   await dialog.getByRole('button', { name: 'Salidas de los últimos 15.000 km' }).click();
   await expect(dialog.getByText('ACEITE MOTOR ERP 15W40')).toBeVisible();
+  const bookmark = page.url();
+  expect(new URL(bookmark).searchParams.get('vehicle')).toBe('101');
+  await page.reload();
+  await expect(dialog.getByText('ACEITE MOTOR ERP 15W40')).toBeVisible();
+  await expect(page).toHaveURL(bookmark);
   await page.keyboard.press('Escape');
   await expect(dialog).not.toBeVisible();
   await expect(
