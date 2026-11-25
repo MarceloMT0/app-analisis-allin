@@ -162,8 +162,7 @@ def _difference(value: float | None, reference: dict) -> float | None:
     return (value / usual - 1) * 100 if value is not None and usual and usual > 0 else None
 
 
-def _recent_volumes(vehicles, quantities):
-    unavailable = {v["padron"] for v in vehicles if not any(gallon_factor(u) for u in v["units"])}
+def _daily_liquid_volumes(quantities):
     amounts = defaultdict(list)
     uncertain = set()
     for bus, day, unit, quantity, issue in quantities:
@@ -177,6 +176,12 @@ def _recent_volumes(vehicles, quantities):
         daily[bus][day] = math.fsum(parts)
     for bus, day in uncertain:
         daily[bus][day] = None
+    return daily
+
+
+def _recent_volumes(vehicles, quantities):
+    unavailable = {v["padron"] for v in vehicles if not any(gallon_factor(u) for u in v["units"])}
+    daily = _daily_liquid_volumes(quantities)
     totals = {}
     for vehicle in vehicles:
         bus = vehicle["padron"]
@@ -346,22 +351,29 @@ def evaluate_totals(vehicles, totals, *, start, end, coverage_start, coverage_en
     return compare_rows(result)
 
 
+def _write_peer_reference(row, peers, scope, minimum, statistic):
+    for metric, field in (("rate", "rate_per_15000_km"), ("quantity", "quantity")):
+        row[f"{scope}_{metric}"] = _reference([p[field] for p in peers], minimum, statistic)
+    row[f"{scope}_difference_percent"] = _difference(row["rate_per_15000_km"], row[f"{scope}_rate"])
+
+
+def _compare_liquid_peers(row, comparable, minimum_family_size, statistic):
+    peers = [p for p in comparable if p["padron"] != row["padron"]]
+    family = [p for p in peers if p["family"] == row["family"]]
+    minimum = row["minimum_peers"]
+    family_minimum = (
+        minimum_family_size - int(row["status"] == "comparable")
+        if minimum_family_size is not None
+        else minimum
+    )
+    _write_peer_reference(row, family, "family", family_minimum, statistic)
+    _write_peer_reference(row, peers, "fleet", minimum, statistic)
+
+
 def compare_rows(result, statistic="median", *, minimum_family_size=None):
     comparable = [r for r in result if r["status"] == "comparable"]
     for row in result:
-        peers = [p for p in comparable if p["padron"] != row["padron"]]
-        for scope in ("family", "fleet"):
-            selected = [p for p in peers if scope == "fleet" or p["family"] == row["family"]]
-            minimum = row["minimum_peers"]
-            if scope == "family" and minimum_family_size is not None:
-                minimum = minimum_family_size - int(row["status"] == "comparable")
-            for metric, field in (("rate", "rate_per_15000_km"), ("quantity", "quantity")):
-                row[f"{scope}_{metric}"] = _reference(
-                    [p[field] for p in selected], minimum, statistic
-                )
-            row[f"{scope}_difference_percent"] = _difference(
-                row["rate_per_15000_km"], row[f"{scope}_rate"]
-            )
+        _compare_liquid_peers(row, comparable, minimum_family_size, statistic)
     result.sort(
         key=lambda r: (
             r["status"] != "comparable",
@@ -370,13 +382,8 @@ def compare_rows(result, statistic="median", *, minimum_family_size=None):
             r["padron"],
         )
     )
-    rank = 0
-    for row in result:
-        if row["status"] == "comparable":
-            rank += 1
-            row["rank"] = rank
-        else:
-            row["rank"] = None
+    for rank, row in enumerate(result, 1):
+        row["rank"] = rank if row["status"] == "comparable" else None
     return result
 
 
@@ -404,40 +411,53 @@ def distance_windows(vehicles, distances, end, coverage_start):
     return result
 
 
-def _distance_window(records, end):
-    """Shared evaluator preserves summation order and exact daily-border semantics."""
-    covered, oldest = 0.0, None
-    latest_distance_or_issue = None
-    last_distance_ordinal = 0
+def _invalid_distance(distance):
+    return not math.isfinite(distance) or distance < 0
+
+
+def _distance_window_result(end, covered, oldest, last_distance, latest_distance_or_issue, invalid):
     issues = []
-    for ordinal, distance, invalid in records:
-        if covered >= RATE_DISTANCE_KM:
-            break
-        oldest = ordinal
-        if invalid or not math.isfinite(distance) or distance < 0:
-            latest_distance_or_issue = latest_distance_or_issue or ordinal
-            issues.append("Kilometraje inválido")
-        else:
-            covered += distance
-            if not last_distance_ordinal and distance > 0:
-                last_distance_ordinal = ordinal
-                latest_distance_or_issue = latest_distance_or_issue or ordinal
     if covered < RATE_DISTANCE_KM:
         issues.append("Historial inferior a 15.000 km")
+    if invalid:
+        issues.append("Kilometraje inválido")
     return {
         "window_start": date.fromordinal(oldest) if oldest else None,
         "window_end": end,
         "distance_km": min(covered, RATE_DISTANCE_KM),
         "observed_distance_km": covered,
-        "last_distance_ordinal": last_distance_ordinal,
+        "last_distance_ordinal": last_distance,
         # With no movement or invalid reading in the month, the backwards
         # scan cannot reach the distance threshold before visiting every day.
         "no_distance_in_month": (
             latest_distance_or_issue is None
             or latest_distance_or_issue < end.toordinal() - end.day + 1
         ),
-        "issues": sorted(set(issues)),
+        "issues": issues,
     }
+
+
+def _distance_window(records, end):
+    """Shared evaluator preserves summation order and exact daily-border semantics."""
+    covered, oldest = 0.0, None
+    latest_distance_or_issue = None
+    last_distance = 0
+    invalid = False
+    for ordinal, distance, invalid_count in records:
+        if covered >= RATE_DISTANCE_KM:
+            break
+        oldest = ordinal
+        if invalid_count or _invalid_distance(distance):
+            latest_distance_or_issue = latest_distance_or_issue or ordinal
+            invalid = True
+            continue
+        covered += distance
+        if not last_distance and distance > 0:
+            last_distance = ordinal
+            latest_distance_or_issue = latest_distance_or_issue or ordinal
+    return _distance_window_result(
+        end, covered, oldest, last_distance, latest_distance_or_issue, invalid
+    )
 
 
 class DailyDistanceIndex:
@@ -652,7 +672,7 @@ def prepare_facts(context, master_rows, fleet, policies, sales_rows):
             if day <= context.cutoff:
                 key = padron, day
                 distance[key] += km if math.isfinite(km) else 0
-                invalid[key] += int(not math.isfinite(km) or km < 0)
+                invalid[key] += int(_invalid_distance(km))
     distances = [
         {"padron": p, "day": d, "distance_km": value, "invalid_count": invalid[p, d]}
         for (p, d), value in distance.items()

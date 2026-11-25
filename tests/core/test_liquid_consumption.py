@@ -6,8 +6,10 @@ from allin_core.liquid_consumption import (
     DailyQuantity,
     LiquidVehicle,
     evaluate_period,
+    evaluate_recent_outputs,
     month_periods,
     period_start,
+    rank_recent_activity,
 )
 
 END = date(2026, 10, 28)
@@ -30,6 +32,40 @@ def evaluate(vehicles, distances, quantities, **kwargs):
 
 def readings(padron, distance=100):
     return [DailyDistance(padron, START + timedelta(days=i), distance) for i in range(7)]
+
+
+def test_recent_volume_keeps_zero_outputs_separate_from_unknown_quantities():
+    start, end = date(2026, 10, 1), date(2026, 10, 2)
+    vehicles = [
+        dict(padron=str(i), family="A", minimum_peers=1, units=[unit])
+        for i, unit in enumerate(("GLN", "GLN", "CAJA"), start=1)
+    ]
+    outputs = [("1", start, "GLN", 5, ""), ("1", end, "CAJA", 3, "Unidad sin definir")]
+
+    result = evaluate_recent_outputs(vehicles, "1", outputs, {start: 150}, start, end)
+
+    assert [item["quantity"] for item in result["items"]] == [5, None]
+    assert result["total"]["quantity"] is None
+    assert result["total"]["fleet_quantity"]["sample_count"] == 1
+    assert result["total"]["fleet_quantity"]["value"] == 0
+    assert result["total"]["distance_km"] == 150
+
+
+def test_activity_rank_starts_at_previous_calendar_month_and_keeps_review_unranked():
+    end = date(2026, 10, 28)
+    start = date(2026, 9, 1)
+    rows = [
+        dict(
+            padron="old",
+            status="comparable",
+            last_distance_ordinal=(start - timedelta(days=1)).toordinal(),
+        ),
+        dict(padron="included", status="comparable", last_distance_ordinal=start.toordinal()),
+        dict(padron="review", status="review", last_distance_ordinal=end.toordinal()),
+    ]
+    boundary, visible = rank_recent_activity(rows, end)
+    assert boundary == start
+    assert [(row["padron"], row["rank"]) for row in visible] == [("included", 1), ("review", None)]
 
 
 def test_zero_outputs_and_self_exclusion():
