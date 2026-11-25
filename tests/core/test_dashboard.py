@@ -1,6 +1,7 @@
 import pytest
 from allin_contracts.dashboard import CATALOG
 from allin_core.dashboard import MissingDashboardFacts, describe, recurrence, statistics
+from allin_core.dashboard_cross import compare_life_with_reference
 
 
 def spec(**values):
@@ -182,6 +183,71 @@ def test_month_gaps_and_missing_prices_are_different():
     )
     assert [r["label"] for r in result["rows"]] == ["2026-01", "2026-02", "2026-03"]
     assert [r["value"] for r in result["rows"]] == [None, 0, 0]
+
+
+def test_week_axis_uses_mondays_and_fills_the_gap_across_years():
+    card = {**spec(), "visual": "line", "dimension": "week"}
+    result = describe(card, [dict(date="2026-01-03"), dict(date="2026-01-14")], {})
+    assert [(row["label"], row["value"]) for row in result["rows"]] == [
+        ("2025-12-29", 1),
+        ("2026-01-05", 0),
+        ("2026-01-12", 1),
+    ]
+
+
+@pytest.mark.parametrize(("dimension", "label"), [("month", "9999-12"), ("day", "9999-12-31")])
+def test_last_calendar_period_is_rendered_without_a_successor(dimension, label):
+    card = {**spec(), "visual": "line", "dimension": dimension}
+    result = describe(card, [dict(date="9999-12-31")], {})
+    assert [(row["label"], row["value"]) for row in result["rows"]] == [(label, 1)]
+
+
+def test_daily_series_caps_large_gaps_and_keeps_the_strongest_breakdown():
+    card = {**spec(), "visual": "line", "dimension": "day", "measure": "cost"}
+    rows = [
+        {"date": "2024-01-01", "family": "AJUSTE", "cost": -20},
+        {"date": "2024-01-01", "family": "SALIDA", "cost": 10},
+        {"date": "2026-01-01", "family": "SALIDA", "cost": None},
+    ]
+    result = describe(card, rows, {})
+    assert result["total"] == 500
+    assert any("primeros 500 períodos" in warning for warning in result["warnings"])
+    breakdown = describe({**card, "series": "family"}, rows, {"top": 1})
+    assert breakdown["rows"][0]["series"] == [{"label": "AJUSTE", "value": -20, "n": 1}]
+
+
+def test_frequency_range_distinguishes_multiple_unique_and_missing_values():
+    card = {**spec(), "domain": "parts", "measure": "frequency", "operation": "range"}
+    rows = [
+        {"component": key, "system": "MOTOR", "frequency": frequency}
+        for key, values in {"A": (50, 100, None), "B": (0, 0), "C": (None,)}.items()
+        for frequency in values
+    ]
+    groups = {row["label"]: row for row in describe(card, rows, {})["rows"]}
+    assert [
+        tuple(groups[f"{key} · MOTOR"][field] for field in ("low", "high", "values", "value"))
+        for key in ("A", "B", "C")
+    ] == [(50, 100, [50, 100], None), (0, 0, [0], 0), (None, None, [], None)]
+
+
+def test_moving_average_and_cumulative_use_the_calendar_order():
+    card = {**spec(), "visual": "line", "dimension": "day", "measure": "cost"}
+    amounts = [4, 8, None, 18, 12]
+    rows = [{"date": f"2026-01-{i:02}", "cost": value} for i, value in enumerate(amounts, 1)]
+    moving = describe({**card, "operation": "moving_average"}, rows, {})
+    assert [row["series"][1]["value"] for row in moving["rows"]] == [4, 6, 6, 13, 15]
+    cumulative = describe({**card, "operation": "cumulative"}, rows, {})
+    assert [row["value"] for row in cumulative["rows"]] == [4, 12, None, 30, 42]
+
+
+def test_historical_distance_subtracts_the_exact_current_reference():
+    row = {"padron": "01", "component": "FILTRO", "system": "", "distance": 150}
+    unrelated = {**row, "system": "MOTOR", "frequency": 600}
+    reference = {**row, "frequency": 250}
+    [result] = compare_life_with_reference([row], [unrelated, reference])
+    assert (result["frequency"], result["difference"]) == (250, -100)
+    [conflict] = compare_life_with_reference([row], [reference, {**reference, "frequency": 0}])
+    assert (conflict["frequency"], conflict["difference"]) == (None, None)
 
 
 def test_cost_shares_use_the_full_known_total_and_keep_unknown_prices():

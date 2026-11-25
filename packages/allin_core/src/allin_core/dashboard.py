@@ -148,7 +148,7 @@ def _calendar_dimension(raw, field):
         return "Sin fecha"
     day = date.fromisoformat(str(raw)[:10])
     if field == "month":
-        return day.strftime("%Y-%m")
+        return day.isoformat()[:7]
     if field == "week":
         return str(day - timedelta(days=day.weekday()))
     return str(day)
@@ -651,32 +651,31 @@ def _sort_groups(output, dim, op):
     )
 
 
+def _period_after(cursor, dimension):
+    if dimension == "month":
+        year, month = divmod(cursor.year * 12 + cursor.month, 12)
+        return date(year, month + 1, 1)
+    return cursor + timedelta(days=7 if dimension == "week" else 1)
+
+
 def _fill_empty_periods(output, dim, field, warnings):
     indexed = {r["label"]: r for r in output}
     first, last = min(indexed), max(indexed)
     cursor = date.fromisoformat(first + "-01" if dim == "month" else first)
     filled = []
-    while (key := cursor.strftime("%Y-%m") if dim == "month" else str(cursor)) <= last:
+    default_value = 0 if field in ("count", "cost") else None
+    while (key := cursor.isoformat()[:7] if dim == "month" else str(cursor)) <= last:
         filled.append(
             indexed.get(
                 key,
                 dict(
                     label=key,
-                    value=0 if field in ("count", "cost") else None,
+                    value=default_value,
                     n=0,
                     priced=0,
                     unpriced=0,
                 ),
             )
-        )
-        cursor = (
-            (
-                date(cursor.year + 1, 1, 1)
-                if cursor.month == 12
-                else date(cursor.year, cursor.month + 1, 1)
-            )
-            if dim == "month"
-            else cursor + timedelta(days=7 if dim == "week" else 1)
         )
         if len(filled) >= 500:
             warnings.append(
@@ -684,6 +683,9 @@ def _fill_empty_periods(output, dim, field, warnings):
                 "reduce el período para ver más detalle."
             )
             break
+        if key == last:
+            break
+        cursor = _period_after(cursor, dim)
     return filled
 
 
