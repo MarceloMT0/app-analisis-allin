@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { skipToken, useQuery } from '@tanstack/react-query';
 import { ChevronRight, Search } from 'lucide-react';
 import { appApi, date, number } from './api';
 import { navigate, useViewState } from './navigation';
 import { ErrorBox, Empty } from './ui';
 import { FilterToolbar } from './FilterToolbar';
 import { searchHint } from './textSearch';
+import { parseScheduleDemandProduct } from './scheduleDemandProduct';
 import { scheduleDemandKey } from './scheduleDemandQuery';
 
 type Product = {
@@ -127,12 +128,7 @@ export function ScheduleDemand({
     enabled: view === 'unresolved' && Boolean(calculationId),
     staleTime: Infinity,
   });
-  let selected: { code: string; unit: string } | null = null;
-  try {
-    selected = selectedKey ? (JSON.parse(selectedKey) as { code: string; unit: string }) : null;
-  } catch {
-    selected = null;
-  }
+  const selected = parseScheduleDemandProduct(selectedKey);
   const breakdown = useQuery({
     queryKey: [
       ...scheduleDemandKey(calculationId),
@@ -142,18 +138,20 @@ export function ScheduleDemand({
       selected?.unit,
       breakdownOffset,
     ],
-    queryFn: ({ signal }) => {
-      const params = new URLSearchParams({
-        calculation_id: calculationId,
-        period_days: String(period),
-        code: selected!.code,
-        unit: selected!.unit,
-        offset: String(breakdownOffset),
-        limit: '25',
-      });
-      return appApi<Page<Need>>(`${base}/demanda/necesidades?${params}`, { signal });
-    },
-    enabled: view === 'products' && Boolean(selected && calculationId),
+    queryFn: selected
+      ? ({ signal }) => {
+          const params = new URLSearchParams({
+            calculation_id: calculationId,
+            period_days: String(period),
+            code: selected.code,
+            unit: selected.unit,
+            offset: String(breakdownOffset),
+            limit: '25',
+          });
+          return appApi<Page<Need>>(`${base}/demanda/necesidades?${params}`, { signal });
+        }
+      : skipToken,
+    enabled: view === 'products' && Boolean(calculationId),
     staleTime: Infinity,
   });
 
@@ -241,7 +239,7 @@ export function ScheduleDemand({
           )}
           {productPage?.items.map((product) => {
             const key = JSON.stringify({ code: product.code, unit: product.unit });
-            const open = key === selectedKey;
+            const open = selected?.code === product.code && selected.unit === product.unit;
             return (
               <article className={`schedule-demand-product${open ? ' is-open' : ''}`} key={key}>
                 <button

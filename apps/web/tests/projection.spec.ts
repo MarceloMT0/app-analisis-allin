@@ -41,6 +41,91 @@ test('old demand bookmark opens demand and preserves its independent page', asyn
   );
 });
 
+test('a malformed demand bookmark loads its products without requesting product needs', async ({
+  page,
+}) => {
+  const reads: URL[] = [];
+  await page.route('**/preventivos/**', (route) =>
+    route.fulfill({ status: 503, json: { detail: 'API aislada' } }),
+  );
+  await page.route('**/proyeccion/preventiva/demanda?**', (route) =>
+    route.fulfill({ json: { calculation_id: 'qa', items: [], total: 0, offset: 0, limit: 50 } }),
+  );
+  await page.route('**/proyeccion/preventiva/demanda/necesidades?**', (route) => {
+    reads.push(new URL(route.request().url()));
+    return route.fulfill({
+      json: { calculation_id: 'qa', items: [], total: 0, offset: 0, limit: 25 },
+    });
+  });
+  await page.goto(
+    '/app/mantenimiento/programacion?scheduleTab=demand&scheduleCalculation=qa&demandProduct=%7B%7D',
+  );
+  await expect(page.getByText('No hay productos previstos para este período.')).toBeVisible();
+  expect(reads.map((url) => [url.searchParams.get('code'), url.searchParams.get('unit')])).toEqual(
+    [],
+  );
+});
+
+test('a legacy demand bookmark restores the exact product and unit with its needs page', async ({
+  page,
+}) => {
+  const code = 'QA/Ñ+02.N';
+  await page.route('**/preventivos/**', (route) =>
+    route.fulfill({ status: 503, json: { detail: 'API aislada' } }),
+  );
+  await page.route('**/proyeccion/preventiva/demanda?**', (route) =>
+    route.fulfill({
+      json: {
+        calculation_id: 'qa',
+        items: ['UN', 'GLN'].map((unit) => ({
+          code,
+          description: `PRODUCTO ${unit}`,
+          unit,
+          quantity: 27,
+          buses: 27,
+          events: 27,
+          known_cost: 0,
+          missing_price_events: 27,
+        })),
+        total: 52,
+        offset: 50,
+        limit: 50,
+      },
+    }),
+  );
+  await page.route('**/proyeccion/preventiva/demanda/necesidades?**', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    expect([
+      params.get('calculation_id'),
+      params.get('code'),
+      params.get('unit'),
+      params.get('offset'),
+    ]).toEqual(['qa', code, 'GLN', '25']);
+    return route.fulfill({
+      json: { calculation_id: 'qa', items: [], total: 0, offset: 25, limit: 25 },
+    });
+  });
+  const params = new URLSearchParams({
+    forecastTab: 'demand',
+    calculation_id: 'qa',
+    demandOffset: '50',
+    demandProduct: JSON.stringify({ unit: 'GLN', code }),
+    demandBreakdownOffset: '25',
+  });
+  await page.goto('/app/proyeccion/preventiva?' + params);
+  await expect(page).toHaveURL(/\/app\/mantenimiento\/programacion/);
+  await expect(page.getByRole('button', { name: /PRODUCTO GLN/ })).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
+  await expect(page.getByRole('button', { name: /PRODUCTO UN/ })).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  );
+  await expect(page.getByText('Sin necesidades para este período.')).toBeVisible();
+  expect(new URL(page.url()).searchParams.get('demandProductOffset')).toBe('50');
+});
+
 test('updating demand retries the visible reader for the same pinned publication', async ({
   page,
 }) => {
