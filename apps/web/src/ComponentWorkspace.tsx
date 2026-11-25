@@ -31,9 +31,14 @@ import type { CompatibilityPolicy, ComponentVariant } from './technicalApi';
 import './styles/component-board.css';
 import { navigate, useViewState } from './navigation';
 import { DetailFrame } from './DetailFrame';
-import { textSearch, searchHint } from './textSearch';
+import { searchHint } from './textSearch';
 import { sameReadScope } from './queryFilters';
 import { visibleWorkspaceInbox } from './workspaceInboxScope';
+import { directWorkspaceScope, groupWorkspaceCodes } from './workspaceCodeGroups';
+
+const noVariants: ComponentVariant[] = [];
+const noPolicies: CompatibilityPolicy[] = [];
+const noCodes: string[] = [];
 
 export function ComponentWorkspace({
   component,
@@ -186,13 +191,18 @@ export function ComponentWorkspace({
     if (!publishedCalculation) return;
     void client.invalidateQueries({ queryKey: ['component-recent-outputs', component] });
   }, [client, component, publishedCalculation]);
-  const variants = compatibility.panel.data?.variants ?? [],
-    policies = compatibility.panel.data?.policies ?? [];
+  const variants = compatibility.panel.data?.variants ?? noVariants,
+    policies = compatibility.panel.data?.policies ?? noPolicies;
   const sourceByCode = useMemo(
     () => new Map(data?.codes.map((row) => [row.item.code, row]) ?? []),
     [data],
   );
   const policyByCode = useMemo(() => new Map(policies.map((row) => [row.code, row])), [policies]);
+  const assignedCodes = data?.group.codes ?? noCodes;
+  const codesByScope = useMemo(
+    () => groupWorkspaceCodes(assignedCodes, sourceByCode, policyByCode, variants, query),
+    [assignedCodes, sourceByCode, policyByCode, variants, query],
+  );
   const configuration = settings.data;
   const searchReady = query === search;
   const inboxPending = !searchReady || workspace.isFetching;
@@ -379,20 +389,6 @@ export function ComponentWorkspace({
       />
     );
   }
-  const matches = textSearch(query);
-  const filtered = (scope: string) =>
-    data?.group.codes.filter((id) => {
-      const policy = policyByCode.get(id),
-        owner = policy && !policy.association_conflict ? policy.variant_id : null;
-      if ((owner ?? 'component') !== scope) return false;
-      const row = sourceByCode.get(id);
-      return (
-        matches.fields(
-          [id, row?.item.erp_name, ...(row?.erp_descriptions.map((d) => d.description) ?? [])],
-          true,
-        ) || Boolean(variants.find((v) => v.id === scope && matches(v.name)))
-      );
-    }) ?? [];
   function dropProps(id: string) {
     return {
       onDragOver: (event: React.DragEvent) => {
@@ -414,8 +410,8 @@ export function ComponentWorkspace({
     };
   }
   function scopeCard(variant?: ComponentVariant) {
-    const id = variant?.id ?? 'component',
-      codes = filtered(id),
+    const id = variant?.id ?? directWorkspaceScope,
+      codes = codesByScope.get(id) ?? noCodes,
       compact = !variant && variants.length > 0;
     return (
       <section

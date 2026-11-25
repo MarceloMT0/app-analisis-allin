@@ -2926,6 +2926,104 @@ test('component inbox hides suggestions during a pending change to discarded pro
   await expect(inbox.getByRole('status')).toHaveCount(0);
 });
 
+test('board search groups assigned codes without repeating policy reads for each variant', async ({
+  page,
+}) => {
+  await fixture(page);
+  const codes = Array.from({ length: 24 }, (_, index) => `QA-BOARD-${index}`);
+  const variants = Array.from({ length: 8 }, (_, index) => ({
+    id: `variant-${index}`,
+    name: index === 0 ? 'Destino principal' : `Variante ${index}`,
+    subject_id: 'subject',
+    component: 'ACEITE MOTOR',
+    system: 'SISTEMAS GENERALES',
+    active: true,
+    alternatives: [],
+    exclusions: [],
+    version: 1,
+    subject_version: 1,
+  }));
+  const policies = codes.map((code, index) => ({
+    ...variants[index % variants.length],
+    code,
+    reason: '',
+    variant_id: variants[index % variants.length].id,
+    association_conflict: index === 8,
+  }));
+  await page.route('**/preventivos/componentes/agrupados/detalle?*', (route) =>
+    route.fulfill({
+      json: {
+        group: { ...controlledGroup, codes },
+        codes: codes.map((code) => ({ item: { ...item, code }, erp_descriptions: [] })),
+        frequencies: [],
+        classification_versions: {},
+        is_in_plan: true,
+        available_families: [],
+        independent_policy: null,
+        output_quota_policies: [],
+      },
+    }),
+  );
+  await page.route('**/preventivos/componentes/compatibilidades**', (route) =>
+    route.fulfill({
+      json: {
+        publication: {
+          status: 'updated',
+          calculated_at: null,
+          calculation_id: null,
+          batch_key: 'QA',
+        },
+        variants,
+        policies,
+        items: [],
+        total: 0,
+        counts: {},
+        states: {},
+        candidates: [],
+        proposals: [],
+      },
+    }),
+  );
+  await page.addInitScript(() => {
+    const get = Map.prototype.get;
+    Map.prototype.get = function (this: Map<unknown, unknown>, key: unknown) {
+      const value = get.call(this, key);
+      if (
+        typeof key === 'string' &&
+        key.startsWith('QA-BOARD-') &&
+        value?.code === key &&
+        'variant_id' in value
+      )
+        performance.mark('workspace-policy-lookup');
+      return value;
+    };
+  });
+  await page.goto(
+    '/app/catalogo/componentes/detalle?entity_component=ACEITE+MOTOR&entity_system=SISTEMAS+GENERALES',
+    { waitUntil: 'domcontentloaded' },
+  );
+  const board = page.getByRole('region', { name: 'En este componente' });
+  const cards = board.locator('[data-code]');
+  await expect(cards).toHaveCount(codes.length);
+  await expect(board.locator(`[data-scope="component"] [data-code="${codes[8]}"]`)).toBeVisible();
+  await page.evaluate(() => performance.clearMarks('workspace-policy-lookup'));
+  await page.getByRole('textbox', { name: 'Buscar código o producto' }).fill('*DESTINO*');
+  await expect(cards).toHaveCount(2);
+  expect(
+    await cards.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-code'))),
+  ).toEqual([codes[0], codes[16]]);
+  const lookups = await page.evaluate(
+    () => performance.getEntriesByName('workspace-policy-lookup').length,
+  );
+  await test
+    .info()
+    .attach('Workspace policy lookups', { body: String(lookups), contentType: 'text/plain' });
+  expect(lookups).toBeLessThanOrEqual(codes.length * 4);
+  await page.getByRole('textbox', { name: 'Buscar código o producto' }).fill('QA-BOARD-0 ACEITE');
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toHaveAttribute('data-code', codes[0]);
+});
+
 async function observedCodeFixture(
   page: Page,
   observations: import('../src/api').CatalogObservation[],
