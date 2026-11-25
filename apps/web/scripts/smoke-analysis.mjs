@@ -22,18 +22,33 @@ try {
   expect(analysis.evolution.length).toBeGreaterThan(0);
   expect(analysis.ranking.length).toBeGreaterThan(0);
 
-  await page.goto('http://127.0.0.1:8002/app/analisis/resumen');
-  await expect(page.getByRole('heading', { name: 'Resumen de salidas', level: 1 })).toBeVisible();
-  await expect(page.getByText('Salidas clasificadas', { exact: true })).toBeVisible();
-  await expect(page.locator('.analysis-column').first()).toBeVisible();
-  await expect(page.locator('.analysis-ranking li').first()).toBeVisible();
+  await page.goto('http://127.0.0.1:8002/app/datos/panel?period=all');
+  await expect(
+    page.getByRole('heading', { name: 'Panel de análisis', exact: true, level: 1 }),
+  ).toBeVisible();
+  await expect(
+    page.locator('[data-widget="outputs"]').getByRole('button', { name: /^\d.* movimientos$/ }),
+  ).toBeVisible();
+  const evolution = page.locator('[data-widget="evolution"]');
+  const chartType = evolution.getByRole('radiogroup', {
+    name: 'Tipo de gráfico de Evolución mensual',
+  });
+  await expect(chartType.getByRole('radio', { name: 'Barras' })).toBeChecked();
+  await expect(
+    evolution
+      .locator('.dashboard-plot.bars')
+      .getByRole('button', { name: / movimientos$/ })
+      .first(),
+  ).toBeVisible();
+  await expect(
+    page.locator('[data-widget="components"] .dashboard-ranking-row').first(),
+  ).toBeVisible();
   await page.screenshot({ path: 'test-results/local-analysis-general.png', fullPage: true });
 
-  await page.getByRole('button', { name: 'Línea' }).click();
-  await expect(page.getByRole('button', { name: 'Línea' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(
-    page.getByRole('img', { name: 'Número de salidas clasificadas por mes' }),
-  ).toBeVisible();
+  const lines = chartType.getByRole('radio', { name: 'Líneas' });
+  await lines.check();
+  await expect(lines).toBeChecked();
+  await expect(evolution.locator('.dashboard-plot.line svg circle').first()).toBeVisible();
   await page.screenshot({ path: 'test-results/local-analysis-general-line.png', fullPage: true });
 
   await openView(page, 'Datos', 'Salidas ERP');
@@ -57,7 +72,10 @@ try {
 
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.screenshot({ path: 'test-results/local-analysis-general-mobile.png', fullPage: true });
+  await page.screenshot({
+    path: 'test-results/local-analysis-component-mobile.png',
+    fullPage: true,
+  });
   expect(errors).toEqual([]);
   console.log(
     'Analysis live: bars, line, real KPIs, evolution and ranking passed read-only desktop/mobile.',

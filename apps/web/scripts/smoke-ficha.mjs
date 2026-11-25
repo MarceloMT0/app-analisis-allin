@@ -18,9 +18,9 @@ try {
   const detail = await response.json();
   expect(detail.component_sheet.components.length).toBeGreaterThan(0);
 
-  await page.goto('http://127.0.0.1:8002/app/ficha/vehiculos?lista=1');
+  await page.goto('http://127.0.0.1:8002/app/flota/vehiculos?lista=1');
   await page.getByLabel('Buscar ficha por padrón exacto').fill('2004');
-  await page.getByRole('row').filter({ hasText: '2004' }).click();
+  await page.getByRole('button', { name: 'Abrir ficha 2004', exact: true }).click();
 
   await expect(page.getByRole('heading', { name: 'Padrón 2004' })).toBeVisible();
   const motor = page.getByRole('button', { name: 'Abrir sistema MOTOR', exact: true });
@@ -28,7 +28,11 @@ try {
   await page.screenshot({ path: 'test-results/local-ficha-systems.png', fullPage: true });
 
   await motor.click();
-  await page.locator('.ficha-module-row').first().click();
+  await page
+    .getByRole('table', { name: 'Componentes del bus' })
+    .getByRole('button', { name: /^Abrir / })
+    .first()
+    .click();
   await expect(page.getByRole('dialog')).toBeVisible();
   await page.screenshot({ path: 'test-results/local-ficha-component-detail.png' });
   await page.getByRole('dialog').getByRole('button', { name: 'Cerrar' }).click();
@@ -41,29 +45,44 @@ try {
   expect(componentPanel.items.length).toBeGreaterThan(0);
   const component = componentPanel.items[0];
   await openView(page, 'Flota', 'Estado de piezas');
-  await page.getByLabel('Buscar ficha por componente').fill(component.component);
-  await page.locator('.ficha-component-card').first().click();
+  await page
+    .getByRole('textbox', { name: 'Buscar componente o código', exact: true })
+    .fill(component.component);
+  await page
+    .getByRole('list', { name: 'Componentes de Estado de piezas' })
+    .getByRole('listitem')
+    .filter({ has: page.getByText(component.system || 'Sin sistema', { exact: true }) })
+    .getByRole('button', { name: component.component, exact: true })
+    .click();
   await expect(
-    page.getByRole('heading', { name: component.component, exact: true, level: 2 }),
+    page.getByRole('heading', { name: component.component, exact: true, level: 1 }),
   ).toBeVisible();
-  await expect(page.locator('.ficha-component-vehicle-card').first()).toBeVisible();
+  const componentBus = page
+    .getByRole('table', { name: 'Estado del componente por bus' })
+    .getByRole('button', { name: /^Abrir detalle del padrón / })
+    .first();
+  await expect(componentBus).toBeVisible();
   await page.screenshot({ path: 'test-results/local-ficha-by-component.png', fullPage: true });
-  await page.locator('.ficha-component-vehicle-card').first().click();
-  await expect(page.getByRole('dialog')).toBeVisible();
-  await page.getByRole('dialog').getByRole('button', { name: 'Cerrar' }).click();
+  await componentBus.click();
+  const componentDialog = page.getByRole('dialog', { name: component.component, exact: true });
+  await expect(componentDialog).toBeVisible();
+  await componentDialog.getByRole('button', { name: 'Cerrar', exact: true }).click();
 
-  await page.getByRole('button', { name: 'Volver a componentes' }).click();
-  await page.getByLabel('Buscar ficha por componente').fill('');
   await openView(page, 'Flota', 'Comparar críticos');
-  const criticalOptions = page.getByRole('checkbox');
-  await expect(criticalOptions.first()).toBeVisible();
-  expect(await criticalOptions.count()).toBeGreaterThanOrEqual(2);
-  await criticalOptions.nth(0).click();
-  await criticalOptions.nth(1).click();
-  await expect(page.getByLabel('Ranking de padrones')).toBeVisible();
-  await expect(page.locator('.ficha-critical-ranking article').first()).toBeVisible();
-  await page.locator('.ficha-critical-vehicle-summary').first().click();
-  await expect(page.locator('.ficha-critical-component-list').first()).toBeVisible();
+  await page.getByRole('button', { name: 'Elegir componentes', exact: true }).click();
+  const picker = page.getByRole('dialog', { name: 'Seleccionar componentes críticos' });
+  const criticalOptions = picker
+    .getByRole('group', { name: 'Elegir componentes críticos' })
+    .getByRole('checkbox');
+  await criticalOptions.nth(0).check();
+  await criticalOptions.nth(1).check();
+  await picker.getByRole('button', { name: 'Listo', exact: true }).click();
+  await page
+    .getByRole('table', { name: 'Comparación de buses' })
+    .getByRole('button', { name: /^Padrón / })
+    .first()
+    .click();
+  await expect(page.getByRole('table', { name: /^Componentes del padrón / })).toBeVisible();
   await page.screenshot({
     path: 'test-results/local-ficha-critical-comparison.png',
     fullPage: true,

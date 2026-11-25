@@ -12,29 +12,45 @@ try {
   await page.route('**/*', (route) =>
     ['GET', 'HEAD'].includes(route.request().method()) ? route.continue() : route.abort(),
   );
-  await page.goto('http://127.0.0.1:8002/app/preventivos/vehiculos');
+  await page.goto('http://127.0.0.1:8002/app/mantenimiento/programacion?states=&sort=padron_asc');
   await expect(
-    page.getByRole('heading', { name: 'Vehículos', exact: true, level: 1 }),
+    page.getByRole('heading', { name: 'Programación de mantenimiento', exact: true, level: 1 }),
   ).toBeVisible();
-  await expect(page.locator('.fleet-table tbody tr').first()).toBeVisible();
+  const scheduledBus = page.getByRole('button', { name: /^Abrir próximo MP del padrón / }).first();
+  await expect(scheduledBus).toBeVisible();
   await page.screenshot({ path: 'test-results/local-desktop.png', fullPage: true });
-  await page.locator('.fleet-table tbody tr').first().locator('td').nth(1).click();
-  await expect(page.getByRole('dialog')).toBeVisible();
-  await expect(page.getByText('Historial de mantenimientos', { exact: true })).toBeVisible();
+  await scheduledBus.click();
+  const detail = page.getByRole('dialog', { name: /^Padrón / });
+  await detail.getByRole('tab', { name: 'Historial' }).click();
+  await expect(detail.getByRole('heading', { name: 'Historial de mantenimientos' })).toBeVisible();
   await page.screenshot({ path: 'test-results/local-detail.png' });
   await page.keyboard.press('Escape');
+  await expect(detail).toHaveCount(0);
+
   await openView(page, 'Alertas', 'Bandeja');
-  await expect(page.locator('.alert-card').first()).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Alertas', exact: true, level: 1 })).toBeVisible();
+  await expect(
+    page
+      .getByRole('navigation', { name: 'Páginas de alertas' })
+      .or(page.getByText('Sin alertas con estos filtros', { exact: true })),
+  ).toBeVisible();
+
   await openView(page, 'Datos', 'Importaciones');
-  await expect(page.getByText('Publicado', { exact: true }).first()).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Actualizar desde Excel' })).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: 'Importaciones', exact: true, level: 1 }),
+  ).toBeVisible();
+  const imports = page.getByRole('navigation', { name: 'Vistas de importaciones' });
+  await imports.getByRole('link', { name: 'Historial', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Lotes recientes', exact: true })).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'Publicado', exact: true }).first()).toBeVisible();
+  await imports.getByRole('link', { name: 'Actualizar desde Excel', exact: true }).click();
   await expect(page.getByLabel('Elegir Excel actualizados')).toBeVisible();
   await page.screenshot({ path: 'test-results/local-imports.png', fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: 'test-results/local-imports-mobile.png', fullPage: true });
   expect(errors).toEqual([]);
-  console.log('Real local UI: fleet, detail, alerts, imports passed; all writes blocked.');
+  console.log('Real local UI: schedule, history, alerts and imports passed read-only.');
 } finally {
   await browser.close();
 }
