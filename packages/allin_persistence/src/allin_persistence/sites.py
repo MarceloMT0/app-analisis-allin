@@ -2,10 +2,23 @@
 
 from collections import defaultdict
 from decimal import Decimal
+from itertools import batched
 from time import perf_counter
 
 from allin_core.sites import SITE_WAREHOUSES, VERSION, event_key, site_options
-from sqlalchemy import String, cast, func, insert, literal, select, text
+from sqlalchemy import (
+    Date,
+    Integer,
+    String,
+    cast,
+    column,
+    func,
+    insert,
+    literal,
+    select,
+    text,
+    values,
+)
 from sqlalchemy.orm import aliased
 
 from allin_persistence.bulk_publication import copy_table_rows
@@ -121,45 +134,59 @@ def output_sites(session, identities):
     return result
 
 
+def _liquid_sites_by_window(session, source, liquid_id, windows):
+    from allin_persistence.liquid_models import LiquidOutputEvidence as Evidence
+
+    site = Evidence.payload["site"].as_string()
+    names = defaultdict(list)
+    for chunk in batched(windows, 1000):
+        bounds = (
+            values(
+                column("ordinal", Integer),
+                column("padron", String),
+                column("start_day", Date),
+                column("end_day", Date),
+            )
+            .data(chunk)
+            .cte("liquid_site_window_bounds")
+        )
+        query = (
+            select(bounds.c.ordinal, site)
+            .select_from(Evidence)
+            .join(
+                bounds,
+                (Evidence.padron == bounds.c.padron)
+                & Evidence.day.between(bounds.c.start_day, bounds.c.end_day),
+            )
+            .where(
+                Evidence.calculation_run_id == source,
+                Evidence.liquid_id == liquid_id,
+                site.is_not(None),
+            )
+            .distinct()
+        )
+        for ordinal, name in session.execute(query):
+            names[ordinal].append(name)
+    return names
+
+
 def select_liquid_windows(session, run_id, source, liquid_id, rows, sites):
     """Select whole windows by participation; keep their original global comparisons."""
     if not sites:
         return rows
     require_sites(session, run_id, sites)
-    from allin_persistence.liquid_models import LiquidOutputEvidence as Evidence
-
-    starts = [r["window_start"] for r in rows if r["window_start"]]
-    ends = [r["window_end"] for r in rows if r["window_end"]]
-    if not starts or not ends:
-        return []
-    by_bus = defaultdict(list)
-    for padron, day, site in session.execute(
-        select(
-            Evidence.padron,
-            Evidence.day,
-            Evidence.payload["site"].as_string(),
-        ).where(
-            Evidence.calculation_run_id == source,
-            Evidence.liquid_id == liquid_id,
-            Evidence.day.between(min(starts), max(ends)),
-            Evidence.padron.in_([r["padron"] for r in rows]),
-        )
-    ):
-        by_bus[padron].append((day, site))
-    result = []
-    for row in rows:
-        if not row["window_start"]:
-            continue
-        names = sorted(
-            {
-                s
-                for day, s in by_bus[row["padron"]]
-                if row["window_start"] <= day <= row["window_end"] and s is not None
-            }
-        )
-        if set(names).intersection(sites):
-            result.append({**row, "sites": names})
-    return result
+    windows = [
+        (ordinal, row["padron"], row["window_start"], row["window_end"])
+        for ordinal, row in enumerate(rows)
+        if row["window_start"] and row["window_end"]
+    ]
+    names = _liquid_sites_by_window(session, source, liquid_id, windows)
+    selected = set(sites)
+    return [
+        {**row, "sites": sorted(names[ordinal])}
+        for ordinal, row in enumerate(rows)
+        if selected.intersection(names.get(ordinal, ()))
+    ]
 
 
 ATTRIBUTION_BATCH = 1000
