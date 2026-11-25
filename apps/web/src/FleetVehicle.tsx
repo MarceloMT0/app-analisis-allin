@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
@@ -70,7 +70,7 @@ export default function FleetVehicle({ padron, onBack }: { padron: string; onBac
   const filtersActive = Boolean(all || componentQuery.trim() || systems.length || states.length);
   const start = useRef<HTMLElement>(null);
   const tileStart = useRef<HTMLDivElement>(null);
-  function update(patch: Record<string, string | string[] | null>, replace = true) {
+  const update = useCallback((patch: Record<string, string | string[] | null>, replace = true) => {
     const target = new URL(window.location.href);
     for (const [key, value] of Object.entries(patch)) {
       target.searchParams.delete(key);
@@ -80,7 +80,7 @@ export default function FleetVehicle({ padron, onBack }: { padron: string; onBac
     }
     // Local panels stay mounted, including an in-progress technical correction.
     navigate(target.pathname + target.search, false, replace, true);
-  }
+  }, []);
   const key = ['fleet-vehicle', padron, calculation];
   const detail = useQuery({
     queryKey: key,

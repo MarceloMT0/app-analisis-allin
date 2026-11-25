@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from 'react';
+import { useCallback, useRef, type ReactNode } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ArrowUpRight, Search } from 'lucide-react';
 import { appApi, number } from './api';
@@ -68,16 +68,13 @@ export function FleetVehiclePages({
   );
 }
 
-function applyOutputSearch(value: string) {
-  navigateViewQuery(
-    { busHistoryQuery: value || null, busHistoryOffset: null, ...clearHistoryEvidence },
-    [],
-    true,
+function FleetOutputSearch({ committed, update }: { committed: string; update: HistoryUpdate }) {
+  const applySearch = useCallback(
+    (value: string) =>
+      update({ busHistoryQuery: value || null, busHistoryOffset: null, ...clearHistoryEvidence }),
+    [update],
   );
-}
-
-function FleetOutputSearch({ committed }: { committed: string }) {
-  const [search, setSearch] = useQueryDraft(committed, applyOutputSearch);
+  const [search, setSearch] = useQueryDraft(committed, applySearch);
   return (
     <div className="fleet-history-search">
       <div className="input-icon">
@@ -326,7 +323,7 @@ export function FleetVehicleHistory({
             onChange={(value) => update({ busHistory: value, ...clearHistoryEvidence }, false)}
           />
           {outputs && visible && (
-            <FleetOutputSearch committed={params.get('busHistoryQuery') || ''} />
+            <FleetOutputSearch committed={params.get('busHistoryQuery') || ''} update={update} />
           )}
         </div>
         <div

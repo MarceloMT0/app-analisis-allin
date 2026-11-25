@@ -1000,6 +1000,38 @@ test('Flota bus tabs retain a technical draft and guard leaving the canonical bu
   expect(writes).toHaveLength(0);
 });
 
+test('searching published bus outputs keeps a technical draft and protects actual departures', async ({
+  page,
+}) => {
+  const { writes } = await fixture(page);
+  await page.route('**/ficha/padrones/QA-1/salidas?**', (route) =>
+    route.fulfill({ json: { calculation_id: 'run-qa', items: [], total: 0 } }),
+  );
+  await page.goto('/app/flota/vehiculos/QA-1?vehicleSection=technical&vehicleCalculation=run-qa');
+  await page.getByRole('button', { name: 'Editar Motor', exact: true }).click();
+  const motor = page.getByRole('combobox', { name: 'Valor de Motor', exact: true });
+  await motor.selectOption('cummins');
+  await page.getByRole('tab', { name: 'Historial', exact: true }).click();
+  const outputRead = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return (
+      url.pathname === '/ficha/padrones/QA-1/salidas' && url.searchParams.get('query') === 'aceite'
+    );
+  });
+  await page.getByRole('textbox', { name: 'Buscar en las salidas del bus' }).fill('aceite');
+  await expect(page).toHaveURL(/[?&]busHistoryQuery=aceite(?:&|$)/);
+  await outputRead;
+  const guard = page.getByRole('dialog', { name: 'Cambios sin guardar', exact: true });
+  await expect(guard).toHaveCount(0);
+  await page.getByRole('button', { name: 'Vehículos', exact: true }).click();
+  await expect(guard).toBeVisible();
+  await guard.getByRole('button', { name: 'Seguir editando', exact: true }).click();
+  await expect(page).toHaveURL(/[?&]busHistoryQuery=aceite(?:&|$)/);
+  await page.getByRole('tab', { name: 'Datos técnicos', exact: true }).click();
+  await expect(motor).toHaveValue('cummins');
+  expect(writes).toEqual([]);
+});
+
 test('a missing technical value can be created in context before saving the vehicle', async ({
   page,
 }) => {
