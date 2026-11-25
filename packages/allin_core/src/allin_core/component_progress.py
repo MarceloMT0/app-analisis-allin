@@ -422,14 +422,7 @@ def merge_context_vehicles(previous, rebuilt, kept):
     )
 
 
-def item_progress(
-    item: PlannedItem,
-    family: str,
-    padron: str,
-    context: ComponentContext,
-    *,
-    allow_independent: bool = False,
-) -> dict:
+def _planned_frequency(item, family, padron, context, allow_independent):
     frequency, frequency_source = erp.resolve_component_frequency(
         family, item.code, item.component, 0, context.exact_frequency, context.component_frequency
     )
@@ -451,159 +444,173 @@ def item_progress(
     frequency = (
         frequency if frequency is not None and math.isfinite(frequency) and frequency > 0 else None
     )
-    rows = [r for r in context.km.get(padron, []) if r[0] <= context.cutoff]
-    current = rows[-1][2] if rows else None
-    last_date = rows[-1][0] if rows else None
-    component_key = (padron, item.component.upper(), item.system.upper())
-    event = context.latest.get(component_key)
+    return frequency, frequency_source, frequency_issue, operational is not None
+
+
+def _recorded_marker(recorded):
+    return recorded.performed_on, recorded.odometer_km, recorded.work_order
+
+
+def _latest_confirmation(item, component_key, event, context):
     recorded = context.recorded_exact.get((*component_key, item.code.upper()))
-    latest_recorded = context.recorded_component.get(component_key)
-    if latest_recorded and (
-        recorded is None
-        or (
-            latest_recorded.performed_on,
-            latest_recorded.odometer_km,
-            latest_recorded.work_order,
-        )
-        > (recorded.performed_on, recorded.odometer_km, recorded.work_order)
+    component_recorded = context.recorded_component.get(component_key)
+    if component_recorded and (
+        recorded is None or _recorded_marker(component_recorded) > _recorded_marker(recorded)
     ):
-        recorded = latest_recorded
+        recorded = component_recorded
     if recorded and event:
         event_marker = (erp.as_date(event[0]) or date.min, float(event[9]), str(event[1]))
-        recorded_marker = (recorded.performed_on, recorded.odometer_km, recorded.work_order)
-        if event_marker > recorded_marker:
-            recorded = None
-    reason, evidence, distance = "", None, None
-    if not item.component or item.code in context.ambiguous_codes:
-        reason = "La clasificación de la pieza requiere revisión."
-    elif frequency_issue:
-        reason = frequency_issue
-    elif event is None and recorded is None:
-        reason = "Sin último cambio registrado para este componente."
+        if event_marker > _recorded_marker(recorded):
+            return None
+    return recorded
+
+
+def _initial_progress_issue(item, ambiguous_codes, frequency_issue, event, recorded):
+    if not item.component or item.code in ambiguous_codes:
+        return "La clasificación de la pieza requiere revisión."
+    if frequency_issue:
+        return frequency_issue
+    if event is None and recorded is None:
+        return "Sin último cambio registrado para este componente."
+    return ""
+
+
+def _confirmed_change_evidence(recorded):
+    return {
+        "date": recorded.performed_on.isoformat(),
+        "work_order": recorded.work_order or None,
+        "odometer_km": round(recorded.odometer_km, 3),
+        "quantity": recorded.quantity,
+        "unit": recorded.unit or None,
+        "codes": [recorded.code],
+        "condition": "Confirmado en Allin",
+        "resolution": "Lista de ejecución del MP",
+        "source_rows": [],
+        "cancellation_rows": [],
+        "kind": "app_confirmation",
+        "maintenance_record_id": recorded.maintenance_record_id,
+        "plan_source_row": recorded.plan_source_row,
+    }
+
+
+def _erp_change_evidence(event, context, padron):
+    codes = event[3].split(" | ")
+    origins = [
+        origin
+        for code in codes
+        for origin in context.evidence_rows.get((padron, event[0], event[1], code), [])
+    ]
+    units = {origin["unit"] for origin in origins if origin["unit"]}
+    evidence = {
+        "date": event[0],
+        "work_order": event[1] or None,
+        "odometer_km": round(event[9], 3),
+        "quantity": round(event[5], 6),
+        "unit": next(iter(units)) if len(units) == 1 else None,
+        "codes": codes,
+        "condition": event[13],
+        "resolution": event[14],
+        "source_rows": sorted({origin["row"] for origin in origins}),
+        "cancellation_rows": sorted({n for origin in origins for n in origin["cancellation_rows"]}),
+        "kind": "erp_evidence",
+    }
+    return evidence
+
+
+def _change_distance(current, last_date, changed_at, changed_km):
+    if current is None or current <= 0 or changed_km <= 0:
+        return "El kilometraje del último cambio o del corte no es utilizable.", None
+    if changed_km > current:
+        return "El kilometraje del corte es menor que el del último cambio.", None
+    if last_date and changed_at > last_date:
+        return "Falta kilometraje hasta la fecha del último cambio.", None
+    return "", round(current - changed_km, 3)
+
+
+def _erp_change_issue(evidence, ambiguous_codes):
+    codes = evidence["codes"]
+    if len(codes) > 1 or erp.upper_key(evidence["condition"]) not in {"NUEVO", "REPARADO"}:
+        return "El último evento tiene códigos o condición sin resolver."
+    if any(code in ambiguous_codes for code in codes):
+        return "La clasificación del último evento requiere revisión."
+    return ""
+
+
+def _recorded_progress(recorded, event, reason, current, last_date, context, padron):
     if recorded is not None:
-        evidence = {
-            "date": recorded.performed_on.isoformat(),
-            "work_order": recorded.work_order or None,
-            "odometer_km": round(recorded.odometer_km, 3),
-            "quantity": recorded.quantity,
-            "unit": recorded.unit or None,
-            "codes": [recorded.code],
-            "condition": "Confirmado en Allin",
-            "resolution": "Lista de ejecución del MP",
-            "source_rows": [],
-            "cancellation_rows": [],
-            "kind": "app_confirmation",
-            "maintenance_record_id": recorded.maintenance_record_id,
-            "plan_source_row": recorded.plan_source_row,
-        }
-        if not reason:
-            if current is None or current <= 0 or recorded.odometer_km <= 0:
-                reason = "El kilometraje del último cambio o del corte no es utilizable."
-            elif recorded.odometer_km > current:
-                reason = "El kilometraje del corte es menor que el del último cambio."
-            elif last_date and recorded.performed_on > last_date:
-                reason = "Falta kilometraje hasta la fecha del último cambio."
-            else:
-                distance = round(current - recorded.odometer_km, 3)
-    elif event is not None:
-        codes = event[3].split(" | ")
-        origins = [
-            origin
-            for code in codes
-            for origin in context.evidence_rows.get((padron, event[0], event[1], code), [])
-        ]
-        units = {origin["unit"] for origin in origins if origin["unit"]}
-        evidence = {
-            "date": event[0],
-            "work_order": event[1] or None,
-            "odometer_km": round(event[9], 3),
-            "quantity": round(event[5], 6),
-            "unit": next(iter(units)) if len(units) == 1 else None,
-            "codes": codes,
-            "condition": event[13],
-            "resolution": event[14],
-            "source_rows": sorted({origin["row"] for origin in origins}),
-            "cancellation_rows": sorted(
-                {n for origin in origins for n in origin["cancellation_rows"]}
-            ),
-            "kind": "erp_evidence",
-        }
-        if not reason:
-            if len(codes) > 1 or erp.upper_key(event[13]) not in {"NUEVO", "REPARADO"}:
-                reason = "El último evento tiene códigos o condición sin resolver."
-            elif any(code in context.ambiguous_codes for code in codes):
-                reason = "La clasificación del último evento requiere revisión."
-            elif current is None or current <= 0 or event[9] <= 0:
-                reason = "El kilometraje del último cambio o del corte no es utilizable."
-            elif event[9] > current:
-                reason = "El kilometraje del corte es menor que el del último cambio."
-            elif last_date and erp.as_date(event[0]) > last_date:
-                reason = "Falta kilometraje hasta la fecha del último cambio."
-            else:
-                distance = round(current - event[9], 3)
-    interventions = [
+        evidence = _confirmed_change_evidence(recorded)
+        if reason:
+            return reason, evidence, None
+        reason, distance = _change_distance(
+            current, last_date, recorded.performed_on, recorded.odometer_km
+        )
+        return reason, evidence, distance
+    if event is None:
+        return reason, None, None
+    evidence = _erp_change_evidence(event, context, padron)
+    reason = reason or _erp_change_issue(evidence, context.ambiguous_codes)
+    if reason:
+        return reason, evidence, None
+    reason, distance = _change_distance(current, last_date, erp.as_date(event[0]), event[9])
+    return reason, evidence, distance
+
+
+def _intervention_after_evidence(context, padron, component_scope, evidence):
+    cutoff = context.cutoff.isoformat()
+    candidates = (
         row
         for row in context.interventions
         if row["padron"] == padron
-        and (row["component"], row["system"]) == component_key[1:]
-        and row["performed_on"] <= context.cutoff.isoformat()
-    ]
-    intervention = max(
-        interventions,
+        and (row["component"], row["system"]) == component_scope
+        and row["performed_on"] <= cutoff
+    )
+    latest = max(
+        candidates,
         key=lambda r: (r["performed_on"], r["odometer_km"], r["updated_at"], r["id"]),
         default=None,
     )
-    if intervention and (
+    if latest and (
         evidence is None
-        or (intervention["performed_on"], intervention["odometer_km"])
+        or (latest["performed_on"], latest["odometer_km"])
         >= (str(evidence["date"]), evidence["odometer_km"])
     ):
-        frequency = intervention["life_km"]
-        frequency_source = (
-            "Reemplazo externo" if intervention["condition"] == "new" else "Reparación registrada"
-        )
-        distance = None
-        reason = (
-            ""
-            if item.component and item.code not in context.ambiguous_codes
-            else "La clasificación de la pieza requiere revisión."
-        )
-        if not reason:
-            if current is None or current <= 0 or intervention["odometer_km"] > current:
-                reason = "Falta kilometraje válido posterior a la intervención."
-            elif last_date and intervention["performed_on"] > last_date.isoformat():
-                reason = "Falta kilometraje hasta la fecha de la intervención."
-            else:
-                distance = round(current - intervention["odometer_km"], 3)
-        prior_codes = (
-            evidence["codes"] if evidence and intervention["condition"] == "repair" else []
-        )
-        evidence = {
-            "date": intervention["performed_on"],
-            "work_order": None,
-            "odometer_km": intervention["odometer_km"],
-            "quantity": None,
-            "unit": None,
-            "codes": [intervention["code"]] if intervention["code"] else prior_codes,
-            "condition": "Nuevo externo" if intervention["condition"] == "new" else "Reparado",
-            "resolution": intervention["campaign_name"] or "Intervención sin salida ERP",
-            "source_rows": [],
-            "cancellation_rows": [],
-            "kind": "manual_intervention",
-            "intervention_id": intervention["id"],
-            "observation": intervention["notes"],
-            "base_frequency_km": float(intervention["base_frequency_km"])
-            if intervention.get("base_frequency_km")
-            else None,
-        }
-    percent = (
-        round(distance / frequency * 100, 1)
-        if (distance is not None and frequency is not None)
-        else None
-    )
-    remaining = round(frequency - distance, 3) if percent is not None else None
-    if not frequency and not reason:
-        reason = "Sin frecuencia válida en el plan familiar."
+        return latest
+    return None
+
+
+def _intervention_distance(intervention, item, ambiguous_codes, current, last_date):
+    if not item.component or item.code in ambiguous_codes:
+        return "La clasificación de la pieza requiere revisión.", None
+    if current is None or current <= 0 or intervention["odometer_km"] > current:
+        return "Falta kilometraje válido posterior a la intervención.", None
+    if last_date and intervention["performed_on"] > last_date.isoformat():
+        return "Falta kilometraje hasta la fecha de la intervención.", None
+    return "", round(current - intervention["odometer_km"], 3)
+
+
+def _intervention_evidence(intervention, evidence):
+    prior_codes = evidence["codes"] if evidence and intervention["condition"] == "repair" else []
+    return {
+        "date": intervention["performed_on"],
+        "work_order": None,
+        "odometer_km": intervention["odometer_km"],
+        "quantity": None,
+        "unit": None,
+        "codes": [intervention["code"]] if intervention["code"] else prior_codes,
+        "condition": "Nuevo externo" if intervention["condition"] == "new" else "Reparado",
+        "resolution": intervention["campaign_name"] or "Intervención sin salida ERP",
+        "source_rows": [],
+        "cancellation_rows": [],
+        "kind": "manual_intervention",
+        "intervention_id": intervention["id"],
+        "observation": intervention["notes"],
+        "base_frequency_km": float(intervention["base_frequency_km"])
+        if intervention.get("base_frequency_km")
+        else None,
+    }
+
+
+def _frequency_evidence_rows(context, item, family, frequency_source, operational, evidence):
     family_key = erp.normalized_family_key(family)
     frequency_source_rows = context.frequency_rows.get((family_key, item.code), [])
     if frequency_source == "Plan familiar por componente uniforme":
@@ -612,10 +619,14 @@ def item_progress(
         )
     elif (
         frequency_source == "Control independiente"
-        or operational is not None
+        or operational
         or (evidence and evidence["kind"] == "manual_intervention")
     ):
         frequency_source_rows = []
+    return frequency_source_rows
+
+
+def _progress_warnings(item, evidence):
     warnings = list(item.warnings)
     if evidence and evidence["codes"] != [item.code]:
         warnings.append(
@@ -632,18 +643,69 @@ def item_progress(
         and "POSTERIOR" not in activity
     ) or ("DELANTER" in description and "POSTERIOR" in activity and "DELANTER" not in activity):
         warnings.append("Revisar descripción: la posición de la pieza y la actividad no coinciden.")
+    return warnings
+
+
+def _progress_percent(frequency, distance):
+    if distance is None or frequency is None:
+        return None, None, None, False
+    percent = round(distance / frequency * 100, 1)
+    remaining = round(frequency - distance, 3)
+    return percent, min(100, percent), remaining, remaining < 0
+
+
+def item_progress(
+    item: PlannedItem,
+    family: str,
+    padron: str,
+    context: ComponentContext,
+    *,
+    allow_independent: bool = False,
+) -> dict:
+    frequency, frequency_source, frequency_issue, operational = _planned_frequency(
+        item, family, padron, context, allow_independent
+    )
+    reading = next(
+        (r for r in reversed(context.km.get(padron, [])) if r[0] <= context.cutoff), None
+    )
+    last_date, current = (reading[0], reading[2]) if reading else (None, None)
+    component = (item.component.upper(), item.system.upper())
+    component_key = (padron, *component)
+    event = context.latest.get(component_key)
+    recorded = _latest_confirmation(item, component_key, event, context)
+    reason = _initial_progress_issue(
+        item, context.ambiguous_codes, frequency_issue, event, recorded
+    )
+    reason, evidence, distance = _recorded_progress(
+        recorded, event, reason, current, last_date, context, padron
+    )
+    intervention = _intervention_after_evidence(context, padron, component, evidence)
+    if intervention:
+        frequency = intervention["life_km"]
+        frequency_source = (
+            "Reemplazo externo" if intervention["condition"] == "new" else "Reparación registrada"
+        )
+        reason, distance = _intervention_distance(
+            intervention, item, context.ambiguous_codes, current, last_date
+        )
+        evidence = _intervention_evidence(intervention, evidence)
+    percent, bar, remaining, over_plan = _progress_percent(frequency, distance)
+    if not frequency and not reason:
+        reason = "Sin frecuencia válida en el plan familiar."
     return {
         **asdict(item),
-        "warnings": warnings,
+        "warnings": _progress_warnings(item, evidence),
         "progress": {
             "frequency_km": frequency,
             "frequency_source": frequency_source,
-            "frequency_source_rows": frequency_source_rows,
+            "frequency_source_rows": _frequency_evidence_rows(
+                context, item, family, frequency_source, operational, evidence
+            ),
             "distance_km": distance,
             "percent": percent,
-            "bar_percent": min(100, percent) if percent is not None else None,
+            "bar_percent": bar,
             "remaining_km": remaining,
-            "over_plan": remaining is not None and remaining < 0,
+            "over_plan": over_plan,
             "distance_label": "Sin registro" if evidence is None and item.component else "Revisar",
             "reason": reason,
             "evidence": evidence,
