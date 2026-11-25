@@ -1556,7 +1556,8 @@ test('Flota critical picker paginates all components, preserves identities and s
   await expect(page.getByRole('dialog', { name: 'Seleccionar componentes críticos' })).toHaveCount(
     0,
   );
-  await page.getByRole('button', { name: 'Elegir componentes', exact: true }).click();
+  const choose = page.getByRole('button', { name: 'Elegir componentes', exact: true });
+  await choose.press('ArrowDown');
   await expect(page.getByRole('textbox', { name: 'Buscar componente crítico' })).toBeFocused();
   const options = page.getByRole('group', { name: 'Elegir componentes críticos', exact: true });
   await options.getByRole('checkbox', { name: 'FILTRO · MOTOR', exact: true }).check();
@@ -1572,15 +1573,24 @@ test('Flota critical picker paginates all components, preserves identities and s
   await expect(
     options.getByRole('checkbox', { name: 'COMPONENTE 51 · Sin sistema', exact: true }),
   ).toBeChecked();
+  await page.getByRole('button', { name: 'Sistema de componentes críticos', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'CABINA', exact: true }).check();
+  await expect(page).toHaveURL(/[?&]system=CABINA(?:&|$)/);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Limpiar búsqueda', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Buscar componente crítico' })).toHaveValue('');
+  await expect(page).not.toHaveURL(/[?&](query|system|criticalPickerOffset)=/);
   await page.getByRole('button', { name: 'Listo', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Elegir componentes', exact: true })).toBeFocused();
   const pager = page.getByRole('navigation', { name: 'Paginación de la comparación' });
   await expect(pager).toContainText('1–25 de 26');
+  await expect(page.locator('.critical-pieces')).toHaveCount(0);
   await pager.getByRole('button', { name: 'Siguiente', exact: true }).click();
   await expect(pager).toContainText('26–26 de 26');
   await page.reload();
   await expect(pager).toContainText('26–26 de 26');
   await page.getByRole('button', { name: 'Padrón QA-026', exact: true }).click();
+  await expect(page.locator('.critical-pieces')).toHaveCount(1);
   const pieces = page.getByRole('table', { name: 'Componentes del padrón QA-026' });
   await expect(pieces).toContainText('PRODUCTO RECONOCIBLE');
   await expect(pieces).not.toContainText('PRODUCT.N');

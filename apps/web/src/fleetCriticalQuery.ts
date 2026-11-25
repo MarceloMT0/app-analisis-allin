@@ -4,6 +4,9 @@ import { queryParams, type ViewQueryPatch } from './queryFilters';
 export type CriticalSelection = { component: string; system: string };
 
 export const criticalPageSize = 25;
+export const criticalSelectionLimit = 20;
+export const criticalSelectionId = ({ component, system }: CriticalSelection) =>
+  JSON.stringify([component, system]);
 export const criticalDetailQuery = {
   criticalPadron: null,
   criticalComponent: null,

@@ -1,38 +1,31 @@
 import { FleetPager } from './FleetPager';
-import { kilometers } from './distanceFormat';
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowUpRight, ChevronDown, ChevronRight, RefreshCw, Search, X } from 'lucide-react';
-import {
-  appApi,
-  date,
-  number,
-  type FichaComponentPanel,
-  type FichaCriticalComparison,
-} from './api';
+import { ArrowUpRight, RefreshCw, X } from 'lucide-react';
+import { appApi, number, type FichaComponentPanel, type FichaCriticalComparison } from './api';
 import { useLocation, useQueryDraft, useViewActive } from './navigation';
 import { queryParams } from './queryFilters';
-import { searchHint } from './textSearch';
-import { Badge, Empty, ErrorBox } from './ui';
+import { Empty, ErrorBox } from './ui';
 import { MultiSelectFilter } from './MultiSelectFilter';
 import { FilterToolbar } from './FilterToolbar';
 import { ComponentSheetDetail } from './ComponentEvidence';
 import { PartsLink } from './FleetPartsNavigation';
 import { usePublicationState } from './publicationState';
-import { fichaStateLabel } from './fichaLabels';
+import { FleetCriticalPicker } from './FleetCriticalPicker';
+import { FleetCriticalRows } from './FleetCriticalRows';
 import {
   criticalComparisonScope,
   criticalDetailQuery,
   criticalPageSize as size,
+  criticalSelectionLimit,
+  criticalSelectionId as identity,
   type CriticalSelection as Selection,
   updateCriticalQuery,
 } from './fleetCriticalQuery';
 import './styles/fleet-critical.css';
 
-const identity = (item: Selection) => JSON.stringify([item.component, item.system]);
 const offsetOf = (raw: string | null) =>
   Number.isFinite(Number(raw)) ? Math.max(0, Math.floor(Number(raw))) : 0;
-const km = (value: number | null | undefined) => (value == null ? '—' : `${kilometers(value)} km`);
 function applySearch(value: string) {
   updateCriticalQuery({ query: value || null, criticalPickerOffset: null }, false);
 }
@@ -54,7 +47,7 @@ function selections(values: string[]): Selection[] {
       /* Ignore malformed navigation state. */
     }
   }
-  return [...result.values()].slice(0, 20);
+  return [...result.values()].slice(0, criticalSelectionLimit);
 }
 export default function FleetCritical() {
   const active = useViewActive();
@@ -81,27 +74,10 @@ export default function FleetCritical() {
   const expanded = params.getAll('criticalVehicle');
   const [search, setSearch] = useQueryDraft(query, applySearch);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const pickerRoot = useRef<HTMLDivElement>(null);
-  const pickerTrigger = useRef<HTMLButtonElement>(null);
-  const searchInput = useRef<HTMLInputElement>(null);
-  function closePicker(focus = false) {
-    setPickerOpen(false);
-    if (focus) pickerTrigger.current?.focus();
-  }
-  useEffect(() => {
-    if (!pickerOpen) return;
-    searchInput.current?.focus();
-    const outside = (event: PointerEvent) => {
-      if (!pickerRoot.current?.contains(event.target as Node)) closePicker();
-    };
-    document.addEventListener('pointerdown', outside);
-    return () => document.removeEventListener('pointerdown', outside);
-  }, [pickerOpen]);
   const [refreshing, setRefreshing] = useState(false);
   const client = useQueryClient(),
     publication = usePublicationState();
-  const resultsStart = useRef<HTMLDivElement>(null),
-    pickerStart = useRef<HTMLDivElement>(null);
+  const resultsStart = useRef<HTMLDivElement>(null);
   const catalog = useQuery({
     queryKey: ['fleet-critical', 'catalog', calculation, query, systems, pickerOffset],
     enabled: !calculation || (pickerOpen && !planned),
@@ -173,7 +149,7 @@ export default function FleetCritical() {
   }
   function toggle(item: Selection) {
     const exists = selected.some((value) => identity(value) === identity(item));
-    if (!exists && selected.length >= 20) return;
+    if (!exists && selected.length >= criticalSelectionLimit) return;
     updateCriticalQuery({
       critical: (exists
         ? selected.filter((value) => identity(value) !== identity(item))
@@ -181,22 +157,15 @@ export default function FleetCritical() {
       ).map((value) => JSON.stringify(value)),
     });
   }
-  function page(value: number, picker = false) {
+  function page(value: number) {
     updateCriticalQuery(
-      picker
-        ? { criticalPickerOffset: String(value) }
-        : {
-            offset: String(value),
-            criticalVehicle: null,
-            ...criticalDetailQuery,
-          },
+      { offset: String(value), criticalVehicle: null, ...criticalDetailQuery },
       false,
       true,
     );
     requestAnimationFrame(() => {
-      const target = picker ? pickerStart.current : resultsStart.current;
-      if (!picker) target?.scrollIntoView({ block: 'start' });
-      target?.focus({ preventScroll: true });
+      resultsStart.current?.scrollIntoView({ block: 'start' });
+      resultsStart.current?.focus({ preventScroll: true });
     });
   }
   const detailVehicle = results?.items.find(
@@ -231,178 +200,26 @@ export default function FleetCritical() {
         </div>
       )}
       <div className="critical-controls">
-        <div
-          className="critical-picker"
-          ref={pickerRoot}
-          onBlur={(event) => {
-            if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget))
-              closePicker();
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape' && pickerOpen && !event.defaultPrevented) {
-              event.preventDefault();
-              event.stopPropagation();
-              closePicker(true);
-            }
-          }}
-        >
-          <span className="filter-label" id="critical-picker-label">
-            Componentes
-          </span>
-          <button
-            className="critical-picker-trigger"
-            type="button"
-            ref={pickerTrigger}
-            aria-label="Elegir componentes"
-            aria-haspopup="dialog"
-            aria-expanded={pickerOpen}
-            aria-controls={pickerOpen ? 'critical-picker-popover' : undefined}
-            disabled={planned}
-            onClick={() => setPickerOpen(!pickerOpen)}
-            onKeyDown={(event) => {
-              if (event.key === 'ArrowDown') {
-                event.preventDefault();
-                setPickerOpen(true);
-              }
-            }}
-          >
-            <span>
-              {planned
-                ? 'Componentes de planes preventivos'
-                : selected.length
-                  ? `${selected.length} ${selected.length === 1 ? 'seleccionado' : 'seleccionados'}`
-                  : 'Seleccionar componentes…'}
-            </span>
-            <ChevronDown size={17} />
-          </button>
-          {pickerOpen && !planned && (
-            <div
-              id="critical-picker-popover"
-              role="dialog"
-              aria-label="Seleccionar componentes críticos"
-              className="critical-picker-popover"
-            >
-              <div className="critical-picker-header">
-                <strong>Elegir componentes</strong>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label="Cerrar selector de componentes"
-                  onClick={() => closePicker(true)}
-                >
-                  <X size={16} />
-                </button>
-              </div>
-              <div className="critical-picker-body">
-                {!planned && (
-                  <>
-                    <div className="critical-picker-filters">
-                      <div className="input-icon">
-                        <Search size={16} />
-                        <input
-                          ref={searchInput}
-                          aria-label="Buscar componente crítico"
-                          title={searchHint}
-                          placeholder="Buscar componente…"
-                          maxLength={100}
-                          value={search}
-                          onChange={(event) => setSearch(event.target.value)}
-                        />
-                      </div>
-                      <MultiSelectFilter
-                        label="Sistema"
-                        ariaLabel="Sistema de componentes críticos"
-                        emptyLabel="Todos"
-                        options={(catalog.data?.systems || []).map((value) => ({
-                          value,
-                          label: value,
-                        }))}
-                        selected={systems}
-                        onChange={(value) =>
-                          updateCriticalQuery({ system: value, criticalPickerOffset: null }, false)
-                        }
-                      />
-                      <button
-                        className="text-button"
-                        onClick={() => {
-                          setSearch('');
-                          updateCriticalQuery(
-                            { query: null, system: null, criticalPickerOffset: null },
-                            false,
-                          );
-                        }}
-                      >
-                        Limpiar búsqueda
-                      </button>
-                    </div>
-                    <div ref={pickerStart} tabIndex={-1}>
-                      {catalog.error ? (
-                        <ErrorBox error={catalog.error} retry={() => void catalog.refetch()} />
-                      ) : catalog.isPending ? (
-                        <Empty title="Cargando componentes…" />
-                      ) : !catalog.data?.items.length ? (
-                        <Empty title="No hay componentes con esta búsqueda" />
-                      ) : (
-                        <div
-                          className="critical-options"
-                          role="group"
-                          aria-label="Elegir componentes críticos"
-                          aria-busy={catalogBusy}
-                        >
-                          {catalog.data.items.map((item) => {
-                            const checked = selected.some(
-                              (value) => identity(value) === identity(item),
-                            );
-                            return (
-                              <label key={identity(item)}>
-                                <input
-                                  type="checkbox"
-                                  aria-label={`${item.component} · ${item.system || 'Sin sistema'}`}
-                                  checked={checked}
-                                  disabled={catalogBusy || (!checked && selected.length >= 20)}
-                                  onChange={() => toggle(item)}
-                                />
-                                <span>
-                                  <strong>{item.component}</strong>
-                                  <small>{item.system || 'Sin sistema'}</small>
-                                </span>
-                              </label>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                    <FleetPager
-                      limit={size}
-                      label="Paginación de componentes críticos"
-                      offset={pickerOffset}
-                      total={catalog.data?.total || 0}
-                      busy={catalogBusy}
-                      onChange={(value) => page(value, true)}
-                    />
-                    <div className="critical-picker-footer">
-                      <span role="status">
-                        {selected.length === 20
-                          ? 'Máximo de 20 componentes.'
-                          : `${selected.length} de 20 seleccionados`}
-                      </span>
-                      <button className="button primary" onClick={() => closePicker(true)}>
-                        Listo
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
+        <FleetCriticalPicker
+          open={pickerOpen}
+          planned={planned}
+          catalog={catalog}
+          busy={catalogBusy}
+          selected={selected}
+          systems={systems}
+          search={search}
+          offset={pickerOffset}
+          onSearch={setSearch}
+          onOpen={setPickerOpen}
+          onToggle={toggle}
+        />
         <label className="critical-scope">
           Origen
           <select
             aria-label="Origen de componentes"
             value={planned ? 'preventive_plan' : 'manual'}
             onChange={(event) => {
-              closePicker();
+              setPickerOpen(false);
               updateCriticalQuery({
                 criticalScope: event.target.value === 'preventive_plan' ? 'preventive_plan' : null,
               });
@@ -525,217 +342,16 @@ export default function FleetCritical() {
             ) : !results?.items.length ? (
               <Empty title="No hay buses con esta selección" />
             ) : (
-              <div className="table-scroll">
-                <table
-                  className="critical-table"
-                  aria-label="Comparación de buses"
-                  aria-busy={busy}
-                >
-                  <thead>
-                    <tr>
-                      <th scope="col">Bus</th>
-                      <th scope="col">Situación</th>
-                      <th scope="col">Mayor exceso</th>
-                      <th scope="col">Mayor desfase</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {results.items.map((vehicle) => {
-                      const open = expanded.includes(vehicle.padron);
-                      return (
-                        <Fragment key={vehicle.padron}>
-                          <tr
-                            className={`critical-bus-row${open ? ' is-expanded' : ''}`}
-                            onClick={(event) => {
-                              if (busy) return;
-                              event.currentTarget
-                                .querySelector('button')
-                                ?.focus({ preventScroll: true });
-                              updateCriticalQuery(
-                                {
-                                  criticalVehicle: open
-                                    ? expanded.filter((value) => value !== vehicle.padron)
-                                    : [...expanded, vehicle.padron],
-                                },
-                                false,
-                                true,
-                              );
-                            }}
-                          >
-                            <td>
-                              <button
-                                className="critical-row-open"
-                                aria-expanded={open}
-                                aria-controls={`critical-bus-${vehicle.padron}`}
-                                disabled={busy}
-                              >
-                                Padrón {vehicle.padron}
-                              </button>
-                              <small>
-                                {vehicle.family || 'Sin familia'} ·{' '}
-                                {vehicle.operational_status || 'Sin estado operativo'}
-                              </small>
-                            </td>
-                            <td>
-                              <strong className={vehicle.overdue_count ? 'critical-overdue' : ''}>
-                                {number(vehicle.overdue_count)}{' '}
-                                {vehicle.overdue_count === 1 ? 'vencido' : 'vencidos'}
-                              </strong>
-                              {(!!vehicle.upcoming_count || !!vehicle.review_count) && (
-                                <small>
-                                  {[
-                                    vehicle.upcoming_count
-                                      ? `${number(vehicle.upcoming_count)} próximos`
-                                      : '',
-                                    vehicle.review_count
-                                      ? `${number(vehicle.review_count)} por revisar`
-                                      : '',
-                                  ]
-                                    .filter(Boolean)
-                                    .join(' · ')}
-                                </small>
-                              )}
-                            </td>
-                            <td
-                              className={
-                                vehicle.worst_overdue_km != null && vehicle.worst_overdue_km > 0
-                                  ? 'critical-overdue'
-                                  : ''
-                              }
-                            >
-                              {km(vehicle.worst_overdue_km)}
-                            </td>
-                            <td>
-                              <div className="critical-bus-end">
-                                <span>
-                                  {vehicle.worst_excess_percent == null
-                                    ? '—'
-                                    : `+${number(vehicle.worst_excess_percent)} %`}
-                                </span>
-                                <ChevronDown
-                                  size={17}
-                                  className={open ? 'is-open' : ''}
-                                  aria-hidden="true"
-                                />
-                              </div>
-                            </td>
-                          </tr>
-                          <tr
-                            hidden={!open}
-                            id={`critical-bus-${vehicle.padron}`}
-                            className="critical-expanded"
-                          >
-                            <td colSpan={4}>
-                              <div className="critical-bus-actions">
-                                <span>
-                                  {vehicle.matched_count} de {results.selection_count} componentes
-                                  relacionados
-                                </span>
-                                <PartsLink
-                                  className="text-button"
-                                  href={linked(
-                                    '/app/flota/vehiculos/' + encodeURIComponent(vehicle.padron),
-                                    { vehicleCalculation: calculation },
-                                  )}
-                                >
-                                  Abrir ficha del bus <ArrowUpRight size={14} />
-                                </PartsLink>
-                              </div>
-                              <table
-                                className="critical-pieces"
-                                aria-label={`Componentes del padrón ${vehicle.padron}`}
-                              >
-                                <thead>
-                                  <tr>
-                                    <th scope="col">Componente / producto</th>
-                                    <th scope="col">Estado</th>
-                                    <th scope="col">Recorrido / frecuencia</th>
-                                    <th scope="col">Vida consumida</th>
-                                    <th scope="col">Saldo</th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {vehicle.components.map((item) => (
-                                    <tr
-                                      key={identity(item)}
-                                      onClick={(event) => {
-                                        if (busy) return;
-                                        event.stopPropagation();
-                                        event.currentTarget
-                                          .querySelector('button')
-                                          ?.focus({ preventScroll: true });
-                                        updateCriticalQuery(
-                                          {
-                                            criticalPadron: vehicle.padron,
-                                            criticalComponent: item.component,
-                                            criticalSystem: item.system,
-                                          },
-                                          false,
-                                          true,
-                                        );
-                                      }}
-                                    >
-                                      <td>
-                                        <button
-                                          className="critical-row-open"
-                                          aria-label={`Abrir ${item.component} · ${item.system || 'Sin sistema'} del padrón ${vehicle.padron}`}
-                                          disabled={busy}
-                                        >
-                                          {item.component}
-                                        </button>
-                                        <small>{item.system || 'Sin sistema'}</small>
-                                        {item.progress.evidence?.codes.map((code) => (
-                                          <span className="critical-product" key={code}>
-                                            {results.code_descriptions?.[code] ||
-                                              'Descripción no disponible'}
-                                          </span>
-                                        ))}
-                                        {item.progress.evidence && (
-                                          <small>{date(item.progress.evidence.date)}</small>
-                                        )}
-                                      </td>
-                                      <td>
-                                        <Badge>{fichaStateLabel(item.state)}</Badge>
-                                      </td>
-                                      <td>
-                                        {km(item.progress.distance_km)}
-                                        <small>
-                                          {item.progress.frequency_km == null
-                                            ? 'Sin frecuencia definida'
-                                            : `Referencia: ${km(item.progress.frequency_km)}`}
-                                        </small>
-                                      </td>
-                                      <td>
-                                        {item.progress.percent == null
-                                          ? '—'
-                                          : `${number(item.progress.percent)} %`}
-                                      </td>
-                                      <td>
-                                        <div className="critical-piece-end">
-                                          <span
-                                            className={
-                                              item.progress.over_plan ? 'critical-overdue' : ''
-                                            }
-                                          >
-                                            {item.progress.remaining_km == null
-                                              ? '—'
-                                              : `${km(Math.abs(item.progress.remaining_km))} ${item.progress.over_plan ? 'de exceso' : 'restantes'}`}
-                                          </span>
-                                          <ChevronRight size={16} />
-                                        </div>
-                                      </td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
-                            </td>
-                          </tr>
-                        </Fragment>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <FleetCriticalRows
+                data={results}
+                busy={busy}
+                expanded={expanded}
+                vehicleLink={(padron) =>
+                  linked('/app/flota/vehiculos/' + encodeURIComponent(padron), {
+                    vehicleCalculation: calculation,
+                  })
+                }
+              />
             )}
           </div>
           <FleetPager
