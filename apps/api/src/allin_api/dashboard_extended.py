@@ -21,6 +21,87 @@ from allin_api.routes.preventivos import DatabaseSession
 router = APIRouter(prefix="/analisis/panel", tags=["analisis"])
 
 
+def _validated_card(card, date_from, date_to, horizon, component_scope):
+    if card not in CATALOG:
+        raise HTTPException(422, "Tarjeta no reconocida.")
+
+    if (date_from and date_to and date_from > date_to) or horizon not in (30, 60, 90):
+        raise HTTPException(422, "Período u horizonte inválido.")
+
+    if component_scope is not None:
+        try:
+            AnalysisComponentScope.model_validate_json(component_scope)
+
+        except ValidationError:
+            raise HTTPException(422, "Componente y sistema inválidos.") from None
+
+    return CATALOG[card]
+
+
+def _validate_domain_filters(spec, evidence, component_scope, system):
+    if evidence and spec["domain"] != "historical_demand":
+        raise HTTPException(422, "Esta tarjeta no ofrece evidencia de demanda histórica.")
+
+    if (component_scope is not None or system is not None) and spec["domain"] in (
+        "fleet",
+        "preventive",
+        "issues",
+        "compliance",
+        "maintenance_history",
+        "publication",
+        "bus_timeline",
+    ):
+        raise HTTPException(422, "Esta tarjeta no admite un filtro de componente o sistema.")
+
+
+def _card_source_start(spec, date_from, date_to):
+    if date_from is None:
+        return None
+    if spec.get("operation") in ("variation", "comparison") and date_to is not None:
+        return str(date_from - timedelta(days=(date_to - date_from).days + 1))
+    return str(date_from)
+
+
+def _card_context(spec, horizon, site, site_filter):
+    if spec["time"] == "period":
+        context = "Período seleccionado"
+    elif spec["time"] == "horizon":
+        context = f"Próximos {horizon} días"
+    else:
+        context = "Al corte"
+    if site:
+        context += (
+            " · Con salidas en " + ", ".join(site) if site_filter else " · Global · Sede no aplica"
+        )
+    return context
+
+
+def _case_event_rows(records):
+    return [
+        {
+            **row,
+            **{
+                key: event.get(key)
+                for key in ("date", "work_order", "quantity", "unit", "condition")
+            },
+            "code": " · ".join(event.get("codes", [])),
+            "description": " · ".join(event.get("descriptions", [])),
+        }
+        for row in records
+        for event in row.get("events", [])
+    ]
+
+
+def _describe_card(spec, records, filters, start, end, cutoff):
+    if spec.get("operation") == "events":
+        records = _case_event_rows(records)
+    if spec["domain"] == "historical_demand":
+        from allin_core.historical_demand_dashboard import describe_historical_demand
+
+        return describe_historical_demand(spec, records, filters)
+    return describe(spec, records, filters, date_from=start, date_to=end, cutoff=cutoff)
+
+
 @router.get("/elemento", response_model=DashboardCardRead)
 @cached_publication_read
 def element(
@@ -51,41 +132,12 @@ def element(
     evidence: bool = False,
 ):
 
-    if card not in CATALOG:
-        raise HTTPException(422, "Tarjeta no reconocida.")
-
-    if date_from and date_to and date_from > date_to or horizon not in (30, 60, 90):
-        raise HTTPException(422, "Período u horizonte inválido.")
-
-    if component_scope is not None:
-        try:
-            AnalysisComponentScope.model_validate_json(component_scope)
-
-        except ValidationError:
-            raise HTTPException(422, "Componente y sistema inválidos.") from None
-
+    spec = _validated_card(card, date_from, date_to, horizon, component_scope)
     batch, run = preventive_publication(session, calculation_id)
-
+    _validate_domain_filters(spec, evidence, component_scope, system)
     meta = dict(calculation_id=run.id, batch_key=batch.batch_key)
-
-    spec = CATALOG[card]
-
-    if evidence and spec["domain"] != "historical_demand":
-        raise HTTPException(422, "Esta tarjeta no ofrece evidencia de demanda histórica.")
-
-    if (component_scope is not None or system is not None) and spec["domain"] in (
-        "fleet",
-        "preventive",
-        "issues",
-        "compliance",
-        "maintenance_history",
-        "publication",
-        "bus_timeline",
-    ):
-        raise HTTPException(422, "Esta tarjeta no admite un filtro de componente o sistema.")
-
-    start, end = str(date_from) if date_from else None, str(date_to) if date_to else None
-
+    start = str(date_from) if date_from is not None else None
+    end = str(date_to) if date_to is not None else None
     cutoff = session.scalar(
         select(
             CalculationInputSnapshot.payload["preventive_cutoff"]["effective_date"].as_string()
@@ -122,55 +174,14 @@ def element(
         "ot_cost",
     ) or "cost_complete" in spec.get("where", {})
 
-    source_start = start
-
-    if spec.get("operation") in ("variation", "comparison") and date_from and date_to:
-        source_start = str(date_from - timedelta(days=(date_to - date_from).days + 1))
-
-    context = (
-        "Período seleccionado"
-        if spec["time"] == "period"
-        else f"Próximos {horizon} días"
-        if spec["time"] == "horizon"
-        else "Al corte"
-    )
-
-    if site:
-        context += (
-            " · Con salidas en " + ", ".join(site)
-            if filters["site"]
-            else " · Global · Sede no aplica"
-        )
-
+    context = _card_context(spec, horizon, site, filters["site"])
+    source_start = _card_source_start(spec, date_from, date_to)
     try:
         records = fact_rows(session, run, spec["domain"], filters, source_start, end, cutoff)
-
-        if spec.get("operation") == "events":
-            records = [
-                {
-                    **r,
-                    **{
-                        k: e.get(k) for k in ("date", "work_order", "quantity", "unit", "condition")
-                    },
-                    "code": " · ".join(e.get("codes", [])),
-                    "description": " · ".join(e.get("descriptions", [])),
-                }
-                for r in records
-                for e in r.get("events", [])
-            ]
-
+        result = _describe_card(spec, records, filters, start, end, cutoff)
         if spec["domain"] == "historical_demand":
-            from allin_core.historical_demand_dashboard import describe_historical_demand
-
-            result = describe_historical_demand(spec, records, filters)
-
             context += " · respaldo automático de 12/24 meses al corte"
-
-        else:
-            result = describe(spec, records, filters, date_from=start, date_to=end, cutoff=cutoff)
-
         return DashboardCardRead(**meta, **result, cutoff=cutoff, context=context)
-
     except MissingDashboardFacts as error:
         return DashboardCardRead(
             **meta, available=False, reason=str(error), cutoff=cutoff, context=context

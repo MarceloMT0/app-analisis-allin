@@ -140,32 +140,65 @@ def fact_rows(session, run, domain, filters, start, end, cutoff):
 
 
 def _load(session, run, domain, filters, start, end, cutoff):
-    match domain:
-        case "historical_demand":
-            return _read_historical_demand(session, run, filters)
-        case "cross" | "cross_parts" | "life_reference" | "bus_timeline":
-            return _read_cross_domain(session, run, domain, filters, start, end, cutoff)
-        case "outputs" | "recurrence":
-            return _read_movements(session, run, domain, filters, start, end)
-        case "historical":
-            return _read_historical_life(session, run, filters, start, end)
-        case "parts":
-            return _read_parts(session, run, filters)
-        case "fleet" | "preventive" | "issues" | "package":
-            return _read_fleet(session, run, domain, filters, cutoff)
-        case "demand":
-            return _read_projected_demand(session, run, filters)
-        case "cases" | "liquids":
-            return _read_repeated_cases(session, run, domain, filters, start, end)
-        case "interventions" | "compliance" | "compliance_items" | "maintenance_history":
-            return _read_maintenance(session, run, domain, filters)
-        case "publication":
-            return _read_publication(session, run, cutoff)
-        case _:
-            raise MissingDashboardFacts(
-                "Este producto todavía no dispone del lector necesario; "
-                "no se sustituyen sus datos por otro indicador."
-            )
+    if reader := _SCOPED_READERS.get(domain):
+        return reader(session, run, filters)
+    if reader := _PERIOD_READERS.get(domain):
+        return reader(session, run, domain, filters, start, end)
+    if domain == "historical":
+        return _read_historical_life(session, run, filters, start, end)
+    if domain in _CROSS_DOMAINS:
+        return _read_cross_domain(session, run, domain, filters, start, end, cutoff)
+    if domain in _FLEET_DOMAINS:
+        return _read_fleet(session, run, domain, filters, cutoff)
+    if domain in _MAINTENANCE_DOMAINS:
+        return _read_maintenance(session, run, domain, filters)
+    if domain == "publication":
+        return _read_publication(session, run, cutoff)
+    raise MissingDashboardFacts(
+        "Este producto todavía no dispone del lector necesario; "
+        "no se sustituyen sus datos por otro indicador."
+    )
+
+
+def _historical_demand_scope(statement, filters):
+    payload = Published.payload
+    if filters.get("family"):
+        statement = statement.where(payload["family"].as_string().in_(filters["family"]))
+    if pair := _component_scope_pair(filters):
+        component, system = pair
+        statement = statement.where(
+            payload["component"].as_string() == component, payload["system"].as_string() == system
+        )
+    if filters.get("system") is not None:
+        statement = statement.where(payload["system"].as_string() == filters["system"])
+    return statement
+
+
+def _historical_demand_evidence_scope(statement, source, selected_buses):
+    payload = Published.payload
+    scopes = select(payload["support_id"].as_string()).where(
+        Published.calculation_run_id == source,
+        Published.kind == "historical-demand-row",
+        payload["kind"].as_string() == "need",
+        payload["padron"].as_string().in_(selected_buses),
+    )
+    return statement.where(payload["support_id"].as_string().in_(scopes))
+
+
+def _historical_demand_with_family_support(rows, selected_buses):
+    scopes = {
+        row["support_id"]
+        for row in rows
+        if row["kind"] == "need" and row["padron"] in selected_buses
+    }
+    # Filters on target buses preserve the entire family denominator.
+    return [
+        row
+        for row in rows
+        if row.get("padron") in selected_buses
+        or row["kind"] in ("support", "exposure")
+        and row["support_id"] in scopes
+    ]
 
 
 def _read_historical_demand(session, run, filters):
@@ -175,49 +208,19 @@ def _read_historical_demand(session, run, filters):
             "Esta publicación es anterior a la demanda histórica. Actualiza los datos "
             "cuando el cálculo nuevo esté publicado; no se mezcla con otra versión."
         )
+    evidence = filters.get("evidence")
+    selected_buses = set(filters.get("padron") or [])
     statement = select(Published.payload).where(
         Published.calculation_run_id == source,
-        Published.kind
-        == ("historical-demand-event" if filters.get("evidence") else "historical-demand-row"),
+        Published.kind == ("historical-demand-event" if evidence else "historical-demand-row"),
     )
-    if filters.get("family"):
-        statement = statement.where(Published.payload["family"].as_string().in_(filters["family"]))
-    if filters.get("component_scope"):
-        from allin_contracts.analysis import AnalysisComponentScope
-
-        component, system = AnalysisComponentScope.model_validate_json(
-            filters["component_scope"]
-        ).root
-        statement = statement.where(
-            Published.payload["component"].as_string() == component,
-            Published.payload["system"].as_string() == system,
-        )
-    if filters.get("system") is not None:
-        statement = statement.where(Published.payload["system"].as_string() == filters["system"])
-    selected_buses = set(filters.get("padron") or [])
-    if selected_buses and filters.get("evidence"):
-        scopes = select(Published.payload["support_id"].as_string()).where(
-            Published.calculation_run_id == source,
-            Published.kind == "historical-demand-row",
-            Published.payload["kind"].as_string() == "need",
-            Published.payload["padron"].as_string().in_(selected_buses),
-        )
-        statement = statement.where(Published.payload["support_id"].as_string().in_(scopes))
-    loaded = list(session.scalars(statement.order_by(Published.identity)))
-    if not selected_buses or filters.get("evidence"):
-        return loaded
-    scopes = {
-        r["support_id"] for r in loaded if r["kind"] == "need" and r["padron"] in selected_buses
-    }
-    # Target filters never shrink the denominator to buses with a movement.
-    # Keep their full family backing, including zero-event buses.
-    return [
-        r
-        for r in loaded
-        if r.get("padron") in selected_buses
-        or r["kind"] in ("support", "exposure")
-        and r["support_id"] in scopes
-    ]
+    statement = _historical_demand_scope(statement, filters)
+    if evidence and selected_buses:
+        statement = _historical_demand_evidence_scope(statement, source, selected_buses)
+    rows = list(session.scalars(statement.order_by(Published.identity)))
+    if evidence or not selected_buses:
+        return rows
+    return _historical_demand_with_family_support(rows, selected_buses)
 
 
 def _read_cross_domain(session, run, domain, filters, start, end, cutoff):
@@ -355,9 +358,7 @@ def _part_row(source, item):
         overdue=state == "Vencido",
         evaluable=state in ("Vigente", "Vencido", "Proximo", "Próximo"),
     )
-    row["excess"] = (
-        max(0, -(row["remaining"] or 0)) if row["remaining"] is not None else None
-    )
+    row["excess"] = max(0, -(row["remaining"] or 0)) if row["remaining"] is not None else None
     return row
 
 
@@ -749,10 +750,7 @@ def _maintenance_publication(session, run):
 def _intervention_rows(ops, families, matches):
     return [
         {
-            **{
-                k: r.get(k)
-                for k in ("padron", "component", "system", "code", "quantity", "notes")
-            },
+            **{k: r.get(k) for k in ("padron", "component", "system", "code", "quantity", "notes")},
             "date": r.get("performed_on"),
             "family": families.get(r["padron"], ""),
             "condition": "Nuevo" if r.get("condition") == "new" else "Reparado",
@@ -812,18 +810,8 @@ def _checklist_row(record, item):
     }
 
 
-def _read_maintenance(session, run, domain, filters):
-    matches = _fleet_filter(filters)
-    ops, families = _maintenance_publication(session, run)
-    if domain == "interventions":
-        return _intervention_rows(ops, families, matches)
-    records = _published_maintenance_records(session, run, ops, families)
-    items = {}
-    for item in ops.get("operation_maintenance_execution_items", []):
-        items.setdefault(item["maintenance_record_id"], []).append(item)
-    result = []
-    matches_record = _fleet_filter(filters, component=False)
-    for record in records.values():
+def _observed_checklists(records, items, matches_record):
+    for record in records:
         if not matches_record(record):
             continue
         checklist = items.get(record["record_id"], [])
@@ -833,15 +821,29 @@ def _read_maintenance(session, run, domain, filters):
             if checklist
             else None,
         )
-        if domain == "compliance_items":
-            for item in checklist:
-                row = _checklist_row(record, item)
-                if matches(row):
-                    result.append(row)
-        else:
-            result.append(record)
-    return result
+        yield record, checklist
 
+
+def _read_maintenance(session, run, domain, filters):
+    matches = _fleet_filter(filters)
+    ops, families = _maintenance_publication(session, run)
+    if domain == "interventions":
+        return _intervention_rows(ops, families, matches)
+    records = _published_maintenance_records(session, run, ops, families)
+    items = {}
+    for item in ops.get("operation_maintenance_execution_items", []):
+        items.setdefault(item["maintenance_record_id"], []).append(item)
+    observed = _observed_checklists(
+        records.values(), items, _fleet_filter(filters, component=False)
+    )
+    if domain == "compliance_items":
+        return [
+            row
+            for record, checklist in observed
+            for item in checklist
+            if matches(row := _checklist_row(record, item))
+        ]
+    return [record for record, _ in observed]
 
 
 def _read_publication(session, run, cutoff):
@@ -870,3 +872,19 @@ def _read_publication(session, run, cutoff):
             ("Publicación preventiva", cutoff),
         )
     ]
+
+
+_CROSS_DOMAINS = {"cross", "cross_parts", "life_reference", "bus_timeline"}
+_FLEET_DOMAINS = {"fleet", "preventive", "issues", "package"}
+_MAINTENANCE_DOMAINS = {"interventions", "compliance", "compliance_items", "maintenance_history"}
+_SCOPED_READERS = {
+    "historical_demand": _read_historical_demand,
+    "parts": _read_parts,
+    "demand": _read_projected_demand,
+}
+_PERIOD_READERS = {
+    "outputs": _read_movements,
+    "recurrence": _read_movements,
+    "cases": _read_repeated_cases,
+    "liquids": _read_repeated_cases,
+}

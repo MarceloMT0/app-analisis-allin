@@ -178,5 +178,17 @@ def test_compliance_is_frozen_checklist_not_physical_verification(db):
     common = dict(calculation_id=str(identity), date_from="2026-10-01", date_to="2026-10-31")
     result = request("GET", BASE, params={**common, "card": "doc_08_compliance"}).json()
     assert result["available"] and result["value"] == 50
+    omissions = request(
+        "GET", BASE, params={**common, "card": "doc_08_omissions", "component_scope": '["B",""]'}
+    )
+    assert omissions.status_code == 200, omissions.text
+    assert [(row["label"], row["value"]) for row in omissions.json()["rows"]] == [
+        ("B · Sin sistema", 1)
+    ]
+    completed = request(
+        "GET", BASE, params={**common, "card": "doc_08_omissions", "component_scope": '["A",""]'}
+    )
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["sample"] == 0
     verification = next(c["id"] for c in CATALOG.values() if c["domain"] == "verification")
     assert not request("GET", BASE, params={**common, "card": verification}).json()["available"]

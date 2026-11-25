@@ -127,12 +127,23 @@ def test_published_current_historical_and_projection_scopes_are_independent(db):
                     "padron": "1",
                     "family": "F1",
                     "sheet": {
-                        "components": [{"component": "FILTRO", "system": "", "state": "Vencido"}]
+                        "components": [
+                            {
+                                "component": "FILTRO",
+                                "system": "",
+                                "state": "Vencido",
+                                "progress": {
+                                    "remaining_km": -40,
+                                    "evidence": {"date": "2026-10-01", "codes": ["F-1.N", "F-2.N"]},
+                                },
+                            },
+                            {"component": "FILTRO", "system": "CABINA", "state": "Sin registro"},
+                        ]
                     },
                 },
             )
         )
-        for i, (when, cost) in enumerate([("2026-10-05", 0), ("2026-11-15", None)]):
+        for i, (when, cost) in enumerate([("2026-10-05", 0), ("2026-11-15", 9)]):
             need = dict(
                 need_id=str(i),
                 family="F1",
@@ -141,6 +152,11 @@ def test_published_current_historical_and_projection_scopes_are_independent(db):
                 system="",
                 projected_date=when,
                 estimated_cost=cost,
+                code=f"FILTRO-{i}",
+                original_code="PLAN",
+                quantity=i + 1,
+                unit="UN" if i == 0 else "KIT",
+                selection_origin="Plan" if i == 0 else "Compatibilidad",
             )
             session.add(
                 PublishedQueryData(
@@ -228,6 +244,51 @@ def test_published_current_historical_and_projection_scopes_are_independent(db):
         ).json()["value"]
         == 0
     )
+    evidence_params = {**common, "component_scope": '["FILTRO",""]', "states": ["Vencido"]}
+    evidence = request(
+        "GET", BASE + "/elemento", params={**evidence_params, "card": "doc_06_evidence"}
+    )
+    assert evidence.status_code == 200, evidence.text
+    assert evidence.json()["rows"][0]["code"] == "F-1.N · F-2.N"
+    excess = request(
+        "GET", BASE + "/elemento", params={**evidence_params, "card": "doc_05_excess_rank"}
+    )
+    assert excess.status_code == 200, excess.text
+    assert [row["value"] for row in excess.json()["rows"]] == [40]
+    rejected = request(
+        "GET", BASE + "/elemento", params={**common, "card": "doc_05_excess", "states": ["Vigente"]}
+    )
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["sample"] == 0
+
+    detail_params = {"calculation_id": str(run), "card": "doc_12_trace", "horizon": 60}
+    detail = request("GET", BASE + "/elemento", params=detail_params)
+    assert detail.status_code == 200, detail.text
+    resolved, pending = sorted(detail.json()["rows"], key=lambda row: row["code"])
+    assert (resolved["quantity"], pending["quantity"]) == (1, None)
+    assert (resolved["original_code"], resolved["resolution"]) == ("PLAN", "Resuelta")
+    assert pending["resolution"] == "Por resolver"
+    values = request("GET", BASE + "/elemento", params={**detail_params, "card": "doc_12_needs"})
+    assert values.status_code == 200, values.text
+    assert {row["code"]: row["cost"] for row in values.json()["rows"]} == {
+        "FILTRO-0": 0,
+        "FILTRO-1": None,
+    }
+    prices = request("GET", BASE + "/elemento", params={**detail_params, "card": "doc_12_coverage"})
+    assert prices.status_code == 200, prices.text
+    assert {row["label"]: row["value"] for row in prices.json()["rows"]} == {
+        "Con precio": 1,
+        "Sin precio": 1,
+    }
+    for filters, codes in (
+        ({"horizon": 30}, ["FILTRO-0"]),
+        ({"unit": "KIT"}, ["FILTRO-1"]),
+        ({"origin": "Plan"}, ["FILTRO-0"]),
+        ({"component_scope": '["FILTRO","CABINA"]'}, []),
+    ):
+        response = request("GET", BASE + "/elemento", params={**detail_params, **filters})
+        assert response.status_code == 200, response.text
+        assert [row["code"] for row in response.json()["rows"]] == codes
     for extra in [{"horizon": 31}, {"component_scope": "{}"}, {"states": ["unknown"]}]:
         assert (
             request(
