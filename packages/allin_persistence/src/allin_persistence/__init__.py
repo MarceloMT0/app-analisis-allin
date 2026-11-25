@@ -98,4 +98,5 @@ from allin_persistence import liquid_models as _liquid_models  # noqa: E402, F40
 from allin_persistence import office_models as _office_models  # noqa: E402, F401
 from allin_persistence import performance_models as _performance_models  # noqa: E402, F401
 from allin_persistence import revisions as _revisions  # noqa: E402, F401
+from allin_persistence import text_search as _text_search  # noqa: E402, F401
 from allin_persistence.minimum_change import ComponentMinimumQuantity  # noqa: E402, F401

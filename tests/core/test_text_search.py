@@ -7,8 +7,10 @@ from allin_persistence.text_search import (
     search_array_condition,
     search_condition,
     search_fields_condition,
+    search_json_values_condition,
 )
-from sqlalchemy import JSON, String, create_engine, literal, select
+from sqlalchemy import JSON, String, cast, create_engine, literal, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 CASES = json.loads((Path(__file__).parents[1] / "fixtures/text-search.json").read_text("utf-8"))
@@ -75,3 +77,29 @@ def test_json_codes_match_one_element_without_crossing_array_boundaries():
         assert not session.scalar(
             select(literal(True)).where(search_array_condition(values, "0108*0201*", session))
         )
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("órgano*", True),
+        ("0.00000001", True),
+        ("*e-08", False),
+        ("9223372036854775809", True),
+        ("*0.0000", True),
+        ("-0.0000", False),
+        ("true", True),
+        ("órgano*true", False),
+        ("etiqueta", False),
+        ("null", False),
+    ],
+)
+def test_json_evidence_matches_unicode_and_unexponentiated_numeric_scalars(query, expected):
+    with Session(create_engine("sqlite://")) as session:
+        values = literal(
+            '{"etiqueta":["órgano",true,1e-8,9223372036854775809,null],"zero":-0.0000}'
+        )
+        if session.get_bind().dialect.name == "postgresql":
+            values = cast(values, JSONB)
+        condition = search_json_values_condition(values, query, session)
+        assert bool(session.scalar(select(literal(True)).where(condition))) is expected

@@ -1,8 +1,13 @@
 """SQL adapter of allin_core.text_search; filter before count/offset/limit."""
 
+import json
+from decimal import Decimal
+from sqlite3 import Connection as SqliteConnection
+
 from allin_core.text_search import text_search
-from sqlalchemy import case, cast, func, literal, or_, select, true
+from sqlalchemy import Boolean, case, cast, event, func, literal, or_, select, true
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
+from sqlalchemy.engine import Engine
 
 
 def search_condition(column, query: str, *, exact: bool = False):
@@ -35,17 +40,41 @@ def search_array_condition(column, query: str, session):
     return select(1).select_from(elements).where(search_condition(elements.c.value, query)).exists()
 
 
+def _sqlite_scalar_values(document):
+    pending = [json.loads(document, parse_float=Decimal, parse_int=Decimal)]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+        elif isinstance(value, Decimal):
+            # JSONB renders numeric values in decimal notation and drops the sign of zero.
+            yield format(value.copy_abs() if value.is_zero() else value, "f")
+        else:
+            yield str(value) if value is not None else None
+
+
+def _sqlite_json_matches(document, query):
+    pattern = text_search(query)
+    return document is not None and any(map(pattern.matches, _sqlite_scalar_values(document)))
+
+
+@event.listens_for(Engine, "connect")
+def _register_sqlite_json_search(connection, _):
+    if isinstance(connection, SqliteConnection):
+        connection.create_function(
+            "allin_json_matches", 2, _sqlite_json_matches, deterministic=True
+        )
+
+
 def search_json_values_condition(column, query: str, session):
     """Match an individual scalar value in published JSON, including nested event arrays."""
     if session.get_bind().dialect.name == "sqlite":
-        elements = func.json_tree(column).table_valued("atom", "type")
-        value = case(
-            (elements.c.type.in_(("true", "false")), elements.c.type), else_=elements.c.atom
-        )
-    else:
-        leaves = cast('strict $.** ? (@.type() != "array" && @.type() != "object")', JSONPATH)
-        elements = func.jsonb_array_elements_text(
-            func.jsonb_path_query_array(column, leaves)
-        ).table_valued("value")
-        value = elements.c.value
+        return func.allin_json_matches(column, query, type_=Boolean())
+    leaves = cast('strict $.** ? (@.type() != "array" && @.type() != "object")', JSONPATH)
+    elements = func.jsonb_array_elements_text(
+        func.jsonb_path_query_array(column, leaves)
+    ).table_valued("value")
+    value = elements.c.value
     return select(value).where(search_condition(value, query)).exists()
