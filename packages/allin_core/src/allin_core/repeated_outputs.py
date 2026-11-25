@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from math import isfinite
 from statistics import median
@@ -115,7 +115,7 @@ def _normalized(value: str) -> str:
     return normalize_identifier(value).upper()
 
 
-def _consolidate(movements: list[AnalysisMovement]) -> list[RepeatedOutputEvent]:
+def _group_work_order_movements(movements):
     grouped: dict[tuple[date, str, str, str, str], list[AnalysisMovement]] = defaultdict(list)
     for movement in movements:
         if not movement.component:
@@ -129,55 +129,65 @@ def _consolidate(movements: list[AnalysisMovement]) -> list[RepeatedOutputEvent]
                 _normalized(movement.system),
             )
         ].append(movement)
-    events: list[RepeatedOutputEvent] = []
-    for rows in grouped.values():
-        first = rows[0]
-        units = {_normalized(row.unit) for row in rows if _normalized(row.unit)}
-        frequencies = {
-            row.frequency_km for row in rows if row.frequency_km and row.frequency_km > 0
-        }
-        condition, _ = resolve_historical_event_condition([{"code": row.code} for row in rows])
-        quantity = sum(row.quantity for row in rows) if len(units) == 1 else None
-        code_frequencies = {}
-        for row in rows:
-            code = _normalized(row.code)
-            if code:
-                code_frequencies.setdefault(code, set()).add(
-                    row.frequency_km if row.frequency_km and row.frequency_km > 0 else None
-                )
-        events.append(
-            RepeatedOutputEvent(
-                movement_date=first.movement_date,
-                work_order=first.work_order,
-                padron=first.padron,
-                family=normalize_family(first.family),
-                component=_normalized(first.component),
-                system=_normalized(first.system),
-                codes=tuple(
-                    sorted({_normalized(row.code) for row in rows if _normalized(row.code)})
-                ),
-                descriptions=tuple(
-                    sorted(
-                        {
-                            normalize_identifier(row.description)
-                            for row in rows
-                            if normalize_identifier(row.description)
-                        }
-                    )
-                ),
-                quantity=quantity,
-                unit=next(iter(units)) if len(units) == 1 else "",
-                odometer_km=first.odometer_km,
-                frequency_km=next(iter(frequencies)) if len(frequencies) == 1 else None,
-                condition=condition.upper(),
-                code_frequencies=tuple(
-                    (code, next(iter(values)) if len(values) == 1 else None)
-                    for code, values in sorted(code_frequencies.items())
-                ),
+    return grouped
+
+
+def _movement_code_frequencies(rows):
+    frequencies = {}
+    for row in rows:
+        code = _normalized(row.code)
+        if code:
+            frequencies.setdefault(code, set()).add(_positive_frequency(row))
+    return frequencies
+
+
+def _positive_frequency(row):
+    frequency = row.frequency_km
+    return frequency if frequency and frequency > 0 else None
+
+
+def _unique_value(values):
+    return next(iter(values)) if len(values) == 1 else None
+
+
+def _work_order_event(rows):
+    first = rows[0]
+    units = {unit for row in rows if (unit := _normalized(row.unit))}
+    frequencies = {frequency for row in rows if (frequency := _positive_frequency(row))}
+    condition, _ = resolve_historical_event_condition([{"code": row.code} for row in rows])
+    unit = _unique_value(units)
+    code_frequencies = _movement_code_frequencies(rows)
+    return RepeatedOutputEvent(
+        movement_date=first.movement_date,
+        work_order=first.work_order,
+        padron=first.padron,
+        family=normalize_family(first.family),
+        component=_normalized(first.component),
+        system=_normalized(first.system),
+        codes=tuple(sorted(code_frequencies)),
+        descriptions=tuple(
+            sorted(
+                {
+                    description
+                    for row in rows
+                    if (description := normalize_identifier(row.description))
+                }
             )
-        )
+        ),
+        quantity=sum(row.quantity for row in rows) if unit is not None else None,
+        unit=unit or "",
+        odometer_km=first.odometer_km,
+        frequency_km=_unique_value(frequencies),
+        condition=condition.upper(),
+        code_frequencies=tuple(
+            (code, _unique_value(values)) for code, values in sorted(code_frequencies.items())
+        ),
+    )
+
+
+def _consolidate(movements: list[AnalysisMovement]) -> list[RepeatedOutputEvent]:
     return sorted(
-        events,
+        map(_work_order_event, _group_work_order_movements(movements).values()),
         key=lambda item: (
             item.padron,
             item.component,
@@ -454,18 +464,38 @@ class _LiquidWindows(_OdometerWindows):
         return valid, invalid
 
 
+def _liquid_unit_factors(fleet_events, unit, convert_volume_units):
+    factors = {unit: 1.0}
+    target_factor = gallon_factor(unit) if convert_volume_units else None
+    if target_factor is not None:
+        for source_unit in {event.unit for event in fleet_events} - {unit}:
+            source_factor = gallon_factor(source_unit)
+            if source_factor is not None:
+                factors[source_unit] = float(source_factor / target_factor)
+    return factors
+
+
+def _work_order_order(event):
+    return event.movement_date, event.work_order
+
+
+def _liquid_odometer_is_missing(event):
+    return event.odometer_km is None or event.odometer_km <= 0
+
+
+def _liquid_window_totals(windows):
+    for event in windows.events:
+        if not _liquid_odometer_is_missing(event) and id(event) in windows.quantities:
+            valid, _ = windows.at(event)
+            yield event.key, sum(windows.quantities[id(item)] for item in valid)
+
+
 class _LiquidFleet:
     def __init__(self, fleet_events, unit, window_km, convert_volume_units):
         self.timeline = sorted(
             fleet_events, key=lambda item: (item.movement_date, item.work_order, item.padron)
         )
-        target_factor = gallon_factor(unit) if convert_volume_units else None
-        factors = {unit: 1.0}
-        if target_factor is not None:
-            for source_unit in {event.unit for event in fleet_events} - {unit}:
-                source_factor = gallon_factor(source_unit)
-                if source_factor is not None:
-                    factors[source_unit] = float(source_factor / target_factor)
+        factors = _liquid_unit_factors(fleet_events, unit, convert_volume_units)
         # Keep source events intact for evidence and convert each volume only once.
         self.quantities = {
             id(event): event.quantity * factors[event.unit]
@@ -475,21 +505,146 @@ class _LiquidFleet:
         by_vehicle = defaultdict(list)
         for event in fleet_events:
             by_vehicle[event.padron].append(event)
-        self.windows = {}
-        self.totals = {}
-        for padron, events in by_vehicle.items():
-            events.sort(key=lambda item: (item.movement_date, item.work_order))
-            windows = _LiquidWindows(events, self.quantities, window_km)
-            self.windows[padron] = windows
-            for event in events:
-                if (
-                    event.odometer_km is None
-                    or event.odometer_km <= 0
-                    or id(event) not in self.quantities
-                ):
-                    continue
-                valid, _ = windows.at(event)
-                self.totals[event.key] = sum(self.quantities[id(item)] for item in valid)
+        self.windows = {
+            padron: _LiquidWindows(
+                sorted(events, key=_work_order_order), self.quantities, window_km
+            )
+            for padron, events in by_vehicle.items()
+        }
+        self.totals = {
+            key: quantity
+            for windows in self.windows.values()
+            for key, quantity in _liquid_window_totals(windows)
+        }
+
+
+def _liquid_reference(current, latest_by_bus, minimum):
+    peers = [
+        (family, value)
+        for padron, (family, value) in latest_by_bus.items()
+        if padron != current.padron
+    ]
+    family_values = [value for family, value in peers if family == current.family]
+    if len(family_values) >= minimum:
+        return float(median(family_values)), "family", len(family_values)
+    if len(peers) >= minimum:
+        return float(median(value for _, value in peers)), "fleet", len(peers)
+    return None, "", len(peers)
+
+
+def _liquid_prior_references(events, fleet, minimum):
+    references = {}
+    latest_by_bus = {}
+    selected_keys = {event.key for event in events}
+    for current in fleet.timeline:
+        total = fleet.totals.get(current.key)
+        if total is None:
+            continue
+        if current.key in selected_keys:
+            references[current.key] = _liquid_reference(current, latest_by_bus, minimum)
+        latest_by_bus[current.padron] = current.family, total
+    return references
+
+
+def _liquid_measurements(events, total, unit, reference, limit, policy):
+    usual, scope, sample_count = reference
+    return {
+        "events": events,
+        "event_count": len(events),
+        "quantity_total": total,
+        "unit": unit,
+        "median_quantity": usual,
+        "median_scope": scope,
+        "median_sample_count": sample_count,
+        "tolerance_percent": policy.tolerance_percent,
+        "effective_limit": limit,
+        "window_km": policy.window_km,
+    }
+
+
+def _liquid_case_with_reference(current, valid, invalid, total, unit, reference, policy):
+    usual = reference[0]
+    if usual is None:
+        return replace(
+            _quality_case(
+                current,
+                "REVIEW",
+                "LIQUID_HISTORY_INSUFFICIENT",
+                f"No hay {policy.minimum_samples} acumulados comparables para una "
+                "referencia familiar confiable.",
+            ),
+            **_liquid_measurements(valid, total, unit, reference, None, policy),
+        )
+    limit = usual * (1 + policy.tolerance_percent / 100)
+    if total >= limit:
+        events = list({event.key: event for event in valid}.values())
+        return _liquid_overuse_case(
+            current,
+            total,
+            limit,
+            invalid,
+            _liquid_measurements(events, total, unit, reference, limit, policy),
+        )
+    if invalid:
+        return replace(
+            _quality_case(
+                current,
+                "REVIEW",
+                "LIQUID_NOT_EVALUABLE",
+                "El consumo no puede declararse normal porque hay cantidades "
+                "o unidades no comparables.",
+            ),
+            **_liquid_measurements(valid + invalid, total, unit, reference, limit, policy),
+        )
+    return None
+
+
+def _liquid_overuse_case(current, total, limit, invalid, measurements):
+    return RepeatedOutputCase(
+        case_key=f"LIQUID|{current.key}",
+        case_type="LIQUID_OVERUSE",
+        reason_code="LIQUID_ABOVE_FAMILY_MEDIAN",
+        severity="review",
+        padron=current.padron,
+        family=current.family,
+        component=current.component,
+        system=current.system,
+        start_date=current.movement_date,
+        end_date=current.movement_date,
+        start_km=current.odometer_km,
+        end_km=current.odometer_km,
+        codes=tuple(sorted({code for event in measurements["events"] for code in event.codes})),
+        excess_quantity=total - limit,
+        usage_percent=total / limit * 100 if limit else None,
+        incomplete=bool(invalid),
+        issues=(
+            ["Hay salidas con cantidad o unidad no comparable dentro de la ventana."]
+            if invalid
+            else []
+        ),
+        **measurements,
+    )
+
+
+def _evaluate_liquid_event(current, windows, fleet, unit, references, policy):
+    if _liquid_odometer_is_missing(current):
+        return _quality_case(
+            current,
+            "REVIEW",
+            "MISSING_ODOMETER",
+            "Falta kilometraje para evaluar el consumo de líquido.",
+        )
+    if id(current) not in fleet.quantities:
+        return _quality_case(
+            current,
+            "REVIEW",
+            "LIQUID_UNIT_NOT_COMPARABLE",
+            "Falta cantidad o la unidad no coincide con la configurada para el líquido.",
+        )
+    valid, invalid = windows.at(current)
+    return _liquid_case_with_reference(
+        current, valid, invalid, fleet.totals[current.key], unit, references[current.key], policy
+    )
 
 
 def _liquid_cases(
@@ -498,172 +653,25 @@ def _liquid_cases(
     fleet: _LiquidFleet,
 ) -> list[RepeatedOutputCase]:
     """Compare each OT with one prior rolling total per other valid bus."""
-    cases: list[RepeatedOutputCase] = []
     by_vehicle: dict[tuple[str, str], list[RepeatedOutputEvent]] = defaultdict(list)
     for event in events:
         by_vehicle[(event.padron, event.component)].append(event)
-    for vehicle_events in by_vehicle.values():
-        vehicle_events.sort(key=lambda item: (item.movement_date, item.work_order))
-
-    references: dict[str, tuple[float | None, str, int]] = {}
-    latest_by_bus: dict[str, tuple[str, float]] = {}
-    selected_keys = {event.key for event in events}
-    for current in fleet.timeline:
-        if current.key not in fleet.totals:
-            continue
-        if current.key in selected_keys:
-            peers = [
-                (family, value)
-                for padron, (family, value) in latest_by_bus.items()
-                if padron != current.padron
-            ]
-            family_values = [value for family, value in peers if family == current.family]
-            if len(family_values) >= policy.minimum_samples:
-                references[current.key] = (
-                    float(median(family_values)),
-                    "family",
-                    len(family_values),
-                )
-            elif len(peers) >= policy.minimum_samples:
-                references[current.key] = (
-                    float(median(value for _, value in peers)),
-                    "fleet",
-                    len(peers),
-                )
-            else:
-                references[current.key] = (None, "", len(peers))
-        latest_by_bus[current.padron] = (current.family, fleet.totals[current.key])
-
+    references = _liquid_prior_references(events, fleet, policy.minimum_samples)
     unit = _normalized(policy.unit)
+    cases = []
     for (padron, _), vehicle_events in by_vehicle.items():
+        vehicle_events.sort(key=_work_order_order)
         windows = fleet.windows[padron]
         if windows.events != vehicle_events:
             windows = _LiquidWindows(vehicle_events, fleet.quantities, policy.window_km)
         for current in vehicle_events:
-            if current.odometer_km is None or current.odometer_km <= 0:
-                cases.append(
-                    _quality_case(
-                        current,
-                        "REVIEW",
-                        "MISSING_ODOMETER",
-                        "Falta kilometraje para evaluar el consumo de líquido.",
-                    )
-                )
-                continue
-            if id(current) not in fleet.quantities:
-                cases.append(
-                    _quality_case(
-                        current,
-                        "REVIEW",
-                        "LIQUID_UNIT_NOT_COMPARABLE",
-                        "Falta cantidad o la unidad no coincide con la configurada "
-                        "para el líquido.",
-                    )
-                )
-                continue
-            valid, invalid = windows.at(current)
-            total = fleet.totals[current.key]
-            usual, scope, sample_count = references[current.key]
-            effective_limit = (
-                usual * (1 + policy.tolerance_percent / 100) if usual is not None else None
-            )
-            if usual is None or effective_limit is None:
-                review = _quality_case(
-                    current,
-                    "REVIEW",
-                    "LIQUID_HISTORY_INSUFFICIENT",
-                    f"No hay {policy.minimum_samples} acumulados comparables para una "
-                    "referencia familiar confiable.",
-                )
-                review.events = valid
-                review.event_count = len(valid)
-                review.quantity_total = total
-                review.unit = unit
-                review.window_km = policy.window_km
-                review.tolerance_percent = policy.tolerance_percent
-                review.median_scope = scope
-                review.median_sample_count = sample_count
-                cases.append(review)
-                continue
-
-            exceeded = total >= effective_limit
-            if exceeded:
-                all_events = {item.key: item for item in valid}
-                cases.append(
-                    RepeatedOutputCase(
-                        case_key=f"LIQUID|{current.key}",
-                        case_type="LIQUID_OVERUSE",
-                        reason_code="LIQUID_ABOVE_FAMILY_MEDIAN",
-                        severity="review",
-                        padron=current.padron,
-                        family=current.family,
-                        component=current.component,
-                        system=current.system,
-                        start_date=current.movement_date,
-                        end_date=current.movement_date,
-                        start_km=current.odometer_km,
-                        end_km=current.odometer_km,
-                        quantity_total=total,
-                        unit=unit,
-                        event_count=len(all_events),
-                        codes=tuple(
-                            sorted({code for item in all_events.values() for code in item.codes})
-                        ),
-                        median_quantity=usual,
-                        median_scope=scope,
-                        median_sample_count=sample_count,
-                        tolerance_percent=policy.tolerance_percent,
-                        effective_limit=effective_limit,
-                        window_km=policy.window_km,
-                        excess_quantity=total - effective_limit,
-                        usage_percent=total / effective_limit * 100 if effective_limit else None,
-                        incomplete=bool(invalid),
-                        issues=(
-                            [
-                                "Hay salidas con cantidad o unidad no comparable "
-                                "dentro de la ventana."
-                            ]
-                            if invalid
-                            else []
-                        ),
-                        events=list(all_events.values()),
-                    )
-                )
-            else:
-                if invalid:
-                    review = _quality_case(
-                        current,
-                        "REVIEW",
-                        "LIQUID_NOT_EVALUABLE",
-                        "El consumo no puede declararse normal porque hay cantidades "
-                        "o unidades no comparables.",
-                    )
-                    review.events = valid + invalid
-                    review.event_count = len(review.events)
-                    review.quantity_total = total
-                    review.unit = unit
-                    review.median_quantity = usual
-                    review.median_scope = scope
-                    review.median_sample_count = sample_count
-                    review.tolerance_percent = policy.tolerance_percent
-                    review.effective_limit = effective_limit
-                    review.window_km = policy.window_km
-                    cases.append(review)
+            case = _evaluate_liquid_event(current, windows, fleet, unit, references, policy)
+            if case is not None:
+                cases.append(case)
     return cases
 
 
-def build_repeated_output_cases(
-    movements: list[AnalysisMovement],
-    quota_policies: list[OutputQuotaPolicy] | tuple[OutputQuotaPolicy, ...] = (),
-    *,
-    normal_window_days: int = NORMAL_WINDOW_DAYS,
-) -> list[RepeatedOutputCase]:
-    """Apply each component family's policy to net, consolidated ERP events."""
-    events = _consolidate(movements)
-    policies = {
-        (normalize_family(policy.family), _normalized(policy.component)): policy
-        for policy in quota_policies
-    }
+def _split_output_events(events, policies):
     cases: list[RepeatedOutputCase] = []
     ordinary: list[RepeatedOutputEvent] = []
     quota_events: dict[tuple[str, str], list[RepeatedOutputEvent]] = defaultdict(list)
@@ -683,94 +691,125 @@ def build_repeated_output_cases(
         else:
             ordinary.append(event)
 
-    liquid_fleets = {}
+    return cases, ordinary, quota_events
+
+
+def _liquid_fleet_key(policy, component):
+    return component, _normalized(policy.unit), policy.convert_volume_units
+
+
+def _quota_cases(quota_events, policies):
+    fleet_events = defaultdict(list)
     for key, selected in quota_events.items():
         policy = policies[key]
         if policy.policy_type == "liquid":
-            unit = _normalized(policy.unit)
-            fleet_key = key[1], unit, policy.window_km, policy.convert_volume_units
-            if fleet_key not in liquid_fleets:
-                fleet_events = [
-                    event
-                    for other_key, other_events in quota_events.items()
-                    if policies[other_key].policy_type == "liquid"
-                    and other_key[1] == key[1]
-                    and _normalized(policies[other_key].unit) == unit
-                    and policies[other_key].convert_volume_units == policy.convert_volume_units
-                    for event in other_events
-                ]
-                liquid_fleets[fleet_key] = _LiquidFleet(
-                    fleet_events, unit, policy.window_km, policy.convert_volume_units
-                )
-            cases.extend(_liquid_cases(selected, policy, liquid_fleets[fleet_key]))
-        else:
-            cases.extend(_fixed_quota_cases(selected, policy))
+            fleet_events[_liquid_fleet_key(policy, key[1])].extend(selected)
 
+    liquid_fleets = {}
+    for key, selected in quota_events.items():
+        policy = policies[key]
+        if policy.policy_type != "liquid":
+            yield from _fixed_quota_cases(selected, policy)
+            continue
+        fleet_key = _liquid_fleet_key(policy, key[1])
+        component, unit, convert_volume_units = fleet_key
+        window_key = component, unit, convert_volume_units, policy.window_km
+        if window_key not in liquid_fleets:
+            liquid_fleets[window_key] = _LiquidFleet(
+                fleet_events[fleet_key], unit, policy.window_km, convert_volume_units
+            )
+        yield from _liquid_cases(selected, policy, liquid_fleets[window_key])
+
+
+def _repeated_distance(previous, current):
+    start, end = previous.odometer_km, current.odometer_km
+    if start is not None and start > 0 and end is not None and end > 0 and end >= start:
+        return end - start
+    return None
+
+
+def _code_life_percent(distance, frequency):
+    if distance is not None and frequency is not None and frequency > 0:
+        return distance / frequency * 100
+    return None
+
+
+def _repeated_case(previous, current, code, frequency, days, km_between, life, by_life):
+    comparable = (
+        previous.unit != ""
+        and previous.unit == current.unit
+        and previous.quantity is not None
+        and current.quantity is not None
+    )
+    return RepeatedOutputCase(
+        case_key=f"REPEATED|{code}|{previous.key}|{current.key}",
+        case_type="REPEATED",
+        reason_code="BEFORE_75_PERCENT" if by_life else "WITHIN_20_DAYS",
+        severity=_severity(life) if by_life else "review",
+        padron=current.padron,
+        family=current.family,
+        component=current.component,
+        system=current.system,
+        start_date=previous.movement_date,
+        end_date=current.movement_date,
+        start_km=previous.odometer_km,
+        end_km=current.odometer_km,
+        quantity_total=previous.quantity + current.quantity if comparable else None,
+        unit=current.unit if comparable else "",
+        event_count=2,
+        codes=(code,),
+        days_between=days,
+        km_between=km_between,
+        frequency_km=frequency,
+        life_percent=life,
+        incomplete=life is None,
+        issues=(
+            ["No se pudo calcular la vida por falta de kilometraje o frecuencia."]
+            if life is None
+            else []
+        ),
+        events=[previous, current],
+    )
+
+
+def _repeated_pair(previous, current, normal_window_days):
+    days = (current.movement_date - previous.movement_date).days
+    by_days = 0 <= days <= normal_window_days
+    km_between = _repeated_distance(previous, current)
+    for code, frequency in previous.code_frequencies:
+        life = _code_life_percent(km_between, frequency)
+        by_life = life is not None and life < 75
+        if by_days or by_life:
+            yield _repeated_case(
+                previous, current, code, frequency, days, km_between, life, by_life
+            )
+
+
+def _ordinary_repeated_cases(ordinary, normal_window_days):
     by_component: dict[tuple[str, str, str], list[RepeatedOutputEvent]] = defaultdict(list)
     for event in ordinary:
         by_component[(event.padron, event.component, event.system)].append(event)
     for component_events in by_component.values():
-        component_events.sort(key=lambda item: (item.movement_date, item.work_order))
+        component_events.sort(key=_work_order_order)
         for previous, current in zip(component_events, component_events[1:], strict=False):
-            days = (current.movement_date - previous.movement_date).days
-            by_days = 0 <= days <= normal_window_days
-            km_between = (
-                current.odometer_km - previous.odometer_km
-                if previous.odometer_km is not None
-                and previous.odometer_km > 0
-                and current.odometer_km is not None
-                and current.odometer_km > 0
-                and current.odometer_km >= previous.odometer_km
-                else None
-            )
-            for code, frequency in previous.code_frequencies:
-                life = (
-                    km_between / frequency * 100
-                    if km_between is not None and frequency is not None and frequency > 0
-                    else None
-                )
-                by_life = life is not None and life < 75
-                if not by_days and not by_life:
-                    continue
-                comparable = (
-                    previous.unit != ""
-                    and previous.unit == current.unit
-                    and previous.quantity is not None
-                    and current.quantity is not None
-                )
-                cases.append(
-                    RepeatedOutputCase(
-                        case_key=f"REPEATED|{code}|{previous.key}|{current.key}",
-                        case_type="REPEATED",
-                        reason_code=("BEFORE_75_PERCENT" if by_life else "WITHIN_20_DAYS"),
-                        severity=_severity(life) if by_life else "review",
-                        padron=current.padron,
-                        family=current.family,
-                        component=current.component,
-                        system=current.system,
-                        start_date=previous.movement_date,
-                        end_date=current.movement_date,
-                        start_km=previous.odometer_km,
-                        end_km=current.odometer_km,
-                        quantity_total=(
-                            previous.quantity + current.quantity if comparable else None
-                        ),
-                        unit=current.unit if comparable else "",
-                        event_count=2,
-                        codes=(code,),
-                        days_between=days,
-                        km_between=km_between,
-                        frequency_km=frequency,
-                        life_percent=life,
-                        incomplete=life is None,
-                        issues=(
-                            ["No se pudo calcular la vida por falta de kilometraje o frecuencia."]
-                            if life is None
-                            else []
-                        ),
-                        events=[previous, current],
-                    )
-                )
+            yield from _repeated_pair(previous, current, normal_window_days)
+
+
+def build_repeated_output_cases(
+    movements: list[AnalysisMovement],
+    quota_policies: list[OutputQuotaPolicy] | tuple[OutputQuotaPolicy, ...] = (),
+    *,
+    normal_window_days: int = NORMAL_WINDOW_DAYS,
+) -> list[RepeatedOutputCase]:
+    """Apply each component family's policy to net, consolidated ERP events."""
+    events = _consolidate(movements)
+    policies = {
+        (normalize_family(policy.family), _normalized(policy.component)): policy
+        for policy in quota_policies
+    }
+    cases, ordinary, quota_events = _split_output_events(events, policies)
+    cases.extend(_quota_cases(quota_events, policies))
+    cases.extend(_ordinary_repeated_cases(ordinary, normal_window_days))
     return sorted(
         cases, key=lambda item: (item.end_date, item.padron, item.component), reverse=True
     )

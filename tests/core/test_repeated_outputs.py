@@ -97,6 +97,11 @@ def test_ordinary_marks_only_prior_code_below_threshold_in_shared_ot() -> None:
     assert repeated[0].events[0].codes == ("A.N", "B.N")
 
 
+def test_ordinary_excludes_exactly_75_percent_outside_the_day_window() -> None:
+    cases = build_repeated_output_cases([movement(0, odometer=1_000), movement(21, odometer=8_500)])
+    assert cases == []
+
+
 def test_repeated_events_use_shared_any_repaired_code_condition() -> None:
     cases = build_repeated_output_cases(
         [
@@ -232,6 +237,7 @@ def test_liquid_uses_ten_other_buses_and_one_case_per_alerted_ot() -> None:
     assert len(alerts) == 2
     assert {case.end_date for case in alerts} == {target[0].movement_date, target[1].movement_date}
     assert all(case.median_quantity == 5 for case in alerts)
+    assert all(case.median_scope == "family" for case in alerts)
     assert all(case.median_sample_count == 10 for case in alerts)
     assert alerts[0].effective_limit == 6
 
@@ -333,3 +339,30 @@ def test_liquid_window_handles_kilometre_rollback_in_work_order_sequence() -> No
     )
     assert [event.work_order for event in at_a.events] == ["PRIMERA", "RETROCESO", "A"]
     assert at_a.quantity_total == 3
+
+
+@pytest.mark.parametrize(
+    ("quantity", "reason", "evidence_days"),
+    [
+        (5.99, "LIQUID_NOT_EVALUABLE", ["OT-2", "OT-1"]),
+        (6, "LIQUID_ABOVE_FAMILY_MEDIAN", ["OT-2"]),
+    ],
+)
+def test_incompatible_liquid_units_keep_the_window_incomplete_at_the_limit(
+    quantity, reason, evidence_days
+) -> None:
+    common = {"component": "ACEITE MOTOR", "odometer": 100_000}
+    rows = [
+        movement(0, padron="B1", quantity=5, unit="GL", **common),
+        movement(1, unit="UND", **common),
+        movement(2, quantity=quantity, unit="GL", **common),
+    ]
+    configured = replace(policy("liquid"), minimum_samples=1)
+    entries = build_repeated_output_cases(rows, [configured])
+    case = next(
+        entry for entry in entries if entry.case_key.endswith("|OT-2|564|ACEITE MOTOR|GENERAL")
+    )
+    assert case.reason_code == reason
+    assert case.incomplete
+    assert case.effective_limit == 6
+    assert [event.work_order for event in case.events] == evidence_days

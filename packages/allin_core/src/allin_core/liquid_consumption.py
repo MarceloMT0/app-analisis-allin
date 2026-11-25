@@ -246,6 +246,57 @@ def evaluate_recent_outputs(vehicles, padron, quantities, distances, start, end)
     }
 
 
+def _distance_for_period(readings, issues):
+    valid_km = [row.distance_km for row in readings if math.isfinite(row.distance_km)]
+    if len(valid_km) != len(readings) or any(value < 0 for value in valid_km):
+        issues.add("Kilometraje inválido")
+    distance = math.fsum(valid_km)
+    if distance <= 0:
+        issues.add("Sin recorrido positivo")
+    return distance
+
+
+def _quantity_for_period(outputs, issues):
+    known = []
+    for output, known_unit in outputs:
+        if output.issue or not known_unit:
+            issues.add(output.issue or "Unidad no informada")
+        if not math.isfinite(output.quantity) or output.quantity < 0:
+            issues.add("Cantidad inválida")
+        elif known_unit and not output.issue:
+            known.append(output.quantity)
+    return math.fsum(known)
+
+
+def _period_liquid_row(vehicle, selected_unit, readings, outputs, covered):
+    issues = set()
+    if not covered:
+        issues.add("Fuera de cobertura de las fuentes")
+    distance = _distance_for_period(readings, issues)
+    quantity = _quantity_for_period(outputs, issues)
+    return {
+        "padron": vehicle.padron,
+        "family": vehicle.family,
+        "quantity": quantity,
+        "distance_km": distance,
+        "unit": selected_unit,
+        "rate_per_15000_km": quantity / distance * RATE_DISTANCE_KM if not issues else None,
+        "minimum_peers": max(1, vehicle.minimum_peers),
+        "issues": sorted(issues),
+        "status": "review" if issues else "comparable",
+    }
+
+
+def _period_liquid_outputs(quantities, start, end, selected_unit):
+    by_bus = defaultdict(list)
+    for row in quantities:
+        if start <= row.day <= end:
+            unit = normalized_unit(row.unit)
+            if unit in (selected_unit, ""):
+                by_bus[row.padron].append((row, bool(unit)))
+    return by_bus
+
+
 def evaluate_period(
     vehicles: list[LiquidVehicle],
     distances: list[DailyDistance],
@@ -271,48 +322,17 @@ def evaluate_period(
     if not selected_unit:
         raise ValueError("Selecciona una unidad.")
     by_bus_km = defaultdict(list)
-    by_bus_qty = defaultdict(list)
     for row in distances:
         if start <= row.day <= end:
             by_bus_km[row.padron].append(row)
-    for row in quantities:
-        if start <= row.day <= end and normalized_unit(row.unit) in (selected_unit, ""):
-            by_bus_qty[row.padron].append(row)
-    result = []
-    for vehicle in vehicles:
-        issues = set()
-        readings = by_bus_km[vehicle.padron]
-        outputs = by_bus_qty[vehicle.padron]
-        if start < coverage_start or end > coverage_end:
-            issues.add("Fuera de cobertura de las fuentes")
-        valid_km = [r.distance_km for r in readings if math.isfinite(r.distance_km)]
-        if len(valid_km) != len(readings) or any(value < 0 for value in valid_km):
-            issues.add("Kilometraje inválido")
-        distance = math.fsum(valid_km)
-        if distance <= 0:
-            issues.add("Sin recorrido positivo")
-        known = []
-        for output in outputs:
-            if output.issue or not normalized_unit(output.unit):
-                issues.add(output.issue or "Unidad no informada")
-            if not math.isfinite(output.quantity) or output.quantity < 0:
-                issues.add("Cantidad inválida")
-            elif normalized_unit(output.unit) == selected_unit and not output.issue:
-                known.append(output.quantity)
-        quantity = math.fsum(known)
-        result.append(
-            {
-                "padron": vehicle.padron,
-                "family": vehicle.family,
-                "quantity": quantity,
-                "distance_km": distance,
-                "unit": selected_unit,
-                "rate_per_15000_km": quantity / distance * RATE_DISTANCE_KM if not issues else None,
-                "minimum_peers": max(1, vehicle.minimum_peers),
-                "issues": sorted(issues),
-                "status": "review" if issues else "comparable",
-            }
+    by_bus_qty = _period_liquid_outputs(quantities, start, end, selected_unit)
+    covered = coverage_start <= start and end <= coverage_end
+    result = [
+        _period_liquid_row(
+            vehicle, selected_unit, by_bus_km[vehicle.padron], by_bus_qty[vehicle.padron], covered
         )
+        for vehicle in vehicles
+    ]
     return compare_rows(result)
 
 
@@ -518,13 +538,7 @@ def rank_recent_activity(rows, end):
     ]
 
 
-def prepare_facts(context, master_rows, fleet, policies, sales_rows):
-    """Compare the configured fleet, including vehicles without net outputs."""
-    policy_by_family = {
-        (erp.upper_key(p.component), erp.normalized_family_key(p.family)): p
-        for p in policies
-        if p.policy_type == "liquid"
-    }
+def _master_liquid_targets(master_rows):
     targets = defaultdict(set)
     systems_by_component = defaultdict(set)
     for row in historical_master_rows(source.values for source in master_rows):
@@ -532,6 +546,15 @@ def prepare_facts(context, master_rows, fleet, policies, sales_rows):
         system = erp.upper_key(row.get("Sistema"))
         targets[erp.upper_key(row.get("Codigo Producto"))].add((component, system))
         systems_by_component[component].add(system)
+    return targets, systems_by_component
+
+
+def _configured_liquids(fleet, policies, systems_by_component):
+    policy_by_family = {
+        (erp.upper_key(p.component), erp.normalized_family_key(p.family)): p
+        for p in policies
+        if p.policy_type == "liquid"
+    }
     vehicles_by_family = defaultdict(list)
     for padron, bus in fleet.items():
         vehicles_by_family[erp.normalized_family_key(bus[3])].append(padron)
@@ -552,35 +575,58 @@ def prepare_facts(context, master_rows, fleet, policies, sales_rows):
                     "minimum_peers": policy.minimum_samples,
                     "units": [normalized_unit(policy.unit)] if policy.unit else [],
                 }
-    # Historical intervals can share an unchanged context across site-only revisions.
-    site_by_row = {source.row_number: source.values.get("Sede", "") for source in sales_rows}
-    output_rows = []
-    unit_counts = defaultdict(Counter)
-    volume_units = {}
-    for row in context.liquid_net_rows:
+    return liquids
+
+
+def _liquid_volume_unit(unit, volume_units):
+    if unit not in volume_units:
+        factor = gallon_factor(unit)
+        volume_units[unit] = "" if factor is None else "GLN" if factor == 1 else "LTR"
+    return volume_units[unit]
+
+
+def _attributed_liquid_outputs(rows, targets, liquids):
+    for row in rows:
         padron = row["_padron"]
         pairs = targets.get(row["_code"], ())
         unit = normalized_unit(row.get("Unidad") or "") or normalized_unit(
             row.get("Unidad Medida") or ""
         )
-        ambiguous = len(pairs) > 1
+        issue = (
+            "Código con clasificación ambigua" if len(pairs) > 1 else row.get("_quantity_issue", "")
+        )
         for component, system in pairs:
             liquid_key = component + "\0" + system
             liquid = liquids.get(liquid_key)
-            if not liquid or padron not in liquid["vehicles"]:
-                continue
-            issue = row.get("_quantity_issue", "")
-            if ambiguous:
-                issue = "Código con clasificación ambigua"
-            output_rows.append((liquid_key, row, unit, issue))
-            if unit and not issue:
-                if unit not in volume_units:
-                    factor = gallon_factor(unit)
-                    volume_units[unit] = "" if factor is None else "GLN" if factor == 1 else "LTR"
-                if volume_units[unit]:
-                    unit_counts[liquid_key][volume_units[unit]] += 1
+            if liquid and padron in liquid["vehicles"]:
+                yield liquid_key, row, unit, issue
 
-    default_units = {key: _unique_mode(counts) for key, counts in unit_counts.items()}
+
+def _liquid_default_units(output_rows):
+    unit_counts = defaultdict(Counter)
+    volume_units = {}
+    for liquid_key, _, unit, issue in output_rows:
+        if unit and not issue and (volume := _liquid_volume_unit(unit, volume_units)):
+            unit_counts[liquid_key][volume] += 1
+    return {key: _unique_mode(counts) for key, counts in unit_counts.items()}
+
+
+def _liquid_site_evidence(row, original_unit, assumed_unit, issue, site_by_row):
+    payload = {
+        "site": site_key(site_by_row.get(row["_source_row"])),
+        "site_raw": site_by_row.get(row["_source_row"], ""),
+        "work_order": row["_ot"],
+        "code": row["_code"],
+        "description": erp.key(row.get("Descripcion")),
+        "issue": issue,
+    }
+    if assumed_unit:
+        payload.update(original_unit=original_unit, assumed_unit=assumed_unit)
+    return payload
+
+
+def _published_liquid_outputs(output_rows, liquids, site_by_row):
+    default_units = _liquid_default_units(output_rows)
     evidence = []
     amounts = defaultdict(float)
     issues = defaultdict(set)
@@ -596,16 +642,6 @@ def prepare_facts(context, master_rows, fleet, policies, sales_rows):
         units = liquids[liquid_key]["vehicles"][padron]["units"]
         if unit and unit not in units:
             units.append(unit)
-        payload = {
-            "site": site_key(site_by_row.get(row["_source_row"])),
-            "site_raw": site_by_row.get(row["_source_row"], ""),
-            "work_order": row["_ot"],
-            "code": row["_code"],
-            "description": erp.key(row.get("Descripcion")),
-            "issue": issue,
-        }
-        if assumed_unit:
-            payload.update(original_unit=original_unit, assumed_unit=assumed_unit)
         evidence.append(
             {
                 "liquid_key": liquid_key,
@@ -614,7 +650,9 @@ def prepare_facts(context, master_rows, fleet, policies, sales_rows):
                 "unit": unit,
                 "quantity": quantity,
                 "source_row": row["_source_row"],
-                "payload": payload,
+                "payload": _liquid_site_evidence(
+                    row, original_unit, assumed_unit, issue, site_by_row
+                ),
             }
         )
     quantities = [
@@ -628,27 +666,45 @@ def prepare_facts(context, master_rows, fleet, policies, sales_rows):
         }
         for k, value in amounts.items()
     ]
+    return quantities, evidence
+
+
+def _published_daily_distances(readings_by_padron, fleet, cutoff):
     distance = defaultdict(float)
     invalid = defaultdict(int)
-    for padron, readings in context.km.items():
+    for padron, readings in readings_by_padron.items():
         if padron not in fleet:
             continue
         for day, km, _ in readings:
-            if day <= context.cutoff:
+            if day <= cutoff:
                 key = padron, day
                 distance[key] += km if math.isfinite(km) else 0
                 invalid[key] += int(_invalid_distance(km))
-    distances = [
+    return [
         {"padron": p, "day": d, "distance_km": value, "invalid_count": invalid[p, d]}
         for (p, d), value in distance.items()
     ]
+
+
+def _publication_coverage(sales_rows, distances, cutoff):
     sales_days = [erp.as_date(r.values.get("Fecha Movimiento")) for r in sales_rows]
-    sales_days = [d for d in sales_days if d and d <= context.cutoff]
+    sales_days = [d for d in sales_days if d and d <= cutoff]
     km_days = [r["day"] for r in distances]
     coverage_start = max(min(sales_days), min(km_days)) if sales_days and km_days else None
-    coverage_end = (
-        min(max(sales_days), max(km_days), context.cutoff) if sales_days and km_days else None
-    )
+    coverage_end = min(max(sales_days), max(km_days), cutoff) if sales_days and km_days else None
+    return coverage_start, coverage_end
+
+
+def prepare_facts(context, master_rows, fleet, policies, sales_rows):
+    """Compare the configured fleet, including vehicles without net outputs."""
+    targets, systems_by_component = _master_liquid_targets(master_rows)
+    liquids = _configured_liquids(fleet, policies, systems_by_component)
+    output_rows = list(_attributed_liquid_outputs(context.liquid_net_rows, targets, liquids))
+    # Historical intervals can share an unchanged context across site-only revisions.
+    site_by_row = {source.row_number: source.values.get("Sede", "") for source in sales_rows}
+    quantities, evidence = _published_liquid_outputs(output_rows, liquids, site_by_row)
+    distances = _published_daily_distances(context.km, fleet, context.cutoff)
+    coverage_start, coverage_end = _publication_coverage(sales_rows, distances, context.cutoff)
     return {
         "liquids": liquids,
         "quantities": quantities,
