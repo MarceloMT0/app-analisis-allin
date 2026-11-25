@@ -626,6 +626,63 @@ def preview_frequency(payload: FrequencyPreview, session: DatabaseSession):
         _error(exc)
 
 
+def _scoped_values(current, key, value):
+    values = dict(current)
+    if value is None:
+        values.pop(key, None)
+    else:
+        values[key] = value
+    return values
+
+
+def _set_workspace_frequency(session, row, subject, detail, payload):
+    value = payload.frequency_km
+    if payload.scope == "component":
+        row.default_frequency_km = Decimal(str(value)) if value is not None else None
+    elif payload.scope == "variant":
+        variant = session.get(ComponentVariant, payload.variant_id)
+        if not variant or variant.subject_id != subject.id:
+            raise ValueError("La variante no pertenece al componente.")
+        check_version(variant, payload.variant_expected_version)
+        row.variant_frequencies = _scoped_values(row.variant_frequencies, str(variant.id), value)
+    else:
+        code = normalized(payload.code)
+        if code not in detail.group.codes:
+            raise ValueError("El código no pertenece al componente.")
+        row.code_frequencies = _scoped_values(row.code_frequencies, code, value)
+
+
+def _apply_workspace_change(session, batch, actor, subject, detail, row, payload):
+    if payload.action == "tracking":
+        row.ficha_tracking = payload.ficha_tracking
+        _enqueue(session, batch, actor, str(subject.id), "component_tracking")
+    elif payload.action == "keywords":
+        row.keywords = normalize_patterns(payload.patterns)
+    elif payload.action == "dismiss":
+        code = normalized(payload.code)
+        codes = set(row.dismissed_codes)
+        codes.add(code) if payload.dismissed else codes.discard(code)
+        row.dismissed_codes = sorted(codes)
+    elif payload.action == "compatibility":
+        alternatives = [[c.model_dump() for c in branch] for branch in payload.alternatives]
+        validate_conditions(session, alternatives)
+        row.default_alternatives = alternatives
+        subject.version += 1
+        enqueue(session, batch.id, actor.id, "component_workspace", subject.id)
+        _enqueue_preventive_projection(session, batch, actor, "component_workspace", subject.id)
+    elif payload.action in {"frequency", "frequency_exceptions"}:
+        if payload.action == "frequency":
+            _set_workspace_frequency(session, row, subject, detail, payload)
+        else:
+            variant = _exception_variant(session, subject, payload)
+            rules = _validated_exceptions(session, payload, variant)
+            scope = str(variant.id) if variant else "component"
+            row.frequency_exceptions = _scoped_values(
+                row.frequency_exceptions, scope, rules or None
+            )
+        _enqueue(session, batch, actor, str(subject.id), "component_frequency")
+
+
 @router.patch("/configuracion")
 def configure(payload: WorkspaceChange, session: DatabaseSession):
     actor, batch = _writer(session), _latest_batch(session)
@@ -655,60 +712,7 @@ def configure(payload: WorkspaceChange, session: DatabaseSession):
             {"ficha_tracking": payload.ficha_tracking} if payload.action == "tracking" else None,
         )
         before = settings_read(row) if payload.expected_version is not None else None
-        if payload.action == "tracking":
-            row.ficha_tracking = payload.ficha_tracking
-            _enqueue(session, batch, actor, str(subject.id), "component_tracking")
-        elif payload.action == "keywords":
-            row.keywords = normalize_patterns(payload.patterns)
-        elif payload.action == "dismiss":
-            code = normalized(payload.code)
-            codes = set(row.dismissed_codes)
-            codes.add(code) if payload.dismissed else codes.discard(code)
-            row.dismissed_codes = sorted(codes)
-        elif payload.action == "compatibility":
-            alternatives = [[c.model_dump() for c in branch] for branch in payload.alternatives]
-            validate_conditions(session, alternatives)
-            row.default_alternatives = alternatives
-            subject.version += 1
-            enqueue(session, batch.id, actor.id, "component_workspace", subject.id)
-            _enqueue_preventive_projection(session, batch, actor, "component_workspace", subject.id)
-        elif payload.action == "frequency_exceptions":
-            variant = _exception_variant(session, subject, payload)
-            rules = _validated_exceptions(session, payload, variant)
-            scope = str(variant.id) if variant else "component"
-            values = dict(row.frequency_exceptions)
-            if rules:
-                values[scope] = rules
-            else:
-                values.pop(scope, None)
-            row.frequency_exceptions = values
-            _enqueue(session, batch, actor, str(subject.id), "component_frequency")
-        elif payload.action == "frequency":
-            value = payload.frequency_km
-            if payload.scope == "component":
-                row.default_frequency_km = Decimal(str(value)) if value is not None else None
-            elif payload.scope == "variant":
-                variant = session.get(ComponentVariant, payload.variant_id)
-                if not variant or variant.subject_id != subject.id:
-                    raise ValueError("La variante no pertenece al componente.")
-                check_version(variant, payload.variant_expected_version)
-                rules = dict(row.variant_frequencies)
-                if value is None:
-                    rules.pop(str(variant.id), None)
-                else:
-                    rules[str(variant.id)] = value
-                row.variant_frequencies = rules
-            else:
-                code = normalized(payload.code)
-                if code not in detail.group.codes:
-                    raise ValueError("El código no pertenece al componente.")
-                rules = dict(row.code_frequencies)
-                if value is None:
-                    rules.pop(code, None)
-                else:
-                    rules[code] = value
-                row.code_frequencies = rules
-            _enqueue(session, batch, actor, str(subject.id), "component_frequency")
+        _apply_workspace_change(session, batch, actor, subject, detail, row, payload)
         if payload.expected_version is not None:
             row.version += 1
         row.updated_by, row.updated_at = actor.id, datetime.now(UTC)

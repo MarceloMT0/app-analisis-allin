@@ -4,9 +4,30 @@ from allin_persistence.component_workspace import operational_frequencies
 from sqlalchemy import event, select
 from test_compatibility_api import db as db
 from test_compatibility_api import request
+from test_fleet_parts import recent_outputs_seed
 
 BASE = "/preventivos/componentes/mesa"
 SCOPE = {"component": "ACEITE MOTOR", "system": "MOTOR"}
+
+
+def test_workspace_recent_outputs_follow_the_requested_publication(db):
+    factory, _, batch = db
+    path = BASE + "/salidas"
+    assert request("GET", path, params={"component": "FILTRO"}).status_code == 503
+    selected, _, latest, _ = recent_outputs_seed(factory, batch)
+    fixed = request("GET", path, params={"component": "filtro", "calculation_id": str(selected)})
+    assert fixed.status_code == 200, fixed.text
+    body = fixed.json()
+    assert body["calculation_id"] == str(selected)
+    assert [row["code"] for row in body["items"]][:3] == [
+        "OTHER-SYSTEM.N",
+        "OTHER-BUS.N",
+        "ALT-7.N",
+    ]
+    newest = request("GET", path, params={"component": "FILTRO"})
+    assert newest.status_code == 200, newest.text
+    assert newest.json()["calculation_id"] == str(latest)
+    assert [row["code"] for row in newest.json()["items"]] == ["LATEST.N"]
 
 
 def read():
