@@ -8,6 +8,7 @@ import inspect
 import json
 import logging
 import os
+import zlib
 from contextvars import ContextVar
 from dataclasses import fields, is_dataclass
 from datetime import date, datetime
@@ -200,6 +201,14 @@ def decode(value):
     return parsers[kind](value["value"])
 
 
+def _read_artifact(payload):
+    try:
+        raw = gzip.decompress(payload)
+    except zlib.error as error:
+        raise gzip.BadGzipFile("Invalid DEFLATE stream in phase artifact") from error
+    return decode(json.loads(raw))
+
+
 def canonical(value):
     return json.dumps(
         encode(value), ensure_ascii=False, separators=(",", ":"), allow_nan=False
@@ -324,7 +333,7 @@ class CachedPhases:
         if not with_payload:
             return artifact, reuse_value, False
         try:
-            value = decode(json.loads(gzip.decompress(artifact.payload)))
+            value = _read_artifact(artifact.payload)
             return artifact, restore(value) if restore is not None else value, False
         except (ValueError, OSError, EOFError, KeyError, TypeError, IndexError, AttributeError):
             return None, None, True
@@ -449,7 +458,7 @@ class CachedPhases:
             timings["previous_fetch_ms"] = (loaded - started) * 1000
         if row is not None:
             try:
-                value = decode(json.loads(gzip.decompress(row.payload)))
+                value = _read_artifact(row.payload)
                 if entry is not None:
                     value = value[entry]
                 return (row.source_run_id, value) if with_source else value
@@ -464,7 +473,7 @@ class CachedPhases:
         artifact = self.session.get(PhaseArtifact, self.metrics[name]["signature"])
         try:
             if artifact is not None:
-                return decode(json.loads(gzip.decompress(artifact.payload)))
+                return _read_artifact(artifact.payload)
         except (ValueError, OSError, EOFError, KeyError, TypeError):
             pass
         value = rebuild()
