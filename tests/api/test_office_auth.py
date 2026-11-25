@@ -1,9 +1,10 @@
 import asyncio
+import sys
 from typing import Annotated
 
 import httpx
 import pytest
-from allin_api import auth
+from allin_api import accounts, auth
 from allin_api.accounts import administer
 from allin_api.config import get_settings
 from allin_api.database import get_session
@@ -12,6 +13,40 @@ from allin_persistence import Actor, AuditEvent, Base, build_session_factory
 from fastapi import Depends, FastAPI
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
+
+
+def test_local_account_console_preserves_accounts(office, monkeypatch, capsys):
+    _, factory, _ = office
+    monkeypatch.setattr(accounts, "get_session_factory", lambda: factory)
+
+    def run(*arguments, passwords=()):
+        answers = iter(passwords)
+        monkeypatch.setattr(accounts.getpass, "getpass", lambda prompt: next(answers))
+        monkeypatch.setattr(sys, "argv", ["accounts", *arguments])
+        accounts.main()
+        return capsys.readouterr().out
+
+    assert run("list").splitlines() == ["admin\tadmin\tactiva", "reader\tviewer\tactiva"]
+    with pytest.raises(SystemExit, match="No coinciden"):
+        run("reset", "admin", passwords=["a", "b"])
+    with pytest.raises(ValueError, match="ultimo administrador"):
+        run("disable", "admin")
+    assert "actualizada" in run("create", "backup", "--role", "admin", passwords=["abc123" * 2] * 2)
+    run("disable", "admin")
+    assert "admin\tadmin\tinactiva" in run("list").splitlines()
+    run("enable", "admin")
+    assert "admin\tadmin\tactiva" in run("list").splitlines()
+    with pytest.raises(SystemExit):
+        run("disable")
+    assert "Falta el usuario" in capsys.readouterr().err
+
+
+def test_rejected_account_creation_leaves_session_reusable(office):
+    _, factory, _ = office
+    with factory() as db:
+        with pytest.raises(ValueError, match="12 a 200"):
+            administer(db, "create", "invitado", "corta")
+        administer(db, "create", "invitado", "clave-para-prueba")
 
 
 @pytest.fixture
