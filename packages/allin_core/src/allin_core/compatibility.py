@@ -84,26 +84,6 @@ def source_profile(row: dict, catalog: dict, corrections: dict) -> dict:
     return fields
 
 
-def _condition_result(condition, field):
-    state = field.get("state")
-    if state == "conflict":
-        return "conflict"
-    if state == "not_applicable":
-        return "false"
-    if state != "known":
-        return "unknown"
-    return "true" if field.get("value_id") in condition["values"] else "false"
-
-
-def _condition_evidence(condition, profile):
-    field = profile.get(condition["attribute"], {})
-    return {
-        **condition,
-        "actual": field.get("value"),
-        "result": _condition_result(condition, field),
-    }
-
-
 def _composed_state(states, *, decisive, default):
     if decisive in states:
         return decisive
@@ -113,19 +93,32 @@ def _composed_state(states, *, decisive, default):
 
 
 def _branch_evidence(branch, profile):
-    conditions = [_condition_evidence(condition, profile) for condition in branch]
-    state = _composed_state(
-        [item["result"] for item in conditions], decisive="false", default="true"
-    )
+    conditions = []
+    states = []
+    for condition in branch:
+        field = profile.get(condition["attribute"], {})
+        state = field.get("state")
+        if state == "known":
+            result = "true" if field.get("value_id") in condition["values"] else "false"
+        elif state == "conflict":
+            result = "conflict"
+        elif state == "not_applicable":
+            result = "false"
+        else:
+            result = "unknown"
+        conditions.append({**condition, "actual": field.get("value"), "result": result})
+        states.append(result)
+    state = _composed_state(states, decisive="false", default="true")
     return {"conditions": conditions, "result": state}
 
 
 def branches_result(branches: list[list[dict]], profile: dict) -> tuple[str, list]:
     """Evaluate OR alternatives and AND predicates with their full evidence."""
     evidence = [_branch_evidence(branch, profile) for branch in branches]
-    state = _composed_state(
-        [branch["result"] for branch in evidence], decisive="true", default="false"
-    )
+    if not evidence:
+        return "false", evidence
+    states = [branch["result"] for branch in evidence]
+    state = _composed_state(states, decisive="true", default="false")
     return state, evidence
 
 
