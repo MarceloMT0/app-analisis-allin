@@ -309,6 +309,60 @@ def get_vehicle_outputs(
     )
 
 
+def _exact_filter_keys(values):
+    return {key.upper() for value in values or () if (key := normalize_identifier(value))}
+
+
+def _published_component_page(session, run, query, systems, offset, limit):
+    statement = query_rows(run.id, "ficha-index")
+    needle = normalize_identifier(query).upper()
+    if needle:
+        statement = statement.where(
+            search_fields_condition(
+                (
+                    PublishedQueryData.payload["component"].as_string(),
+                    PublishedQueryData.payload["system"].as_string(),
+                ),
+                needle,
+                joined=True,
+            )
+        )
+    systems_filter = _exact_filter_keys(systems)
+    if systems_filter:
+        statement = statement.where(
+            func.upper(PublishedQueryData.payload["system"].as_string()).in_(systems_filter)
+        )
+    total = session.scalar(select(func.count()).select_from(statement.subquery()))
+    system_option = PublishedQueryData.payload["system"].as_string().label("system_option")
+    options = session.scalars(
+        query_rows(run.id, "ficha-index")
+        .with_only_columns(system_option)
+        .distinct()
+        .order_by(system_option)
+    )
+    items = [
+        row.payload for row in session.scalars(
+            statement.order_by(PublishedQueryData.identity).offset(offset).limit(limit)
+        )
+    ]
+    return items, total, [value for value in options if value]
+
+
+def _component_page_from_sheets(rows, query, systems, offset, limit):
+    index = build_component_fleet_index(rows)
+    options = sorted({item["system"] for item in index if item["system"]})
+    system_keys = _exact_filter_keys(systems)
+    if system_keys:
+        index = [item for item in index if item["system"].upper() in system_keys]
+    pattern = text_search(normalize_identifier(query))
+    if not pattern.unrestricted:
+        index = [
+            item for item in index
+            if pattern.matches_fields((item["component"], item["system"]), joined=True)
+        ]
+    return index[offset : offset + limit], len(index), options
+
+
 @router.get("/componentes", response_model=FichaComponentPanelRead)
 def list_ficha_components(
     session: DatabaseSession,
@@ -322,108 +376,89 @@ def list_ficha_components(
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
 ) -> FichaComponentPanelRead:
     batch, run = _ficha_publication(session, calculation_id)
-    if search_codes:
+    available = False
+    if run is None:
+        items, total, systems = [], 0, []
+    elif search_codes:
         from allin_api.fleet_parts import search_parts
 
-        filtered, systems, available = (
-            search_parts(
-                session,
-                run,
-                lambda: _fleet_source_rows(session, batch.id, run.id),
-                query,
-                system or [],
-            )
-            if run
-            else ([], [], False)
+        filtered, systems, available = search_parts(
+            session, run, lambda: _fleet_source_rows(session, batch.id, run.id), query, system or []
         )
-        return FichaComponentPanelRead(
-            items=filtered[offset : offset + limit],
-            total=len(filtered),
-            offset=offset,
-            limit=limit,
-            systems=systems,
-            code_search_available=available,
-            batch_key=batch.batch_key,
-            calculated_at=run.published_at if run else None,
-            calculation_id=run.id if run else None,
+        items, total = filtered[offset : offset + limit], len(filtered)
+    elif get_payload(session, run.id, "ready"):
+        items, total, systems = _published_component_page(
+            session, run, query, system, offset, limit
         )
-    prepared = run and get_payload(session, run.id, "ready")
-    if prepared:
-        statement = query_rows(run.id, "ficha-index")
-        needle = normalize_identifier(query).upper()
-        if needle:
-            statement = statement.where(
-                search_fields_condition(
-                    (
-                        PublishedQueryData.payload["component"].as_string(),
-                        PublishedQueryData.payload["system"].as_string(),
-                    ),
-                    needle,
-                    joined=True,
-                )
-            )
-        systems_filter = [
-            normalize_identifier(v).upper() for v in system or [] if normalize_identifier(v)
-        ]
-        if systems_filter:
-            statement = statement.where(
-                func.upper(PublishedQueryData.payload["system"].as_string()).in_(systems_filter)
-            )
-        total = session.scalar(select(func.count()).select_from(statement.subquery()))
-        system_option = PublishedQueryData.payload["system"].as_string().label("system_option")
-        options = list(
-            session.scalars(
-                select(system_option)
-                .where(
-                    PublishedQueryData.calculation_run_id
-                    == product_run_id(session, run.id, "ficha_queries"),
-                    PublishedQueryData.kind == "ficha-index",
-                )
-                .distinct()
-                .order_by(system_option)
-            )
+    else:
+        items, total, systems = _component_page_from_sheets(
+            _fleet_source_rows(session, batch.id, run.id), query, system, offset, limit
         )
-        return FichaComponentPanelRead(
-            items=[
-                r.payload
-                for r in session.scalars(
-                    statement.order_by(PublishedQueryData.identity).offset(offset).limit(limit)
-                )
-            ],
-            total=total,
-            offset=offset,
-            limit=limit,
-            systems=[v for v in options if v],
-            batch_key=batch.batch_key,
-            calculated_at=run.published_at,
-            calculation_id=run.id,
-        )
-    index = (
-        build_component_fleet_index(_fleet_source_rows(session, batch.id, run.id)) if run else []
-    )
-    systems = sorted({item["system"] for item in index if item["system"]})
-    pattern = text_search(normalize_identifier(query))
-    system_key = {
-        normalize_identifier(value).upper() for value in system or [] if normalize_identifier(value)
-    }
-    filtered = index
-    if system_key:
-        filtered = [item for item in filtered if item["system"].upper() in system_key]
-    if not pattern.unrestricted:
-        filtered = [
-            item for item in filtered
-            if pattern.matches_fields((item["component"], item["system"]), joined=True)
-        ]
     return FichaComponentPanelRead(
-        items=filtered[offset : offset + limit],
-        total=len(filtered),
+        items=items,
+        total=total,
         offset=offset,
         limit=limit,
         systems=systems,
+        code_search_available=available,
         batch_key=batch.batch_key,
         calculated_at=run.published_at if run else None,
         calculation_id=run.id if run else None,
     )
+
+
+def _manual_comparison_selection(scope, selected_components, selected_systems):
+    if scope == "preventive_plan" and (selected_components or selected_systems):
+        raise HTTPException(422, "Elige planes preventivos o componentes individuales.")
+    if scope == "manual" and not selected_components:
+        raise HTTPException(422, "Selecciona al menos un componente.")
+    if len(selected_components) != len(selected_systems):
+        raise HTTPException(422, "Cada componente debe incluir su sistema.")
+    if any(len(value) > 200 for value in [*selected_components, *selected_systems]):
+        raise HTTPException(422, "El nombre del componente o sistema es demasiado largo.")
+    return list(zip(selected_components, selected_systems, strict=True))
+
+
+def _comparison_inputs(session, batch, run, scope, manual):
+    prepared = run and get_payload(session, run.id, "ready")
+    legacy_sources = _fleet_source_rows(session, batch.id, run.id) if run and not prepared else []
+    if scope == "preventive_plan":
+        from allin_core.component_fleet_sheet import planned_component_selections
+
+        index = (
+            (row.payload for row in session.scalars(query_rows(run.id, "ficha-index")))
+            if prepared
+            else build_component_fleet_index(legacy_sources)
+        )
+        selections = planned_component_selections(index)
+    else:
+        selections = manual
+    source_rows = ficha_sources(session, run.id, selections) if prepared else legacy_sources
+    return source_rows, selections
+
+
+def _matching_comparison_rows(items, family, operational_status):
+    family_key = _exact_filter_keys(family)
+    status_key = _exact_filter_keys(operational_status)
+    return [
+        item
+        for item in items
+        if (not family_key or (item["family"] or "").upper() in family_key)
+        and (not status_key or (item["operational_status"] or "").upper() in status_key)
+    ]
+
+
+def _fleet_options(rows, field):
+    return sorted({value for row in rows if (value := normalize_identifier(row.get(field)))})
+
+
+def _page_evidence_codes(page):
+    return {
+        code
+        for vehicle in page
+        for item in vehicle["components"]
+        for code in (item.get("progress", {}).get("evidence") or {}).get("codes", [])
+    }
 
 
 @router.get("/componentes/comparacion", response_model=FichaCriticalComparisonRead)
@@ -447,83 +482,26 @@ def compare_ficha_components(
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
 ) -> FichaCriticalComparisonRead:
-    selected_components = components or []
-    selected_systems = systems or []
-    if scope == "preventive_plan" and (selected_components or selected_systems):
-        raise HTTPException(422, "Elige planes preventivos o componentes individuales.")
-    if scope == "manual" and not selected_components:
-        raise HTTPException(422, "Selecciona al menos un componente.")
-    if len(selected_components) != len(selected_systems):
-        raise HTTPException(422, "Cada componente debe incluir su sistema.")
-    if any(len(value) > 200 for value in [*selected_components, *selected_systems]):
-        raise HTTPException(422, "El nombre del componente o sistema es demasiado largo.")
-
+    manual = _manual_comparison_selection(scope, components or [], systems or [])
     batch, run = _ficha_publication(session, calculation_id)
-    prepared = run and get_payload(session, run.id, "ready")
-    legacy_sources = _fleet_source_rows(session, batch.id, run.id) if run and not prepared else []
-    if scope == "preventive_plan":
-        from allin_core.component_fleet_sheet import planned_component_selections
-
-        index = (
-            [row.payload for row in session.scalars(query_rows(run.id, "ficha-index"))]
-            if prepared
-            else build_component_fleet_index(legacy_sources)
-        )
-        selections = planned_component_selections(index)
-    else:
-        selections = list(zip(selected_components, selected_systems, strict=True))
-    source_rows = ficha_sources(session, run.id, selections) if prepared else legacy_sources
+    source_rows, selections = _comparison_inputs(session, batch, run, scope, manual)
     comparison = build_critical_component_comparison(
         source_rows,
         selections=selections,
         included_states=states,
         sort=sort,
     )
-    family_key = {
-        normalize_identifier(value).upper() for value in family or [] if normalize_identifier(value)
-    }
-    status_key = {
-        normalize_identifier(value).upper()
-        for value in operational_status or []
-        if normalize_identifier(value)
-    }
-    filtered = [
-        item
-        for item in comparison["items"]
-        if (not family_key or (item["family"] or "").upper() in family_key)
-        and (not status_key or (item["operational_status"] or "").upper() in status_key)
-    ]
+    filtered = _matching_comparison_rows(comparison["items"], family, operational_status)
     page = filtered[offset : offset + limit]
     return FichaCriticalComparisonRead(
         **{key: value for key, value in comparison.items() if key != "items"},
         items=page,
-        code_descriptions=preferred_descriptions(
-            session,
-            batch.id,
-            {
-                code
-                for vehicle in page
-                for item in vehicle["components"]
-                for code in (item.get("progress", {}).get("evidence") or {}).get("codes", [])
-            },
-        ),
+        code_descriptions=preferred_descriptions(session, batch.id, _page_evidence_codes(page)),
         total=len(filtered),
         offset=offset,
         limit=limit,
-        families=sorted(
-            {
-                normalize_identifier(item.get("family"))
-                for item in source_rows
-                if normalize_identifier(item.get("family"))
-            }
-        ),
-        operational_statuses=sorted(
-            {
-                normalize_identifier(item.get("operational_status"))
-                for item in source_rows
-                if normalize_identifier(item.get("operational_status"))
-            }
-        ),
+        families=_fleet_options(source_rows, "family"),
+        operational_statuses=_fleet_options(source_rows, "operational_status"),
         state_options=[
             {"value": value.value, "label": label} for value, label in CRITICAL_STATE_LABELS.items()
         ],
