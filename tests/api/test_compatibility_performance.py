@@ -1,5 +1,7 @@
 """Scoped compatibility reads preserve inherited and reassigned policy evidence."""
 
+from types import SimpleNamespace
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -11,14 +13,93 @@ from allin_persistence import (
     ComponentVariant,
     ComponentWorkspaceSettings,
     ImportBatch,
+    ImportedSourceRow,
     TechnicalAlias,
     TechnicalValue,
 )
-from allin_persistence.compatibility import declarations, save_policy, save_variant
+from allin_persistence.compatibility import declarations, oil_proposals, save_policy, save_variant
+from allin_persistence.erp_summary import prepare_erp
 from allin_worker.compatibility import seed_oils
 from sqlalchemy import event, select
 from test_compatibility_api import PREFIX, request
 from test_compatibility_api import db as db
+
+
+@pytest.mark.parametrize("prepared", [False, True])
+def test_oil_review_only_reads_policies_for_matching_catalog_codes(db, prepared):
+    factory, _, batch_id = db
+    with factory() as session:
+        _verify_oil_review_scope(session, batch_id, prepared, [2])
+
+
+def _verify_oil_review_scope(session, batch_id, prepared, expected_reads):
+    actor = Actor(id=uuid4(), display_name="QA")
+    subject = CompatibilitySubject(component="ACEITE MOTOR", system="MOTOR")
+    session.add_all([actor, subject])
+    session.flush()
+    labels = {"OIL10": "ACEITE 10W40", "OIL15": "ACEITE 15W40"}
+    evidence = {
+        "OIL10": {"descriptions": [labels["OIL10"]]},
+        "OIL15": {},
+        **{f"UNRELATED-{index}": {} for index in range(32)},
+    }
+    session.add_all(
+        CompatibilityPolicy(
+            code=code,
+            subject_id=subject.id,
+            updated_by=actor.id,
+            evidence=details,
+            is_active=False,
+            reason="QA",
+        )
+        for code, details in evidence.items()
+    )
+    session.add_all(
+        ImportedSourceRow(
+            batch_id=batch_id,
+            source_alias="Salidas",
+            source_row_number=index,
+            payload={"Codigo Producto": code, "Descripcion": label},
+        )
+        for index, (code, label) in enumerate(labels.items(), start=2)
+    )
+    if prepared:
+        prepare_erp(session, batch_id)
+    session.commit()
+
+    oil = SimpleNamespace(effective_component="aceite motor", effective_system="motor", erp_name="")
+    unknown = SimpleNamespace(
+        effective_component="ACEITE MOTOR", effective_system="MOTOR", erp_name="ACEITE SIN GRADO"
+    )
+    other = SimpleNamespace(effective_component="ACEITE MOTOR", effective_system="CAJA")
+    catalog = {"OIL10": oil, "OIL15": oil, "UNKNOWN": unknown, "UNRELATED-0": other}
+    reads = []
+
+    def count_policy_rows(method):
+        def observe(statement, *args, **kwargs):
+            result = method(statement, *args, **kwargs)
+            if CompatibilityPolicy.__tablename__ in str(statement):
+                rows = result.all()
+                reads.append(len(rows))
+                return iter(rows)
+            return result
+
+        return observe
+
+    with (
+        patch.object(session, "execute", count_policy_rows(session.execute)),
+        patch.object(session, "scalars", count_policy_rows(session.scalars)),
+    ):
+        proposals = oil_proposals(session, batch_id, catalog)
+        assert oil_proposals(session, batch_id, {"UNRELATED-0": other}) == []
+
+    assert [(row["code"], row["grade"], row["descriptions"]) for row in proposals] == [
+        ("OIL15", "15W40", [labels["OIL15"]]),
+        ("UNKNOWN", None, ["ACEITE SIN GRADO"]),
+    ]
+    assert [row["existing_policy"] for row in proposals] == [True, False]
+    assert [row["description_changed"] for row in proposals] == [True, False]
+    assert reads == expected_reads
 
 
 def test_scoped_read_skips_unrelated_policies_but_keeps_inheritance_and_conflicts(db, monkeypatch):

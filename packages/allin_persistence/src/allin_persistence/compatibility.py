@@ -674,56 +674,70 @@ def save_variant(session, batch, actor, data, identity=None):
     return result
 
 
+def _oil_descriptions(session, batch_id, codes):
+    from allin_persistence.erp_summary import raw_descriptions
+
+    prepared = raw_descriptions(session, batch_id, codes)
+    if prepared is not None:
+        return prepared
+    code_column = func.upper(func.trim(ImportedSourceRow.payload["Codigo Producto"].as_string()))
+    description = ImportedSourceRow.payload["Descripcion"].as_string()
+    descriptions = {}
+    for code, label in session.execute(
+        select(code_column, description)
+        .where(
+            ImportedSourceRow.batch_id == batch_id,
+            ImportedSourceRow.source_alias == "Salidas",
+            code_column.in_(codes),
+        )
+        .distinct()
+    ):
+        if label:
+            descriptions.setdefault(code, []).append(label)
+    return descriptions
+
+
+def _oil_proposal(code, labels, evidence):
+    changed = evidence is not None and evidence.get("descriptions") != labels
+    if evidence is not None and not changed:
+        return None
+    grade = oil_grade(labels)
+    return {
+        "code": code,
+        "grade": grade,
+        "descriptions": labels,
+        "existing_policy": evidence is not None,
+        "description_changed": changed,
+        "reason": "Revisar viscosidad"
+        if grade is None
+        else "Propuesta pendiente; no modifica la declaración vigente",
+    }
+
+
 def oil_proposals(session, batch_id, catalog=None):
     """Review only: future description changes never overwrite approved rules."""
-    catalog = {
+    catalog = effective_catalog(session, batch_id) if catalog is None else catalog
+    oils = {
         code: item
-        for code, item in (
-            catalog if catalog is not None else effective_catalog(session, batch_id)
-        ).items()
+        for code, item in catalog.items()
         if normalized(item.effective_component) == "ACEITE MOTOR"
         and normalized(item.effective_system) == "MOTOR"
     }
-    if not catalog:
+    if not oils:
         return []
-    from allin_persistence.erp_summary import raw_descriptions
-
-    descriptions = raw_descriptions(session, batch_id, catalog)
-    if descriptions is None:
-        code_column = func.upper(
-            func.trim(ImportedSourceRow.payload["Codigo Producto"].as_string())
+    descriptions = _oil_descriptions(session, batch_id, oils)
+    policies = {
+        code: evidence
+        for code, evidence in session.execute(
+            select(CompatibilityPolicy.code, CompatibilityPolicy.evidence).where(
+                CompatibilityPolicy.code.in_(oils)
+            )
         )
-        description = ImportedSourceRow.payload["Descripcion"].as_string()
-        descriptions = {}
-        for code, label in session.execute(
-            select(code_column, description)
-            .where(
-                ImportedSourceRow.batch_id == batch_id,
-                ImportedSourceRow.source_alias == "Salidas",
-                code_column.in_(catalog),
-            )
-            .distinct()
-        ):
-            if label:
-                descriptions.setdefault(code, []).append(label)
-    policies = {row.code: row for row in session.scalars(select(CompatibilityPolicy))}
+    }
     proposals = []
-    for code, item in catalog.items():
+    for code, item in oils.items():
         labels = sorted(set(descriptions.get(code) or [item.erp_name]))
-        grade = oil_grade(labels)
-        policy = policies.get(code)
-        changed = bool(policy and policy.evidence.get("descriptions") != labels)
-        if not policy or changed:
-            proposals.append(
-                {
-                    "code": code,
-                    "grade": grade,
-                    "descriptions": labels,
-                    "existing_policy": bool(policy),
-                    "description_changed": changed,
-                    "reason": "Revisar viscosidad"
-                    if grade is None
-                    else "Propuesta pendiente; no modifica la declaración vigente",
-                }
-            )
+        proposal = _oil_proposal(code, labels, policies.get(code))
+        if proposal is not None:
+            proposals.append(proposal)
     return proposals
