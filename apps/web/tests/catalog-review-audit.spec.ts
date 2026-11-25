@@ -1,4 +1,5 @@
 import { expect, test } from './officeFixture';
+import { workspaceFixture } from './workspaceFixture';
 
 test('a saved technical catalog page still shows the last results after values are removed', async ({
   page,
@@ -132,4 +133,451 @@ test('an observation switches to another affected bus without losing its review 
     'href',
     returnTo,
   );
+});
+
+test('outputs below the minimum preserve their publication and explain the threshold', async ({
+  page,
+}) => {
+  const run = 'run-small-outputs';
+  const scope = { component: 'ACEITE MOTOR', system: 'MOTOR' };
+  const smallReads: URLSearchParams[] = [];
+  await page.route('**/preventivos/publicaciones/estado', (route) =>
+    route.fulfill({
+      json: {
+        batch_key: 'QA',
+        publications: { preventive_status: { status: 'updated', calculation_id: run } },
+        revisions: {},
+        active: false,
+        import: null,
+      },
+    }),
+  );
+  await page.route('**/ficha/componentes/detalle?*', (route) =>
+    route.fulfill({
+      json: {
+        ...scope,
+        items: [
+          {
+            padron: 'QA-1',
+            plate: 'QA',
+            family: 'QA',
+            operational_status: 'OPERATIVO',
+            state: 'Vigente',
+            planned: true,
+            catalog_codes: ['OIL'],
+            plan_codes: [],
+            last_codes: [],
+            progress: { frequency_km: 1000, distance_km: 200, remaining_km: 800, evidence: null },
+          },
+        ],
+        code_options: ['OIL'],
+        code_descriptions: { OIL: 'Aceite de prueba' },
+        vehicle_count: 1,
+        attention_count: 0,
+        total: 1,
+        offset: 0,
+        limit: 25,
+        families: ['QA'],
+        state_counts: { Vigente: 1 },
+        calculation_id: run,
+        batch_key: 'QA',
+      },
+    }),
+  );
+  await page.route('**/ficha/padrones/QA-1/ultimas-salidas?*', (route) =>
+    route.fulfill({ json: { items: [], calculation_id: run } }),
+  );
+  await page.route('**/ficha/padrones/QA-1/salidas-bajo-minimo?*', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    smallReads.push(params);
+    const second = params.get('offset') === '10';
+    return route.fulfill({
+      json: {
+        available: true,
+        total: 11,
+        calculation_id: run,
+        items: [
+          {
+            date: '2026-01-01',
+            work_order: second ? '' : 'QA-OT-1',
+            code: 'OIL',
+            description: second ? 'Segunda página' : 'Primera página',
+            quantity: 1,
+            minimum_quantity: 2,
+            units: second ? ['L', 'GLN'] : ['L'],
+          },
+        ],
+      },
+    });
+  });
+  await page.goto(
+    `/app/flota/estado-piezas/detalle?${new URLSearchParams({
+      entity_component: scope.component,
+      entity_system: scope.system,
+      pieceVehicle: 'QA-1',
+      partsCalculation: run,
+    })}`,
+  );
+  const modal = page.getByRole('dialog', { name: scope.component, exact: true });
+  await modal.getByText('Salidas por debajo del mínimo (11)', { exact: true }).click();
+  const table = modal.getByRole('table', {
+    name: 'Salidas que no alcanzaron la cantidad mínima de cambio',
+  });
+  await expect(table).toContainText('Primera página');
+  await expect(modal).toContainText(
+    'Estas salidas no cuentan como cambio ni reinician el recorrido.',
+  );
+  await modal.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await expect(table).toContainText('Segunda página');
+  await expect(table).toContainText('Unidades mixtas');
+  await expect(modal.getByRole('button', { name: 'Siguiente', exact: true })).toBeDisabled();
+  expect(smallReads.map((params) => params.get('offset'))).toEqual(['0', '10']);
+  expect(smallReads.every((params) => params.get('calculation_id') === run)).toBe(true);
+});
+
+test('replacing distinct family quotas keeps their expected versions and the selected control', async ({
+  page,
+}) => {
+  const scope = { component: 'ACEITE MOTOR', system: 'MOTOR' };
+  const families = ['FAMILIA A', 'FAMILIA B'];
+  let detail: Record<string, unknown> = {
+    group: {
+      ...scope,
+      systems: ['MOTOR'],
+      codes: [],
+      families,
+      issues: [],
+      affected_vehicle_count: 1,
+    },
+    codes: [],
+    frequencies: [],
+    classification_versions: {},
+    available_families: families,
+    is_in_plan: true,
+    independent_policy: null,
+    output_quota_policies: families.map((family, index) => ({
+      family,
+      policy_type: 'liquid',
+      unit: 'GLN',
+      quota_quantity: null,
+      window_km: 15000,
+      tolerance_percent: 20 + index,
+      minimum_samples: 10,
+      version: index ? 7 : 4,
+      effective_limit: null,
+      reason: '',
+    })),
+  };
+  const writes: Record<string, unknown>[] = [];
+  await page.route('**/preventivos/**', (route) =>
+    route.fulfill({
+      json: { items: [], systems: [], total: 0, batch_key: 'QA' },
+    }),
+  );
+  await workspaceFixture(page, {
+    getDetail: () => detail,
+    setDetail: (value) => {
+      detail = value;
+    },
+    onWrite: (value) => writes.push(value),
+    compatibility: true,
+  });
+  await page.route('**/preventivos/componentes/agrupados/detalle?*', (route) =>
+    route.fulfill({ json: detail }),
+  );
+  await page.goto(
+    `/app/catalogo/componentes/detalle?${new URLSearchParams({
+      entity_component: scope.component,
+      entity_system: scope.system,
+      section: 'control-salidas',
+    })}`,
+  );
+  const control = page.getByRole('region', { name: 'Salidas repetidas', exact: true });
+  await expect(control.getByText('Configuraciones distintas por familia.')).toBeVisible();
+  await control.getByRole('button', { name: 'Editar', exact: true }).click();
+  await control.getByRole('radio', { name: 'Varias unidades', exact: true }).check();
+  const quantity = control.getByLabel('Cantidad instalada por bus');
+  await quantity.fill('');
+  await quantity.fill('3');
+  await control.getByText('Más opciones', { exact: true }).click();
+  await control.getByLabel('Recorrido de respaldo', { exact: true }).fill('13000');
+  await control.getByRole('button', { name: 'Guardar control', exact: true }).click();
+  await expect.poll(() => writes.length).toBe(1);
+  expect(writes[0]).toMatchObject({
+    component: scope.component,
+    policy_type: 'installed_units',
+    unit: 'UND',
+    quota_quantity: 3,
+    window_km: 13000,
+    expected_versions: { 'FAMILIA A': 4, 'FAMILIA B': 7 },
+  });
+  await expect(control.getByText('Configuraciones distintas por familia.')).toHaveCount(0);
+  await expect(control).toContainText('3 UND por bus');
+});
+
+const reviewComponent = 'ACEITE MOTOR';
+const reviewSystem = 'MOTOR';
+const reviewCode = 'QA-OIL';
+const reviewFamily = 'FAMILIA A';
+
+function syntheticWorkspaceDetail() {
+  return {
+    group: {
+      component: reviewComponent,
+      system: reviewSystem,
+      systems: [reviewSystem],
+      codes: [reviewCode],
+      families: [reviewFamily],
+      issues: [],
+      affected_vehicle_count: 1,
+    },
+    codes: [
+      {
+        item: {
+          code: reviewCode,
+          erp_name: 'ACEITE DE PRUEBA',
+          effective_component: reviewComponent,
+          effective_system: reviewSystem,
+          imported_component: reviewComponent,
+          imported_system: reviewSystem,
+          is_active: true,
+          status: 'correct',
+          issues: [],
+          families: [reviewFamily],
+        },
+        erp_descriptions: [],
+      },
+    ],
+    frequencies: [],
+    classification_versions: { [reviewCode]: 2 },
+    available_families: [reviewFamily],
+    is_in_plan: true,
+    independent_policy: null as Record<string, unknown> | null,
+    output_quota_policies: [],
+  };
+}
+
+const componentWorkspacePath = (section: string) =>
+  '/app/catalogo/componentes/detalle?' +
+  new URLSearchParams({
+    entity_component: reviewComponent,
+    entity_system: reviewSystem,
+    section,
+  });
+
+test('adding a technical frequency condition skips retired families and previews the current page', async ({
+  page,
+}) => {
+  const detail = syntheticWorkspaceDetail();
+  const bodyReads: Record<string, unknown>[] = [];
+  const writes: Record<string, unknown>[] = [];
+  await page.route('**/preventivos/**', (route) =>
+    route.fulfill({
+      json: { items: [], systems: [], total: 0, batch_key: 'QA' },
+    }),
+  );
+  await workspaceFixture(page, {
+    getDetail: () => detail,
+    compatibility: true,
+    onWrite: (body) => writes.push(body),
+  });
+  await page.route('**/preventivos/componentes/agrupados/detalle?*', (route) =>
+    route.fulfill({ json: detail }),
+  );
+  await page.route('**/preventivos/componentes/mesa/configuracion?*', (route) =>
+    route.fulfill({
+      json: {
+        settings: {
+          version: 11,
+          keywords: [],
+          dismissed_codes: [],
+          default_alternatives: [],
+          default_frequency_km: 15000,
+          variant_frequencies: {},
+          code_frequencies: { 'QA-LEGACY': 12345 },
+          frequency_exceptions: {},
+        },
+        frequency_results: {
+          component: { km: 15000, origin: 'component' },
+          [reviewCode]: { km: 15000, origin: 'component' },
+        },
+        batch_key: 'QA',
+      },
+    }),
+  );
+  await page.route('**/ficha/catalogo-tecnico', (route) =>
+    route.fulfill({
+      json: {
+        attributes: [
+          { key: 'gearbox_make', label: 'Caja' },
+          { key: 'family', label: 'Familia retirada' },
+          { key: 'engine_make', label: 'Motor' },
+        ],
+        values: [{ id: 'meritor', attribute: 'gearbox_make', label: 'MERITOR' }],
+        aliases: [],
+      },
+    }),
+  );
+  await page.route('**/preventivos/componentes/mesa/frecuencias/simular', (route) => {
+    const body = route.request().postDataJSON();
+    bodyReads.push(body);
+    return route.fulfill({
+      json: {
+        total: 26,
+        batch_key: 'QA',
+        items: [
+          {
+            padron: body.offset ? 'QA-26' : 'QA-01',
+            km: body.offset ? null : 12000,
+            origin: body.offset ? 'component' : 'exception',
+            reason: 'Sin dato técnico',
+          },
+        ],
+      },
+    });
+  });
+  await page.goto(componentWorkspacePath('frecuencias'));
+  await page
+    .getByRole('button', { name: 'Añadir excepción a Frecuencia general', exact: true })
+    .click();
+  const dialog = page.getByRole('dialog', { name: 'Nueva excepción', exact: true });
+  await dialog.getByRole('button', { name: 'Valores 1', exact: true }).click();
+  await dialog.getByRole('checkbox', { name: 'MERITOR', exact: true }).check();
+  await dialog.getByRole('button', { name: 'Valores 1', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Añadir condición', exact: true }).click();
+  const second = dialog.getByRole('combobox', { name: 'Característica 2', exact: true });
+  await expect(second).toHaveValue('engine_make');
+  await second.selectOption('padron');
+  await dialog.getByRole('textbox', { name: 'Valores 2', exact: true }).fill('QA-01, QA-26');
+  await dialog
+    .getByRole('spinbutton', { name: 'Frecuencia de la excepción', exact: true })
+    .fill('12000');
+  await dialog.getByText('Vista previa por vehículo', { exact: true }).click();
+  await dialog.getByRole('button', { name: 'Ver frecuencia', exact: true }).click();
+  await expect(dialog.getByText('QA-01', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await expect(dialog.getByText('QA-26', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Sin dato técnico', { exact: true })).toBeVisible();
+  expect(bodyReads).toMatchObject([
+    {
+      offset: 0,
+      limit: 25,
+      code: reviewCode,
+      expected_version: 11,
+      scope: 'component',
+      frequency_exceptions: [
+        {
+          frequency_km: 12000,
+          conditions: [
+            { attribute: 'gearbox_make', values: ['meritor'] },
+            { attribute: 'padron', values: ['QA-01', 'QA-26'] },
+          ],
+        },
+      ],
+    },
+    { offset: 25, limit: 25, code: reviewCode },
+  ]);
+  await dialog
+    .getByRole('spinbutton', { name: 'Frecuencia de la excepción', exact: true })
+    .fill('13000');
+  await expect(dialog.getByText('QA-26', { exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Cancelar', exact: true }).click();
+  const legacy = page.locator('.cw-legacy-frequencies');
+  await legacy.getByText('Excepciones por código (1)', { exact: true }).click();
+  await legacy.getByRole('button', { name: 'Editar', exact: true }).click();
+  const code = page.getByRole('dialog', { name: 'Editar frecuencia del código', exact: true });
+  await expect(code.getByRole('spinbutton')).toHaveValue('12345');
+  await code.getByRole('spinbutton').fill('17000');
+  await code.getByRole('button', { name: 'Guardar', exact: true }).click();
+  expect(writes).toEqual([
+    expect.objectContaining({ scope: 'code', code: 'QA-LEGACY', frequency_km: 17000 }),
+  ]);
+});
+
+test('workspace code addition and restrictions preserve their versioned writes', async ({
+  page,
+}) => {
+  const detail = syntheticWorkspaceDetail();
+  detail.independent_policy = {
+    version: 3,
+    reason: '',
+    default_frequency_km: null,
+    restrict_codes_by_family: true,
+    code_families: [{ code: reviewCode, families: [reviewFamily] }],
+  };
+  const variant = {
+    id: 'v-qa',
+    name: 'QA-Variante',
+    component: reviewComponent,
+    system: reviewSystem,
+    version: 9,
+    active: true,
+    alternatives: [],
+    exclusions: [],
+  };
+  const writes: Record<string, unknown>[] = [];
+  await page.route('**/preventivos/**', (route) =>
+    route.fulfill({
+      json: { items: [], systems: [], total: 0, batch_key: 'QA' },
+    }),
+  );
+  await workspaceFixture(page, { getDetail: () => detail, compatibility: true });
+  await page.route('**/preventivos/componentes/compatibilidades/configuracion?*', (route) =>
+    route.fulfill({
+      json: {
+        policies: [],
+        variants: [variant],
+        proposals: [],
+        candidates: [],
+        items: [],
+        counts: {},
+        total: 0,
+      },
+    }),
+  );
+  await page.route('**/preventivos/componentes/agrupados**', (route) => {
+    if (route.request().method() === 'POST') writes.push(route.request().postDataJSON());
+    return route.fulfill({ json: detail });
+  });
+  await page.goto(componentWorkspacePath('productos'));
+  await page.getByRole('button', { name: 'Código', exact: true }).click();
+  const add = page.getByRole('dialog', { name: 'Añadir código', exact: true });
+  await add.getByRole('textbox', { name: 'Código ERP', exact: true }).fill(reviewCode);
+  await add.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await expect(add.getByRole('alert')).toContainText('Revisa el código.');
+  await add.getByRole('textbox', { name: 'Código ERP', exact: true }).fill(' qa-added ');
+  await add.getByRole('combobox', { name: 'Variante', exact: true }).selectOption('v-qa');
+  await add.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await expect(add).toHaveCount(0);
+  expect(writes[0]).toMatchObject({
+    codes: ['QA-ADDED', reviewCode],
+    variant_assignments: [
+      { code: 'QA-ADDED', variant_id: 'v-qa', variant_expected_version: 9, expected_version: null },
+    ],
+    independent_policy: {
+      expected_version: 3,
+      restrict_codes_by_family: true,
+      code_families: [
+        { code: reviewCode, families: [reviewFamily] },
+        { code: 'QA-ADDED', families: [reviewFamily] },
+      ],
+    },
+  });
+
+  await page.getByLabel('Opciones del componente', { exact: true }).click();
+  await page.getByRole('button', { name: 'Revisar restricciones anteriores', exact: true }).click();
+  const families = page.getByRole('dialog', { name: 'Familias permitidas', exact: true });
+  await families.getByRole('checkbox', { name: reviewFamily, exact: true }).uncheck();
+  await families.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await expect(families.getByRole('alert')).toContainText('Selecciona al menos una familia');
+  await families.getByRole('checkbox', { name: reviewFamily, exact: true }).check();
+  await families.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await expect(families).toHaveCount(0);
+  expect(writes[1]).toMatchObject({
+    independent_policy: {
+      expected_version: 3,
+      restrict_codes_by_family: true,
+      code_families: [{ code: reviewCode, families: [reviewFamily] }],
+    },
+  });
 });

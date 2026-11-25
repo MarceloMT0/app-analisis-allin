@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { ControlledComponentDetail, IndependentComponentPolicy } from './api';
 import { ErrorBox, Modal } from './ui';
 import type { ComponentVariant } from './technicalApi';
@@ -28,16 +28,7 @@ function policyWrite(value: IndependentComponentPolicy): PolicyWrite {
   const { reason: _reason, version, ...rest } = value;
   return { ...rest, expected_version: version };
 }
-export function WorkspaceEditor({
-  editor,
-  data,
-  systems,
-  variants,
-  busy,
-  error,
-  onClose,
-  onSave,
-}: {
+type EditorProps = {
   editor: Editor;
   data: ControlledComponentDetail;
   systems: string[];
@@ -46,209 +37,264 @@ export function WorkspaceEditor({
   error: Error | null;
   onClose: () => void;
   onSave: (value: Change) => void;
-}) {
-  const policy = data.independent_policy;
-  const [name, setName] = useState(data.group.component);
-  const [system, setSystem] = useState(
-    data.group.system || (data.group.systems.length === 1 ? data.group.systems[0] : ''),
-  );
-  const [code, setCode] = useState('');
-  const [variantId, setVariantId] = useState('');
-  const [families, setFamilies] = useState<Record<string, string[]>>(() =>
-    editor === 'families'
-      ? Object.fromEntries(
-          data.group.codes.map((code) => [
-            code,
-            policy?.code_families.find((row) => row.code === code)?.families ??
-              data.available_families,
-          ]),
-        )
-      : {},
-  );
-  const [restrictFamilies, setRestrictFamilies] = useState(
-    policy?.restrict_codes_by_family ?? false,
-  );
+};
+type EditorFormProps = Pick<EditorProps, 'busy' | 'error' | 'onClose'>;
+
+function WorkspaceEditForm({
+  busy,
+  error,
+  onClose,
+  onSubmit,
+  children,
+}: EditorFormProps & { onSubmit: () => string | void; children: ReactNode }) {
   const [localError, setLocalError] = useState('');
-  const titles = {
-    name: 'Editar componente',
-    add: 'Añadir código',
-    families: 'Familias permitidas',
-  };
+  return (
+    <form
+      className="cw-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        setLocalError(onSubmit() || '');
+      }}
+    >
+      {children}
+      {localError && (
+        <p className="field-error" role="alert">
+          {localError}
+        </p>
+      )}
+      {error && <ErrorBox error={error} />}
+      <div className="cw-save-bar">
+        <button className="button secondary" type="button" disabled={busy} onClick={onClose}>
+          Cancelar
+        </button>
+        <button className="button primary" disabled={busy}>
+          {busy ? 'Guardando…' : 'Guardar'}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function initialSystem(group: ControlledComponentDetail['group']) {
+  return group.system || (group.systems.length === 1 ? group.systems[0] : '');
+}
+
+function WorkspaceNameForm(props: EditorProps) {
+  const { data, systems, onSave } = props;
+  const [name, setName] = useState(data.group.component);
+  const [system, setSystem] = useState(() => initialSystem(data.group));
   function submit() {
-    setLocalError('');
-    if (editor === 'name') {
-      if (!name.trim() || !system.trim()) {
-        setLocalError('Completa nombre y sistema.');
-        return;
-      }
-      onSave({ component: name.trim().toUpperCase(), system: system.trim().toUpperCase() });
-      return;
-    }
-    if (editor === 'add') {
-      const next = [...data.group.codes, code.trim().toUpperCase()];
-      if (!code.trim() || new Set(next).size !== next.length) {
-        setLocalError('Revisa el código.');
-        return;
-      }
-      onSave({
-        codes: next.sort(),
-        ...(variantId
-          ? {
-              variant_assignments: [
-                {
-                  code: code.trim().toUpperCase(),
-                  variant_id: variantId,
-                  variant_expected_version: variants.find((v) => v.id === variantId)!.version,
-                  expected_version: null,
-                },
-              ],
-            }
-          : {}),
-        ...(policy?.restrict_codes_by_family
-          ? {
-              independent_policy: {
-                ...policyWrite(policy),
-                code_families: [
-                  ...policy.code_families,
-                  { code: code.trim().toUpperCase(), families: data.available_families },
-                ],
-              },
-            }
-          : {}),
-      });
-      return;
-    }
-    if (editor === 'families') {
-      if (restrictFamilies && data.group.codes.some((code) => !families[code]?.length)) {
-        setLocalError('Selecciona al menos una familia por código.');
-        return;
-      }
-      onSave({
-        independent_policy: {
-          ...policyWrite(policy!),
-          restrict_codes_by_family: restrictFamilies,
-          code_families: restrictFamilies
-            ? data.group.codes.map((code) => ({ code, families: families[code] }))
-            : [],
-        },
-      });
-      return;
-    }
+    const component = name.trim().toUpperCase();
+    const nextSystem = system.trim().toUpperCase();
+    if (!component || !nextSystem) return 'Completa nombre y sistema.';
+    onSave({ component, system: nextSystem });
   }
   return (
+    <WorkspaceEditForm {...props} onSubmit={submit}>
+      <div className="cw-fields">
+        <label>
+          Nombre <input required value={name} onChange={(event) => setName(event.target.value)} />
+        </label>
+        <label>
+          Sistema
+          <input
+            required
+            aria-label="Sistema"
+            list="cw-systems"
+            value={system}
+            onChange={(event) => setSystem(event.target.value)}
+          />
+          <datalist id="cw-systems">
+            {systems.map((value) => (
+              <option key={value}>{value}</option>
+            ))}
+          </datalist>
+        </label>
+      </div>
+    </WorkspaceEditForm>
+  );
+}
+
+function addition(
+  code: string,
+  data: ControlledComponentDetail,
+  variant?: ComponentVariant,
+): Change {
+  const next: Change = { codes: [...data.group.codes, code].sort() };
+  if (variant) {
+    next.variant_assignments = [
+      {
+        code,
+        variant_id: variant.id,
+        variant_expected_version: variant.version,
+        expected_version: null,
+      },
+    ];
+  }
+  const policy = data.independent_policy;
+  if (policy?.restrict_codes_by_family) {
+    next.independent_policy = {
+      ...policyWrite(policy),
+      code_families: [...policy.code_families, { code, families: data.available_families }],
+    };
+  }
+  return next;
+}
+
+function WorkspaceAddForm(props: EditorProps) {
+  const { data, variants, onSave } = props;
+  const [code, setCode] = useState('');
+  const [variantId, setVariantId] = useState('');
+  const [system] = useState(() => initialSystem(data.group));
+  function submit() {
+    const trimmed = code.trim().toUpperCase();
+    const next = [...data.group.codes, trimmed];
+    if (!trimmed || new Set(next).size !== next.length) return 'Revisa el código.';
+    const variant = variants.find((option) => option.id === variantId);
+    if (variantId && !variant) return 'La variante ya no está disponible.';
+    onSave(addition(trimmed, data, variant));
+  }
+  return (
+    <WorkspaceEditForm {...props} onSubmit={submit}>
+      <label>
+        Código ERP
+        <input
+          required
+          autoFocus
+          value={code}
+          onChange={(event) => setCode(event.target.value.toUpperCase())}
+        />
+      </label>
+      <label>
+        Variante
+        <select value={variantId} onChange={(event) => setVariantId(event.target.value)}>
+          <option value="">Sin variante</option>
+          {variants
+            .filter((variant) => variant.system === system)
+            .map((variant) => (
+              <option key={variant.id} value={variant.id}>
+                {variant.name}
+              </option>
+            ))}
+        </select>
+      </label>
+    </WorkspaceEditForm>
+  );
+}
+
+type FamiliesByCode = Record<string, string[]>;
+
+function initialFamilies(data: ControlledComponentDetail) {
+  const assigned = new Map(
+    data.independent_policy?.code_families.map(({ code, families }) => [code, families]),
+  );
+  return Object.fromEntries(
+    data.group.codes.map((code) => [code, assigned.get(code) ?? data.available_families]),
+  );
+}
+
+function FamilyCodeOptions({
+  code,
+  families,
+  selected,
+  onChange,
+}: {
+  code: string;
+  families: string[];
+  selected: string[];
+  onChange: (family: string, checked: boolean) => void;
+}) {
+  return (
+    <fieldset className="cw-family-options">
+      <legend>{code}</legend>
+      {families.map((family) => (
+        <label key={family}>
+          <input
+            type="checkbox"
+            checked={selected.includes(family)}
+            onChange={(event) => onChange(family, event.target.checked)}
+          />
+          {family}
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
+function selectionsFor(codes: string[], families: FamiliesByCode, restricted: boolean) {
+  return restricted ? codes.map((code) => ({ code, families: families[code] })) : [];
+}
+
+function WorkspaceFamiliesForm(props: EditorProps) {
+  const { data, onSave } = props;
+  const policy = data.independent_policy;
+  const [families, setFamilies] = useState<FamiliesByCode>(() => initialFamilies(data));
+  const [restricted, setRestricted] = useState(policy?.restrict_codes_by_family ?? false);
+  const codes = data.group.codes;
+  function submit() {
+    const codeFamilies = selectionsFor(codes, families, restricted);
+    if (codeFamilies.some((entry) => !entry.families.length))
+      return 'Selecciona al menos una familia por código.';
+    if (!policy) return;
+    onSave({
+      independent_policy: {
+        ...policyWrite(policy),
+        restrict_codes_by_family: restricted,
+        code_families: codeFamilies,
+      },
+    });
+  }
+  function select(code: string, family: string, checked: boolean) {
+    setFamilies((current) => ({
+      ...current,
+      [code]: checked
+        ? [...current[code], family]
+        : current[code].filter((value) => value !== family),
+    }));
+  }
+  return (
+    <WorkspaceEditForm {...props} onSubmit={submit}>
+      <label className="cw-inline-check">
+        <input
+          type="checkbox"
+          checked={restricted}
+          onChange={(event) => setRestricted(event.target.checked)}
+        />
+        Limitar por familia
+      </label>
+      {restricted &&
+        codes.map((code) => (
+          <FamilyCodeOptions
+            key={code}
+            code={code}
+            families={data.available_families}
+            selected={families[code]}
+            onChange={(family, checked) => select(code, family, checked)}
+          />
+        ))}
+    </WorkspaceEditForm>
+  );
+}
+
+const editorModes = {
+  name: { title: 'Editar componente', Form: WorkspaceNameForm },
+  add: { title: 'Añadir código', Form: WorkspaceAddForm },
+  families: { title: 'Familias permitidas', Form: WorkspaceFamiliesForm },
+};
+
+export function WorkspaceEditor(props: EditorProps) {
+  const { editor, data, onClose, busy } = props;
+  const { title, Form } = editorModes[editor];
+  return (
     <Modal
-      title={titles[editor]}
+      title={title}
       description={data.group.component}
       open
       onClose={onClose}
       layer={1}
       busy={busy}
     >
-      <form
-        className="cw-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          submit();
-        }}
-      >
-        {editor === 'name' && (
-          <div className="cw-fields">
-            <label>
-              Nombre
-              <input required value={name} onChange={(e) => setName(e.target.value)} />
-            </label>
-            <label>
-              Sistema
-              <input
-                required
-                aria-label="Sistema"
-                list="cw-systems"
-                value={system}
-                onChange={(e) => setSystem(e.target.value)}
-              />
-              <datalist id="cw-systems">
-                {systems.map((value) => (
-                  <option key={value}>{value}</option>
-                ))}
-              </datalist>
-            </label>
-          </div>
-        )}
-        {editor === 'add' && (
-          <>
-            <label>
-              Código ERP
-              <input
-                required
-                autoFocus
-                value={code}
-                onChange={(e) => setCode(e.target.value.toUpperCase())}
-              />
-            </label>
-            <label>
-              Variante
-              <select value={variantId} onChange={(e) => setVariantId(e.target.value)}>
-                <option value="">Sin variante</option>
-                {variants
-                  .filter((v) => v.system === system)
-                  .map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.name}
-                    </option>
-                  ))}
-              </select>
-            </label>
-          </>
-        )}
-        {editor === 'families' && (
-          <label className="cw-inline-check">
-            <input
-              type="checkbox"
-              checked={restrictFamilies}
-              onChange={(e) => setRestrictFamilies(e.target.checked)}
-            />
-            Limitar por familia
-          </label>
-        )}
-        {editor === 'families' &&
-          restrictFamilies &&
-          data.group.codes.map((code) => (
-            <fieldset className="cw-family-options" key={code}>
-              <legend>{code}</legend>
-              {data.available_families.map((family) => (
-                <label key={family}>
-                  <input
-                    type="checkbox"
-                    checked={families[code]?.includes(family) ?? false}
-                    onChange={(e) =>
-                      setFamilies((current) => ({
-                        ...current,
-                        [code]: e.target.checked
-                          ? [...(current[code] ?? []), family]
-                          : (current[code] ?? []).filter((value) => value !== family),
-                      }))
-                    }
-                  />
-                  {family}
-                </label>
-              ))}
-            </fieldset>
-          ))}
-        {localError && (
-          <p className="field-error" role="alert">
-            {localError}
-          </p>
-        )}
-        {error && <ErrorBox error={error} />}
-        <div className="cw-save-bar">
-          <button className="button secondary" type="button" disabled={busy} onClick={onClose}>
-            Cancelar
-          </button>
-          <button className="button primary" disabled={busy}>
-            {busy ? 'Guardando…' : 'Guardar'}
-          </button>
-        </div>
-      </form>
+      <Form {...props} />
     </Modal>
   );
 }

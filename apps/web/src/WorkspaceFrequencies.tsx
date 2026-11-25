@@ -8,20 +8,7 @@ import type { FrequencyException, WorkspaceData, WorkspacePatch } from './compon
 import { WorkspaceMenu } from './WorkspaceMenu';
 import { WorkspaceFrequencyException, frequencyConditions } from './WorkspaceFrequencyException';
 
-export function WorkspaceFrequencies({
-  data,
-  system,
-  workspace,
-  variants,
-  policies,
-  catalog,
-  onPatch,
-  busy,
-  error,
-  initialCode,
-  onEdited,
-  active = true,
-}: {
+type FrequenciesProps = {
   data: ControlledComponentDetail;
   system: string;
   workspace: WorkspaceData;
@@ -34,42 +21,52 @@ export function WorkspaceFrequencies({
   initialCode?: string;
   onEdited: () => void;
   active?: boolean;
-}) {
-  const initialVariant = policies.find(
-    (p) => p.code === initialCode && !p.association_conflict,
+};
+
+type FrequencyScope = 'component' | 'variant';
+type FrequencyEditing = { scope: FrequencyScope; id: string; value: string };
+type ExceptionEditor = { variant: ComponentVariant | null; item: FrequencyException | null };
+type ExceptionRemoval = { variant: ComponentVariant | null; item: FrequencyException };
+type CodeEdit = { codes: string[]; value: string };
+
+function initialFrequency({
+  initialCode,
+  policies,
+  workspace,
+}: FrequenciesProps): FrequencyEditing | null {
+  if (!initialCode) return null;
+  const variant = policies.find(
+    (item) => item.code === initialCode && !item.association_conflict,
   )?.variant_id;
-  const [editing, setEditing] = useState<{
-    scope: 'component' | 'variant';
-    id: string;
-    value: string;
-  } | null>(() =>
-    initialCode
-      ? {
-          scope: initialVariant ? 'variant' : 'component',
-          id: initialVariant ?? 'component',
-          value: String(workspace.frequency_results[initialVariant ?? 'component']?.km ?? ''),
-        }
-      : null,
-  );
-  const [exception, setException] = useState<{
-    variant: ComponentVariant | null;
-    item: FrequencyException | null;
-  } | null>(null);
-  const [deleting, setDeleting] = useState<{
-    variant: ComponentVariant | null;
-    item: FrequencyException;
-  } | null>(null);
-  const [codeEdit, setCodeEdit] = useState<{ codes: string[]; value: string } | null>(null);
-  if (!active) return null;
-  const rules = (variant: ComponentVariant | null) =>
-    workspace.settings.frequency_exceptions?.[variant?.id ?? 'component'] ?? [];
-  const patch = (scope: 'component' | 'variant', id: string, km: number | null) =>
+  const id = variant ?? 'component';
+  return {
+    scope: variant ? 'variant' : 'component',
+    id,
+    value: String(workspace.frequency_results[id]?.km ?? ''),
+  };
+}
+
+function frequencyRules(workspace: WorkspaceData, variant: ComponentVariant | null) {
+  return workspace.settings.frequency_exceptions?.[variant?.id ?? 'component'] ?? [];
+}
+
+function useFrequencyActions(props: FrequenciesProps) {
+  const { workspace, variants, onPatch } = props;
+  const [editing, setEditing] = useState(() => initialFrequency(props));
+  const [exception, setException] = useState<ExceptionEditor | null>(null);
+  const [deleting, setDeleting] = useState<ExceptionRemoval | null>(null);
+  const [codeEdit, setCodeEdit] = useState<CodeEdit | null>(null);
+  const rules = (variant: ComponentVariant | null) => frequencyRules(workspace, variant);
+  const patch = (scope: FrequencyScope, id: string, km: number | null) =>
     onPatch({
       action: 'frequency',
       scope,
       frequency_km: km,
       ...(scope === 'variant'
-        ? { variant_id: id, variant_expected_version: variants.find((v) => v.id === id)?.version }
+        ? {
+            variant_id: id,
+            variant_expected_version: variants.find((variant) => variant.id === id)?.version,
+          }
         : {}),
     });
   const saveExceptions = (variant: ComponentVariant | null, items: FrequencyException[]) =>
@@ -80,130 +77,440 @@ export function WorkspaceFrequencies({
       variant_expected_version: variant?.version,
       frequency_exceptions: items,
     });
-  function value(scope: 'component' | 'variant', id: string, label: string) {
-    if (editing?.scope === scope && editing.id === id)
-      return (
-        <form
-          className="cw-frequency-edit"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            try {
-              await patch(scope, id, Number(editing.value));
-              setEditing(null);
-            } catch {
-              /* retain draft */
-            }
-          }}
-        >
-          <label>
-            Cambio cada
-            <div className="cw-unit-input">
-              <input
-                autoFocus
-                type="number"
-                aria-label={'Frecuencia en km de ' + label}
-                value={editing.value}
-                min="1"
-                max="10000000"
-                step="any"
-                required
-                onChange={(e) => setEditing({ ...editing, value: e.target.value })}
-              />
-              <span>km</span>
-            </div>
-          </label>
-          <div className="cw-inline-actions">
-            <button className="button primary" disabled={busy}>
-              Guardar
-            </button>
-            <button
-              type="button"
-              className="text-button"
-              disabled={busy}
-              onClick={() => setEditing(null)}
-            >
-              Cancelar
-            </button>
-          </div>
-        </form>
-      );
-    const km = workspace.frequency_results[id]?.km;
-    return (
-      <div className="cw-frequency-value">
-        <strong>{km != null ? kilometers(km) + ' km' : 'Sin frecuencia definida'}</strong>
+  return {
+    editing,
+    setEditing,
+    exception,
+    setException,
+    deleting,
+    setDeleting,
+    codeEdit,
+    setCodeEdit,
+    rules,
+    patch,
+    saveExceptions,
+  };
+}
+
+type FrequencyActions = ReturnType<typeof useFrequencyActions>;
+
+function FrequencyInlineForm({
+  edit,
+  label,
+  busy,
+  model,
+}: {
+  edit: FrequencyEditing;
+  label: string;
+  busy: boolean;
+  model: FrequencyActions;
+}) {
+  const { scope, id, value } = edit;
+  async function save() {
+    try {
+      await model.patch(scope, id, Number(value));
+      model.setEditing(null);
+    } catch {
+      /* retain draft */
+    }
+  }
+  return (
+    <form
+      className="cw-frequency-edit"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+    >
+      <label>
+        Cambio cada
+        <div className="cw-unit-input">
+          <input
+            autoFocus
+            type="number"
+            aria-label={'Frecuencia en km de ' + label}
+            value={value}
+            min="1"
+            max="10000000"
+            step="any"
+            required
+            onChange={(event) => model.setEditing({ ...edit, value: event.target.value })}
+          />
+          <span>km</span>
+        </div>
+      </label>
+      <div className="cw-inline-actions">
+        <button className="button primary" disabled={busy}>
+          Guardar
+        </button>
         <button
+          type="button"
           className="text-button"
           disabled={busy}
-          aria-label={'Editar frecuencia de ' + label}
-          onClick={() => {
-            setEditing({ scope, id, value: String(km ?? '') });
-            onEdited();
-          }}
+          onClick={() => model.setEditing(null)}
         >
-          <Pencil size={17} />
-          Editar
+          Cancelar
         </button>
       </div>
-    );
+    </form>
+  );
+}
+
+function FrequencyValue({
+  scope,
+  id,
+  label,
+  props,
+  model,
+}: {
+  scope: FrequencyScope;
+  id: string;
+  label: string;
+  props: FrequenciesProps;
+  model: FrequencyActions;
+}) {
+  const { workspace, busy, onEdited } = props;
+  const { editing, setEditing } = model;
+  if (editing?.scope === scope && editing.id === id) {
+    return <FrequencyInlineForm edit={editing} label={label} busy={busy} model={model} />;
   }
-  function exceptionControls(variant: ComponentVariant | null) {
-    const items = rules(variant);
-    return (
-      <>
-        {items.length > 0 && (
-          <div className="cw-frequency-exceptions">
-            <h4>Excepciones</h4>
-            {items.map((item) => {
-              const conditions = frequencyConditions(item.conditions, catalog);
-              return (
-                <article className="cw-frequency-exception" key={item.id}>
-                  <div>
-                    <small>Si</small>
-                    <strong>{conditions}</strong>
-                  </div>
-                  <strong>{kilometers(item.frequency_km)} km</strong>
-                  <button
-                    className="text-button"
-                    disabled={busy || !catalog}
-                    aria-label={'Editar excepción ' + conditions}
-                    onClick={() => setException({ variant, item })}
-                  >
-                    Editar
-                  </button>
-                  <WorkspaceMenu label={'Opciones de excepción ' + conditions}>
-                    <button disabled={busy} onClick={() => setDeleting({ variant, item })}>
-                      Eliminar excepción
-                    </button>
-                  </WorkspaceMenu>
-                </article>
-              );
-            })}
-          </div>
-        )}
-        <button
-          className="button secondary cw-add-exception"
-          disabled={busy || !catalog}
-          onClick={() => setException({ variant, item: null })}
-          aria-label={'Añadir excepción a ' + (variant?.name ?? 'Frecuencia general')}
-        >
-          <Plus size={17} />
-          Añadir excepción
+  const km = workspace.frequency_results[id]?.km;
+  function edit() {
+    setEditing({ scope, id, value: String(km ?? '') });
+    onEdited();
+  }
+  return (
+    <div className="cw-frequency-value">
+      <strong>{km != null ? kilometers(km) + ' km' : 'Sin frecuencia definida'}</strong>
+      <button
+        className="text-button"
+        disabled={busy}
+        aria-label={'Editar frecuencia de ' + label}
+        onClick={edit}
+      >
+        <Pencil size={17} /> Editar
+      </button>
+    </div>
+  );
+}
+
+function FrequencyExceptionRow({
+  item,
+  variant,
+  props,
+  model,
+}: {
+  item: FrequencyException;
+  variant: ComponentVariant | null;
+  props: FrequenciesProps;
+  model: FrequencyActions;
+}) {
+  const { busy, catalog } = props;
+  const conditions = frequencyConditions(item.conditions, catalog);
+  return (
+    <article className="cw-frequency-exception">
+      <div>
+        <small>Si</small>
+        <strong>{conditions}</strong>
+      </div>
+      <strong>{kilometers(item.frequency_km)} km</strong>
+      <button
+        className="text-button"
+        disabled={busy || !catalog}
+        aria-label={'Editar excepción ' + conditions}
+        onClick={() => model.setException({ variant, item })}
+      >
+        Editar
+      </button>
+      <WorkspaceMenu label={'Opciones de excepción ' + conditions}>
+        <button disabled={busy} onClick={() => model.setDeleting({ variant, item })}>
+          Eliminar excepción
         </button>
-      </>
-    );
+      </WorkspaceMenu>
+    </article>
+  );
+}
+
+function FrequencyExceptions({
+  variant,
+  props,
+  model,
+}: {
+  variant: ComponentVariant | null;
+  props: FrequenciesProps;
+  model: FrequencyActions;
+}) {
+  const items = model.rules(variant);
+  const label = variant?.name ?? 'Frecuencia general';
+  return (
+    <>
+      {items.length > 0 && (
+        <div className="cw-frequency-exceptions">
+          <h4>Excepciones</h4>
+          {items.map((item) => (
+            <FrequencyExceptionRow
+              key={item.id}
+              item={item}
+              variant={variant}
+              props={props}
+              model={model}
+            />
+          ))}
+        </div>
+      )}
+      <button
+        className="button secondary cw-add-exception"
+        disabled={props.busy || !props.catalog}
+        onClick={() => model.setException({ variant, item: null })}
+        aria-label={'Añadir excepción a ' + label}
+      >
+        <Plus size={17} /> Añadir excepción
+      </button>
+    </>
+  );
+}
+
+const inheritingOrigins = new Set(['component', 'existing', 'undefined']);
+
+function componentPreviewCode(
+  data: ControlledComponentDetail,
+  system: string,
+  workspace: WorkspaceData,
+) {
+  return data.codes.find(({ item }) => {
+    const origin = workspace.frequency_results[item.code]?.origin;
+    return item.effective_system === system && origin != null && inheritingOrigins.has(origin);
+  })?.item.code;
+}
+
+function previewCode(props: FrequenciesProps, variant: ComponentVariant | null) {
+  if (variant)
+    return props.policies.find(
+      (policy) => policy.variant_id === variant.id && !policy.association_conflict,
+    )?.code;
+  return componentPreviewCode(props.data, props.system, props.workspace);
+}
+
+function VariantFrequency({
+  variant,
+  props,
+  model,
+}: {
+  variant: ComponentVariant;
+  props: FrequenciesProps;
+  model: FrequencyActions;
+}) {
+  const own = Object.hasOwn(props.workspace.settings.variant_frequencies, variant.id);
+  return (
+    <section className="cw-frequency-variant" aria-label={'Frecuencia de ' + variant.name}>
+      <header>
+        <div>
+          <h3>{variant.name}</h3>
+          <small className="cw-caption">
+            {own ? 'Frecuencia de la variante' : 'Usa la frecuencia general'}
+          </small>
+        </div>
+        <FrequencyValue
+          scope="variant"
+          id={variant.id}
+          label={variant.name}
+          props={props}
+          model={model}
+        />
+      </header>
+      {own && (
+        <div className="cw-frequency-inherit">
+          <button
+            className="text-button"
+            disabled={props.busy}
+            onClick={() => void model.patch('variant', variant.id, null).catch(() => {})}
+          >
+            Usar general
+          </button>
+        </div>
+      )}
+      <FrequencyExceptions variant={variant} props={props} model={model} />
+    </section>
+  );
+}
+
+function LegacyFrequencies({ props, model }: { props: FrequenciesProps; model: FrequencyActions }) {
+  const rows = Object.entries(props.workspace.settings.code_frequencies);
+  if (!rows.length) return null;
+  return (
+    <details className="cw-legacy-frequencies">
+      <summary>Excepciones por código ({rows.length})</summary>
+      {rows.map(([code, km]) => (
+        <div key={code}>
+          <strong>{code}</strong>
+          <span>{kilometers(km)} km</span>
+          <button
+            className="text-button"
+            disabled={props.busy}
+            onClick={() => model.setCodeEdit({ codes: [code], value: String(km) })}
+          >
+            Editar
+          </button>
+          <button
+            className="text-button"
+            disabled={props.busy}
+            onClick={() =>
+              void props
+                .onPatch({ action: 'frequency', scope: 'code', code, frequency_km: null })
+                .catch(() => {})
+            }
+          >
+            Usar frecuencia heredada
+          </button>
+        </div>
+      ))}
+    </details>
+  );
+}
+
+function CodeFrequencyDialog({
+  edit,
+  props,
+  model,
+}: {
+  edit: CodeEdit;
+  props: FrequenciesProps;
+  model: FrequencyActions;
+}) {
+  const { busy, error, onPatch } = props;
+  const close = () => model.setCodeEdit(null);
+  async function save() {
+    try {
+      await onPatch({
+        action: 'frequency',
+        scope: 'code',
+        code: edit.codes[0],
+        codes: edit.codes,
+        frequency_km: Number(edit.value),
+      });
+      close();
+    } catch {
+      /* retain draft */
+    }
   }
-  const editedVariant = exception?.variant;
-  const previewCode = !exception
-    ? undefined
-    : editedVariant
-      ? policies.find((p) => p.variant_id === editedVariant.id && !p.association_conflict)?.code
-      : data.codes.find(({ item }) => {
-          const origin = workspace.frequency_results[item.code]?.origin;
-          return (
-            item.effective_system === system &&
-            (origin === 'component' || origin === 'existing' || origin === 'undefined')
-          );
-        })?.item.code;
+  return (
+    <Modal
+      open
+      title="Editar frecuencia del código"
+      description={edit.codes.join(' · ')}
+      onClose={close}
+      busy={busy}
+    >
+      <form
+        className="form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
+        {error && <ErrorBox error={error} />}
+        <label>
+          Frecuencia en km
+          <input
+            type="number"
+            required
+            min="1"
+            max="10000000"
+            step="any"
+            value={edit.value}
+            onChange={(event) => model.setCodeEdit({ ...edit, value: event.target.value })}
+          />
+        </label>
+        <button className="button primary" disabled={busy}>
+          Guardar
+        </button>
+      </form>
+    </Modal>
+  );
+}
+
+function FrequencyRemovalDialog({
+  removal,
+  props,
+  model,
+}: {
+  removal: ExceptionRemoval;
+  props: FrequenciesProps;
+  model: FrequencyActions;
+}) {
+  const { item, variant } = removal;
+  const { catalog, error, busy } = props;
+  const close = () => model.setDeleting(null);
+  async function remove() {
+    try {
+      await model.saveExceptions(
+        variant,
+        model.rules(variant).filter((rule) => rule.id !== item.id),
+      );
+      close();
+    } catch {
+      /* retain dialog */
+    }
+  }
+  return (
+    <Modal
+      title="Eliminar excepción"
+      description={frequencyConditions(item.conditions, catalog)}
+      open
+      onClose={close}
+      busy={busy}
+    >
+      <p>Se volverá a evaluar la frecuencia aplicable a cada bus.</p>
+      {error && <ErrorBox error={error} />}
+      <div className="cw-exception-actions">
+        <button className="button secondary" disabled={busy} onClick={close}>
+          Cancelar
+        </button>
+        <button className="button primary" disabled={busy} onClick={() => void remove()}>
+          Eliminar excepción
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+function FrequencyEditorDialogs({
+  props,
+  model,
+}: {
+  props: FrequenciesProps;
+  model: FrequencyActions;
+}) {
+  const { codeEdit, exception, deleting } = model;
+  const { catalog, data, system, workspace, busy, error } = props;
+  return (
+    <>
+      {codeEdit && <CodeFrequencyDialog edit={codeEdit} props={props} model={model} />}
+      {exception && catalog && (
+        <WorkspaceFrequencyException
+          component={data.group.component}
+          system={exception.variant?.system ?? system}
+          variant={exception.variant}
+          item={exception.item}
+          rules={model.rules(exception.variant)}
+          workspace={workspace}
+          catalog={catalog}
+          code={previewCode(props, exception.variant)}
+          busy={busy}
+          error={error}
+          onClose={() => model.setException(null)}
+          onSave={(items) => model.saveExceptions(exception.variant, items)}
+        />
+      )}
+      {deleting && <FrequencyRemovalDialog removal={deleting} props={props} model={model} />}
+    </>
+  );
+}
+
+export function WorkspaceFrequencies(props: FrequenciesProps) {
+  const { active = true, error, data, variants } = props;
+  const model = useFrequencyActions(props);
+  if (!active) return null;
   return (
     <div className="cw-frequencies cw-frequency-hierarchy">
       {error && <ErrorBox error={error} />}
@@ -213,173 +520,23 @@ export function WorkspaceFrequencies({
       >
         <header className="cw-frequency-general">
           <h3>Frecuencia general</h3>
-          {value('component', 'component', 'Frecuencia general')}
-          {exceptionControls(null)}
+          <FrequencyValue
+            scope="component"
+            id="component"
+            label="Frecuencia general"
+            props={props}
+            model={model}
+          />
+          <FrequencyExceptions variant={null} props={props} model={model} />
         </header>
         <div className="cw-frequency-variants">
-          {variants.map((variant) => {
-            const own = Object.hasOwn(workspace.settings.variant_frequencies, variant.id);
-            return (
-              <section
-                className="cw-frequency-variant"
-                key={variant.id}
-                aria-label={'Frecuencia de ' + variant.name}
-              >
-                <header>
-                  <div>
-                    <h3>{variant.name}</h3>
-                    <small className="cw-caption">
-                      {own ? 'Frecuencia de la variante' : 'Usa la frecuencia general'}
-                    </small>
-                  </div>
-                  {value('variant', variant.id, variant.name)}
-                </header>
-                {own && (
-                  <div className="cw-frequency-inherit">
-                    <button
-                      className="text-button"
-                      disabled={busy}
-                      onClick={() => void patch('variant', variant.id, null).catch(() => {})}
-                    >
-                      Usar general
-                    </button>
-                  </div>
-                )}
-                {exceptionControls(variant)}
-              </section>
-            );
-          })}
+          {variants.map((variant) => (
+            <VariantFrequency key={variant.id} variant={variant} props={props} model={model} />
+          ))}
         </div>
       </section>
-      {Object.keys(workspace.settings.code_frequencies).length > 0 && (
-        <details className="cw-legacy-frequencies">
-          <summary>
-            Excepciones por código ({Object.keys(workspace.settings.code_frequencies).length})
-          </summary>
-          {Object.entries(workspace.settings.code_frequencies).map(([code, km]) => (
-            <div key={code}>
-              <strong>{code}</strong>
-              <span>{kilometers(km)} km</span>
-              <button
-                className="text-button"
-                disabled={busy}
-                onClick={() => setCodeEdit({ codes: [code], value: String(km) })}
-              >
-                Editar
-              </button>
-              <button
-                className="text-button"
-                disabled={busy}
-                onClick={() =>
-                  void onPatch({
-                    action: 'frequency',
-                    scope: 'code',
-                    code,
-                    frequency_km: null,
-                  }).catch(() => {})
-                }
-              >
-                Usar frecuencia heredada
-              </button>
-            </div>
-          ))}
-        </details>
-      )}
-      {codeEdit && (
-        <Modal
-          open
-          title="Editar frecuencia del código"
-          description={codeEdit.codes.join(' · ')}
-          onClose={() => setCodeEdit(null)}
-          busy={busy}
-        >
-          <form
-            className="form"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              try {
-                await onPatch({
-                  action: 'frequency',
-                  scope: 'code',
-                  codes: codeEdit.codes,
-                  code: codeEdit.codes[0],
-                  frequency_km: Number(codeEdit.value),
-                });
-                setCodeEdit(null);
-              } catch {
-                /* retain draft */
-              }
-            }}
-          >
-            {error && <ErrorBox error={error} />}
-            <label>
-              Frecuencia en km
-              <input
-                type="number"
-                required
-                min="1"
-                max="10000000"
-                step="any"
-                value={codeEdit.value}
-                onChange={(e) => setCodeEdit({ ...codeEdit, value: e.target.value })}
-              />
-            </label>
-            <button className="button primary" disabled={busy}>
-              Guardar
-            </button>
-          </form>
-        </Modal>
-      )}
-      {exception && catalog && (
-        <WorkspaceFrequencyException
-          component={data.group.component}
-          system={exception.variant?.system ?? system}
-          variant={exception.variant}
-          item={exception.item}
-          rules={rules(exception.variant)}
-          workspace={workspace}
-          catalog={catalog}
-          code={previewCode}
-          busy={busy}
-          error={error}
-          onClose={() => setException(null)}
-          onSave={(items) => saveExceptions(exception.variant, items)}
-        />
-      )}
-      {deleting && (
-        <Modal
-          title="Eliminar excepción"
-          description={frequencyConditions(deleting.item.conditions, catalog)}
-          open
-          onClose={() => setDeleting(null)}
-          busy={busy}
-        >
-          <p>Se volverá a evaluar la frecuencia aplicable a cada bus.</p>
-          {error && <ErrorBox error={error} />}
-          <div className="cw-exception-actions">
-            <button className="button secondary" disabled={busy} onClick={() => setDeleting(null)}>
-              Cancelar
-            </button>
-            <button
-              className="button primary"
-              disabled={busy}
-              onClick={async () => {
-                try {
-                  await saveExceptions(
-                    deleting.variant,
-                    rules(deleting.variant).filter((r) => r.id !== deleting.item.id),
-                  );
-                  setDeleting(null);
-                } catch {
-                  /* retain dialog */
-                }
-              }}
-            >
-              Eliminar excepción
-            </button>
-          </div>
-        </Modal>
-      )}
+      <LegacyFrequencies props={props} model={model} />
+      <FrequencyEditorDialogs props={props} model={model} />
     </div>
   );
 }
