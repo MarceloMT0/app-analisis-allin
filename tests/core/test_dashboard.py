@@ -313,3 +313,111 @@ def test_histogram_keeps_unit_and_real_sample_counts():
         (20, 30, 2),
     ]
     assert result["sample"] == 4 and result["total"] == 2
+
+
+def test_histogram_reports_exact_bucket_labels_when_measurements_are_equal_or_sparse():
+    card = {**spec(), "visual": "histogram", "measure": "distance"}
+    equal = describe(card, [{"distance": 3.5}] * 4, {})
+    assert equal["rows"] == [
+        {"label": "3.5–4.5", "value": 4, "low": 3.5, "high": 4.5},
+        {"label": "4.5–5.5", "value": 0, "low": 4.5, "high": 5.5},
+    ]
+    sparse = describe(card, [{"distance": value} for value in (2, 3, 5, 6, 8)], {})
+    assert sparse["rows"] == [
+        {"label": "2.0–4.0", "value": 2, "low": 2, "high": 4},
+        {"label": "4.0–6.0", "value": 1, "low": 4, "high": 6},
+        {"label": "6.0–8.0", "value": 2, "low": 6, "high": 8},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("metric", "value"),
+    [("evaluated", 2), ("unverifiable", 3), ("coverage", 40), ("compliance", 65)],
+)
+def test_evaluation_indicators_count_only_evaluated_compliance(metric, value):
+    card = {**spec(), "visual": "indicator", "dimension": None, "measure": metric}
+    rows = [
+        {"evaluated": True, "compliance": 30},
+        {"evaluated": True, "compliance": 100},
+        {"evaluated": False, "compliance": 40},
+        {"compliance": 90},
+        {"evaluated": False},
+    ]
+    assert describe(card, rows, {})["value"] == value
+
+
+def test_distinct_groups_omit_empty_family_and_preserve_component_system_pairs():
+    card = {**spec(), "visual": "indicator", "measure": "distinct"}
+    rows = [
+        {"family": "A", "component": "FILTRO", "system": "MOTOR"},
+        {"family": "A", "component": "FILTRO", "system": "MOTOR"},
+        {"family": "B", "component": "FILTRO", "system": "AIRE"},
+        {"family": "", "component": "FILTRO", "system": "AIRE"},
+    ]
+    assert describe({**card, "dimension": "family"}, rows, {})["value"] == 2
+    assert describe(card, rows, {})["value"] == 2
+
+
+def test_scatter_uses_the_axis_contract_and_preserves_unresolved_frequency_range():
+    card = {**spec(), "visual": "scatter", "measure": "distance"}
+    rows = [
+        {"component": "Única", "distance": 100, "frequency": 600},
+        {"component": "Única", "distance": 200, "frequency": 600},
+        {"component": "Varias", "distance": 100, "frequency": 500},
+        {"component": "Varias", "distance": 300, "frequency": 700},
+        {"component": "Varias", "distance": 400, "frequency": None},
+    ]
+    frequencies = describe({**card, "x": "frequency"}, rows, {})
+    frequency_axis = {row["component"]: row["x"] for row in frequencies["rows"]}
+    assert frequency_axis == {"Única": 600, "Varias": None}
+    assert "Referencias múltiples" in " ".join(frequencies["warnings"])
+    sample_axis = {row["component"]: row["x"] for row in describe(card, rows, {})["rows"]}
+    assert sample_axis == {"Única": 2, "Varias": 3}
+
+
+def test_waterfall_compares_the_same_group_and_keeps_unknown_periods():
+    card = {**spec(), "visual": "waterfall", "measure": "cost", "operation": "comparison"}
+    rows = [
+        {"component": "Diferencia", "date": "2026-09-30", "cost": 10},
+        {"component": "Diferencia", "date": "2026-10-01", "cost": 30},
+        {"component": "Cero anterior", "date": "2026-09-30", "cost": 0},
+        {"component": "Cero anterior", "date": "2026-10-01", "cost": 15},
+        {"component": "Cero actual", "date": "2026-09-30", "cost": 20},
+        {"component": "Cero actual", "date": "2026-10-01", "cost": 0},
+        {"component": "Solo anterior", "date": "2026-09-30", "cost": 60},
+        {"component": "Solo actual", "date": "2026-10-01", "cost": 50},
+    ]
+    result = describe(card, rows, {}, date_from="2026-10-01", date_to="2026-10-01")
+    assert {
+        row["component"]: (row["previous"], row["current"], row["value"]) for row in result["rows"]
+    } == {
+        "Diferencia": (10, 30, 20),
+        "Cero anterior": (0, 15, 15),
+        "Cero actual": (20, 0, -20),
+        "Solo anterior": (60, None, None),
+        "Solo actual": (None, 50, None),
+    }
+
+
+def test_pareto_only_accumulates_positive_costs_and_sums_the_hidden_rows():
+    card = {**spec(), "visual": "pareto", "measure": "cost"}
+    rows = [
+        {"component": "A", "cost": 10},
+        {"component": "B", "cost": 5},
+        {"component": "C", "cost": 0},
+        {"component": "D", "cost": -3},
+        {"component": "E", "cost": None},
+    ]
+    all_rows = describe(card, rows, {"top": 5})
+    assert [row["cumulative"] for row in all_rows["rows"]] == pytest.approx(
+        [200 / 3, 100, 100, 100, 100]
+    )
+    limited = describe(card, rows, {"top": 1})
+    assert limited["rows"][1] == {"label": "Otros", "value": 2, "cumulative": 100}
+
+
+def test_leader_keeps_the_highest_identity_in_the_result_and_its_row():
+    card = {**spec(), "operation": "leader", "measure": "cost"}
+    result = describe(card, [{"component": "A", "cost": 2}, {"component": "B", "cost": 7}], {})
+    assert result["value"] == 7 and result["leader"] == "B · Sin sistema"
+    assert len(result["rows"]) == 1 and result["rows"][0]["component"] == "B"
