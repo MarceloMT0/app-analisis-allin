@@ -1,7 +1,204 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, LoaderCircle, Plus, Search } from 'lucide-react';
-import { searchHint, textSearch } from './textSearch';
+import { useMemo, useState } from 'react';
+import { Check, ChevronDown, LoaderCircle, Plus } from 'lucide-react';
+import { componentPickerOptions } from './componentPickerOptions';
+import { SearchPickerInput, useActivePickerOption, useSearchPicker } from './SearchPickerControls';
 import './styles/component-picker.css';
+
+type ComponentPickerProps = {
+  value: string;
+  options: string[];
+  loading: boolean;
+  error: Error | null;
+  disabled?: boolean;
+  onChange: (value: string) => void;
+  onOpen?: () => void;
+  retry: () => void;
+};
+
+function CatalogComponentCreate({
+  initialName,
+  onBack,
+  onChoose,
+}: {
+  initialName: string;
+  onBack: () => void;
+  onChoose: (name: string) => void;
+}) {
+  const [name, setName] = useState(initialName);
+  const trimmed = name.trim();
+  return (
+    <div className="component-picker-create">
+      <label>
+        Nombre del nuevo componente
+        <input
+          autoFocus
+          value={name}
+          onChange={(event) => setName(event.target.value.toUpperCase())}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && trimmed) {
+              event.preventDefault();
+              onChoose(trimmed);
+            }
+          }}
+        />
+      </label>
+      <p>Se asignará al guardar el código.</p>
+      <div>
+        <button type="button" className="text-button" onClick={onBack}>
+          Volver a buscar
+        </button>
+        <button
+          type="button"
+          className="button primary"
+          disabled={!trimmed}
+          onClick={() => onChoose(trimmed)}
+        >
+          Usar nombre
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function CatalogComponentStatus({
+  loading,
+  error,
+  retry,
+}: Pick<ComponentPickerProps, 'loading' | 'error' | 'retry'>) {
+  return (
+    <>
+      {loading && (
+        <div className="component-picker-message" role="status">
+          <LoaderCircle size={16} /> Cargando componentes…
+        </div>
+      )}
+      {error && (
+        <div className="component-picker-message" role="alert">
+          <span>No se pudo cargar el catálogo.</span>
+          <button type="button" className="text-button" onClick={retry}>
+            Reintentar
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
+function CatalogComponentChoice({
+  id,
+  option,
+  selected,
+  active,
+  onMove,
+  onChoose,
+}: {
+  id: string;
+  option: string;
+  selected: boolean;
+  active: boolean;
+  onMove: () => void;
+  onChoose: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="option"
+      aria-selected={selected}
+      id={id}
+      tabIndex={-1}
+      className={active ? 'is-active' : ''}
+      onPointerMove={onMove}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={onChoose}
+    >
+      <span>{option}</span>
+      {selected && <Check size={16} />}
+    </button>
+  );
+}
+
+function CatalogComponentChoices({
+  value,
+  loading,
+  error,
+  retry,
+  picker,
+  visible,
+  total,
+  index,
+  onChoose,
+}: Pick<ComponentPickerProps, 'value' | 'loading' | 'error' | 'retry'> & {
+  picker: ReturnType<typeof useSearchPicker>;
+  visible: string[];
+  total: number;
+  index: number;
+  onChoose: (name: string) => void;
+}) {
+  const { id, query } = picker;
+  const [creating, setCreating] = useState(false);
+  if (creating)
+    return (
+      <CatalogComponentCreate
+        initialName={query.includes('*') ? '' : query.toUpperCase()}
+        onBack={() => setCreating(false)}
+        onChoose={onChoose}
+      />
+    );
+  return (
+    <>
+      <SearchPickerInput
+        id={id}
+        listId={id + '-options'}
+        className="component-picker-search"
+        label="Buscar componente controlado"
+        placeholder="Buscar por palabras o con *…"
+        query={query}
+        index={index}
+        count={visible.length}
+        onSearch={picker.search}
+        onMove={picker.setActive}
+        onSelect={(position) => onChoose(visible[position])}
+      />
+      <CatalogComponentStatus loading={loading} error={error} retry={retry} />
+      <div
+        className="component-picker-options"
+        id={id + '-options'}
+        role="listbox"
+        aria-label="Componentes disponibles"
+      >
+        {visible.map((option, position) => (
+          <CatalogComponentChoice
+            id={id + '-' + position}
+            key={option}
+            option={option}
+            selected={option === value}
+            active={index === position}
+            onMove={() => picker.setActive(position)}
+            onChoose={() => onChoose(option)}
+          />
+        ))}
+      </div>
+      {!loading && !error && total === 0 && (
+        <p className="component-picker-message">
+          Sin coincidencias. Prueba otras palabras o usa *.
+        </p>
+      )}
+      <footer>
+        <span>
+          {visible.length} de {total} componentes
+        </span>
+        {visible.length < total && (
+          <button type="button" className="text-button" onClick={picker.showMore}>
+            Mostrar más
+          </button>
+        )}
+        <button type="button" className="text-button" onClick={() => setCreating(true)}>
+          <Plus size={15} /> Nuevo componente
+        </button>
+      </footer>
+    </>
+  );
+}
 
 export function ComponentPicker({
   value,
@@ -12,242 +209,62 @@ export function ComponentPicker({
   onChange,
   onOpen,
   retry,
-}: {
-  value: string;
-  options: string[];
-  loading: boolean;
-  error: Error | null;
-  disabled?: boolean;
-  onChange: (value: string) => void;
-  onOpen?: () => void;
-  retry: () => void;
-}) {
-  const id = useId();
-  const root = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState('');
-  const [active, setActive] = useState(0);
-  const [limit, setLimit] = useState(40);
-  const [creating, setCreating] = useState(false);
-  const [name, setName] = useState('');
-  const filtered = useMemo(() => {
-    const matches = textSearch(query, { words: true, ignoreAccents: true });
-    const exact = query.trim().toUpperCase();
-    return [...new Set(options)]
-      .filter(matches)
-      .sort(
-        (a, b) =>
-          Number(b === exact) - Number(a === exact) ||
-          (!exact ? Number(b === value) - Number(a === value) : 0) ||
-          a.localeCompare(b, 'es'),
-      );
-  }, [options, query, value]);
-  const visible = filtered.slice(0, limit);
-  const selected = Math.min(active, visible.length - 1);
-  function close(focus = false) {
-    setOpen(false);
-    setCreating(false);
-    if (focus) trigger.current?.focus();
-  }
+}: ComponentPickerProps) {
+  const picker = useSearchPicker(40);
+  const { id, open, query } = picker;
+  const filtered = useMemo(
+    () => componentPickerOptions(options, query, value),
+    [options, query, value],
+  );
+  const visible = filtered.slice(0, picker.limit);
+  const index = useActivePickerOption(id, open, picker.active, visible.length);
   function choose(name: string) {
     onChange(name);
-    close(true);
+    picker.close(true);
   }
-  useEffect(() => {
-    if (!open) return;
-    const outside = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) close();
-    };
-    document.addEventListener('pointerdown', outside);
-    return () => document.removeEventListener('pointerdown', outside);
-  }, [open]);
-  useEffect(() => {
-    if (open && selected >= 0)
-      document.getElementById(`${id}-${selected}`)?.scrollIntoView({ block: 'nearest' });
-  }, [open, selected, id]);
   return (
     <div
       className="component-picker"
-      ref={root}
-      onBlur={(event) => {
-        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) close();
-      }}
-      onKeyDown={(event) => {
-        if (open && event.key === 'Escape') {
-          event.preventDefault();
-          event.stopPropagation();
-          close(true);
-        }
-      }}
+      ref={picker.root}
+      onBlur={picker.onBlur}
+      onKeyDown={picker.onEscape}
     >
-      <span id={`${id}-label`}>Componente controlado</span>
+      <span id={id + '-label'}>Componente controlado</span>
       <button
         type="button"
-        ref={trigger}
+        ref={picker.trigger}
         className="component-picker-trigger"
         disabled={disabled}
-        aria-labelledby={`${id}-label`}
-        aria-describedby={`${id}-value`}
+        aria-labelledby={id + '-label'}
+        aria-describedby={id + '-value'}
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-controls={`${id}-options`}
+        aria-controls={id + '-options'}
         onClick={() => {
           if (open) {
-            close();
+            picker.close();
             return;
           }
-          setQuery('');
-          setActive(0);
-          setLimit(40);
-          setCreating(false);
-          setOpen(true);
+          picker.show();
           onOpen?.();
         }}
       >
-        <span id={`${id}-value`}>{value || 'Seleccionar componente'}</span>
+        <span id={id + '-value'}>{value || 'Seleccionar componente'}</span>
         <ChevronDown size={17} />
       </button>
       {open && (
         <div className="component-picker-popover">
-          {creating ? (
-            <div className="component-picker-create">
-              <label>
-                Nombre del nuevo componente
-                <input
-                  autoFocus
-                  value={name}
-                  onChange={(event) => setName(event.target.value.toUpperCase())}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' && name.trim()) {
-                      event.preventDefault();
-                      choose(name.trim());
-                    }
-                  }}
-                />
-              </label>
-              <p>Se asignará al guardar el código.</p>
-              <div>
-                <button type="button" className="text-button" onClick={() => setCreating(false)}>
-                  Volver a buscar
-                </button>
-                <button
-                  type="button"
-                  className="button primary"
-                  disabled={!name.trim()}
-                  onClick={() => choose(name.trim())}
-                >
-                  Usar nombre
-                </button>
-              </div>
-            </div>
-          ) : (
-            <>
-              <div className="component-picker-search">
-                <Search size={17} aria-hidden="true" />
-                <input
-                  autoFocus
-                  role="combobox"
-                  aria-label="Buscar componente controlado"
-                  aria-autocomplete="list"
-                  aria-expanded="true"
-                  aria-controls={`${id}-options`}
-                  aria-activedescendant={selected >= 0 ? `${id}-${selected}` : undefined}
-                  placeholder="Buscar por palabras o con *…"
-                  title={searchHint}
-                  value={query}
-                  onChange={(event) => {
-                    setQuery(event.target.value);
-                    setActive(0);
-                    setLimit(40);
-                  }}
-                  onKeyDown={(event) => {
-                    if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
-                      event.preventDefault();
-                      setActive(
-                        Math.max(
-                          0,
-                          Math.min(
-                            visible.length - 1,
-                            selected + (event.key === 'ArrowDown' ? 1 : -1),
-                          ),
-                        ),
-                      );
-                    } else if (event.key === 'Enter') {
-                      event.preventDefault();
-                      if (selected >= 0) choose(visible[selected]);
-                    }
-                  }}
-                />
-              </div>
-              {loading && (
-                <div className="component-picker-message" role="status">
-                  <LoaderCircle size={16} /> Cargando componentes…
-                </div>
-              )}
-              {error && (
-                <div className="component-picker-message" role="alert">
-                  <span>No se pudo cargar el catálogo.</span>
-                  <button type="button" className="text-button" onClick={retry}>
-                    Reintentar
-                  </button>
-                </div>
-              )}
-              <div
-                className="component-picker-options"
-                id={`${id}-options`}
-                role="listbox"
-                aria-label="Componentes disponibles"
-              >
-                {visible.map((option, index) => (
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={option === value}
-                    id={`${id}-${index}`}
-                    key={option}
-                    tabIndex={-1}
-                    className={selected === index ? 'is-active' : ''}
-                    onPointerMove={() => setActive(index)}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => choose(option)}
-                  >
-                    <span>{option}</span>
-                    {option === value && <Check size={16} />}
-                  </button>
-                ))}
-              </div>
-              {!loading && !error && !filtered.length && (
-                <p className="component-picker-message">
-                  Sin coincidencias. Prueba otras palabras o usa *.
-                </p>
-              )}
-              <footer>
-                <span>
-                  {visible.length} de {filtered.length} componentes
-                </span>
-                {visible.length < filtered.length && (
-                  <button
-                    type="button"
-                    className="text-button"
-                    onClick={() => setLimit((value) => value + 40)}
-                  >
-                    Mostrar más
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() => {
-                    setName(query.includes('*') ? '' : query.toUpperCase());
-                    setCreating(true);
-                  }}
-                >
-                  <Plus size={15} /> Nuevo componente
-                </button>
-              </footer>
-            </>
-          )}
+          <CatalogComponentChoices
+            value={value}
+            loading={loading}
+            error={error}
+            retry={retry}
+            picker={picker}
+            visible={visible}
+            total={filtered.length}
+            index={index}
+            onChoose={choose}
+          />
         </div>
       )}
     </div>

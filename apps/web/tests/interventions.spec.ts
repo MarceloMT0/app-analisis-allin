@@ -112,7 +112,17 @@ test('work selectors search with keyboard and wildcards, keep Escape local, and 
   await expect(padron).toContainText('805');
   await expect(padron).toBeFocused();
   await padron.press('ArrowDown');
-  await dialog.getByRole('combobox', { name: 'Buscar padrón', exact: true }).press('Escape');
+  await search.press('End');
+  await expect(search).toHaveAttribute(
+    'aria-activedescendant',
+    (await dialog.getByRole('option').last().getAttribute('id'))!,
+  );
+  await search.press('Home');
+  await expect(search).toHaveAttribute(
+    'aria-activedescendant',
+    (await dialog.getByRole('option').first().getAttribute('id'))!,
+  );
+  await search.press('Escape');
   await expect(dialog).toHaveCount(1);
   await expect(padron).toHaveAttribute('aria-expanded', 'false');
   await pick(dialog, 'Componente controlado', '*ACEITE*MOTOR*');

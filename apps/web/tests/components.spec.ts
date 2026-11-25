@@ -1312,10 +1312,13 @@ test('classification picker retries an option lookup and keeps creation separate
   page,
 }) => {
   const writes = await fixture(page);
+  const alternatives = Array.from({ length: 42 }, (_, index) => `COMPONENTE QA ${index + 1}`);
   let available = false;
   await page.route('**/preventivos/componentes?*', (route) =>
     available
-      ? route.fulfill({ json: { items: [], components: ['ACEITE MOTOR'], systems: ['MOTOR'] } })
+      ? route.fulfill({
+          json: { items: [], components: ['ACEITE MOTOR', ...alternatives], systems: ['MOTOR'] },
+        })
       : route.fulfill({ status: 503, json: { detail: 'Opciones no disponibles' } }),
   );
   await page.goto('/app/catalogo/codigos/2801.0011.N');
@@ -1327,9 +1330,17 @@ test('classification picker retries an option lookup and keeps creation separate
   await page.getByRole('button', { name: 'Reintentar', exact: true }).click();
   await expect(page.getByRole('option', { name: 'ACEITE MOTOR', exact: true })).toBeVisible();
   await expect(search).toHaveValue('*aceite*');
+  await search.fill('');
+  await expect(page.getByRole('option')).toHaveCount(40);
+  await page.getByRole('button', { name: 'Mostrar más', exact: true }).click();
+  await expect(page.getByRole('option')).toHaveCount(43);
+  await search.fill('*aceite*');
   await page.getByRole('button', { name: 'Nuevo componente', exact: true }).click();
   const name = page.getByLabel('Nombre del nuevo componente', { exact: true });
   await expect(name).toHaveValue('');
+  await page.getByRole('button', { name: 'Volver a buscar', exact: true }).click();
+  await expect(search).toHaveValue('*aceite*');
+  await page.getByRole('button', { name: 'Nuevo componente', exact: true }).click();
   await name.fill('LUBRICANTE DE CAJA');
   await name.press('Enter');
   await expect(page.getByRole('button', { name: 'Componente controlado', exact: true })).toHaveText(
