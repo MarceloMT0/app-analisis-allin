@@ -3,14 +3,15 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections import defaultdict
+from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from functools import cache
 from pathlib import Path
 from time import perf_counter
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 from uuid import UUID
 
 from allin_contracts import VehicleComponentSheetRead
@@ -1027,12 +1028,245 @@ def _freeze_frequency_context(phases, context, inputs, catalog, profiles):
     ), payload
 
 
+class _EventSource(NamedTuple):
+    operative_sales: str
+    km_signatures: dict[str, str]
+    plan_rows: list[PlanSourceRow]
+    fleet: dict[str, list[str | None]]
+    cutoff: date
+
+
+def _prepare_component_events(
+    phases,
+    source,
+    imported_master,
+    effective_master,
+    *,
+    has_minimum_overrides,
+    recorded_changes,
+    independent_policies,
+    liquid_families,
+    get_sales,
+    get_readings,
+    sales_index,
+    reconcile,
+):
+    from allin_core.minimum_change import apply_component_minimums
+
+    counts = {}
+    archive = EventArtifacts(phases)
+    storage = {
+        "artifact_value": archive.store,
+        "artifact_restore": archive.restore,
+        "artifact_compression": 1,
+    }
+
+    def event_inputs(rows):
+        return source, rows, recorded_changes, independent_policies, liquid_families
+
+    def build_events(rows, *, previous_phase="events"):
+        return build_scoped_context(
+            phases,
+            source.plan_rows,
+            rows,
+            get_sales(),
+            source.fleet,
+            get_readings(),
+            source.km_signatures,
+            source.cutoff,
+            recorded_changes,
+            independent_policies,
+            liquid_families,
+            reconcile,
+            counts,
+            sales_index=sales_index,
+            archive=archive,
+            previous_phase=previous_phase,
+        )
+
+    def build_effective_events():
+        if phases.force or not has_minimum_overrides:
+            return build_events(effective_master)
+        imported_minimums = apply_component_minimums(imported_master, {})
+        if effective_master == imported_minimums:
+            return build_events(effective_master)
+        baseline, _, _ = phases.call(
+            "events_base",
+            event_inputs(imported_minimums),
+            build_events,
+            imported_minimums,
+            across_batches=True,
+            rule_functions=(build_scoped_context, EventArtifacts.store),
+            previous_phase="events_base",
+            **storage,
+        )
+        phases.metrics["events_base"].update(archive.timings)
+        effective = apply_change_minimums_to_context(
+            baseline,
+            source.plan_rows,
+            imported_minimums,
+            effective_master,
+            get_sales(),
+            source.fleet,
+            get_readings(),
+        )
+        archive.preserve_minimums(phases.metrics["events_base"]["signature"], baseline, effective)
+        return effective, {}, {}
+
+    context, _, _ = phases.call(
+        "events",
+        event_inputs(effective_master),
+        build_effective_events,
+        rule_functions=(build_events, build_scoped_context, EventArtifacts.store),
+        across_batches=True,
+        **storage,
+    )
+    phases.metrics["events"].update(counts)
+    phases.metrics["events"].update(archive.timings)
+    if counts.get("conserved"):
+        phases.metrics["events"].update(status="partial", reason="matching vehicle inputs")
+    return context
+
+
 def _analysis_frequency_inputs(frequencies):
     return {
         key: value[0]
         for key, value in frequencies.items()
         if isinstance(key, str) or key[1] not in frequencies or frequencies[key[1]][0] != value[0]
     }
+
+
+@dataclass
+class _AnalysisCalculation:
+    movements: list[AnalysisMovement] | None
+    rebuild: Callable[[], list[AnalysisMovement]]
+    net_signature: str
+    analytical_inputs: str
+    effective_frequencies: dict[str | tuple[str, str], float | None]
+    movement_signatures: dict[str, str]
+
+    def get_movements(self):
+        if self.movements is None:
+            self.movements = self.rebuild()
+        return self.movements
+
+
+def _prepare_analysis(
+    phases, source, master_rows, context, source_signature, *, get_sales, sales_index, reconcile
+):
+    from allin_contracts.sites import VERSION as SITE_VERSION
+
+    from allin_worker.movement_publication import movement_block_signatures
+
+    counts, block_keys = {}, {}
+    archive = AnalysisArtifacts(phases)
+    frequencies = context.operational_frequencies
+
+    def build_net_movements():
+        return reconcile_analysis(
+            phases,
+            source.plan_rows,
+            master_rows,
+            get_sales(),
+            source.fleet,
+            context.km,
+            source.cutoff,
+            reconcile,
+            counts,
+            sales_index=sales_index,
+            archive=archive,
+        )
+
+    def movement_frequency(movement):
+        override = frequencies.get((movement.padron, movement.code), frequencies.get(movement.code))
+        return override[0] if override is not None else movement.frequency_km
+
+    net_inputs = source_signature, source, master_rows, SITE_VERSION
+    net_rules = phases.rules(
+        "analysis_net", build_net_movements, cumulative_readings, reconcile_analysis
+    )
+    net_signature = phases.signature("analysis_net", net_inputs, rules=net_rules)
+    analytical_inputs = hashlib.sha256(canonical((net_rules, source, master_rows))).hexdigest()
+
+    def calculate_analysis():
+        movements, keys = phases.call(
+            "analysis_net",
+            net_inputs,
+            build_net_movements,
+            artifact_value=archive.store,
+            artifact_restore=archive.restore,
+            artifact_compression=1,
+            precomputed_signature=net_signature,
+        )
+        block_keys.update(keys)
+        phases.metrics["analysis_net"].update(counts)
+        phases.metrics["analysis_net"].update(archive.timings)
+        if counts.get("conserved"):
+            phases.metrics["analysis_net"].update(
+                status="partial", reason="matching movement and mileage inputs"
+            )
+        return [
+            replace(m, frequency_km=effective)
+            if (effective := movement_frequency(m)) != m.frequency_km
+            else m
+            for m in movements
+        ]
+
+    effective_frequencies = _analysis_frequency_inputs(frequencies)
+    movements = phases.call(
+        "analysis",
+        (net_signature, effective_frequencies),
+        calculate_analysis,
+        product="analysis",
+        reuse_value=None,
+        artifact_value=lambda _: None,
+        rule_functions=(movement_frequency, _analysis_row),
+    )
+    return _AnalysisCalculation(
+        movements=movements,
+        rebuild=calculate_analysis,
+        net_signature=net_signature,
+        analytical_inputs=analytical_inputs,
+        effective_frequencies=effective_frequencies,
+        movement_signatures=movement_block_signatures(
+            movements or (), block_keys, effective_frequencies, _analysis_row
+        ),
+    )
+
+
+def _prepare_repeated(phases, analysis, quotas):
+    from allin_worker.repeated_publication import calculate_repeated_blocks
+
+    repeated_policies = [replace(policy, version=None) for policy in quotas]
+
+    def calculate_repeated():
+        return calculate_repeated_blocks(
+            phases,
+            analysis.get_movements(),
+            analysis.movement_signatures,
+            quotas,
+            repeated_policies,
+            _repeated_case_row,
+        )
+
+    blocks = phases.call(
+        "repeated",
+        (analysis.analytical_inputs, analysis.effective_frequencies, repeated_policies),
+        calculate_repeated,
+        product="repeated",
+        reuse_value=None,
+        artifact_value=lambda _: None,
+        rule_functions=(calculate_repeated_blocks, _repeated_case_row),
+        across_batches=True,
+    )
+    if blocks and blocks.kept:
+        phases.metrics["repeated"].update(
+            status="partial",
+            reason="matching vehicle inputs",
+            vehicles_reused=len(blocks.kept),
+            cases_rebuilt=len(blocks.cases),
+        )
+    return blocks
 
 
 def _liquid_inputs(version, source_signature, master_rows, quotas, fleet, cutoff):
@@ -1235,7 +1469,7 @@ def calculate_preventivos(
                 canonical((SOURCE_VERSION, sales_signature, km_signatures))
             ).hexdigest()
             input_data["source_signature"] = source_signature
-            event_source = (
+            event_source = _EventSource(
                 operative_sales,
                 km_signatures,
                 plan_rows,
@@ -1243,11 +1477,6 @@ def calculate_preventivos(
                 cutoff,
             )
 
-            def event_inputs(rows):
-                return event_source, rows, recorded_changes, independent_policies, liquid_families
-
-            event_counts = {}
-            event_archive = EventArtifacts(phases)
             prepared_vehicle_sales = None
 
             def get_vehicle_sales():
@@ -1258,75 +1487,20 @@ def calculate_preventivos(
                     )(get_sales(), fleet_identity, cutoff)
                 return prepared_vehicle_sales
 
-            event_storage = {
-                "artifact_value": event_archive.store,
-                "artifact_restore": event_archive.restore,
-                "artifact_compression": 1,
-            }
-
-            def build_events(rows, *, previous_phase="events"):
-                return build_scoped_context(
-                    phases,
-                    plan_rows,
-                    rows,
-                    get_sales(),
-                    fleet_identity,
-                    get_readings(),
-                    km_signatures,
-                    cutoff,
-                    recorded_changes,
-                    independent_policies,
-                    liquid_families,
-                    reconciliation.reconcile,
-                    event_counts,
-                    sales_index=get_vehicle_sales,
-                    archive=event_archive,
-                    previous_phase=previous_phase,
-                )
-
-            def build_effective_events():
-                if force_full or not configured_minimums:
-                    return build_events(change_master_rows)
-                imported_minimum_rows = apply_component_minimums(master_rows, {})
-                if change_master_rows == imported_minimum_rows:
-                    return build_events(change_master_rows)
-                baseline, _, _ = phases.call(
-                    "events_base",
-                    event_inputs(imported_minimum_rows),
-                    build_events,
-                    imported_minimum_rows,
-                    across_batches=True,
-                    rule_functions=(build_scoped_context, EventArtifacts.store),
-                    previous_phase="events_base",
-                    **event_storage,
-                )
-                phases.metrics["events_base"].update(event_archive.timings)
-                effective = apply_change_minimums_to_context(
-                    baseline,
-                    plan_rows,
-                    imported_minimum_rows,
-                    change_master_rows,
-                    get_sales(),
-                    fleet_identity,
-                    get_readings(),
-                )
-                event_archive.preserve_minimums(
-                    phases.metrics["events_base"]["signature"], baseline, effective
-                )
-                return effective, {}, {}
-
-            component_context, _, _ = phases.call(
-                "events",
-                event_inputs(change_master_rows),
-                build_effective_events,
-                rule_functions=(build_events, build_scoped_context, EventArtifacts.store),
-                across_batches=True,
-                **event_storage,
+            component_context = _prepare_component_events(
+                phases,
+                event_source,
+                master_rows,
+                change_master_rows,
+                has_minimum_overrides=bool(configured_minimums),
+                recorded_changes=recorded_changes,
+                independent_policies=independent_policies,
+                liquid_families=liquid_families,
+                get_sales=get_sales,
+                get_readings=get_readings,
+                sales_index=get_vehicle_sales,
+                reconcile=reconciliation.reconcile,
             )
-            phases.metrics["events"].update(event_counts)
-            phases.metrics["events"].update(event_archive.timings)
-            if event_counts.get("conserved"):
-                phases.metrics["events"].update(status="partial", reason="matching vehicle inputs")
             component_context, frozen_input_payload = _freeze_frequency_context(
                 phases,
                 component_context,
@@ -1334,134 +1508,20 @@ def calculate_preventivos(
                 operational_catalog,
                 technical_profiles_for_projection,
             )
-            current_frequencies = component_context.operational_frequencies
-
-            analysis_counts = {}
-            analysis_block_keys = {}
-            analysis_archive = AnalysisArtifacts(phases)
-
-            def build_net_movements():
-                return reconcile_analysis(
-                    phases,
-                    plan_rows,
-                    master_rows,
-                    get_sales(),
-                    fleet_identity,
-                    component_context.km,
-                    cutoff,
-                    reconciliation.reconcile,
-                    analysis_counts,
-                    sales_index=get_vehicle_sales,
-                    archive=analysis_archive,
-                )
-
-            def calculate_analysis():
-                movements, keys = phases.call(
-                    "analysis_net",
-                    analysis_net_inputs,
-                    build_net_movements,
-                    artifact_value=analysis_archive.store,
-                    artifact_restore=analysis_archive.restore,
-                    artifact_compression=1,
-                    precomputed_signature=analysis_net_signature,
-                )
-                analysis_block_keys.update(keys)
-                phases.metrics["analysis_net"].update(analysis_counts)
-                phases.metrics["analysis_net"].update(analysis_archive.timings)
-                if analysis_counts.get("conserved"):
-                    phases.metrics["analysis_net"].update(
-                        status="partial", reason="matching movement and mileage inputs"
-                    )
-                return [
-                    replace(m, frequency_km=effective)
-                    if (effective := movement_frequency(m)) != m.frequency_km
-                    else m
-                    for m in movements
-                ]
-
-            def movement_frequency(movement):
-                override = current_frequencies.get(
-                    (movement.padron, movement.code), current_frequencies.get(movement.code)
-                )
-                return override[0] if override is not None else movement.frequency_km
-
-            from allin_contracts.sites import VERSION as SITE_VERSION
             from allin_core.liquid_consumption import LITERS_PER_GALLON, gallon_factor
 
-            analysis_net_inputs = source_signature, event_source, master_rows, SITE_VERSION
-            analysis_net_rules = phases.rules(
-                "analysis_net",
-                build_net_movements,
-                cumulative_readings,
-                reconcile_analysis,
+            analysis = _prepare_analysis(
+                phases,
+                event_source,
+                master_rows,
+                component_context,
+                source_signature,
+                get_sales=get_sales,
+                sales_index=get_vehicle_sales,
+                reconcile=reconciliation.reconcile,
             )
-            analysis_net_signature = phases.signature(
-                "analysis_net", analysis_net_inputs, rules=analysis_net_rules
-            )
-            analytical_inputs = hashlib.sha256(
-                canonical((analysis_net_rules, event_source, master_rows))
-            ).hexdigest()
-            effective_analysis_frequencies = _analysis_frequency_inputs(current_frequencies)
-            analysis_dependencies = analysis_net_signature, effective_analysis_frequencies
-            analysis_movements = phases.call(
-                "analysis",
-                analysis_dependencies,
-                calculate_analysis,
-                product="analysis",
-                reuse_value=None,
-                artifact_value=lambda _: None,
-                rule_functions=(movement_frequency, _analysis_row),
-            )
-
-            def get_analysis_movements():
-                nonlocal analysis_movements
-                if analysis_movements is None:
-                    analysis_movements = calculate_analysis()
-                return analysis_movements
-
-            from allin_worker.movement_publication import movement_block_signatures
-            from allin_worker.repeated_publication import calculate_repeated_blocks
-
-            movement_signatures = movement_block_signatures(
-                analysis_movements or (),
-                analysis_block_keys,
-                effective_analysis_frequencies,
-                _analysis_row,
-            )
-
-            repeated_policies = [replace(policy, version=None) for policy in output_quota_policies]
-
-            def calculate_repeated():
-                return calculate_repeated_blocks(
-                    phases,
-                    get_analysis_movements(),
-                    movement_signatures,
-                    output_quota_policies,
-                    repeated_policies,
-                    _repeated_case_row,
-                )
-
-            repeated_blocks = phases.call(
-                "repeated",
-                (
-                    analytical_inputs,
-                    effective_analysis_frequencies,
-                    repeated_policies,
-                ),
-                calculate_repeated,
-                product="repeated",
-                reuse_value=None,
-                artifact_value=lambda _: None,
-                rule_functions=(calculate_repeated_blocks, _repeated_case_row),
-                across_batches=True,
-            )
-            if repeated_blocks and repeated_blocks.kept:
-                phases.metrics["repeated"].update(
-                    status="partial",
-                    reason="matching vehicle inputs",
-                    vehicles_reused=len(repeated_blocks.kept),
-                    cases_rebuilt=len(repeated_blocks.cases),
-                )
+            get_analysis_movements = analysis.get_movements
+            repeated_blocks = _prepare_repeated(phases, analysis, output_quota_policies)
             _prepare_historical(
                 phases,
                 component_context,
@@ -1574,7 +1634,7 @@ def calculate_preventivos(
             selection_inputs = (
                 results,
                 cutoff,
-                analytical_inputs,
+                analysis.analytical_inputs,
                 compatibility_catalog,
                 technical_profiles_for_projection,
                 selection_policies,
@@ -1659,9 +1719,11 @@ def calculate_preventivos(
                 phases, results, vehicle_sheets, change_master_rows, ficha_tracking, build_sheet
             )
             _write_vehicle_status(phases, results, packages, published_sheets)
-            _publish_analytic_rows(phases, analysis_movements, movement_signatures, repeated_blocks)
+            _publish_analytic_rows(
+                phases, analysis.movements, analysis.movement_signatures, repeated_blocks
+            )
             _prepare_published_queries(
-                phases, fleet_identity, published_sheets, analysis_net_signature, historical_demand
+                phases, fleet_identity, published_sheets, analysis.net_signature, historical_demand
             )
             from allin_core.component_code_usage import build_component_code_usages
             from allin_persistence.published_queries import (
@@ -1723,7 +1785,7 @@ def calculate_preventivos(
                 run,
                 cutoff,
                 frozen_input_payload["projection_selection_inputs"],
-                movements=analysis_movements,
+                movements=analysis.movements,
                 projection=projection,
                 historical=historical_demand,
             )
