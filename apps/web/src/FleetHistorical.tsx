@@ -1,22 +1,11 @@
 import { FleetPager } from './FleetPager';
 import { kilometers } from './distanceFormat';
-import { SiteFilter, SiteLabels } from './SiteFilter';
+import { SiteLabels } from './SiteFilter';
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  BusFront,
-  ChevronRight,
-  Gauge,
-  History,
-  Layers,
-  RefreshCw,
-  SlidersHorizontal,
-  Sparkles,
-  Tag,
-  Wrench,
-} from 'lucide-react';
+import { ChevronRight, History, RefreshCw } from 'lucide-react';
 import { appApi, date, number } from './api';
-import { navigate, useLocation, useViewActive } from './navigation';
+import { useLocation, useViewActive } from './navigation';
 import { historicalLifeTitle } from './reorganization';
 import { queryParams, sameReadScope } from './queryFilters';
 import type {
@@ -29,39 +18,24 @@ import type {
 } from './historicalLifeApi';
 import { HistoricalPicker } from './HistoricalPicker';
 import { QuantityRates } from './HistoricalLife';
-import { FilterToolbar } from './FilterToolbar';
+import { FleetHistoricalFilters } from './FleetHistoricalFilters';
+import { HistoricalHeadline, HistoricalConditionComparison } from './FleetHistoricalSummary';
+import { clearHistoryDetail, historyRequest, updateHistoryQuery } from './fleetHistoricalQuery';
+import {
+  historicalFrequency as frequency,
+  historicalMedian,
+  historyConditionLabels as labels,
+  historyKilometers as km,
+} from './fleetHistoricalLabels';
 import { Empty, ErrorBox, Modal } from './ui';
 import { usePublicationState } from './publicationState';
 import { PartsLink, safePartsReturn } from './FleetPartsNavigation';
 import './styles/fleet-historical.css';
 
-const labels: Record<HistoricalCondition, string> = {
-  GLOBAL: 'Todas',
-  NUEVO: 'Nuevo',
-  REPARADO: 'Reparado',
-  GENERAL: 'Mixto',
-  'NO RESUELTA': 'No resuelta',
-};
-const km = (value: number | null) => (value == null ? '—' : `${kilometers(value)} km`);
 const offsetOf = (raw: string | null) =>
   Number.isFinite(Number(raw)) ? Math.max(0, Math.floor(Number(raw))) : 0;
-const frequency = (item: HistoricalSummary) =>
-  item.frequency_min_km == null || item.frequency_max_km == null
-    ? 'Sin frecuencia definida'
-    : item.frequency_min_km === item.frequency_max_km
-      ? km(item.frequency_min_km)
-      : `${kilometers(item.frequency_min_km)}–${kilometers(item.frequency_max_km)} km`;
 const scopeKey = (item: HistoricalSummary) =>
   JSON.stringify([item.family, item.code, item.condition]);
-type Patch = Record<string, string | string[] | null>;
-
-function historyRequest(
-  values: Record<string, string | string[]> & { component: string; system: string },
-) {
-  const params = queryParams(values);
-  if (values.component && !values.system) params.set('system', '');
-  return params.toString();
-}
 
 function IntervalRecord({
   item,
@@ -159,13 +133,11 @@ function Intervals({
   panel,
   scope,
   params,
-  update,
   close,
 }: {
   panel: HistoricalLifePanel;
   scope: HistoricalSummary;
   params: URLSearchParams;
-  update: (patch: Patch, reset?: boolean, push?: boolean) => void;
   close: () => void;
 }) {
   const status = ['valid', 'excluded', 'all'].includes(params.get('historyValid') || '')
@@ -213,9 +185,7 @@ function Intervals({
           <div className="history-detail-metrics">
             <div>
               <span>Mediana</span>
-              <strong>
-                {scope.median_km == null ? 'Historial insuficiente' : km(scope.median_km)}
-              </strong>
+              <strong>{historicalMedian(scope.median_km)}</strong>
             </div>
             <div>
               <span>Intervalos válidos</span>
@@ -236,7 +206,7 @@ function Intervals({
               <select
                 value={status}
                 onChange={(event) =>
-                  update(
+                  updateHistoryQuery(
                     {
                       historyValid: event.target.value,
                       historyOffset: null,
@@ -277,7 +247,7 @@ function Intervals({
                             event.currentTarget
                               .querySelector<HTMLButtonElement>('.history-row-trigger')
                               ?.focus();
-                            update({ historyInterval: String(item.id) }, false, true);
+                            updateHistoryQuery({ historyInterval: String(item.id) }, false, true);
                           }
                         }}
                       >
@@ -287,7 +257,7 @@ function Intervals({
                             disabled={query.isPlaceholderData}
                             onClick={(event) => {
                               event.stopPropagation();
-                              update({ historyInterval: String(item.id) }, false, true);
+                              updateHistoryQuery({ historyInterval: String(item.id) }, false, true);
                             }}
                           >
                             Padrón {item.padron}
@@ -334,7 +304,7 @@ function Intervals({
                 busy={query.isFetching}
                 label="Páginas de intervalos"
                 onChange={(value) => {
-                  update(
+                  updateHistoryQuery(
                     { historyOffset: value ? String(value) : null, historyInterval: null },
                     false,
                   );
@@ -352,7 +322,7 @@ function Intervals({
         <IntervalRecord
           item={selected}
           component={panel.component}
-          close={() => update({ historyInterval: null }, false)}
+          close={() => updateHistoryQuery({ historyInterval: null }, false)}
         />
       )}
     </>
@@ -368,7 +338,8 @@ export default function FleetHistorical() {
     component = params.get('component') || '',
     system = params.get('system') || '';
   const family = params.get('family') || '',
-    code = params.get('code') || '';
+    code = params.get('code') || '',
+    sites = params.getAll('site');
   const condition = (
     ['GLOBAL', 'NUEVO', 'REPARADO'].includes(params.get('condition') || '')
       ? params.get('condition')
@@ -384,25 +355,6 @@ export default function FleetHistorical() {
     [refreshError, setRefreshError] = useState<Error | null>(null);
   const publication = usePublicationState(),
     results = useRef<HTMLDivElement>(null);
-  function update(patch: Patch, reset = true, push = false) {
-    const target = new URL(window.location.href);
-    if (reset)
-      for (const key of [
-        'offset',
-        'historyDetail',
-        'historyValid',
-        'historyOffset',
-        'historyInterval',
-      ])
-        target.searchParams.delete(key);
-    for (const [key, value] of Object.entries(patch)) {
-      target.searchParams.delete(key);
-      if (value != null)
-        for (const entry of Array.isArray(value) ? value : [value])
-          target.searchParams.append(key, entry);
-    }
-    navigate(target.pathname + target.search, false, !push);
-  }
   const requestFor = (id: string, start = offset, resetSelection = false) =>
     historyRequest({
       calculation_id: id,
@@ -411,7 +363,7 @@ export default function FleetHistorical() {
       family: resetSelection ? '' : family,
       code: resetSelection ? '' : code,
       condition: resetSelection ? 'GLOBAL' : condition,
-      site: params.getAll('site'),
+      site: sites,
       group_by: group,
       offset: String(start),
       limit: '25',
@@ -445,7 +397,7 @@ export default function FleetHistorical() {
       client.setQueryData(['historical-life', 'fleet', requestFor(data.calculation_id)], data, {
         updatedAt: query.dataUpdatedAt,
       });
-      update({ historyCalculation: data.calculation_id }, false);
+      updateHistoryQuery({ historyCalculation: data.calculation_id }, false);
     }
   }, [calculation, data?.calculation_id, query.isPlaceholderData, request, client]);
   async function refresh() {
@@ -460,7 +412,7 @@ export default function FleetHistorical() {
         ['historical-life', 'fleet', requestFor(next.calculation_id, 0, failedSelection)],
         next,
       );
-      update({
+      updateHistoryQuery({
         ...(failedSelection
           ? { component: null, system: null, family: null, code: null, condition: null }
           : {}),
@@ -477,7 +429,6 @@ export default function FleetHistorical() {
     failed = query.isError;
   const detail = params.get('historyDetail');
   const returnTo = safePartsReturn(params.get('partsReturn'));
-  const comparisons = data?.comparisons.filter((item) => item.condition !== 'GLOBAL') || [];
   const scope =
     detail === 'all' ? data?.summary : data?.items.find((item) => scopeKey(item) === detail);
   const newer =
@@ -486,7 +437,7 @@ export default function FleetHistorical() {
     publication.data.publications.preventive_status.calculation_id !== calculation;
   function open(item: HistoricalSummary, all = false) {
     if (!waiting && !failed)
-      update(
+      updateHistoryQuery(
         {
           historyDetail: all ? 'all' : scopeKey(item),
           historyValid: item.valid_intervals ? 'valid' : 'excluded',
@@ -546,7 +497,7 @@ export default function FleetHistorical() {
           disabled={refreshing || !options.length}
           onChange={(item) => {
             setRefreshError(null);
-            update(
+            updateHistoryQuery(
               {
                 component: item.component,
                 system: item.system,
@@ -560,118 +511,16 @@ export default function FleetHistorical() {
           }}
         />
         {data && !data.selection_required && (
-          <FilterToolbar
-            className="history-filters"
-            additionalSelections={[
-              ...(family
-                ? [
-                    {
-                      key: 'family',
-                      label: 'Familia',
-                      value: family,
-                      remove: () => update({ family: null }),
-                    },
-                  ]
-                : []),
-              ...(code
-                ? [
-                    {
-                      key: 'code',
-                      label: 'Código',
-                      value: code,
-                      remove: () => update({ code: null }),
-                    },
-                  ]
-                : []),
-              ...(condition !== 'GLOBAL'
-                ? [
-                    {
-                      key: 'condition',
-                      label: 'Condición',
-                      value: labels[condition],
-                      remove: () => update({ condition: null }),
-                    },
-                  ]
-                : []),
-            ]}
-          >
-            <SiteFilter
-              calculation={calculation}
-              selected={params.getAll('site')}
-              onChange={(v) => update({ site: v })}
-            />
-            <label>
-              <span className="history-icon-label">
-                <SlidersHorizontal size={16} aria-hidden="true" />
-                Condición
-              </span>
-              <select
-                value={condition}
-                onChange={(event) => update({ condition: event.target.value })}
-              >
-                <option value="GLOBAL">Todas</option>
-                <option value="NUEVO">Nuevo</option>
-                <option value="REPARADO">Reparado</option>
-              </select>
-            </label>
-            <label>
-              <span className="history-icon-label">
-                <BusFront size={16} aria-hidden="true" />
-                Familia
-              </span>
-              <select
-                value={family}
-                onChange={(event) => update({ family: event.target.value || null })}
-              >
-                <option value="">Toda la flota</option>
-                {data.families.map((value) => (
-                  <option key={value}>{value}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              <span className="history-icon-label">
-                <Tag size={16} aria-hidden="true" />
-                Código ERP
-              </span>
-              <select
-                value={code}
-                onChange={(event) => update({ code: event.target.value || null })}
-              >
-                <option value="">Todos los códigos</option>
-                {data.codes.map((value) => (
-                  <option key={value}>{value}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              <span className="history-icon-label">
-                <Layers size={16} aria-hidden="true" />
-                Desglosar por
-              </span>
-              <select value={group} onChange={(event) => update({ groupBy: event.target.value })}>
-                <option value="family">Familia</option>
-                <option value="code">Código</option>
-                <option value="family_code">Familia y código</option>
-              </select>
-            </label>
-            <button
-              className="text-button"
-              disabled={
-                !params.getAll('site').length &&
-                !family &&
-                !code &&
-                condition === 'GLOBAL' &&
-                group === 'family' &&
-                !offset
-              }
-              onClick={() =>
-                update({ site: null, family: null, code: null, condition: null, groupBy: null })
-              }
-            >
-              Limpiar
-            </button>
-          </FilterToolbar>
+          <FleetHistoricalFilters
+            data={data}
+            calculation={calculation}
+            sites={sites}
+            family={family}
+            code={code}
+            condition={condition}
+            group={group}
+            offset={offset}
+          />
         )}
       </div>
       {!data && !failed && <Empty title="Consultando historial…" />}
@@ -685,70 +534,12 @@ export default function FleetHistorical() {
               Consultando selección…
             </p>
           )}
-          <div className="history-summary">
-            <div>
-              <span className="history-icon-label">
-                <History size={18} aria-hidden="true" />
-                {data.summary.metric_kind === 'output_interval'
-                  ? 'Intervalo entre salidas · mediana'
-                  : 'Duración observada · mediana'}
-              </span>
-              <strong>
-                {data.summary.median_km == null
-                  ? 'Historial insuficiente'
-                  : km(data.summary.median_km)}
-              </strong>
-              <small>
-                {number(data.summary.valid_intervals)} intervalos válidos · mínimo{' '}
-                {data.minimum_intervals}
-              </small>
-            </div>
-            <div>
-              <span className="history-icon-label">
-                <Gauge size={18} aria-hidden="true" />
-                Frecuencia vigente
-              </span>
-              <strong>{frequency(data.summary)}</strong>
-              {data.summary.missing_references > 0 && (
-                <small>{number(data.summary.missing_references)} referencias sin frecuencia</small>
-              )}
-            </div>
-            <div>
-              <span className="history-icon-label">
-                <BusFront size={18} aria-hidden="true" />
-                Buses con evidencia
-              </span>
-              <strong>{number(data.summary.affected_vehicles)}</strong>
-              <small>{number(data.summary.excluded_intervals)} intervalos excluidos</small>
-            </div>
-          </div>
-          {comparisons.length > 1 && (
-            <section className="history-comparison" aria-label="Comparación por condición">
-              {comparisons.map((item) => (
-                <button
-                  className={item.condition === condition ? 'selected' : ''}
-                  key={item.condition}
-                  disabled={waiting || failed}
-                  onClick={() => update({ condition: item.condition })}
-                >
-                  <span className="history-icon-label">
-                    <span className="history-condition-icon">
-                      {item.condition === 'REPARADO' ? (
-                        <Wrench size={18} aria-hidden="true" />
-                      ) : (
-                        <Sparkles size={18} aria-hidden="true" />
-                      )}
-                    </span>
-                    {labels[item.condition]}
-                  </span>
-                  <strong>
-                    {item.median_km == null ? 'Historial insuficiente' : km(item.median_km)}
-                  </strong>
-                  <small>{number(item.valid_intervals)} intervalos válidos</small>
-                </button>
-              ))}
-            </section>
-          )}
+          <HistoricalHeadline data={data} />
+          <HistoricalConditionComparison
+            items={data.comparisons}
+            condition={condition}
+            disabled={waiting || failed}
+          />
           {data.summary.metric_kind === 'output_interval' && (
             <p className="history-note">
               En líquidos, el intervalo incluye cambios y rellenos; no mide su duración ni el
@@ -808,9 +599,7 @@ export default function FleetHistorical() {
                       </small>
                     </span>
                     <span className="history-group-median">
-                      <strong>
-                        {item.median_km == null ? 'Historial insuficiente' : km(item.median_km)}
-                      </strong>
+                      <strong>{historicalMedian(item.median_km)}</strong>
                       <small>
                         {item.median_km == null
                           ? `Mínimo ${data.minimum_intervals} intervalos válidos`
@@ -850,7 +639,7 @@ export default function FleetHistorical() {
               limit={data.limit}
               busy={query.isFetching}
               onChange={(value) => {
-                update({ offset: value ? String(value) : null });
+                updateHistoryQuery({ offset: value ? String(value) : null });
                 results.current?.scrollIntoView({ block: 'start' });
               }}
             />
@@ -886,18 +675,7 @@ export default function FleetHistorical() {
           panel={data}
           scope={scope}
           params={params}
-          update={update}
-          close={() =>
-            update(
-              {
-                historyDetail: null,
-                historyValid: null,
-                historyOffset: null,
-                historyInterval: null,
-              },
-              false,
-            )
-          }
+          close={() => updateHistoryQuery(clearHistoryDetail, false)}
         />
       )}
     </section>

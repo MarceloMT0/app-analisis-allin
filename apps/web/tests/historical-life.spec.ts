@@ -146,6 +146,9 @@ async function fixture(page: Page, outputInterval = false) {
 
 test('selects a component without a system and opens its interval evidence', async ({ page }) => {
   await fixture(page);
+  await page.route('**/analisis/sedes?**', (route) =>
+    route.fulfill({ json: { sites: [{ value: 'CENTRAL', label: 'CENTRAL' }] } }),
+  );
   await page.goto('/app/flota/estado-piezas/historico');
   const picker = page.getByRole('button', { name: 'Componente controlado', exact: true });
   await picker.click();
@@ -157,6 +160,20 @@ test('selects a component without a system and opens its interval evidence', asy
   await expect(page.getByRole('dialog', { name: 'Intervalos · ABRAZADERA QA' })).toContainText(
     'OT-INICIO',
   );
+  await page.keyboard.press('Escape');
+  await page
+    .getByRole('region', { name: 'Comparación por condición' })
+    .getByRole('button', { name: /^Reparado/ })
+    .click();
+  await expect(page).toHaveURL(/[?&]condition=REPARADO(?:&|$)/);
+  await page.getByRole('button', { name: 'Quitar Condición: Reparado' }).click();
+  await page.getByRole('button', { name: 'Sede de la salida', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'CENTRAL', exact: true }).click();
+  await expect(page).toHaveURL(/[?&]site=CENTRAL(?:&|$)/);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Limpiar', exact: true }).click();
+  await expect(page).not.toHaveURL(/[?&](site|condition|historyDetail)=/);
+  expect(new URL(page.url()).searchParams.get('system')).toBe('');
 });
 
 test('an invalid history link still lets the user choose a different component', async ({
@@ -219,6 +236,9 @@ test('canonical history preserves filters and opens excluded evidence with keybo
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await expect(trigger).toBeFocused();
+  await page.getByRole('button', { name: 'Quitar Código: ALT.R', exact: true }).click();
+  await page.getByRole('button', { name: 'Quitar Familia: FAMILIA QA', exact: true }).click();
+  await expect(page).not.toHaveURL(/[?&](code|family)=/);
   expect(writes).toEqual([]);
 });
 
@@ -233,11 +253,14 @@ test('canonical history and nested interval evidence fit narrow screens', async 
     await page.getByRole('button', { name: 'Ver todos los intervalos', exact: true }).click();
     const list = page.getByRole('dialog', { name: 'Intervalos · ALTERNADOR', exact: true });
     await list.getByRole('button', { name: 'Padrón QA-001', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: 'ALTERNADOR', exact: true })).toBeVisible();
+    const record = page.getByRole('dialog', { name: 'ALTERNADOR', exact: true });
+    await expect(record).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
       true,
     );
-    await page.keyboard.press('Escape');
+    if (width === 1440) await page.mouse.click(12, 200);
+    else await page.keyboard.press('Escape');
+    await expect(record).toHaveCount(0);
     await expect(list).toBeVisible();
     await page.keyboard.press('Escape');
   }
