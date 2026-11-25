@@ -1,3 +1,44 @@
+function searchPattern(source: string) {
+  const parts = [''];
+  let wildcard = false;
+  for (let index = 0; index < source.length; index++) {
+    const char = source[index];
+    const next = source[index + 1];
+    if (char === '~' && (next === '*' || next === '~')) {
+      parts[parts.length - 1] += next;
+      index++;
+    } else if (char === '*') {
+      wildcard = true;
+      if (parts[parts.length - 1] || parts.length === 1) parts.push('');
+    } else parts[parts.length - 1] += char;
+  }
+  return { parts, wildcard };
+}
+
+function matchWildcard(text: string, parts: string[]) {
+  const prefix = parts[0];
+  const suffix = parts[parts.length - 1];
+  if (!text.startsWith(prefix) || !text.endsWith(suffix)) return false;
+
+  // A fragment starts after the preceding one and cannot overlap the final anchor.
+  let position = prefix.length;
+  for (let index = 1; index < parts.length - 1; index++) {
+    const part = parts[index];
+    const found = text.indexOf(part, position);
+    if (found < 0) return false;
+    position = found + part.length;
+  }
+  return position <= text.length - suffix.length;
+}
+
+function searchMatcher({ parts, wildcard }: ReturnType<typeof searchPattern>, words?: boolean) {
+  if (wildcard) return (text: string) => matchWildcard(text, parts);
+  const [literal] = parts;
+  if (!words) return (text: string) => text.includes(literal);
+  const terms = literal.split(/\s+/).filter(Boolean);
+  return (text: string) => terms.every((term) => text.includes(term));
+}
+
 /** UI adapter of the shared text-search contract. Verified against Python/SQL fixtures. */
 export function textSearch(
   query: string,
@@ -8,48 +49,14 @@ export function textSearch(
       ? value.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
       : value
     ).toUpperCase();
-  const source = normalize(query.trim());
-  const parts = [''];
-  let wildcard = false;
-  for (let index = 0; index < source.length; index++) {
-    const char = source[index];
-    if (char === '~' && index + 1 < source.length && '*~'.includes(source[index + 1]))
-      parts[parts.length - 1] += source[++index];
-    else if (char === '*') {
-      wildcard = true;
-      if (parts[parts.length - 1] || parts.length === 1) parts.push('');
-    } else parts[parts.length - 1] += char;
-  }
-  const words = options.words && !wildcard ? parts[0].split(/\s+/).filter(Boolean) : null;
-  const matches = (value: string | null | undefined) => {
-    const text = normalize(value || '');
-    if (!parts.some(Boolean)) return true;
-    if (words) return words.every((word) => text.includes(word));
-    if (!wildcard) return text.includes(parts[0]);
-    let position = 0;
-    for (let index = 0; index < parts.length; index++) {
-      const part = parts[index];
-      if (!part) continue;
-      let found: number;
-      if (index === 0) {
-        if (!text.startsWith(part)) return false;
-        found = 0;
-      } else if (index === parts.length - 1) {
-        found = text.length - part.length;
-        if (found < position || !text.endsWith(part)) return false;
-      } else {
-        found = text.indexOf(part, position);
-        if (found < 0) return false;
-      }
-      position = found + part.length;
-    }
-    return true;
-  };
+  const pattern = searchPattern(normalize(query.trim()));
+  const match = searchMatcher(pattern, options.words);
+  const unrestricted = !pattern.parts.some(Boolean);
+  const matches = (value: string | null | undefined) =>
+    unrestricted || match(normalize(value ?? ''));
   return Object.assign(matches, {
     fields: (values: (string | null | undefined)[], joined = false) =>
-      joined && !wildcard
-        ? matches(values.map((value) => value || '').join(' '))
-        : values.some(matches),
+      joined && !pattern.wildcard ? matches(values.join(' ')) : values.some(matches),
   });
 }
 

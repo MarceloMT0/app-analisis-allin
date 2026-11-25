@@ -272,13 +272,10 @@ test('the panel component picker only scans options when a search changes', asyn
   await search.press('Enter');
   await expect(trigger).toContainText('MOTOR');
 
-  expect({ closed, opened, paged, searched, navigated }).toEqual({
-    closed: 0,
-    opened: 0,
-    paged: 0,
-    searched: extraComponents.length,
-    navigated: extraComponents.length,
-  });
+  expect({ closed, opened, paged }).toEqual({ closed: 0, opened: 0, paged: 0 });
+  // React Strict Mode calls the memo calculation twice in development.
+  expect([extraComponents.length, extraComponents.length * 2]).toContain(searched);
+  expect(navigated).toBe(searched);
 });
 
 test('keyboard layout, guard, save, reload, cancel, empty layout and corruption recovery', async ({
