@@ -33,5 +33,10 @@
   {"query":"a?b","value":"ACB","matches":false},
   {"query":"' OR 1=1 --*","value":"MOTOR","matches":false},
   {"query":"  *MOTOR*  ","value":"ACEITE MOTOR","matches":true},
-  {"query":"*órgano*","value":"ÓRGANO MOTOR","matches":true}
+  {"query":"*órgano*","value":"ÓRGANO MOTOR","matches":true},
+  {"query":"ÓRGANO*","value":"órgano motor","matches":true},
+  {"query":"*.Ñ","value":"producto.ñ","matches":true},
+  {"query":"organo","value":"órgano","matches":false},
+  {"query":"A*BC*C","value":"ABC","matches":false},
+  {"query":"A*BC*C","value":"ABCC","matches":true}
 ]

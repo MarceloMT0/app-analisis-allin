@@ -79,6 +79,34 @@ def test_json_codes_match_one_element_without_crossing_array_boundaries():
         )
 
 
+def test_accents_match_in_joined_columns_and_individual_json_array_items():
+    fields = (None, "órgano", "Mañana")
+    query = "ÓRGANO MAÑANA"
+    columns = [literal(value, type_=String) for value in fields]
+    values = literal({"codes": ["árbol.ñ", "FILTRO MOTOR"]}, type_=JSON)["codes"]
+    with Session(create_engine("sqlite://")) as session:
+        assert (
+            bool(
+                session.scalar(
+                    select(literal(True)).where(
+                        search_fields_condition(columns, query, joined=True)
+                    )
+                )
+            )
+            is text_search(query).matches_fields(fields, joined=True)
+            is True
+        )
+        assert session.scalar(
+            select(literal(True)).where(search_condition(columns[1], "ÓRGANO", exact=True))
+        )
+        assert session.scalar(
+            select(literal(True)).where(search_array_condition(values, "ÁRBOL*.Ñ", session))
+        )
+        assert not session.scalar(
+            select(literal(True)).where(search_array_condition(values, "*árbol*motor*", session))
+        )
+
+
 @pytest.mark.parametrize(
     ("query", "expected"),
     [

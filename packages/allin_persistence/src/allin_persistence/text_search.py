@@ -5,9 +5,26 @@ from decimal import Decimal
 from sqlite3 import Connection as SqliteConnection
 
 from allin_core.text_search import text_search
-from sqlalchemy import Boolean, case, cast, event, func, literal, or_, select, true
+from sqlalchemy import Boolean, String, case, cast, event, func, literal, or_, select, true
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.engine import Engine
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.functions import FunctionElement
+
+
+class _SearchUpper(FunctionElement):
+    type = String()
+    inherit_cache = True
+
+
+@compiles(_SearchUpper)
+def _default_upper(element, compiler, **kwargs):
+    return compiler.process(func.upper(*element.clauses), **kwargs)
+
+
+@compiles(_SearchUpper, "sqlite")
+def _sqlite_upper(element, compiler, **kwargs):
+    return compiler.process(func.allin_search_upper(*element.clauses), **kwargs)
 
 
 def search_condition(column, query: str, *, exact: bool = False):
@@ -15,8 +32,8 @@ def search_condition(column, query: str, *, exact: bool = False):
     if pattern.unrestricted:
         return true()
     if exact and not pattern.wildcard:
-        return func.upper(column) == pattern.parts[0]
-    return func.upper(column).like(pattern.sql_like(), escape="/")
+        return _SearchUpper(column) == pattern.parts[0]
+    return _SearchUpper(column).like(pattern.sql_like(), escape="/")
 
 
 def search_fields_condition(columns, query: str, *, joined: bool = False):
@@ -60,9 +77,14 @@ def _sqlite_json_matches(document, query):
     return document is not None and any(map(pattern.matches, _sqlite_scalar_values(document)))
 
 
+def _uppercase_value(value):
+    return str(value).upper() if value is not None else None
+
+
 @event.listens_for(Engine, "connect")
-def _register_sqlite_json_search(connection, _):
+def _register_sqlite_search(connection, _):
     if isinstance(connection, SqliteConnection):
+        connection.create_function("allin_search_upper", 1, _uppercase_value, deterministic=True)
         connection.create_function(
             "allin_json_matches", 2, _sqlite_json_matches, deterministic=True
         )

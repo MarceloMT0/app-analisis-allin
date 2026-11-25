@@ -5,6 +5,21 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 
+def _matches_fragments(text: str, parts: tuple[str, ...]) -> bool:
+    prefix = parts[0]
+    suffix = parts[-1] if len(parts) > 1 else ""
+    if not text.startswith(prefix) or not text.endswith(suffix):
+        return False
+    position = len(prefix)
+    stop = len(text) - len(suffix)
+    for part in parts[1:-1]:
+        found = text.find(part, position, stop)
+        if found < 0:
+            return False
+        position = found + len(part)
+    return position <= stop
+
+
 @dataclass(frozen=True)
 class TextSearch:
     parts: tuple[str, ...]
@@ -21,25 +36,7 @@ class TextSearch:
         text = (value or "").upper()
         if not self.wildcard:
             return text == self.parts[0] if self.exact else self.parts[0] in text
-        position = 0
-        last = len(self.parts) - 1
-        for index, part in enumerate(self.parts):
-            if not part:
-                continue
-            if index == 0:
-                if not text.startswith(part):
-                    return False
-                found = 0
-            elif index == last:
-                found = len(text) - len(part)
-                if found < position or not text.endswith(part):
-                    return False
-            else:
-                found = text.find(part, position)
-                if found < 0:
-                    return False
-            position = found + len(part)
-        return True
+        return _matches_fragments(text, self.parts)
 
     def sql_like(self) -> str:
         """Bound LIKE value with '/' escape; SQL metacharacters remain literal."""
