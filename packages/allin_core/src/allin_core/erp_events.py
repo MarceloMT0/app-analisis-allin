@@ -54,29 +54,32 @@ def num(v: Any, default: float = 0.0) -> float:
     return val
 
 
+def _historical_change_marker(event):
+    if len(event) < 15:
+        return None
+    event_date = as_date(event[0])
+    padron = key(event[2])
+    component = upper_key(event[6])
+    system = upper_key(event[7])
+    event_km = num(event[9])
+    historical_condition = upper_key(event[13])
+    if event_date is None or not padron or not component or event_km <= 0:
+        return None
+    if historical_condition not in {"NUEVO", "REPARADO", "GENERAL"}:
+        return None
+    return (padron, component, system), (event_date, event_km, key(event[1]))
+
+
 def build_last_change_index(eventos: list[list[Any]]) -> dict[tuple[str, str, str], list[Any]]:
     """Indexa el ultimo cambio historicamente util por padron, componente y sistema."""
     latest: dict[tuple[str, str, str], tuple[tuple[date, float, str], list[Any]]] = {}
     for event in eventos:
-        if len(event) < 15:
+        change = _historical_change_marker(event)
+        if change is None:
             continue
-        event_date = as_date(event[0])
-        padron = key(event[2])
-        component = upper_key(event[6])
-        system = upper_key(event[7])
-        event_km = num(event[9])
-        historical_condition = upper_key(event[13])
-        if (
-            event_date is None
-            or not padron
-            or not component
-            or event_km <= 0
-            or historical_condition not in {"NUEVO", "REPARADO", "GENERAL"}
-        ):
-            continue
-        lookup_key = (padron, component, system)
-        marker = (event_date, event_km, key(event[1]))
-        if lookup_key not in latest or marker > latest[lookup_key][0]:
+        lookup_key, marker = change
+        previous = latest.get(lookup_key)
+        if previous is None or marker > previous[0]:
             latest[lookup_key] = (marker, event)
     return {lookup_key: value[1] for lookup_key, value in latest.items()}
 

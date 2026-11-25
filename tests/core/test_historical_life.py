@@ -5,6 +5,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+from allin_core import erp_events as erp
 from allin_core.component_progress import build_component_context
 from allin_core.historical_life import build_historical_life, historical_minimum_intervals
 from allin_core.maintenance_package import PlanSourceRow
@@ -89,6 +90,55 @@ def test_invalid_boundaries_are_preserved_and_open_intervals_do_not_count():
     assert summary(snapshots)["median_km"] is None
     assert summary(snapshots)["excluded_intervals"] == 5
     assert intervals[2].issue == "Condición inicial no resuelta."
+
+
+def test_rounded_zero_distance_does_not_count_as_a_liquid_interval():
+    fleet = {"500": ["500", "", "", "FAMILIA A"]}
+    events = [
+        event("2026-01-01", 500),
+        event("2026-01-02", 500.0004),
+        event("2026-01-02", 500.5),
+    ]
+    ctx = replace(context(events), output_interval_events=events)
+    policies = [OutputQuotaPolicy("ALTERNADOR", "FAMILIA A", "liquid", "L", None, 15000)]
+    intervals, snapshots = build_historical_life(ctx, fleet, policies)
+    assert intervals[0].distance_km == 0
+    assert intervals[0].issue == "Kilometraje sin avance o con retroceso."
+    assert intervals[1].valid and intervals[1].distance_km == 0.5
+    assert summary(snapshots)["valid_intervals"] == 1
+
+
+def test_exact_code_reference_keeps_an_explicitly_unresolved_vehicle_frequency():
+    fleet = {p: [p, "", "", "FAMILIA A"] for p in ("500", "501")}
+    events = [event("2026-01-01", 500, padron=p) for p in fleet]
+    ctx = replace(
+        context(events),
+        operational_frequencies={
+            "ALT.N": (25000, "General"),
+            ("501", "ALT.N"): (None, "Faltan datos técnicos"),
+        },
+    )
+    _, snapshots = build_historical_life(ctx, fleet, [])
+    row = summary(snapshots, family="FAMILIA A", code="ALT.N")
+    assert (row["frequency_min_km"], row["frequency_max_km"], row["missing_references"]) == (
+        25000,
+        25000,
+        1,
+    )
+
+
+def test_last_historical_change_uses_date_odometer_then_order_with_first_exact_tie():
+    first = event("2026-01-01", 2000, condition="General")
+    first[1] = "OT-C"
+    tie = [*first]
+    tie[3] = "OTRA.N"
+    same_km = [*first]
+    same_km[1] = "OT-A"
+    later_unresolved = event("2026-02-01", 2500, condition="No resuelta")
+    lower_km = event("2026-01-01", 1000)
+    lower_km[1] = "OT-Z"
+    result = erp.build_last_change_index([first, [1], later_unresolved, tie, same_km, lower_km])
+    assert result[("500", "ALTERNADOR", "ELECTRICO")] is first
 
 
 def test_repaired_multicode_events_feed_repaired_and_family_without_duplicate_code_attribution():

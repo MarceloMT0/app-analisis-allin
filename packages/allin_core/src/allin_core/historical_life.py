@@ -11,6 +11,7 @@ import math
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date
+from itertools import pairwise
 from statistics import median
 from typing import Any, NamedTuple
 
@@ -95,11 +96,15 @@ def _percentile(values: list[float], fraction: float) -> float:
     return round(values[lower] + (values[upper] - values[lower]) * (position - lower), 3)
 
 
-def _quantity_rates(
-    observations: list[HistoricalLifeInterval], minimum_intervals: int
-) -> tuple[list[dict[str, Any]], int]:
-    """Ratio of totals on matched closed intervals, per original unit, never mean of rates."""
-    by_unit: dict[str, list[tuple[HistoricalLifeInterval, float]]] = defaultdict(list)
+def _usable_interval_quantity(item):
+    quantity = erp.num(item["quantity"])
+    if not item["unit"] or not math.isfinite(quantity) or quantity <= 0 or item.get("issue"):
+        return None
+    return quantity
+
+
+def _interval_quantity_samples(observations):
+    by_unit = defaultdict(list)
     missing = 0
     for interval in observations:
         if not interval.valid or not interval.evidence.get("quantity_applicable"):
@@ -107,32 +112,38 @@ def _quantity_rates(
         quantities = interval.evidence.get("start_quantities", [])
         incomplete = not quantities
         for item in quantities:
-            quantity = erp.num(item["quantity"])
-            unit = item["unit"]
-            if not unit or not math.isfinite(quantity) or quantity <= 0 or item.get("issue"):
+            quantity = _usable_interval_quantity(item)
+            if quantity is None:
                 incomplete = True
-                continue
-            by_unit[unit].append((interval, quantity))
+            else:
+                by_unit[item["unit"]].append((interval, quantity))
         missing += incomplete
-    rates = []
-    for unit, samples in sorted(by_unit.items()):
-        total_quantity = math.fsum(quantity for _, quantity in samples)
-        total_distance = math.fsum(interval.distance_km for interval, _ in samples)
-        rates.append(
-            {
-                "unit": unit,
-                "total_quantity": round(total_quantity, 6),
-                "total_distance_km": round(total_distance, 3),
-                "intervals": len(samples),
-                "affected_vehicles": len({interval.padron for interval, _ in samples}),
-                "rate_per_15000_km": round(
-                    total_quantity / total_distance * QUANTITY_RATE_DISTANCE_KM, 6
-                )
-                if len(samples) >= minimum_intervals
-                else None,
-            }
-        )
-    return rates, missing
+    return by_unit, missing
+
+
+def _quantity_rate(unit, samples, minimum_intervals):
+    total_quantity = math.fsum(quantity for _, quantity in samples)
+    total_distance = math.fsum(interval.distance_km for interval, _ in samples)
+    return {
+        "unit": unit,
+        "total_quantity": round(total_quantity, 6),
+        "total_distance_km": round(total_distance, 3),
+        "intervals": len(samples),
+        "affected_vehicles": len({interval.padron for interval, _ in samples}),
+        "rate_per_15000_km": round(total_quantity / total_distance * QUANTITY_RATE_DISTANCE_KM, 6)
+        if len(samples) >= minimum_intervals
+        else None,
+    }
+
+
+def _quantity_rates(
+    observations: list[HistoricalLifeInterval], minimum_intervals: int
+) -> tuple[list[dict[str, Any]], int]:
+    """Ratio of totals on matched closed intervals, per original unit."""
+    by_unit, missing = _interval_quantity_samples(observations)
+    return [
+        _quantity_rate(unit, rows, minimum_intervals) for unit, rows in sorted(by_unit.items())
+    ], missing
 
 
 def prepare_historical_life_inputs(
@@ -196,84 +207,212 @@ def historical_chain_inputs(identity, events, inputs):
     return identity, events, family, policy, quantities
 
 
-def historical_chain_intervals(identity, events, family, policy, quantities):
-    padron, component, system = identity
-    intervals = []
-    events.sort(
-        key=lambda e: (erp.as_date(e.source_date), erp.num(e.odometer), erp.key(e.work_order))
+def _historical_codes(raw):
+    return [erp.upper_key(code) for code in erp.key(raw).split(" | ") if code]
+
+
+def _historical_condition(raw):
+    return erp.upper_key(raw) or "NO RESUELTA"
+
+
+class _ChainPoint(NamedTuple):
+    event: HistoricalLifeEvent
+    day: date
+    km: float | None
+    codes: list[str]
+
+
+def _chain_point(event):
+    return _ChainPoint(
+        event, erp.as_date(event.source_date), _km(event.odometer), _historical_codes(event.codes)
     )
-    for previous, current in zip(events, events[1:], strict=False):
-        start_date = erp.as_date(previous.source_date)
-        end_date = erp.as_date(current.source_date)
-        start_km, end_km = _km(previous.odometer), _km(current.odometer)
-        distance = round(end_km - start_km, 3) if start_km and end_km else None
-        condition = erp.upper_key(previous.condition) or "NO RESUELTA"
-        codes = [erp.upper_key(c) for c in erp.key(previous.codes).split(" | ") if c]
-        issue = ""
-        if policy == "installed_units":
-            issue = "Varias unidades instaladas; no se identifica la pieza reemplazada."
-        elif policy != "liquid" and condition not in {"NUEVO", "REPARADO"}:
-            issue = "Condición inicial no resuelta."
-        elif start_km is None or end_km is None:
-            issue = "Falta kilometraje válido en un extremo del intervalo."
-        elif distance is None or distance <= 0:
-            issue = "Kilometraje sin avance o con retroceso."
-        elif policy != "liquid" and start_date == end_date:
-            issue = "Salidas en la misma fecha; no se confirma un intervalo de uso."
-        intervals.append(
-            HistoricalLifeInterval(
-                padron=padron,
-                family=family,
-                component=component,
-                system=system,
-                code=codes[0] if len(codes) == 1 else "",
-                condition=condition,
-                start_date=start_date,
-                end_date=end_date,
-                start_km=start_km,
-                end_km=end_km,
-                distance_km=distance,
-                valid=not issue,
-                issue=issue,
-                evidence={
-                    "start_work_order": erp.key(previous.work_order),
-                    "end_work_order": erp.key(current.work_order),
-                    "start_codes": codes,
-                    "end_codes": [
-                        erp.upper_key(c) for c in erp.key(current.codes).split(" | ") if c
-                    ],
-                    "start_description": erp.key(previous.description),
-                    "end_description": erp.key(current.description),
-                    "event_resolution": erp.key(previous.resolution),
-                    "quantity_applicable": policy == "liquid",
-                    "start_quantities": quantities.get(
-                        (
-                            padron,
-                            erp.key(previous.source_date),
-                            erp.key(previous.work_order),
-                            component,
-                            system,
-                        ),
-                        [],
-                    )
-                    if policy == "liquid"
-                    else [],
-                },
-            )
+
+
+def _chain_order(event):
+    return erp.as_date(event.source_date), erp.num(event.odometer), erp.key(event.work_order)
+
+
+def _policy_interval_issue(policy, initial_condition):
+    if policy == "installed_units":
+        return "Varias unidades instaladas; no se identifica la pieza reemplazada."
+    if policy != "liquid" and initial_condition not in {"NUEVO", "REPARADO"}:
+        return "Condición inicial no resuelta."
+    return ""
+
+
+def _interval_issue(start, end, distance, policy, condition):
+    if issue := _policy_interval_issue(policy, condition):
+        return issue
+    if start.km is None or end.km is None:
+        return "Falta kilometraje válido en un extremo del intervalo."
+    if distance is None or distance <= 0:
+        return "Kilometraje sin avance o con retroceso."
+    if policy != "liquid" and start.day == end.day:
+        return "Salidas en la misma fecha; no se confirma un intervalo de uso."
+    return ""
+
+
+def _life_interval_evidence(identity, start, end, policy, quantities):
+    padron, component, system = identity
+    previous, current = start.event, end.event
+    applicable = policy == "liquid"
+    work_order = erp.key(previous.work_order)
+    return {
+        "start_work_order": work_order,
+        "end_work_order": erp.key(current.work_order),
+        "start_codes": start.codes.copy(),
+        "end_codes": end.codes.copy(),
+        "start_description": erp.key(previous.description),
+        "end_description": erp.key(current.description),
+        "event_resolution": erp.key(previous.resolution),
+        "quantity_applicable": applicable,
+        "start_quantities": quantities.get(
+            (padron, erp.key(previous.source_date), work_order, component, system), []
         )
-    return intervals
+        if applicable
+        else [],
+    }
+
+
+def _life_interval(identity, family, previous, current, policy, quantities):
+    padron, component, system = identity
+    distance = round(current.km - previous.km, 3) if previous.km and current.km else None
+    condition = _historical_condition(previous.event.condition)
+    issue = _interval_issue(previous, current, distance, policy, condition)
+    return HistoricalLifeInterval(
+        padron=padron,
+        family=family,
+        component=component,
+        system=system,
+        code=previous.codes[0] if len(previous.codes) == 1 else "",
+        condition=condition,
+        start_date=previous.day,
+        end_date=current.day,
+        start_km=previous.km,
+        end_km=current.km,
+        distance_km=distance,
+        valid=not issue,
+        issue=issue,
+        evidence=_life_interval_evidence(identity, previous, current, policy, quantities),
+    )
+
+
+def historical_chain_intervals(identity, events, family, policy, quantities):
+    events.sort(key=_chain_order)
+    return [
+        _life_interval(identity, family, earlier, later, policy, quantities)
+        for earlier, later in pairwise(map(_chain_point, events))
+    ]
+
+
+def _published_scopes(component, system, family, code, condition):
+    for scope_family, scope_code in _scopes(family, code):
+        for scope_condition in {condition, GLOBAL_CONDITION}:
+            yield component, system, scope_family, scope_code, scope_condition
 
 
 def observation_buckets(intervals):
     """Index each interval by its published family, code and condition scopes."""
-    buckets: dict[tuple[str, str, str, str, str], list[HistoricalLifeInterval]] = defaultdict(list)
+    buckets = defaultdict(list)
     for interval in intervals:
-        for family, code in _scopes(interval.family, interval.code):
-            for condition in {interval.condition, GLOBAL_CONDITION}:
-                buckets[(interval.component, interval.system, family, code, condition)].append(
-                    interval
-                )
+        for scope in _published_scopes(
+            interval.component, interval.system, interval.family, interval.code, interval.condition
+        ):
+            buckets[scope].append(interval)
     return buckets
+
+
+def _historical_event_groups(inputs):
+    grouped = defaultdict(list)
+    scope_events = defaultdict(set)
+    liquid_scopes = set()
+    for event in inputs.events:
+        padron, component, system = (
+            erp.key(event.padron),
+            erp.upper_key(event.component),
+            erp.upper_key(event.system),
+        )
+        family = inputs.families.get(padron, "")
+        codes = _historical_codes(event.codes)
+        code = codes[0] if len(codes) == 1 else ""
+        condition = _historical_condition(event.condition)
+        grouped[(padron, component, system)].append(event)
+        references = [(family, source_code, padron) for source_code in codes]
+        is_liquid = inputs.policy_types.get((component, family)) == "liquid"
+        for scope in _published_scopes(component, system, family, code, condition):
+            scope_events[scope].update(references)
+            if is_liquid:
+                liquid_scopes.add(scope)
+    return grouped, scope_events, liquid_scopes
+
+
+def _life_reference_frequency(inputs, component, family, code, padron, fallback_cache):
+    frequencies = inputs.operational_frequencies
+    operational = frequencies.get((padron, code), frequencies.get(code))
+    if operational is not None:
+        return _km(operational[0])
+    key = component, family, code
+    if key not in fallback_cache:
+        frequency, _ = erp.resolve_component_frequency(
+            family, code, component, 0, inputs.exact_frequency, inputs.component_frequency
+        )
+        if not frequency and (policy := inputs.independent_policies.get(component)):
+            frequency, _ = resolve_independent_component_frequency(policy, code=code, family=family)
+        fallback_cache[key] = _km(frequency)
+    return fallback_cache[key]
+
+
+def _life_snapshot(inputs, key, snapshots):
+    if key not in snapshots:
+        component, system = key
+        snapshots[key] = {
+            "component": component,
+            "system": system,
+            "rules_version": HISTORICAL_LIFE_VERSION,
+            "condition_rules_version": erp.ERP_CONDITION_VERSION,
+            "cutoff_date": inputs.cutoff.isoformat(),
+            "minimum_intervals": inputs.minimum_intervals,
+            "summaries": [],
+        }
+    return snapshots[key]
+
+
+def _scope_reference_details(inputs, component, reference_codes, cache):
+    references = {
+        (family, code, _life_reference_frequency(inputs, component, family, code, padron, cache))
+        for family, code, padron in sorted(reference_codes)
+    }
+    known = [km for _, _, km in references if km is not None]
+    return {
+        "frequency_min_km": min(known, default=None),
+        "frequency_max_km": max(known, default=None),
+        "missing_references": sum(km is None for _, _, km in references),
+    }
+
+
+def _life_summaries(inputs, scopes, liquid_scopes, buckets, resolve_metrics):
+    snapshots, frequency_cache = {}, {}
+    for scope, reference_codes in sorted(scopes.items()):
+        component, system, family, code, condition = scope
+        references = _scope_reference_details(inputs, component, reference_codes, frequency_cache)
+        snapshot = _life_snapshot(inputs, (component, system), snapshots)
+        observations = buckets.get(scope, [])
+        metrics = (
+            resolve_metrics(scope, observations, inputs.minimum_intervals)
+            if resolve_metrics
+            else observation_metrics(observations, inputs.minimum_intervals)
+        )
+        snapshot["summaries"].append(
+            {
+                "family": family,
+                "code": code,
+                "condition": condition,
+                "metric_kind": "output_interval" if scope in liquid_scopes else "observed_life",
+                **metrics,
+                **references,
+            }
+        )
+    return list(snapshots.values())
 
 
 def calculate_historical_life(
@@ -283,28 +422,7 @@ def calculate_historical_life(
     resolve_metrics=None,
 ) -> tuple[list[HistoricalLifeInterval], list[dict[str, Any]]]:
     """Calculate exact statistics from the observed intervals in each published scope."""
-    minimum_intervals = inputs.minimum_intervals
-    grouped: dict[tuple[str, str, str], list[HistoricalLifeEvent]] = defaultdict(list)
-    scope_events: dict[tuple[str, str, str, str, str], set[tuple[str, str, str]]] = defaultdict(set)
-    liquid_scopes: set[tuple[str, str, str, str, str]] = set()
-    for event in inputs.events:
-        padron, component, system = (
-            erp.key(event.padron),
-            erp.upper_key(event.component),
-            erp.upper_key(event.system),
-        )
-        family = inputs.families.get(padron, "")
-        codes = [erp.upper_key(c) for c in erp.key(event.codes).split(" | ") if c]
-        code = codes[0] if len(codes) == 1 else ""
-        condition = erp.upper_key(event.condition) or "NO RESUELTA"
-        grouped[(padron, component, system)].append(event)
-        for scope_family, scope_code in _scopes(family, code):
-            for scope_condition in {condition, GLOBAL_CONDITION}:
-                scope = component, system, scope_family, scope_code, scope_condition
-                scope_events[scope].update((family, c, padron) for c in codes)
-                if inputs.policy_types.get((component, family)) == "liquid":
-                    liquid_scopes.add(scope)
-
+    grouped, scopes, liquid_scopes = _historical_event_groups(inputs)
     chains = (
         historical_chain_inputs(identity, events, inputs)
         for identity, events in sorted(grouped.items())
@@ -314,71 +432,9 @@ def calculate_historical_life(
         if resolve_chains
         else [interval for chain in chains for interval in historical_chain_intervals(*chain)]
     )
-
-    buckets = observation_buckets(intervals)
-
-    snapshots: dict[tuple[str, str], dict[str, Any]] = {}
-    frequency_cache: dict[tuple[str, str, str], float | None] = {}
-    for scope, reference_codes in sorted(scope_events.items()):
-        component, system, family, code, condition = scope
-        observations = buckets.get(scope, [])
-        references = set()
-        for reference_family, reference_code, padron in sorted(reference_codes):
-            operational = inputs.operational_frequencies.get(
-                (padron, reference_code), inputs.operational_frequencies.get(reference_code)
-            )
-            if operational is not None:
-                references.add((reference_family, reference_code, _km(operational[0])))
-                continue
-            frequency_key = component, reference_family, reference_code
-            if frequency_key not in frequency_cache:
-                frequency, _ = erp.resolve_component_frequency(
-                    reference_family,
-                    reference_code,
-                    component,
-                    0,
-                    inputs.exact_frequency,
-                    inputs.component_frequency,
-                )
-                if not frequency and (policy := inputs.independent_policies.get(component)):
-                    frequency, _ = resolve_independent_component_frequency(
-                        policy,
-                        code=reference_code,
-                        family=reference_family,
-                    )
-                frequency_cache[frequency_key] = _km(frequency)
-            references.add((reference_family, reference_code, frequency_cache[frequency_key]))
-        known_references = [km for _, _, km in references if km is not None]
-        snapshot = snapshots.setdefault(
-            (component, system),
-            {
-                "component": component,
-                "system": system,
-                "rules_version": HISTORICAL_LIFE_VERSION,
-                "condition_rules_version": erp.ERP_CONDITION_VERSION,
-                "cutoff_date": inputs.cutoff.isoformat(),
-                "minimum_intervals": minimum_intervals,
-                "summaries": [],
-            },
-        )
-        metrics = (
-            resolve_metrics(scope, observations, minimum_intervals)
-            if resolve_metrics
-            else observation_metrics(observations, minimum_intervals)
-        )
-        snapshot["summaries"].append(
-            {
-                "family": family,
-                "code": code,
-                "condition": condition,
-                "metric_kind": "output_interval" if scope in liquid_scopes else "observed_life",
-                **metrics,
-                "frequency_min_km": min(known_references) if known_references else None,
-                "frequency_max_km": max(known_references) if known_references else None,
-                "missing_references": sum(km is None for _, _, km in references),
-            }
-        )
-    return intervals, list(snapshots.values())
+    return intervals, _life_summaries(
+        inputs, scopes, liquid_scopes, observation_buckets(intervals), resolve_metrics
+    )
 
 
 def observation_metrics(observations, minimum_intervals):
