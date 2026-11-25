@@ -7,6 +7,7 @@ shared selection/conversion contract. No current database state is read here.
 """
 
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_CEILING, Decimal
 from statistics import median
@@ -161,6 +162,413 @@ def aggregate_historical_products(needs):
     return sorted(result, key=lambda r: (r["description"], r["code"], r["unit"]))
 
 
+def _historical_odometer_basis(readings, fleet, cutoff):
+    days = {p: daily_exposure(readings.get(p, []), cutoff) for p in fleet}
+    windows = {months: window_start(cutoff, months) for months in (12, 24)}
+    exposure_totals = {months: _exposure_by_bus(days, start) for months, start in windows.items()}
+    averages = {}
+    recent_start = cutoff - timedelta(days=90)
+    for padron in fleet:
+        avg, _, issue = _daily_average(readings.get(padron, []), cutoff)
+        recent = [r for r in readings.get(padron, []) if recent_start <= r.reading_date <= cutoff]
+        if any(not Decimal(str(r.distance_km)).is_finite() or r.distance_km < 0 for r in recent):
+            avg, issue = None, "Kilometraje reciente no válido"
+        # A negative/invalid daily row must not help a future estimate either.
+        averages[padron] = (Decimal(str(avg)) if avg is not None and not issue else None, issue)
+    return days, windows, exposure_totals, averages
+
+
+def _movement_matches_catalog(item, component, system):
+    return (
+        component
+        and item is not None
+        and item.status in {"correct", "corrected"}
+        and normalized(item.effective_component) == component
+        and normalized(item.effective_system) == system
+    )
+
+
+def _history_movements(movements, start24, cutoff, fleet, catalog, days, exclude):
+    events = {}
+    for index, m in enumerate(movements):
+        if not start24 <= m.movement_date <= cutoff or m.padron not in fleet:
+            continue
+        component, system = normalized(m.component), normalized(m.system)
+        common = dict(
+            padron=m.padron,
+            family=fleet[m.padron].family,
+            component=component,
+            system=system,
+            date=m.movement_date.isoformat(),
+            code=m.code,
+            description=m.description,
+            work_order=m.work_order,
+            source=index,
+            unit=canonical_unit(m.unit),
+        )
+        item = catalog.get(normalized(m.code))
+        if not _movement_matches_catalog(item, component, system):
+            exclude("Clasificación no inequívoca", **common)
+            continue
+        work_order = normalized(m.work_order)
+        if not work_order:
+            exclude("Sin OT: evento no identificable", **common)
+            continue
+        amount, unit, _, issue = _convert_quantity(m.quantity, m.unit, common["unit"])
+        if issue:
+            exclude("Cantidad o unidad no utilizable", **common)
+            continue
+        if m.movement_date not in days[m.padron]:
+            exclude("Salida en un día sin kilometraje válido", **common)
+            continue
+        key = (m.padron, component, system, m.movement_date, work_order)
+        event = events.setdefault(key, dict(**common, quantities={}, rows=[], codes=set()))
+        event["quantities"][unit] = event["quantities"].get(unit, Decimal(0)) + amount
+        event["codes"].add(m.code)
+        event["rows"].append(
+            dict(
+                code=m.code,
+                description=m.description,
+                quantity=str(m.quantity),
+                unit=m.unit,
+                source=index,
+            )
+        )
+
+    return _group_history_events(events, exclude)
+
+
+def _group_history_events(events, exclude):
+    grouped = defaultdict(list)
+    for event in events.values():
+        if len(event["quantities"]) != 1:
+            exclude(
+                "Unidades incompatibles en el mismo evento",
+                **{
+                    k: v
+                    for k, v in event.items()
+                    if k not in ("quantities", "rows", "codes", "kind")
+                },
+            )
+            continue
+        unit, quantity = next(iter(event.pop("quantities").items()))
+        event.update(unit=unit, quantity=str(quantity), codes=sorted(event["codes"]))
+        grouped[(event["family"], event["component"], event["system"], unit)].append(event)
+
+    return grouped
+
+
+def _projected_scopes(projection, fleet, grouped):
+    # Include components from the MP even when no usable historical event exists.
+    plan = defaultdict(list)
+    targets_by_scope = defaultdict(set)
+    for need in projection.get("needs", []):
+        padron = need["padron"]
+        component = normalized(need["component"])
+        system = normalized(need.get("system"))
+        plan[(padron, component, system)].append(need)
+        targets_by_scope[(fleet[padron].family, component, system)].add(padron)
+        if need["component"]:
+            unit = canonical_unit(need.get("planned_unit", ""))
+            grouped.setdefault((need["family"], component, system, unit), [])
+    return plan, targets_by_scope
+
+
+def _applicable_buses(
+    grouped, catalog, buses_by_family, tracked, technical_profiles, policies, cache
+):
+    candidates_by_pair = defaultdict(list)
+    for code, item in catalog.items():
+        if code.endswith(".N") and item.is_active and item.status in {"correct", "corrected"}:
+            candidates_by_pair[
+                (normalized(item.effective_component), normalized(item.effective_system))
+            ].append(SimpleNamespace(code=code))
+    # Evaluate applicability once per target/product. History alone is no rule.
+    applicable = {}
+    for family, component, system, _ in grouped:
+        pair = (family, component, system)
+        if pair not in applicable:
+            applicable[pair] = [
+                p
+                for p in buses_by_family.get(family, ())
+                if (component, system) in tracked.get(p, ())
+                or any(
+                    _compatible_candidate(
+                        candidate, p, technical_profiles, catalog, policies, cache
+                    )
+                    for candidate in candidates_by_pair[(component, system)]
+                )
+            ]
+
+    return applicable
+
+
+@dataclass(frozen=True, slots=True)
+class _BackingWindow:
+    months: int
+    start: date
+    sample: list[dict]
+    event_counts: Counter
+    totals: dict
+    km: Decimal
+    enough: bool
+
+
+def _cohort_window(source_events, buses, windows, exposure_totals):
+    sample = []
+    for months, start in windows.items():
+        start_date = start.isoformat()
+        sample = [e for e in source_events if e["date"] >= start_date]
+        event_counts = Counter(e["padron"] for e in sample)
+        totals = exposure_totals[months]
+        km = sum((totals[p][0] for p in buses), Decimal(0))
+        enough = len(sample) >= MIN_EVENTS and len(event_counts) >= MIN_BUSES and km > 0
+        if enough:
+            break
+    return _BackingWindow(months, start, sample, event_counts, totals, km, enough)
+
+
+def _cohort_record(scope, window, buses, cutoff_iso):
+    family, component, system, unit = scope
+    months, start, sample = window.months, window.start, window.sample
+    totals, event_counts, km, enough = window.totals, window.event_counts, window.km, window.enough
+    observed = [p for p in buses if totals[p][1]]
+    quantity = sum((Decimal(e["quantity"]) for e in sample), Decimal(0))
+    rate = quantity / km if enough else None
+    sid = "|".join((family, component, system, unit))
+    backed = dict(
+        kind="support",
+        support_id=sid,
+        family=family,
+        component=component,
+        system=system,
+        unit=unit,
+        months=months,
+        start=start.isoformat(),
+        date=cutoff_iso,
+        events=len(sample),
+        event_buses=len(event_counts),
+        buses=len(observed),
+        observed_buses=observed,
+        distance=str(km) if observed else None,
+        quantity=str(quantity),
+        rate=str(rate * 100000) if rate is not None else None,
+        median_quantity=str(median([Decimal(e["quantity"]) for e in sample])) if sample else None,
+        latest=max((e["date"] for e in sample), default=None),
+        state="Respaldo suficiente" if enough else "Respaldo insuficiente",
+        origin="Familia · 12 meses" if months == 12 else "Familia · 24 meses",
+    )
+    return backed, rate
+
+
+def _cohort_members(source_events, eligible, scope_targets, exclude):
+    # Preserve the destinations accumulated by earlier units of this scope.
+    scope_targets.update(eligible)
+    scope_targets.update(e["padron"] for e in source_events)
+    for event in source_events:
+        if event["padron"] not in eligible:
+            exclude(
+                "Compatibilidad de la población no confirmada",
+                **{k: v for k, v in event.items() if k not in ("rows", "codes", "kind")},
+            )
+    return sorted(scope_targets), [e for e in source_events if e["padron"] in eligible]
+
+
+def _target_exposure(p, backed, window, window_days, cutoff_iso, exclude):
+    family, component, system, unit, sid = (
+        backed["family"],
+        backed["component"],
+        backed["system"],
+        backed["unit"],
+        backed["support_id"],
+    )
+    totals, event_counts = window.totals, window.event_counts
+    bus_km, observed_days = totals[p]
+    exposure = dict(
+        kind="exposure",
+        support_id=sid,
+        family=family,
+        component=component,
+        system=system,
+        padron=p,
+        unit=unit,
+        distance=str(bus_km) if observed_days else None,
+        events=event_counts[p],
+    )
+    missing = window_days - observed_days
+    if missing:
+        exclude(
+            "Días sin kilometraje válido",
+            **exposure
+            | {
+                "kind": "quality",
+                "days": missing,
+                "start": backed["start"],
+                "date": cutoff_iso,
+            },
+        )
+    return exposure
+
+
+def _target_demand_basis(applicable_bus, enough, operational_status, average, rate):
+    base_issues = []
+    if not applicable_bus:
+        base_issues.append("Compatibilidad de la población no confirmada")
+    avg, avg_issue = average
+    if not enough:
+        base_issues.append("Respaldo insuficiente: mínimo 5 eventos y 3 buses")
+    if normalized(operational_status) != "OPERATIVO":
+        avg = None
+        base_issues.append("Bus no operativo")
+    if avg is None:
+        base_issues.append(avg_issue or "Sin estimación de recorrido")
+    daily_expected = rate * avg if rate is not None and avg is not None and applicable_bus else None
+    return base_issues, avg, daily_expected
+
+
+@dataclass(frozen=True, slots=True)
+class _ForecastProduct:
+    available: bool
+    origin: str
+    code: str
+    description: str
+    unit: str
+    price: str | None
+    evidence: dict
+    factor: Decimal | None
+    conversion: str | None
+    conversion_issue: str | None
+
+
+def _forecast_product_unit(selected, unit):
+    if not selected:
+        return unit
+    # Volumes use the explicit L/GLN unit of the selected product.
+    selected_gallons = gallon_factor(selected.unit)
+    if selected_gallons is not None:
+        return "GLN" if selected_gallons == 1 else "L"
+    return canonical_unit(selected.unit)
+
+
+def _forecast_price(selected_master, target_unit):
+    price, price_unit = _selected_price(selected_master)
+    if price is None:
+        return None
+    price_factor, _, _, err = _convert_quantity(1, target_unit, price_unit)
+    return str(price_factor * Decimal(str(price))) if not err else None
+
+
+def _forecast_product(selected, origin, unit, masters):
+    target_unit = _forecast_product_unit(selected, unit)
+    factor, _, conversion, conversion_issue = _convert_quantity(1, unit, target_unit)
+    selected_code = selected.code if selected else ""
+    selected_master = masters.get(normalized(selected_code), []) if selected else []
+    description = _selected_description(selected, selected_master) if selected else ""
+    evidence = (
+        dict(
+            date=selected.movement_date.isoformat(),
+            padron=selected.padron,
+            work_order=selected.work_order,
+            code=selected.code,
+            description=selected.description,
+            unit=selected.unit,
+        )
+        if selected
+        else {}
+    )
+    return _ForecastProduct(
+        selected is not None,
+        origin,
+        selected_code,
+        description,
+        target_unit,
+        _forecast_price(selected_master, target_unit),
+        evidence,
+        factor,
+        conversion,
+        conversion_issue,
+    )
+
+
+def _planned_horizon(planned, until):
+    rows = []
+    preventive, valid = Decimal(0), True
+    for row, (amount, _, _, error) in planned:
+        if row["projected_date"] > until:
+            continue
+        rows.append(row)
+        if error:
+            valid = False
+        else:
+            preventive += amount
+    return rows, preventive, valid
+
+
+def _forecast_quantities(expected, preventive, mp_valid, factor):
+    additional = (
+        max(Decimal(0), expected - preventive) if expected is not None and mp_valid else None
+    )
+    values = {
+        "expected_quantity": expected,
+        "preventive_quantity": preventive if mp_valid else None,
+        "additional_quantity": additional,
+    }
+    return {
+        field: str(value * factor) if value is not None and factor is not None else None
+        for field, value in values.items()
+    }
+
+
+def _forecast_issues(base_issues, mp_valid, product):
+    issues = base_issues.copy()
+    if not mp_valid:
+        issues.append("Cantidad preventiva no convertible; cruce por resolver")
+    if not product.available:
+        issues.append("Sin código nuevo activo y compatible")
+    if product.conversion_issue:
+        issues.append("Unidad por resolver")
+    return issues
+
+
+def _forecast_row(
+    p, backed, product, horizon, until, planned, base_issues, avg, daily_expected, cutoff_iso
+):
+    expected = daily_expected * horizon if daily_expected is not None else None
+    mp_rows, preventive, mp_valid = _planned_horizon(planned, until)
+    issues = _forecast_issues(base_issues, mp_valid, product)
+    converted = _forecast_quantities(expected, preventive, mp_valid, product.factor)
+    base, extra = converted["preventive_quantity"], converted["additional_quantity"]
+    # A known preventive quantity remains usable when the additional quantity is unknown.
+    total = Decimal(base) + Decimal(extra or 0) if base is not None else None
+    return dict(
+        kind="need",
+        support_id=backed["support_id"],
+        padron=p,
+        family=backed["family"],
+        component=backed["component"],
+        system=backed["system"],
+        horizon=horizon,
+        unit=product.unit,
+        source_unit=backed["unit"],
+        origin=product.origin,
+        code=product.code,
+        description=product.description,
+        **converted,
+        total_quantity=str(total) if total is not None else None,
+        unit_price=product.price,
+        conversion=product.conversion,
+        selection_evidence=product.evidence.copy(),
+        preventive_needs=[r["need_id"] for r in mp_rows],
+        maintenance=" · ".join(sorted({r["maintenance_type"] for r in mp_rows})),
+        future_km=str(avg * horizon) if avg is not None else None,
+        months=backed["months"],
+        rate=backed["rate"],
+        state="Por resolver" if issues else "Resuelta",
+        reason=" · ".join(issues),
+        date=cutoff_iso,
+    )
+
+
 def build_historical_demand(
     statuses,
     readings,
@@ -192,341 +600,80 @@ def build_historical_demand(
         p: {(normalized(c), normalized(s)) for c, s in scopes}
         for p, scopes in (component_scopes or {}).items()
     }
-    days = {p: daily_exposure(readings.get(p, []), cutoff) for p in fleet}
-    windows = {months: window_start(cutoff, months) for months in (12, 24)}
-    exposure_totals = {months: _exposure_by_bus(days, start) for months, start in windows.items()}
-    averages = {}
-    recent_start = cutoff - timedelta(days=90)
-    for padron in fleet:
-        avg, _, issue = _daily_average(readings.get(padron, []), cutoff)
-        recent = [r for r in readings.get(padron, []) if recent_start <= r.reading_date <= cutoff]
-        if any(not Decimal(str(r.distance_km)).is_finite() or r.distance_km < 0 for r in recent):
-            avg, issue = None, "Kilometraje reciente no válido"
-        # A negative/invalid daily row must not help a future estimate either.
-        averages[padron] = (Decimal(str(avg)) if avg is not None and not issue else None, issue)
-    start24 = windows[24]
-    events, quality = {}, []
+    days, windows, exposure_totals, averages = _historical_odometer_basis(readings, fleet, cutoff)
+    quality = []
 
     def exclude(reason, **values):
         quality.append({**values, "kind": "quality", "reason": reason})
 
-    for index, m in enumerate(movements):
-        if not start24 <= m.movement_date <= cutoff or m.padron not in fleet:
-            continue
-        component, system = normalized(m.component), normalized(m.system)
-        common = dict(
-            padron=m.padron,
-            family=fleet[m.padron].family,
-            component=component,
-            system=system,
-            date=m.movement_date.isoformat(),
-            code=m.code,
-            description=m.description,
-            work_order=m.work_order,
-            source=index,
-            unit=canonical_unit(m.unit),
-        )
-        item = catalog.get(normalized(m.code))
-        if (
-            not component
-            or item is None
-            or item.status not in {"correct", "corrected"}
-            or normalized(item.effective_component) != component
-            or normalized(item.effective_system) != system
-        ):
-            exclude("Clasificación no inequívoca", **common)
-            continue
-        if not normalized(m.work_order):
-            exclude("Sin OT: evento no identificable", **common)
-            continue
-        amount, unit, _, issue = _convert_quantity(m.quantity, m.unit, common["unit"])
-        if issue:
-            exclude("Cantidad o unidad no utilizable", **common)
-            continue
-        if m.movement_date not in days[m.padron]:
-            exclude("Salida en un día sin kilometraje válido", **common)
-            continue
-        key = (m.padron, component, system, m.movement_date, normalized(m.work_order))
-        event = events.setdefault(key, dict(**common, quantities={}, rows=[], codes=set()))
-        event["quantities"][unit] = event["quantities"].get(unit, Decimal(0)) + amount
-        event["codes"].add(m.code)
-        event["rows"].append(
-            dict(
-                code=m.code,
-                description=m.description,
-                quantity=str(m.quantity),
-                unit=m.unit,
-                source=index,
-            )
-        )
+    grouped = _history_movements(movements, windows[24], cutoff, fleet, catalog, days, exclude)
+    plan, targets_by_scope = _projected_scopes(projection, fleet, grouped)
+    applicable = _applicable_buses(
+        grouped, catalog, buses_by_family, tracked, technical_profiles, policies, cache
+    )
 
-    grouped = defaultdict(list)
-    for event in events.values():
-        if len(event["quantities"]) != 1:
-            exclude(
-                "Unidades incompatibles en el mismo evento",
-                **{
-                    k: v
-                    for k, v in event.items()
-                    if k not in ("quantities", "rows", "codes", "kind")
-                },
-            )
-            continue
-        unit, quantity = next(iter(event.pop("quantities").items()))
-        event.update(unit=unit, quantity=str(quantity), codes=sorted(event["codes"]))
-        grouped[(event["family"], event["component"], event["system"], unit)].append(event)
-
-    # Include components from the MP even when no usable historical event exists.
-    plan = defaultdict(list)
-    targets_by_scope = defaultdict(set)
-    for need in projection.get("needs", []):
-        padron = need["padron"]
-        component = normalized(need["component"])
-        system = normalized(need.get("system"))
-        plan[(padron, component, system)].append(need)
-        targets_by_scope[(fleet[padron].family, component, system)].add(padron)
-        if need["component"]:
-            unit = canonical_unit(need.get("planned_unit", ""))
-            grouped.setdefault((need["family"], component, system, unit), [])
-    candidates_by_pair = defaultdict(list)
-    for code, item in catalog.items():
-        if code.endswith(".N") and item.is_active and item.status in {"correct", "corrected"}:
-            candidates_by_pair[
-                (normalized(item.effective_component), normalized(item.effective_system))
-            ].append(SimpleNamespace(code=code))
-    # Evaluate applicability once per target/product. History alone is no rule.
-    applicable = {}
-    for family, component, system, _ in grouped:
-        pair = (family, component, system)
-        if pair not in applicable:
-            applicable[pair] = [
-                p
-                for p in buses_by_family.get(family, ())
-                if (component, system) in tracked.get(p, ())
-                or any(
-                    _compatible_candidate(
-                        candidate, p, technical_profiles, catalog, policies, cache
-                    )
-                    for candidate in candidates_by_pair[(component, system)]
-                )
-            ]
+    def select(padron, component, system):
+        return select_compatible_replacement(
+            padron,
+            component,
+            system,
+            by_bus,
+            by_fleet,
+            technical_profiles,
+            catalog,
+            policies,
+            cache,
+            resolve_candidate,
+        )
 
     support, exposures, needs, published_events = [], [], [], []
     horizons = [(h, (cutoff + timedelta(days=h)).isoformat()) for h in PERIODS]
     last_horizon = horizons[-1][1]
     cutoff_iso = cutoff.isoformat()
-    for (family, component, system, unit), source_events in sorted(grouped.items()):
-        scope = (family, component, system)
-        buses = applicable[scope]
+    for scope, source_events in sorted(grouped.items()):
+        _, component, system, unit = scope
+        buses = applicable[scope[:3]]
         eligible = set(buses)
-        # Preserve the destinations accumulated by earlier units of this scope.
-        scope_targets = targets_by_scope[scope]
-        scope_targets.update(eligible)
-        scope_targets.update(e["padron"] for e in source_events)
-        target_buses = sorted(scope_targets)
-        for event in source_events:
-            if event["padron"] not in eligible:
-                exclude(
-                    "Compatibilidad de la población no confirmada",
-                    **{k: v for k, v in event.items() if k not in ("rows", "codes", "kind")},
-                )
-        source_events = [e for e in source_events if e["padron"] in eligible]
-        sample = []
-        for months, start in windows.items():
-            start_date = start.isoformat()
-            sample = [e for e in source_events if e["date"] >= start_date]
-            event_counts = Counter(e["padron"] for e in sample)
-            totals = exposure_totals[months]
-            km = sum((totals[p][0] for p in buses), Decimal(0))
-            enough = len(sample) >= MIN_EVENTS and len(event_counts) >= MIN_BUSES and km > 0
-            if enough:
-                break
-        observed = [p for p in buses if totals[p][1]]
-        quantity = sum((Decimal(e["quantity"]) for e in sample), Decimal(0))
-        rate = quantity / km if enough else None
-        sid = "|".join((family, component, system, unit))
-        published_events.extend(dict(**e, support_id=sid, kind="event") for e in sample)
-        backed = dict(
-            kind="support",
-            support_id=sid,
-            family=family,
-            component=component,
-            system=system,
-            unit=unit,
-            months=months,
-            start=start.isoformat(),
-            date=cutoff_iso,
-            events=len(sample),
-            event_buses=len(event_counts),
-            buses=len(observed),
-            observed_buses=observed,
-            distance=str(km) if observed else None,
-            quantity=str(quantity),
-            rate=str(rate * 100000) if rate is not None else None,
-            median_quantity=str(median([Decimal(e["quantity"]) for e in sample]))
-            if sample
-            else None,
-            latest=max((e["date"] for e in sample), default=None),
-            state="Respaldo suficiente" if enough else "Respaldo insuficiente",
-            origin="Familia · 12 meses" if months == 12 else "Familia · 24 meses",
+        target_buses, source_events = _cohort_members(
+            source_events, eligible, targets_by_scope[scope[:3]], exclude
+        )
+        window = _cohort_window(source_events, buses, windows, exposure_totals)
+        backed, rate = _cohort_record(scope, window, buses, cutoff_iso)
+        published_events.extend(
+            dict(**e, support_id=backed["support_id"], kind="event") for e in window.sample
         )
         support.append(backed)
-        start_iso = start.isoformat()
-        window_days = (cutoff - start).days + 1
+        window_days = (cutoff - window.start).days + 1
         for p in target_buses:
-            bus_km, observed_days = totals[p]
+            exposure = _target_exposure(p, backed, window, window_days, cutoff_iso, exclude)
             applicable_bus = p in eligible
-            exposure = dict(
-                kind="exposure",
-                support_id=sid,
-                family=family,
-                component=component,
-                system=system,
-                padron=p,
-                unit=unit,
-                distance=str(bus_km) if observed_days else None,
-                events=event_counts[p],
-            )
             if applicable_bus:
                 exposures.append(exposure)
-            missing = window_days - observed_days
-            if missing:
-                exclude(
-                    "Días sin kilometraje válido",
-                    **exposure
-                    | {
-                        "kind": "quality",
-                        "days": missing,
-                        "start": start_iso,
-                        "date": cutoff_iso,
-                    },
-                )
-            selected, origin = select_compatible_replacement(
-                p,
-                component,
-                system,
-                by_bus,
-                by_fleet,
-                technical_profiles,
-                catalog,
-                policies,
-                cache,
-                resolve_candidate,
-            )
-            base_issues = []
-            if not applicable_bus:
-                base_issues.append("Compatibilidad de la población no confirmada")
-            avg, avg_issue = averages[p]
-            if not enough:
-                base_issues.append("Respaldo insuficiente: mínimo 5 eventos y 3 buses")
-            if normalized(fleet[p].operational_status) != "OPERATIVO":
-                avg = None
-                base_issues.append("Bus no operativo")
-            if avg is None:
-                base_issues.append(avg_issue or "Sin estimación de recorrido")
-            daily_expected = (
-                rate * avg if rate is not None and avg is not None and applicable_bus else None
+            selected, origin = select(p, component, system)
+            base_issues, avg, daily_expected = _target_demand_basis(
+                applicable_bus, window.enough, fleet[p].operational_status, averages[p], rate
             )
             planned = [
                 (r, _convert_quantity(r["planned_quantity"], r["planned_unit"], unit))
                 for r in plan.get((p, component, system), ())
                 if r["projected_date"] <= last_horizon
             ]
-            target_unit = canonical_unit(selected.unit) if selected else unit
-            # Volumes use the explicit L/GLN unit of the selected product.
-            selected_gallons = gallon_factor(selected.unit) if selected else None
-            if selected_gallons is not None:
-                target_unit = "GLN" if selected_gallons == 1 else "L"
-            factor, _, conversion, conversion_issue = _convert_quantity(1, unit, target_unit)
-            selected_code = selected.code if selected else ""
-            selected_master = masters.get(normalized(selected_code), []) if selected else []
-            description = _selected_description(selected, selected_master) if selected else ""
-            price, price_unit = _selected_price(selected_master)
-            unit_price = None
-            if price is not None:
-                price_factor, _, _, err = _convert_quantity(1, target_unit, price_unit)
-                if not err:
-                    unit_price = price_factor * Decimal(str(price))
-            evidence = (
-                dict(
-                    date=selected.movement_date.isoformat(),
-                    padron=selected.padron,
-                    work_order=selected.work_order,
-                    code=selected.code,
-                    description=selected.description,
-                    unit=selected.unit,
+            product = _forecast_product(selected, origin, unit, masters)
+            needs.extend(
+                _forecast_row(
+                    p,
+                    backed,
+                    product,
+                    horizon,
+                    until,
+                    planned,
+                    base_issues,
+                    avg,
+                    daily_expected,
+                    cutoff_iso,
                 )
-                if selected
-                else {}
+                for horizon, until in horizons
             )
-            unit_price_text = str(unit_price) if unit_price is not None else None
-            for horizon, until in horizons:
-                issues = base_issues.copy()
-                expected = daily_expected * horizon if daily_expected is not None else None
-                mp_rows = []
-                preventive, mp_valid = Decimal(0), True
-                for r, (amount, _, _, err) in planned:
-                    if r["projected_date"] > until:
-                        continue
-                    mp_rows.append(r)
-                    if err:
-                        mp_valid = False
-                    else:
-                        preventive += amount
-                if not mp_valid:
-                    issues.append("Cantidad preventiva no convertible; cruce por resolver")
-                additional = (
-                    max(Decimal(0), expected - preventive)
-                    if expected is not None and mp_valid
-                    else None
-                )
-                if selected is None:
-                    issues.append("Sin código nuevo activo y compatible")
-                converted = {}
-                if conversion_issue:
-                    issues.append("Unidad por resolver")
-                for field, value in (
-                    ("expected_quantity", expected),
-                    ("preventive_quantity", preventive if mp_valid else None),
-                    ("additional_quantity", additional),
-                ):
-                    if value is None or factor is None:
-                        converted[field] = None
-                    else:
-                        converted[field] = str(value * factor)
-                base, extra = converted["preventive_quantity"], converted["additional_quantity"]
-                # Lack of backing never erases a known MP. It remains explicitly
-                # partial; unknown additional quantity is not declared zero.
-                total = (Decimal(base) + Decimal(extra or 0)) if base is not None else None
-                needs.append(
-                    dict(
-                        kind="need",
-                        support_id=sid,
-                        padron=p,
-                        family=family,
-                        component=component,
-                        system=system,
-                        horizon=horizon,
-                        unit=target_unit,
-                        source_unit=unit,
-                        origin=origin,
-                        code=selected_code,
-                        description=description,
-                        **converted,
-                        total_quantity=str(total) if total is not None else None,
-                        unit_price=unit_price_text,
-                        conversion=conversion,
-                        selection_evidence=evidence.copy(),
-                        preventive_needs=[r["need_id"] for r in mp_rows],
-                        maintenance=" · ".join(sorted({r["maintenance_type"] for r in mp_rows})),
-                        future_km=str(avg * horizon) if avg is not None else None,
-                        months=months,
-                        rate=backed["rate"],
-                        state="Por resolver" if issues else "Resuelta",
-                        reason=" · ".join(issues),
-                        date=cutoff_iso,
-                    )
-                )
     return dict(
         rules_version=RULES_VERSION,
         cutoff=cutoff_iso,
