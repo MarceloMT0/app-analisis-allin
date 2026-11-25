@@ -90,16 +90,22 @@ def catalog(session: DatabaseSession, kind: Literal["sources", "stock"] = "sourc
     }
 
 
-@router.post("", status_code=201)
-def create_upload(payload: UploadCreate, session: DatabaseSession) -> dict:
+def _upload_selection(payload):
     selected = payload.selected_files
     stock = selected == ["stock.xlsx"] and payload.stock_metadata is not None
     if payload.stock_metadata and not stock:
         raise HTTPException(422, "El stock se carga como una captura independiente.")
+    selection = set(selected)
     if not stock and (
-        len(set(selected)) != len(selected) or not set(selected) <= set(PILOT_SOURCE_FILENAMES)
+        len(selection) != len(selected) or not selection <= set(PILOT_SOURCE_FILENAMES)
     ):
         raise HTTPException(422, "Selecciona archivos XLSX con los nombres de las bases Allin.")
+    return selected, selection, stock
+
+
+@router.post("", status_code=201)
+def create_upload(payload: UploadCreate, session: DatabaseSession) -> dict:
+    selected, selection, stock = _upload_selection(payload)
     actor = _ensure_actor(session)
     # Serialize creations for the single local actor, including multiple browser tabs.
     session.refresh(actor, with_for_update=True)
@@ -115,7 +121,7 @@ def create_upload(payload: UploadCreate, session: DatabaseSession) -> dict:
     if active:
         raise HTTPException(409, "Ya hay una importacion abierta. Revisala o descartala primero.")
     base = _base(session)
-    if not stock and base is None and set(selected) != set(PILOT_SOURCE_FILENAMES):
+    if not stock and base is None and selection != set(PILOT_SOURCE_FILENAMES):
         raise HTTPException(422, "La primera importacion necesita las siete bases XLSX.")
     job = ExcelImportJob(
         base_batch_id=base.id if base else None,
