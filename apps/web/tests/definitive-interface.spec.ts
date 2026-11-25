@@ -149,6 +149,44 @@ test('publication consumers share a single polling timer', async ({ page }) => {
   await expect.poll(() => page.evaluate(() => Reflect.get(window, 'allinPollCount'))).toBe(1);
 });
 
+test('publication polling recovers from a transient failure without changing the pinned view', async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.clock.install();
+  const endpoint = '**/preventivos/publicaciones/estado';
+  const nextCalculation = '00000000-0000-0000-0000-000000000002';
+  let latest = calculation;
+  let available = true;
+  await page.route(endpoint, (route) =>
+    available
+      ? route.fulfill({
+          json: {
+            batch_key: 'QA',
+            revisions: {},
+            active: true,
+            import: null,
+            publications: { preventive_status: { calculation_id: latest, status: 'updated' } },
+          },
+        })
+      : route.fulfill({ status: 503, json: { detail: 'Error transitorio' } }),
+  );
+  await page.goto('/app/mantenimiento/programacion?scheduleCalculation=' + calculation);
+  await expect(page.getByRole('button', { name: 'Abrir próximo MP del padrón 888' })).toBeVisible();
+  available = false;
+  const failure = page.waitForResponse(
+    (response) =>
+      response.url().endsWith('/preventivos/publicaciones/estado') && response.status() === 503,
+  );
+  await page.clock.runFor(3_100);
+  await failure;
+  available = true;
+  latest = nextCalculation;
+  await page.clock.runFor(3_100);
+  await expect(page.getByText('Hay una publicación más reciente.', { exact: false })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp('scheduleCalculation=' + calculation));
+});
+
 test('a failed initial publication can retry without remaining on an indefinite loader', async ({
   page,
 }) => {
