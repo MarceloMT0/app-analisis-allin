@@ -841,6 +841,45 @@ test('new catalog preserves the filtered query, section, history and return focu
   expect(writes).toHaveLength(0);
 });
 
+test('component tabs round-trip their URL sections and clear the frequency shortcut', async ({
+  page,
+}) => {
+  await fixture(page);
+  const origin = new URLSearchParams({
+    entity_component: 'ACEITE MOTOR',
+    entity_system: 'SISTEMAS GENERALES',
+    section: 'control-salidas',
+    frequencyCode: item.code,
+    inboxQuery: 'ACEITE*',
+  });
+  await page.goto(`/app/catalogo/componentes/detalle?${origin}`, { waitUntil: 'domcontentloaded' });
+  const tabs = page.getByRole('tablist', { name: 'Configuración del componente' });
+  await expect(tabs.getByRole('tab', { name: 'Frecuencias', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  for (const [label, section] of [
+    ['Plan preventivo', 'plan-preventivo'],
+    ['Configuración', 'configuracion'],
+    ['Control de salidas', 'control-salidas'],
+    ['Frecuencias', 'frecuencias'],
+    ['Productos y uso', 'productos'],
+  ]) {
+    const tab = tabs.getByRole('tab', { name: label, exact: true });
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-selected', 'true');
+    const params = new URL(page.url()).searchParams;
+    expect(params.get('section')).toBe(section);
+    expect(params.has('frequencyCode')).toBe(false);
+    expect(params.get('inboxQuery')).toBe('ACEITE*');
+  }
+  await page.goBack({ waitUntil: 'domcontentloaded' });
+  await expect(tabs.getByRole('tab', { name: 'Frecuencias', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+});
+
 test('new component page saves the existing frequency command and protects failed drafts', async ({
   page,
 }) => {

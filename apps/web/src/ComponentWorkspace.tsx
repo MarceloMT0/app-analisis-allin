@@ -35,6 +35,11 @@ import { searchHint } from './textSearch';
 import { sameReadScope } from './queryFilters';
 import { visibleWorkspaceInbox } from './workspaceInboxScope';
 import { directWorkspaceScope, groupWorkspaceCodes } from './workspaceCodeGroups';
+import {
+  workspaceSectionDestination,
+  workspaceTab,
+  workspaceTabOptions,
+} from './workspaceNavigation';
 
 const noVariants: ComponentVariant[] = [];
 const noPolicies: CompatibilityPolicy[] = [];
@@ -77,39 +82,13 @@ export function ComponentWorkspace({
   const setInboxView = page ? setUrlInboxView : setLocalInboxView;
   const offset = page ? inboxOffset : localOffset;
   const setOffset = page ? setInboxOffset : setLocalOffset;
-  const tab = page
-    ? frequencyCode || section === 'frecuencias'
-      ? 'frequencies'
-      : section === 'control-salidas'
-        ? 'consumption'
-        : section === 'configuracion'
-          ? 'configuration'
-          : section === 'plan-preventivo'
-            ? 'plan'
-            : 'products'
-    : localTab;
+  const tab = page ? workspaceTab(section, frequencyCode) : localTab;
   function setTab(value: string, code?: string) {
     if (!page) {
       setLocalTab(value);
       return;
     }
-    const url = new URL(window.location.href);
-    url.searchParams.set(
-      'section',
-      value === 'frequencies'
-        ? 'frecuencias'
-        : value === 'consumption'
-          ? 'control-salidas'
-          : value === 'configuration'
-            ? 'configuracion'
-            : value === 'plan'
-              ? 'plan-preventivo'
-              : 'productos',
-    );
-    url.searchParams.delete('frequencyCode');
-    url.searchParams.delete('frequencyFamily');
-    if (code) url.searchParams.set('frequencyCode', code);
-    navigate(url.pathname + url.search, false);
+    navigate(workspaceSectionDestination(window.location.href, value, code), false);
   }
   const [dragging, setDragging] = useState<string | null>(null),
     [hover, setHover] = useState('');
@@ -628,13 +607,7 @@ export function ComponentWorkspace({
                 setTab(value);
                 if (!page) setFrequencyCode('');
               }}
-              options={[
-                { value: 'products', label: 'Productos y uso' },
-                { value: 'frequencies', label: 'Frecuencias' },
-                { value: 'plan', label: 'Plan preventivo' },
-                { value: 'consumption', label: page ? 'Control de salidas' : 'Consumo' },
-                { value: 'configuration', label: 'Configuración' },
-              ]}
+              options={workspaceTabOptions(page)}
             />
             {command.error && <ErrorBox error={command.error} />}
             {configure.error &&
