@@ -10,6 +10,7 @@ import { FleetLiquidFilters } from './FleetLiquidFilters';
 import { FleetLiquidDetail, FleetLiquidRecent } from './FleetLiquidPanels';
 import { liquidOffset, updateLiquidQuery } from './fleetLiquidNavigation';
 import { readLiquidDate } from './liquidEvidence';
+import { defaultFleetLiquid, liquidPublicationFilters } from './liquidPublicationFilters';
 import { FleetLiquidRanking } from './FleetLiquidRanking';
 import type { LiquidOptions, LiquidRanking } from './liquidConsumptionApi';
 import './styles/fleet-liquids.css';
@@ -52,7 +53,7 @@ export default function FleetLiquids() {
   const metadata = options.data;
   const liquid = liquidId
     ? metadata?.liquids.find((item) => item.id === liquidId)
-    : metadata?.liquids.find((item) => item.component === 'ACEITE MOTOR') || metadata?.liquids[0];
+    : defaultFleetLiquid(metadata?.liquids);
   useEffect(() => {
     if (!metadata) return;
     const patch: ViewQueryPatch = {};
@@ -107,23 +108,16 @@ export default function FleetLiquids() {
       if (!active.current) return;
       if (next.calculation_id)
         client.setQueryData(['liquid-options', 'fleet', next.calculation_id], next);
-      if (next.calculation_id === calculation) {
-        if (recent) await client.invalidateQueries({ queryKey: ['liquid-recent', calculation] });
-        else {
-          if (ready) await ranking.refetch();
-          if (active.current) updateLiquidQuery({ offset: null });
-        }
-      } else
-        updateLiquidQuery({
-          liquidCalculation: next.calculation_id,
-          liquid:
-            next.liquids.find((item) => item.id === liquidId)?.id ||
-            next.liquids.find((item) => item.component === 'ACEITE MOTOR')?.id ||
-            next.liquids[0]?.id ||
-            null,
-          until: until && next.coverage_end && until > next.coverage_end ? null : until || null,
-          recentOffset: null,
-        });
+      const current = new URLSearchParams(window.location.search);
+      const pinned = current.get('liquidCalculation') || '';
+      if (next.calculation_id !== pinned) {
+        updateLiquidQuery(liquidPublicationFilters(next, current));
+      } else if (current.get('liquidView') === 'recent') {
+        await client.invalidateQueries({ queryKey: ['liquid-recent', pinned] });
+      } else {
+        if (ready) await ranking.refetch();
+        if (active.current) updateLiquidQuery({ offset: null });
+      }
     } catch (error) {
       setRefreshError(error as Error);
     } finally {

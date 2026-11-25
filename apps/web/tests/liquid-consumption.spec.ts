@@ -1,4 +1,5 @@
 import { expect, test } from './officeFixture';
+import { deferResponse } from './navigationHelpers';
 
 test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ page }) => {
   let historyCalls = 0;
@@ -333,6 +334,94 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
   await expect(dialog.getByRole('heading', { name: 'Padrón 104 · ACEITE MOTOR' })).toBeVisible();
   await expect(dialog).toContainText('Ventana completa');
 });
+
+for (const hasSelection of [true, false]) {
+  test(`a late refresh ${hasSelection ? 'keeps an available liquid' : 'uses the default when the selected liquid disappeared'}`, async ({
+    page,
+  }) => {
+    const latest = deferResponse();
+    const initialLiquids = [
+      { id: 'coolant', component: 'REFRIGERANTE' },
+      { id: 'oil', component: 'ACEITE MOTOR' },
+      { id: 'other', component: 'OTRO LÍQUIDO' },
+    ];
+    const reads: URL[] = [];
+    await page.route('**/preventivos/publicaciones/estado', (route) =>
+      route.fulfill({
+        json: {
+          active: false,
+          revisions: {},
+          import: null,
+          publications: { preventive_status: { calculation_id: 'old', status: 'updated' } },
+        },
+      }),
+    );
+    await page.route('**/ficha/consumo-liquidos/opciones**', async (route) => {
+      const pinned = new URL(route.request().url()).searchParams.get('calculation_id');
+      if (!pinned) await latest.promise;
+      const calculation = pinned || 'new';
+      const liquids =
+        calculation === 'old' || hasSelection
+          ? initialLiquids
+          : initialLiquids.filter((liquid) => liquid.id !== 'other');
+      return route.fulfill({
+        json: {
+          calculation_id: calculation,
+          available: true,
+          coverage_start: '2026-01-01',
+          coverage_end: calculation === 'old' || hasSelection ? '2026-10-28' : '2026-10-21',
+          families: [],
+          liquids: liquids.map((liquid) => ({ ...liquid, system: 'MOTOR', units: ['GLN'] })),
+        },
+      });
+    });
+    await page.route('**/analisis/sedes?**', (route) => route.fulfill({ json: { sites: [] } }));
+    await page.route('**/ficha/consumo-liquidos/ranking?**', (route) => {
+      const url = new URL(route.request().url());
+      reads.push(url);
+      return route.fulfill({
+        json: {
+          calculation_id: url.searchParams.get('calculation_id'),
+          items: [],
+          total: 0,
+          offset: 0,
+          limit: 25,
+          date_from: '2026-10-01',
+          date_to: url.searchParams.get('date_to'),
+          comparable_count: 0,
+          review_count: 0,
+        },
+      });
+    });
+    await page.goto(
+      '/app/flota/consumo-liquidos?liquidCalculation=old&liquid=coolant&until=2026-10-20',
+    );
+    const workspace = page.getByRole('region', { name: 'Consumo de líquidos' });
+    const refresh = workspace.getByRole('button', { name: 'Actualizar datos', exact: true });
+    await expect(refresh).toBeEnabled();
+    await refresh.click();
+    await expect(refresh).toBeDisabled();
+    const liquid = workspace.getByRole('combobox', { name: 'Líquido', exact: true });
+    const until = workspace.getByLabel('Hasta', { exact: true });
+    await liquid.selectOption('other');
+    await until.fill('2026-10-22');
+    await expect(page).toHaveURL(/liquid=other.*until=2026-10-22/);
+    latest.resolve();
+    await expect(page).toHaveURL(/[?&]liquidCalculation=new(?:&|$)/);
+    const selected = hasSelection ? 'other' : 'oil';
+    const end = hasSelection ? '2026-10-22' : '2026-10-21';
+    await expect(liquid).toHaveValue(selected);
+    await expect(until).toHaveValue(end);
+    await expect
+      .poll(() =>
+        reads
+          .filter((url) => url.searchParams.get('calculation_id') === 'new')
+          .map((url) => [url.searchParams.get('liquid_id'), url.searchParams.get('date_to')]),
+      )
+      .toEqual([[selected, end]]);
+    expect(new URL(page.url()).searchParams.get('until')).toBe(hasSelection ? end : null);
+  });
+}
 
 test('unprepared publication remains pending and explicit refresh can prepare the same version', async ({
   page,
