@@ -1,12 +1,13 @@
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from allin_persistence import CalculationRun, DerivedPreventiveStatus
+from allin_persistence.models import ImportedOdometerReading, ImportedVehicle
 from openpyxl import Workbook
-from sqlalchemy import event
+from sqlalchemy import event, select
 from test_compatibility_api import db as db
 
 
@@ -96,8 +97,6 @@ def test_parity_reports_differences_and_missing_vehicles(parity_command):
 
 
 def test_next_mp_parity_pins_preventive_publication_after_alerts(db, tmp_path, monkeypatch, capsys):
-    from datetime import timedelta
-
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
     import check_next_mp_parity as command
 
@@ -148,3 +147,104 @@ def test_next_mp_parity_pins_preventive_publication_after_alerts(db, tmp_path, m
     report = json.loads(capsys.readouterr().out)
     assert report["calculation_id"] == expected_id
     assert report["vehicles"] == 1
+
+
+def test_component_progress_parity_uses_preventive_cutoff_and_reads_odometer_once(
+    db, monkeypatch, capsys
+):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import check_component_progress_parity as command
+
+    factory, url, batch_id = db
+    engine = factory.kw["bind"]
+    monkeypatch.setattr(command, "get_settings", lambda: SimpleNamespace(database_url=url))
+    monkeypatch.setattr(command, "build_engine", lambda _: engine, raising=False)
+    cutoff = date(2026, 9, 30)
+    now = datetime.now(UTC)
+    with factory.begin() as session:
+        expected_vehicles = len(list(session.scalars(select(ImportedVehicle.id)))) + 2
+        preventive = CalculationRun(
+            batch_id=batch_id,
+            calculation_type="preventive_status",
+            status="published",
+            operations_cutoff_at=now,
+            published_at=now,
+            rules_version="test",
+        )
+        session.add(preventive)
+        session.add(
+            CalculationRun(
+                batch_id=batch_id,
+                calculation_type="operational_alerts",
+                status="published",
+                operations_cutoff_at=now,
+                published_at=now + timedelta(seconds=1),
+                rules_version="test",
+            )
+        )
+        session.flush()
+        expected_id = str(preventive.id)
+        for index, padron in enumerate(("805", "814")):
+            session.add(ImportedVehicle(batch_id=batch_id, padron=padron, source_row_number=index))
+            session.add(
+                ImportedOdometerReading(
+                    batch_id=batch_id,
+                    padron=padron,
+                    source_row_number=index,
+                    reading_date=cutoff,
+                    distance_km=500,
+                )
+            )
+        session.add(
+            DerivedPreventiveStatus(
+                calculation_run_id=preventive.id,
+                batch_id=batch_id,
+                padron="814",
+                family="QA",
+                operational_status="Operativo",
+                current_odometer_km=500,
+                last_maintenance_type="MP1",
+                next_maintenance_type="MP1",
+                base_state="Al día",
+                display_state="Al día",
+                issues=[],
+                next_maintenance_package={
+                    "status": "no_family_plan",
+                    "cutoff_date": cutoff.isoformat(),
+                },
+            )
+        )
+        session.add(
+            DerivedPreventiveStatus(
+                calculation_run_id=preventive.id,
+                batch_id=batch_id,
+                padron="805",
+                family="QA",
+                operational_status="Operativo",
+                current_odometer_km=500,
+                last_maintenance_type="MP1",
+                next_maintenance_type="MP1",
+                base_state="Al día",
+                display_state="Al día",
+                issues=[],
+            )
+        )
+
+    reads = []
+
+    def record_queries(_conn, _cursor, sql, _params, _context, _many):
+        if "from import_odometer_readings" in sql.lower():
+            reads.append(sql)
+
+    event.listen(engine, "before_cursor_execute", record_queries)
+    try:
+        command.main()
+    finally:
+        event.remove(engine, "before_cursor_execute", record_queries)
+
+    report = json.loads(capsys.readouterr().out)
+    assert report["calculation_id"] == expected_id
+    assert report["cutoff"] == "2026-09-30"
+    assert report["vehicles"] == expected_vehicles
+    assert report["rule_differences"] == 0
+    assert len(reads) == 1
