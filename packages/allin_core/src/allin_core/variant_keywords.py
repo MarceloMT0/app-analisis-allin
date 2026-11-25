@@ -37,6 +37,25 @@ def compile_pattern(pattern):
     return re.compile(fnmatch.translate("*" + "".join(chars) + "*"))
 
 
+def _keyword_evidence(candidate, patterns):
+    evidence = []
+    for pattern, matcher in patterns:
+        for source in candidate["descriptions"]:
+            if matcher.fullmatch(source["description"].casefold()):
+                evidence.append({"pattern": pattern, **source})
+                break
+    return evidence
+
+
+def _suggestion_row(candidate, identity, evidence, alternatives):
+    return {
+        **{key: value for key, value in candidate.items() if key != "descriptions"},
+        "description": evidence[0]["description"],
+        "matches": evidence,
+        "also_variants": [other for other in alternatives if other != identity],
+    }
+
+
 def keyword_suggestions(candidates, configurations):
     """OR across patterns/descriptions, one result per exact code and variant."""
     compiled = {
@@ -45,23 +64,11 @@ def keyword_suggestions(candidates, configurations):
     }
     results = {identity: [] for identity in compiled}
     for candidate in candidates:
-        hits = {}
-        for identity, patterns in compiled.items():
-            evidence = []
-            for pattern, matcher in patterns:
-                for source in candidate["descriptions"]:
-                    if matcher.fullmatch(source["description"].casefold()):
-                        evidence.append({"pattern": pattern, **source})
-                        break
-            if evidence:
-                hits[identity] = evidence
+        hits = {
+            identity: evidence
+            for identity, patterns in compiled.items()
+            if (evidence := _keyword_evidence(candidate, patterns))
+        }
         for identity, evidence in hits.items():
-            results[identity].append(
-                {
-                    **{k: v for k, v in candidate.items() if k != "descriptions"},
-                    "description": evidence[0]["description"],
-                    "matches": evidence,
-                    "also_variants": [other for other in hits if other != identity],
-                }
-            )
+            results[identity].append(_suggestion_row(candidate, identity, evidence, hits))
     return results
