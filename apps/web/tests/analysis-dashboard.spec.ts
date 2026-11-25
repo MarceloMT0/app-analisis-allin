@@ -8,7 +8,7 @@ const A = '00000000-0000-4000-8000-000000000001';
 const B = '00000000-0000-4000-8000-000000000002';
 const root = '/app/datos/panel';
 const storage = 'allin.analysis.layout.v1';
-async function fixture(page: Page) {
+async function fixture(page: Page, extraComponents: { component: string; system: string }[] = []) {
   const reads: URL[] = [],
     writes: string[] = [];
   const state = { latest: A, failRank: false, invalid: false };
@@ -51,6 +51,7 @@ async function fixture(page: Page) {
               { component: 'ACEITE MOTOR', system: 'MOTOR' },
               { component: 'FILTRO', system: '' },
               { component: 'FILTRO', system: 'MOTOR' },
+              ...extraComponents,
             ],
           },
         });
@@ -225,6 +226,59 @@ test('pinned shared reads, anchored period, independent metrics, exact scope, dr
     reads.find((u) => u.pathname.endsWith('/cobertura'))?.searchParams.get('calculation_id'),
   ).toBe(A);
   expect(writes).toEqual([]);
+});
+
+test('the panel component picker only scans options when a search changes', async ({ page }) => {
+  const prefix = 'QA-NORMALIZATION';
+  const extraComponents = Array.from({ length: 500 }, (_, index) => ({
+    component: `${prefix} PIEZA ${index}`,
+    system: 'MOTOR',
+  }));
+  extraComponents.push(
+    { component: `${prefix} FÍLTRO`, system: '' },
+    { component: `${prefix} FÍLTRO`, system: 'MOTOR' },
+  );
+  await fixture(page, extraComponents);
+  await page.addInitScript((prefix) => {
+    const normalize = String.prototype.normalize;
+    String.prototype.normalize = function (this: string, form) {
+      if (this.startsWith(prefix)) performance.mark(prefix);
+      return normalize.call(this, form);
+    };
+  }, prefix);
+  const scans = () => page.evaluate((name) => performance.getEntriesByName(name).length, prefix);
+
+  await page.goto(`${root}?analysisCalculation=${A}`, { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('[data-widget=outputs]')).toContainText('125');
+  await page.getByRole('button', { name: 'Filtros de Movimientos', exact: true }).click();
+  const trigger = page.getByRole('button', { name: 'Componente controlado', exact: true });
+  await expect(trigger).toBeEnabled();
+  const closed = await scans();
+
+  await trigger.click();
+  await expect(page.getByRole('button', { name: 'Mostrar más (466)' })).toBeVisible();
+  const opened = await scans();
+  await page.getByRole('button', { name: 'Mostrar más (466)' }).click();
+  await expect(page.getByRole('button', { name: 'Mostrar más (426)' })).toBeVisible();
+  const paged = await scans();
+
+  const search = page.getByRole('combobox', { name: 'Buscar componente', exact: true });
+  const choices = page.getByRole('listbox', { name: 'Buscar componente' }).getByRole('option');
+  await search.fill('*qa*filtr*');
+  await expect(choices).toHaveCount(2);
+  const searched = await scans();
+  await search.press('ArrowDown');
+  const navigated = await scans();
+  await search.press('Enter');
+  await expect(trigger).toContainText('MOTOR');
+
+  expect({ closed, opened, paged, searched, navigated }).toEqual({
+    closed: 0,
+    opened: 0,
+    paged: 0,
+    searched: extraComponents.length,
+    navigated: extraComponents.length,
+  });
 });
 
 test('keyboard layout, guard, save, reload, cancel, empty layout and corruption recovery', async ({

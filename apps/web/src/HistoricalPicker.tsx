@@ -1,4 +1,5 @@
 import { Check, ChevronDown, Cog } from 'lucide-react';
+import { useMemo } from 'react';
 import { SearchPickerInput, useActivePickerOption, useSearchPicker } from './SearchPickerControls';
 import { textSearch } from './textSearch';
 
@@ -59,9 +60,13 @@ export function HistoricalPicker({
   searchLabel?: string;
 }) {
   const picker = useSearchPicker(40);
-  const { id, open, limit } = picker;
-  const matches = textSearch(picker.query, { words: true, ignoreAccents: true });
-  const filtered = options.filter((item) => matches(`${item.component} ${item.system}`));
+  const { id, open, query, limit } = picker;
+  const filtered = useMemo(() => {
+    if (!open) return [];
+    if (!query.trim()) return options;
+    const matches = textSearch(query, { words: true, ignoreAccents: true });
+    return options.filter((item) => matches(`${item.component} ${item.system}`));
+  }, [open, options, query]);
   const visible = filtered.slice(0, limit);
   const selected = useActivePickerOption(id, open, picker.active, visible.length);
   const current = historicalIdentity(value);
@@ -106,7 +111,7 @@ export function HistoricalPicker({
             className="history-picker-search"
             label={searchLabel}
             placeholder="Nombre o sistema…"
-            query={picker.query}
+            query={query}
             index={selected}
             count={visible.length}
             onSearch={picker.search}
@@ -114,18 +119,21 @@ export function HistoricalPicker({
             onSelect={(index) => choose(visible[index])}
           />
           <div id={`${id}-options`} role="listbox" aria-label={searchLabel}>
-            {visible.map((item, index) => (
-              <HistoricalChoice
-                id={`${id}-${index}`}
-                key={historicalIdentity(item)}
-                item={item}
-                selected={historicalIdentity(item) === current}
-                active={selected === index}
-                emptyLabel={emptyLabel}
-                onMove={() => picker.setActive(index)}
-                onChoose={() => choose(item)}
-              />
-            ))}
+            {visible.map((item, index) => {
+              const identity = historicalIdentity(item);
+              return (
+                <HistoricalChoice
+                  id={`${id}-${index}`}
+                  key={identity}
+                  item={item}
+                  selected={identity === current}
+                  active={selected === index}
+                  emptyLabel={emptyLabel}
+                  onMove={() => picker.setActive(index)}
+                  onChoose={() => choose(item)}
+                />
+              );
+            })}
             {!visible.length && (
               <p className="history-picker-empty">No hay componentes para esta búsqueda.</p>
             )}
