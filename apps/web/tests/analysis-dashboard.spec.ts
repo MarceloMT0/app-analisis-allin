@@ -11,7 +11,7 @@ const storage = 'allin.analysis.layout.v1';
 async function fixture(page: Page, extraComponents: { component: string; system: string }[] = []) {
   const reads: URL[] = [],
     writes: string[] = [];
-  const state = { latest: A, failRank: false, invalid: false };
+  const state = { latest: A, failRank: false, invalid: false, includeOlderMonth: false };
   await page.route('**/*', async (route) => {
     const req = route.request(),
       url = new URL(req.url()),
@@ -88,6 +88,17 @@ async function fixture(page: Page, extraComponents: { component: string; system:
             },
             details: { buses: 2, codes: 12, orders: 15, components: 3, latest: '2026-10-28' },
             evolution: [
+              ...(state.includeOlderMonth
+                ? [
+                    {
+                      month: '2026-08',
+                      outputs: 5,
+                      estimated_cost: 20,
+                      priced_outputs: 5,
+                      unpriced_outputs: 0,
+                    },
+                  ]
+                : []),
               {
                 month: '2026-09',
                 outputs: 40,
@@ -229,6 +240,45 @@ test('pinned shared reads, anchored period, independent metrics, exact scope, dr
     reads.find((u) => u.pathname.endsWith('/cobertura'))?.searchParams.get('calculation_id'),
   ).toBe(A);
   expect(writes).toEqual([]);
+});
+
+test('monthly evolution previews missing and zero costs and drills from keyboard or touch', async ({
+  page,
+}) => {
+  const { reads, state } = await fixture(page);
+  state.includeOlderMonth = true;
+  await page.goto(root);
+  const chart = page.locator('.dashboard-evolution');
+  await expect(chart.getByRole('button')).toHaveCount(3);
+  await page
+    .getByRole('radiogroup', { name: 'Métrica de Evolución mensual', exact: true })
+    .getByRole('radio', { name: 'Costo', exact: true })
+    .check();
+  await page
+    .getByRole('radiogroup', { name: 'Tipo de gráfico de Evolución mensual', exact: true })
+    .getByRole('radio', { name: 'Líneas', exact: true })
+    .check();
+  await expect(chart.locator('circle')).toHaveCount(2);
+  await expect(chart.locator('path')).toHaveCount(2);
+  const [, missingMonth, zeroMonth] = await chart.getByRole('button').all();
+  await missingMonth.focus();
+  await expect(chart.getByRole('status')).toContainText('Sin precios disponibles');
+  await missingMonth.press('ArrowRight');
+  await expect(zeroMonth).toBeFocused();
+  await expect(chart.getByRole('status')).toContainText('Parcial · 75 sin precio');
+  await zeroMonth.press('ArrowLeft');
+  await expect(missingMonth).toBeFocused();
+  await missingMonth.press('Enter');
+  await expect.poll(() => reads.some((url) => url.pathname === '/analisis/movimientos')).toBe(true);
+  await page.getByRole('link', { name: 'Volver al Panel de análisis' }).click();
+
+  const origin = page.url();
+  await zeroMonth.dispatchEvent('pointerdown', { pointerType: 'touch' });
+  await zeroMonth.dispatchEvent('click');
+  await expect(page).toHaveURL(origin);
+  await zeroMonth.dispatchEvent('pointerdown', { pointerType: 'touch' });
+  await zeroMonth.dispatchEvent('click');
+  await expect.poll(() => new URL(page.url()).searchParams.get('outputsFrom')).toBe('2026-10-01');
 });
 
 test('the panel component picker only scans options when a search changes', async ({ page }) => {
