@@ -371,70 +371,72 @@ export function OperationalAlerts() {
   }
 }
 
-function AlertDetail({
-  id,
-  calculation,
-  close,
-  saved,
-  refresh,
-  returnTo,
-}: {
+type AlertDetailProps = {
   id: string;
   calculation: string;
   close: () => void;
   saved: () => void;
   refresh: () => Promise<void>;
   returnTo: string;
-}) {
-  const client = useQueryClient();
-  const detail = useQuery({
+};
+
+type EvidenceEntry = Record<string, unknown>;
+const evidencePageSize = 50;
+
+function useAlertDetail(id: string, calculation: string) {
+  return useQuery({
     queryKey: ['operational-alert-detail', id, calculation],
     queryFn: ({ signal }) =>
       alertsApi<SevereAlertDetail>(`/${id}?calculation_id=${calculation}`, { signal }),
   });
-  const [evidence, setEvidence] = useState(false);
-  const [offset, setOffset] = useState(0);
+}
+
+function useAlertEvidence(id: string, calculation: string) {
+  const [open, setOpen] = useState(false);
+  const [page, setPage] = useState({ calculation, offset: 0 });
+  const offset = page.calculation === calculation ? page.offset : 0;
   useEffect(() => {
-    setOffset(0);
+    setPage((previous) =>
+      previous.calculation === calculation ? previous : { calculation, offset: 0 },
+    );
   }, [calculation]);
-  const entries = useQuery({
+  const query = useQuery({
     queryKey: ['operational-alert-evidence', id, calculation, offset],
     queryFn: ({ signal }) =>
-      alertsApi<{ items: Record<string, unknown>[]; total: number }>(
+      alertsApi<{ items: EvidenceEntry[]; total: number }>(
         `/${id}/evidencia?calculation_id=${calculation}&offset=${offset}`,
         { signal },
       ),
-    enabled: evidence,
+    enabled: open,
   });
+  return {
+    open,
+    setOpen,
+    offset,
+    setOffset: (offset: number) => setPage({ calculation, offset }),
+    query,
+  };
+}
+
+type AlertEvidence = ReturnType<typeof useAlertEvidence>;
+type AlertDetailQuery = ReturnType<typeof useAlertDetail>;
+
+function alertError(cause: unknown) {
+  return cause instanceof Error ? cause : new Error(String(cause));
+}
+
+function useAlertAttention(props: AlertDetailProps, detail: AlertDetailQuery) {
+  const { id, calculation, saved, refresh } = props;
+  const client = useQueryClient();
   const [status, setStatus] = useState<AlertStatus>('reviewed');
   const [comment, setComment] = useState('');
   const [error, setError] = useState<Error>();
   const [saving, setSaving] = useState(false);
-  const value = detail.data;
   const releaseDraft = useDraft(!!comment.trim() || status !== 'reviewed');
   const uncertain = error instanceof ApiError && error.uncertain;
-  const closeDetail = () => {
-    if (!saving) requestNavigation(close);
-  };
-  const returnParams = new URLSearchParams({ alertsReturn: returnTo });
-  const busLink = value
-    ? `/app/flota/vehiculos/${encodeURIComponent(value.padron)}?${returnParams}`
-    : '';
-  const componentLink = value
-    ? `/app/catalogo/componentes/detalle?${new URLSearchParams({ entity_component: value.component, entity_system: value.system, alertsReturn: returnTo })}`
-    : '';
-  const analysisLink = value
-    ? value.kind === 'liquid'
-      ? `/app/flota/consumo-liquidos?${new URLSearchParams({ vehicle: value.padron, liquid: String(value.metrics.liquid_id || ''), until: value.event_date, alertsReturn: returnTo })}`
-      : value.kind === 'repeated'
-        ? `/app/datos/salidas/repeticiones?${new URLSearchParams({ padron: value.padron, alertsReturn: returnTo })}`
-        : value.kind === 'overdue' && value.metrics.target === 'mp'
-          ? `/app/mantenimiento/programacion?${new URLSearchParams({ vehicle: value.padron, alertsReturn: returnTo })}`
-          : busLink
-    : '';
 
   async function save() {
-    if (!value || saving || uncertain || !canWrite()) return;
+    if (!detail.data || saving || uncertain || !canWrite()) return;
     setSaving(true);
     setError(undefined);
     try {
@@ -442,7 +444,7 @@ function AlertDetail({
         method: 'POST',
         body: JSON.stringify({
           calculation_id: calculation,
-          expected_version: value.version,
+          expected_version: detail.data.version,
           status,
           comment,
         }),
@@ -452,263 +454,395 @@ function AlertDetail({
       setStatus('reviewed');
       releaseDraft();
       saved();
-    } catch (e) {
-      setError(e instanceof Error ? e : new Error(String(e)));
+    } catch (cause) {
+      setError(alertError(cause));
     } finally {
       setSaving(false);
     }
   }
+
+  async function refreshCase() {
+    try {
+      await refresh();
+      await client.invalidateQueries({ queryKey: ['operational-alert-detail', id] });
+      if (!uncertain) setError(undefined);
+    } catch (cause) {
+      setError(alertError(cause));
+    }
+  }
+
+  return { status, setStatus, comment, setComment, saving, uncertain, error, save, refreshCase };
+}
+
+type AlertAttentionDraft = ReturnType<typeof useAlertAttention>;
+
+function AlertAttention({ attention }: { attention: AlertAttentionDraft }) {
+  const { status, setStatus, comment, setComment, saving, uncertain, error, save, refreshCase } =
+    attention;
+  const needsComment = status === 'resolved' || status === 'dismissed';
+  return (
+    <section className="sa-attention">
+      <h3>Atender alerta</h3>
+      {uncertain && (
+        <p className="notice" role="status">
+          El envío está bloqueado. Revisa el historial para comprobar si se guardó la atención.
+        </p>
+      )}
+      <label>
+        Estado
+        <select
+          aria-label="Estado de atención"
+          value={status}
+          onChange={(event) => setStatus(event.target.value as AlertStatus)}
+        >
+          {Object.entries(alertLabels).map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Observación
+        <textarea
+          aria-label="Observación"
+          value={comment}
+          onChange={(event) => setComment(event.target.value)}
+          placeholder={needsComment ? 'Motivo obligatorio' : 'Añadir observación'}
+        />
+      </label>
+      {error != null && (
+        <>
+          <ErrorBox error={error} />
+          <button className="text-button" onClick={() => void refreshCase()}>
+            Actualizar caso y conservar comentario
+          </button>
+        </>
+      )}
+      <button
+        className="button primary"
+        disabled={saving || uncertain || (needsComment && !comment.trim())}
+        onClick={() => void save()}
+      >
+        {saving ? 'Guardando…' : 'Guardar atención'}
+      </button>
+    </section>
+  );
+}
+
+function AlertHistory({ history }: { history: SevereAlertDetail['history'] }) {
+  return (
+    <section>
+      <h3>Historial de atención</h3>
+      {history.length ? (
+        history.map((action) => (
+          <article className="sa-history" key={action.id}>
+            <strong>{alertLabels[action.status]}</strong>
+            <p>{action.comment}</p>
+            <small>
+              {action.actor} · {date(action.occurred_at, true)}
+            </small>
+          </article>
+        ))
+      ) : (
+        <p className="sa-caption">Sin acciones registradas</p>
+      )}
+    </section>
+  );
+}
+
+function alertAnalysisLink(value: SevereAlert, alertsReturn: string) {
+  const vehicle = value.padron;
+  switch (value.kind) {
+    case 'liquid':
+      return {
+        label: 'Consultar consumo',
+        href: `/app/flota/consumo-liquidos?${new URLSearchParams({
+          vehicle,
+          liquid: String(value.metrics.liquid_id || ''),
+          until: value.event_date,
+          alertsReturn,
+        })}`,
+      };
+    case 'repeated':
+      return {
+        label: 'Investigar salidas',
+        href: `/app/datos/salidas/repeticiones?${new URLSearchParams({ padron: vehicle, alertsReturn })}`,
+      };
+    case 'overdue':
+      if (value.metrics.target === 'mp') {
+        return {
+          label: 'Abrir programación',
+          href: `/app/mantenimiento/programacion?${new URLSearchParams({ vehicle, alertsReturn })}`,
+        };
+      }
+      return undefined;
+    default:
+      return undefined;
+  }
+}
+
+function AlertLinks({ value, returnTo }: { value: SevereAlert; returnTo: string }) {
+  const returnParams = new URLSearchParams({ alertsReturn: returnTo });
+  const busLink = `/app/flota/vehiculos/${encodeURIComponent(value.padron)}?${returnParams}`;
+  const componentParams = new URLSearchParams({
+    entity_component: value.component,
+    entity_system: value.system,
+    alertsReturn: returnTo,
+  });
+  const analysis = alertAnalysisLink(value, returnTo);
+  return (
+    <div className="sa-links">
+      <PartsLink href={busLink}>
+        Abrir ficha del bus <ArrowUpRight size={15} aria-hidden="true" />
+      </PartsLink>
+      {value.subject_id && (
+        <PartsLink href={`/app/catalogo/componentes/detalle?${componentParams}`}>
+          Configurar componente <ArrowUpRight size={15} aria-hidden="true" />
+        </PartsLink>
+      )}
+      {analysis && (
+        <PartsLink href={analysis.href}>
+          {analysis.label} <ArrowUpRight size={15} aria-hidden="true" />
+        </PartsLink>
+      )}
+    </div>
+  );
+}
+
+function IncompatibilityCondition({ value }: { value: SevereAlert }) {
+  const fields = (value.metrics.attributes ?? {}) as Record<
+    string,
+    { value: string; label?: string }
+  >;
+  return (
+    <section>
+      <h3>Condición evaluada</h3>
+      <p>{value.codes.join(' · ')}</p>
+      {(value.metrics.allowed_configurations as string[] | undefined)?.map((rule, i) => (
+        <p key={i}>Permitido: {rule}</p>
+      ))}
+      {(value.metrics.excluded_configurations as string[] | undefined)?.map((rule, i) => (
+        <p key={i}>No aplica: {rule}</p>
+      ))}
+      <ul>
+        {Object.entries(fields).map(([key, field]) => (
+          <li key={key}>
+            {field.label ?? key}: {field.value}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function AlertKindDetails({ value }: { value: SevereAlert }) {
+  if (value.kind === 'incompatibility') return <IncompatibilityCondition value={value} />;
+  if (value.kind !== 'liquid') return null;
+  return (
+    <p>
+      Promedio: {number(Number(value.metrics.reference_gallons))} GLN ·{' '}
+      {number(Number(value.metrics.reference_count))} buses · últimos 15.000 km
+    </p>
+  );
+}
+
+function AlertContext({ value }: { value: SevereAlert }) {
+  return (
+    <>
+      <div className="sa-detail-context">
+        <div>
+          <span>Familia</span>
+          <strong>{value.family || 'Sin dato'}</strong>
+        </div>
+        <div>
+          <span>Fecha del evento</span>
+          <strong>{date(value.event_date)}</strong>
+        </div>
+        <div>
+          <span>Sistema</span>
+          <strong>{value.system || 'Sin sistema'}</strong>
+        </div>
+      </div>
+      {value.persists && <p className="notice warning">La condición persiste</p>}
+      {value.condition_state === 'indeterminate' && (
+        <p className="notice">Sin datos suficientes para confirmar la condición.</p>
+      )}
+      {value.condition_state === 'not_detected' && (
+        <p className="notice">Ya no cumple el criterio de detección.</p>
+      )}
+    </>
+  );
+}
+
+function evidenceSites(entry: EvidenceEntry) {
+  if (Array.isArray(entry.sites)) return entry.sites as string[];
+  return typeof entry.site === 'string' ? [entry.site] : undefined;
+}
+
+function evidenceLabel(single: unknown, multiple: unknown) {
+  return single ?? (Array.isArray(multiple) ? multiple.join(' · ') : undefined);
+}
+
+function EvidenceMovement({ entry }: { entry: EvidenceEntry }) {
+  const movementDate = String(entry.movement_date ?? entry.date ?? '');
+  const order = String(entry.work_order ?? '—');
+  return (
+    <span>
+      {date(movementDate)} · OT {order}
+    </span>
+  );
+}
+
+function AlertEvidenceEntry({ entry, component }: { entry: EvidenceEntry; component: string }) {
+  const description =
+    evidenceLabel(entry.description, entry.descriptions) ?? entry.component ?? component;
+  const code = evidenceLabel(entry.code, entry.codes) ?? '';
+  return (
+    <article>
+      <SiteLabels sites={evidenceSites(entry)} />
+      <strong>{String(description)}</strong>
+      <EvidenceMovement entry={entry} />
+      <small>
+        {String(code)} · {String(entry.quantity ?? '')} {String(entry.unit ?? '')}
+      </small>
+    </article>
+  );
+}
+
+function AlertEvidencePager({
+  offset,
+  total,
+  fetching,
+  onPage,
+}: {
+  offset: number;
+  total: number;
+  fetching: boolean;
+  onPage: (offset: number) => void;
+}) {
+  const end = offset + evidencePageSize;
+  if (total <= evidencePageSize) return null;
+  return (
+    <div className="sa-pagination">
+      <button
+        disabled={!offset || fetching}
+        onClick={() => onPage(Math.max(offset - evidencePageSize, 0))}
+      >
+        Anterior
+      </button>
+      <span>
+        {offset + 1}–{Math.min(end, total)} de {total}
+      </span>
+      <button disabled={end >= total || fetching} onClick={() => onPage(end)}>
+        Siguiente
+      </button>
+    </div>
+  );
+}
+
+function AlertEvidencePage({
+  component,
+  evidence,
+}: {
+  component: string;
+  evidence: AlertEvidence;
+}) {
+  const { query, offset, setOffset } = evidence;
+  if (query.error) return <ErrorBox error={query.error} retry={() => void query.refetch()} />;
+  if (query.isPending) return <p>Cargando evidencia…</p>;
+  return (
+    <>
+      {!query.data.items.length && (
+        <p className="sa-caption">Sin salidas de evidencia en esta publicación.</p>
+      )}
+      <div className="sa-evidence">
+        {query.data.items.map((entry, index) => (
+          <AlertEvidenceEntry entry={entry} component={component} key={index} />
+        ))}
+      </div>
+      <AlertEvidencePager
+        offset={offset}
+        total={query.data.total}
+        fetching={query.isFetching}
+        onPage={setOffset}
+      />
+    </>
+  );
+}
+
+function AlertEvidenceSection({
+  component,
+  evidence,
+}: {
+  component: string;
+  evidence: AlertEvidence;
+}) {
+  return (
+    <details open={evidence.open} onToggle={(event) => evidence.setOpen(event.currentTarget.open)}>
+      <summary>Ver salidas y evidencia</summary>
+      <AlertEvidencePage component={component} evidence={evidence} />
+    </details>
+  );
+}
+
+function AlertDetailBody({
+  detail,
+  evidence,
+  attention,
+  returnTo,
+}: {
+  detail: AlertDetailQuery;
+  evidence: AlertEvidence;
+  attention: AlertAttentionDraft;
+  returnTo: string;
+}) {
+  if (detail.error) return <ErrorBox error={detail.error} retry={() => void detail.refetch()} />;
+  const value = detail.data;
+  if (!value) return <Empty title="Cargando caso…" />;
+  return (
+    <div className="sa-detail">
+      <div className="sa-detail-state">
+        <span className="sa-kind">{alertKinds[value.kind]}</span>
+        <AlertAttentionBadge status={value.status} />
+      </div>
+      <AlertMetricDetails item={value} />
+      <AlertContext value={value} />
+      <AlertLinks value={value} returnTo={returnTo} />
+      <AlertKindDetails value={value} />
+      <AlertEvidenceSection component={value.component} evidence={evidence} />
+      {canWrite() && <AlertAttention attention={attention} />}
+      <AlertHistory history={value.history} />
+    </div>
+  );
+}
+
+function AlertDetail(props: AlertDetailProps) {
+  const { id, calculation, returnTo, close } = props;
+  const detail = useAlertDetail(id, calculation);
+  const evidence = useAlertEvidence(id, calculation);
+  const attention = useAlertAttention(props, detail);
+  const value = detail.data;
   return (
     <Modal
       title={value?.component ?? 'Alerta'}
       description={value ? `Padrón ${value.padron} · ${alertKinds[value.kind]}` : ''}
       open
-      onClose={closeDetail}
-      busy={saving}
+      onClose={() => {
+        if (!attention.saving) requestNavigation(close);
+      }}
+      busy={attention.saving}
       wide
       closeOnOutside
       returnFocusId={`alert-${id}`}
       className="sa-detail-modal"
     >
-      {detail.error ? (
-        <ErrorBox error={detail.error} retry={() => void detail.refetch()} />
-      ) : !value ? (
-        <Empty title="Cargando caso…" />
-      ) : (
-        <div className="sa-detail">
-          <div className="sa-detail-state">
-            <span className="sa-kind">{alertKinds[value.kind]}</span>
-            <AlertAttentionBadge status={value.status} />
-          </div>
-          <AlertMetricDetails item={value} />
-          <div className="sa-detail-context">
-            <div>
-              <span>Familia</span>
-              <strong>{value.family || 'Sin dato'}</strong>
-            </div>
-            <div>
-              <span>Fecha del evento</span>
-              <strong>{date(value.event_date)}</strong>
-            </div>
-            <div>
-              <span>Sistema</span>
-              <strong>{value.system || 'Sin sistema'}</strong>
-            </div>
-          </div>
-          {value.persists && <p className="notice warning">La condición persiste</p>}
-          {value.condition_state === 'indeterminate' && (
-            <p className="notice">Sin datos suficientes para confirmar la condición.</p>
-          )}
-          {value.condition_state === 'not_detected' && (
-            <p className="notice">Ya no cumple el criterio de detección.</p>
-          )}
-          <div className="sa-links">
-            <PartsLink href={busLink}>
-              Abrir ficha del bus <ArrowUpRight size={15} aria-hidden="true" />
-            </PartsLink>
-            {value.subject_id && (
-              <PartsLink href={componentLink}>
-                Configurar componente <ArrowUpRight size={15} aria-hidden="true" />
-              </PartsLink>
-            )}
-            {(value.kind === 'liquid' ||
-              value.kind === 'repeated' ||
-              (value.kind === 'overdue' && value.metrics.target === 'mp')) && (
-              <PartsLink href={analysisLink}>
-                {value.kind === 'liquid'
-                  ? 'Consultar consumo'
-                  : value.kind === 'repeated'
-                    ? 'Investigar salidas'
-                    : 'Abrir programación'}{' '}
-                <ArrowUpRight size={15} aria-hidden="true" />
-              </PartsLink>
-            )}
-          </div>
-          {value.kind === 'incompatibility' && (
-            <section>
-              <h3>Condición evaluada</h3>
-              <p>{value.codes.join(' · ')}</p>
-              {(value.metrics.allowed_configurations as string[] | undefined)?.map((rule, i) => (
-                <p key={i}>Permitido: {rule}</p>
-              ))}
-              {(value.metrics.excluded_configurations as string[] | undefined)?.map((rule, i) => (
-                <p key={i}>No aplica: {rule}</p>
-              ))}
-              <ul>
-                {Object.entries(
-                  (value.metrics.attributes ?? {}) as Record<
-                    string,
-                    { value: string; label?: string }
-                  >,
-                ).map(([key, field]) => (
-                  <li key={key}>
-                    {field.label ?? key}: {field.value}
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-          {value.kind === 'liquid' && (
-            <p>
-              Promedio: {number(Number(value.metrics.reference_gallons))} GLN ·{' '}
-              {number(Number(value.metrics.reference_count))} buses · últimos 15.000 km
-            </p>
-          )}
-          <details onToggle={(e) => setEvidence(e.currentTarget.open)}>
-            <summary>Ver salidas y evidencia</summary>
-            {entries.error ? (
-              <ErrorBox error={entries.error} retry={() => void entries.refetch()} />
-            ) : entries.isPending ? (
-              <p>Cargando evidencia…</p>
-            ) : (
-              <>
-                {!entries.data.items.length && (
-                  <p className="sa-caption">Sin salidas de evidencia en esta publicación.</p>
-                )}
-                <div className="sa-evidence">
-                  {entries.data.items.map((entry, i) => (
-                    <article key={i}>
-                      <SiteLabels
-                        sites={
-                          Array.isArray(entry.sites)
-                            ? (entry.sites as string[])
-                            : typeof entry.site === 'string'
-                              ? [entry.site]
-                              : undefined
-                        }
-                      />
-                      <strong>
-                        {String(
-                          entry.description ??
-                            (entry.descriptions as string[] | undefined)?.join(' · ') ??
-                            entry.component ??
-                            value.component,
-                        )}
-                      </strong>
-                      <span>
-                        {date(String(entry.movement_date ?? entry.date ?? ''))} · OT{' '}
-                        {String(entry.work_order ?? '—')}
-                      </span>
-                      <small>
-                        {String(
-                          entry.code ?? (entry.codes as string[] | undefined)?.join(' · ') ?? '',
-                        )}{' '}
-                        · {String(entry.quantity ?? '')} {String(entry.unit ?? '')}
-                      </small>
-                    </article>
-                  ))}
-                </div>
-                {entries.data.total > 50 && (
-                  <div className="sa-pagination">
-                    <button
-                      disabled={!offset || entries.isFetching}
-                      onClick={() => setOffset(Math.max(offset - 50, 0))}
-                    >
-                      Anterior
-                    </button>
-                    <span>
-                      {offset + 1}–{Math.min(offset + 50, entries.data.total)} de{' '}
-                      {entries.data.total}
-                    </span>
-                    <button
-                      disabled={offset + 50 >= entries.data.total || entries.isFetching}
-                      onClick={() => setOffset(offset + 50)}
-                    >
-                      Siguiente
-                    </button>
-                  </div>
-                )}
-              </>
-            )}
-          </details>
-          {canWrite() && (
-            <section className="sa-attention">
-              <h3>Atender alerta</h3>
-              {uncertain && (
-                <p className="notice" role="status">
-                  El envío está bloqueado. Revisa el historial para comprobar si se guardó la
-                  atención.
-                </p>
-              )}
-              <label>
-                Estado
-                <select
-                  aria-label="Estado de atención"
-                  value={status}
-                  onChange={(e) => setStatus(e.target.value as AlertStatus)}
-                >
-                  {Object.entries(alertLabels).map(([key, label]) => (
-                    <option key={key} value={key}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Observación
-                <textarea
-                  aria-label="Observación"
-                  value={comment}
-                  onChange={(e) => setComment(e.target.value)}
-                  placeholder={
-                    ['resolved', 'dismissed'].includes(status)
-                      ? 'Motivo obligatorio'
-                      : 'Añadir observación'
-                  }
-                />
-              </label>
-              {error != null && (
-                <>
-                  <ErrorBox error={error} />
-                  <button
-                    className="text-button"
-                    onClick={async () => {
-                      try {
-                        await refresh();
-                        await client.invalidateQueries({
-                          queryKey: ['operational-alert-detail', id],
-                        });
-                        if (!uncertain) setError(undefined);
-                      } catch (cause) {
-                        setError(cause instanceof Error ? cause : new Error(String(cause)));
-                      }
-                    }}
-                  >
-                    Actualizar caso y conservar comentario
-                  </button>
-                </>
-              )}
-              <button
-                className="button primary"
-                disabled={
-                  saving ||
-                  uncertain ||
-                  (['resolved', 'dismissed'].includes(status) && !comment.trim())
-                }
-                onClick={() => void save()}
-              >
-                {saving ? 'Guardando…' : 'Guardar atención'}
-              </button>
-            </section>
-          )}
-          <section>
-            <h3>Historial de atención</h3>
-            {!value.history.length ? (
-              <p className="sa-caption">Sin acciones registradas</p>
-            ) : (
-              value.history.map((action) => (
-                <article className="sa-history" key={action.id}>
-                  <strong>{alertLabels[action.status]}</strong>
-                  <p>{action.comment}</p>
-                  <small>
-                    {action.actor} · {date(action.occurred_at, true)}
-                  </small>
-                </article>
-              ))
-            )}
-          </section>
-        </div>
-      )}
+      <AlertDetailBody
+        detail={detail}
+        evidence={evidence}
+        attention={attention}
+        returnTo={returnTo}
+      />
     </Modal>
   );
 }
