@@ -3,6 +3,7 @@ import { date } from './api';
 import { FilterToolbar } from './FilterToolbar';
 import { MultiSelectFilter } from './MultiSelectFilter';
 import { SiteFilter } from './SiteFilter';
+import { siteDisplayName } from './siteDisplay';
 import { updateLiquidQuery } from './fleetLiquidNavigation';
 import type { LiquidOptions } from './liquidConsumptionApi';
 import { searchHint } from './textSearch';
@@ -58,9 +59,8 @@ export function FleetLiquidFilters({
     <div className="fleet-liquid-controls">
       {!!sites.length && (
         <p className="notice">
-          Ventanas con salidas en{' '}
-          {sites.map((site) => (site === '__none__' ? 'Sin sede' : site)).join(', ')}. Recorrido y
-          comparativos globales conservados.
+          Ventanas con salidas en {sites.map(siteDisplayName).join(', ')}. Recorrido y comparativos
+          globales conservados.
         </p>
       )}
       <FilterToolbar

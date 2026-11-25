@@ -190,6 +190,58 @@ test('an invalid history link still lets the user choose a different component',
   await expect(error).toHaveCount(0);
 });
 
+test('supplied movement sites do not inherit the site lookup error of another reader', async ({
+  page,
+}) => {
+  await fixture(page);
+  let lookups = 0;
+  let hasAvailability = false;
+  await page.route('**/analisis/sedes?**', (route) => {
+    lookups++;
+    if (hasAvailability) return route.fulfill({ json: { sites: [], sites_available: false } });
+    return route.fulfill({ status: 503, json: { detail: 'Sedes temporalmente no disponibles' } });
+  });
+  await page.route('**/analisis/movimientos?**', (route) =>
+    route.fulfill({
+      json: {
+        calculation_id: '00000000-0000-0000-0000-000000000001',
+        source_calculation_id: '00000000-0000-0000-0000-000000000001',
+        calculated_at: null,
+        items: [],
+        total: 0,
+        offset: 0,
+        limit: 25,
+        options: {
+          families: [],
+          systems: [],
+          components: [],
+          padrones: [],
+          sites: [{ value: 'CENTRAL', label: 'Sede local de Movimientos' }],
+          sites_available: true,
+        },
+      },
+    }),
+  );
+  await page.goto('/app/flota/estado-piezas/historico?component=ALTERNADOR&system=ELÉCTRICO');
+  const retry = page.getByRole('button', { name: 'Reintentar sedes' });
+  await expect(retry).toBeVisible();
+  await page.getByRole('link', { name: 'Datos', exact: true }).click();
+  await page.getByRole('link', { name: 'Salidas ERP', exact: true }).click();
+  await page.getByRole('button', { name: /Más filtros/ }).click();
+  await page.getByRole('button', { name: 'Sede de la salida' }).click();
+  await expect(page.getByRole('checkbox', { name: 'Sede local de Movimientos' })).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  expect(lookups).toBe(1);
+
+  await page.goto('/app/flota/estado-piezas/historico?component=ALTERNADOR&system=ELÉCTRICO');
+  await expect(retry).toBeVisible();
+  hasAvailability = true;
+  await retry.click();
+  await expect(page.getByText('Sede no disponible en esta publicación')).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  expect(lookups).toBe(3);
+});
+
 test('canonical history preserves filters and opens excluded evidence with keyboard', async ({
   page,
 }) => {

@@ -14,6 +14,7 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
     quantity: 7,
     distance_km: 700,
     rate_per_15000_km: 91.5,
+    sites: ['CENTRAL', '__none__'],
     issues: [],
     status: 'comparable',
     rank: 1,
@@ -193,6 +194,8 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
   const months = dialog
     .getByRole('group', { name: 'Consultar valores por mes' })
     .getByRole('button');
+  await expect(months).toHaveCount(3);
+  await page.mouse.move(0, 0);
   await months.first().focus();
   await expect(dialog.getByRole('tooltip')).toContainText('Sin tasa comparable');
   await expect(dialog.getByRole('tooltip')).toContainText('Referencia insuficiente');
@@ -212,6 +215,9 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
   await expect(inactive.getByRole('cell', { name: '0 Sin recorrido en el mes' })).toBeVisible();
   const active = dialog.getByRole('row').filter({ hasText: '2026-10' });
   await expect(active.getByRole('cell', { name: /91[.,]5/, exact: true })).toBeVisible();
+  await expect(dialog.getByTitle('CENTRAL · Sin sede')).toHaveText(
+    'Varias sedes · CENTRAL · Sin sede',
+  );
   await months.last().hover();
   await dialog.getByRole('button', { name: /Consultar sep?tiembre de 2026/ }).hover();
   const tooltip = dialog.getByRole('tooltip');

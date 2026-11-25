@@ -3,25 +3,50 @@ import './styles/site-filter.css';
 import { useQuery } from '@tanstack/react-query';
 import { appApi } from './api';
 import { MultiSelectFilter, type FilterOption } from './MultiSelectFilter';
+import { describeSites } from './siteDisplay';
 
-export function SiteFilter({
-  calculation,
+type SiteFilterViewProps = {
+  selected: string[];
+  onChange: (values: string[]) => void;
+  available?: boolean;
+  label?: string;
+};
+
+function SiteFilterView({
   selected,
   onChange,
   options,
   available,
   label = 'Sede de la salida',
-}: {
-  calculation: string;
-  selected: string[];
-  onChange: (values: string[]) => void;
-  options?: FilterOption[];
-  available?: boolean;
-  label?: string;
-}) {
+  retry,
+}: SiteFilterViewProps & { options: FilterOption[]; retry?: () => void }) {
+  return (
+    <div className="site-filter">
+      <MultiSelectFilter
+        label={label}
+        emptyLabel="Todas"
+        options={options}
+        selected={selected}
+        onChange={onChange}
+      />
+      {available === false && <small>Sede no disponible en esta publicación</small>}
+      {retry && (
+        <button className="text-button" onClick={retry}>
+          Reintentar sedes
+        </button>
+      )}
+    </div>
+  );
+}
+
+function RemoteSiteFilter({
+  calculation,
+  available,
+  ...view
+}: SiteFilterViewProps & { calculation: string }) {
   const query = useQuery({
     queryKey: ['historical-site-options', calculation],
-    enabled: !!calculation && options === undefined,
+    enabled: !!calculation,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
     retry: false,
@@ -31,36 +56,31 @@ export function SiteFilter({
         { signal },
       ),
   });
-  const choices = options ?? query.data?.sites ?? [];
-  const supported = available ?? query.data?.sites_available;
   return (
-    <div className="site-filter">
-      <MultiSelectFilter
-        label={label}
-        emptyLabel="Todas"
-        options={choices}
-        selected={selected}
-        onChange={onChange}
-      />
-      {supported === false && <small>Sede no disponible en esta publicación</small>}
-      {query.error && (
-        <button className="text-button" onClick={() => void query.refetch()}>
-          Reintentar sedes
-        </button>
-      )}
-    </div>
+    <SiteFilterView
+      {...view}
+      options={query.data?.sites ?? []}
+      available={available ?? query.data?.sites_available}
+      retry={query.error ? () => void query.refetch() : undefined}
+    />
+  );
+}
+
+export function SiteFilter({
+  calculation,
+  options,
+  ...view
+}: SiteFilterViewProps & { calculation: string; options?: FilterOption[] }) {
+  return options === undefined ? (
+    <RemoteSiteFilter {...view} calculation={calculation} />
+  ) : (
+    <SiteFilterView {...view} options={options} />
   );
 }
 
 export function SiteLabels({ sites }: { sites?: string[] }) {
-  if (!sites?.length) return null;
-  const names = sites.map((s) => (s === '__none__' ? 'Sin sede' : s));
-  return (
-    <small title={names.join(' · ')}>
-      {names.length > 1 ? 'Varias sedes · ' : ''}
-      {names.join(' · ')}
-    </small>
-  );
+  const description = describeSites(sites);
+  return description && <small title={description.title}>{description.label}</small>;
 }
 
 export const siteDomainApplies = (domain: string) => domain in registry.scope_by_domain;

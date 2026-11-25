@@ -19,6 +19,7 @@ import {
 } from './api';
 import { navigate, useLocation, useViewActive } from './navigation';
 import { SiteFilter, SiteLabels } from './SiteFilter';
+import { siteDisplayName } from './siteDisplay';
 import { MultiSelectFilter } from './MultiSelectFilter';
 import { usePublicationState } from './publicationState';
 import { Empty, ErrorBox, Modal } from './ui';
@@ -141,7 +142,7 @@ function OutputDetail({
                 <summary>Detalle de sedes de la salida</summary>
                 {row.site_attributions.map((a) => (
                   <p key={a.site}>
-                    {a.site === '__none__' ? 'Sin sede' : a.site} · {a.quantity} {row.unit}
+                    {siteDisplayName(a.site)} · {a.quantity} {row.unit}
                     <small>Filas de origen: {a.source_rows.map((r) => r.row).join(', ')}</small>
                   </p>
                 ))}
