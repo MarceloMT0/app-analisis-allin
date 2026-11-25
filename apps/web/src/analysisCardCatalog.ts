@@ -214,13 +214,16 @@ const visualLabels = {
   diverging: 'Barras divergentes',
 } as const;
 export const visualTypes = [...new Set(Object.values(visualLabels))];
-export function cardVisualType(id: Kind): (typeof visualTypes)[number] {
+export type CardVisual = keyof typeof visualLabels;
+
+export function cardVisual(id: Kind): CardVisual {
   const card = catalog[id];
-  if (card.visual) return visualLabels[card.visual as keyof typeof visualLabels];
-  if (card.field === 'evolution') return 'Gráficos de columnas y líneas';
-  if (card.source === 'ranking' || card.field === 'rows') return 'Gráficos de barras';
-  return 'Indicadores';
+  if (card.visual) return card.visual as CardVisual;
+  if (card.field === 'evolution') return 'line';
+  if (card.source === 'ranking' || card.field === 'rows') return 'bars';
+  return 'indicator';
 }
+export const cardVisualType = (id: Kind) => visualLabels[cardVisual(id)];
 export const hasComponent = (id: Kind) =>
   ![
     'preventive',

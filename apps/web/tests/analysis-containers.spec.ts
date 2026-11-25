@@ -2,10 +2,17 @@ import { test, expect } from './officeFixture';
 import {
   containerType,
   containerTypes,
+  chartFamily,
   replaceContainer,
   transferFilters,
 } from '../src/analysisContainers';
-import { kinds, catalog, parseCardFilters } from '../src/analysisCardCatalog';
+import {
+  kinds,
+  catalog,
+  documentCatalog,
+  parseCardFilters,
+  type Kind,
+} from '../src/analysisCardCatalog';
 import { initial, parseLayout, collides } from '../src/analysisDashboardLayout';
 import { dashboardView, dashboardViews } from '../src/analysisDashboardViews';
 import { unavailableDomain } from '../src/analysisCardCatalog';
@@ -15,6 +22,9 @@ test('all contents have one of four container types and v1 geometry is preserved
   expect(new Set(kinds.map(containerType)).size).toBe(4);
   const layout = initial.map((t) => ({ ...t, y: t.y + 3 }));
   const next = replaceContainer(layout, 'outputs', 'buses');
+  expect(replaceContainer(layout, 'outputs', 'outputs')).toBe(layout);
+  expect(() => replaceContainer(layout, 'buses', 'outputs')).toThrow(/no encontrado/);
+  expect(() => replaceContainer(layout, 'outputs', 'doc_missing')).toThrow(/no encontrado/);
   expect(next[0]).toEqual({ ...layout[0], id: 'buses' });
   expect(next.slice(1)).toEqual(layout.slice(1));
   expect(parseLayout(JSON.stringify({ version: 1, widgets: next }))).toEqual(next);
@@ -26,6 +36,64 @@ test('all contents have one of four container types and v1 geometry is preserved
   expect(table[0].y).toBe(layout[0].y);
   expect(table.some((a) => table.some((b) => collides(a, b)))).toBe(false);
   expect(parseLayout(JSON.stringify({ version: 1, widgets: table }))).toEqual(table);
+  const edge = replaceContainer([{ ...layout[0], x: 9, w: 3 }], 'outputs', 'doc_06_identity', true);
+  expect(edge[0]).toMatchObject({ x: 8, w: 4 });
+});
+
+test('native and document-defined visuals keep their container types and chart families', () => {
+  expect(containerType('outputs')).toBe('indicator');
+  expect(containerType('components')).toBe('chart');
+  expect(chartFamily('components')).toBe('Comparación');
+  expect(chartFamily('evolution')).toBe('Evolución');
+  expect(chartFamily('parts')).toBe('Composición y cobertura');
+
+  for (const [visual, type, family] of [
+    ['table', 'table', 'Comparación'],
+    ['matrix', 'table', 'Comparación'],
+    ['timeline', 'timeline', 'Comparación'],
+    ['calendar', 'timeline', 'Comparación'],
+    ['columns', 'chart', 'Evolución'],
+    ['histogram', 'chart', 'Distribución'],
+    ['box', 'chart', 'Distribución'],
+    ['scatter', 'chart', 'Relación'],
+    ['coverage', 'chart', 'Composición y cobertura'],
+  ] as const) {
+    const example = Object.values(documentCatalog).find((card) => card.visual === visual);
+    expect(example, visual).toBeDefined();
+    expect(containerType(example!.id as Kind), visual).toBe(type);
+    expect(chartFamily(example!.id as Kind), visual).toBe(family);
+  }
+});
+
+test('saved dashboard layouts reject invalid shapes and geometry with a consistent error', () => {
+  const saved = (widgets: unknown[]) => JSON.stringify({ version: 1, widgets });
+  const first = initial[0];
+  for (const invalid of [
+    'null',
+    '[]',
+    '{"version":2,"widgets":[]}',
+    saved(Array.from({ length: kinds.length + 1 }, () => first)),
+    saved([null]),
+    saved([{ ...first, unknown: true }]),
+    saved([{ ...first, id: 'missing' }]),
+    saved([{ ...first, y: -1 }]),
+    saved([{ ...first, y: 0.5 }]),
+    saved([{ ...first, y: kinds.length * 10 + 1 }]),
+    saved([{ ...first, w: 2 }]),
+    saved([{ ...first, h: 1 }]),
+    saved([{ ...first, h: 11 }]),
+    saved([{ ...first, x: -1 }]),
+    saved([{ ...first, x: 11 }]),
+    saved([first, { ...first, x: 8 }]),
+    saved([first, { ...first, id: initial[1].id }]),
+  ]) {
+    expect(() => parseLayout(invalid), invalid).toThrow('Distribución inválida');
+  }
+  const defaults = parseLayout(null);
+  expect(defaults).toEqual(initial);
+  expect(defaults[0]).not.toBe(initial[0]);
+  const boundary = { ...first, x: 9, w: 3, y: kinds.length * 10, h: 10 };
+  expect(parseLayout(saved([boundary]))).toEqual([boundary]);
 });
 
 test('compatible filters retain exact scope, reset pages and reject semantic reinterpretation', () => {
@@ -55,6 +123,15 @@ test('compatible filters retain exact scope, reset pages and reject semantic rei
   const preventive = kinds.find((id) => catalog[id].domain === 'preventive')!;
   const parts = kinds.find((id) => catalog[id].domain === 'parts')!;
   expect(transferFilters(preventive, parts, { states: ['vencido'] }).filter.states).toBeUndefined();
+  const caseFilters = { caseTypes: ['REPETICIÓN'], severities: ['Alta'] };
+  expect(transferFilters('repeated', 'doc_10_cases_padron', caseFilters).filter).toEqual({
+    ...caseFilters,
+    offset: 0,
+  });
+  expect(
+    transferFilters('doc_10_cases_padron', 'doc_11_cases_padron', { ...caseFilters, caseId: 3 })
+      .removed,
+  ).toEqual(['Tipo de caso', 'Severidad', 'Caso seleccionado']);
   expect(() => parseCardFilters(JSON.stringify({ doc_06_identity: fleet.filter }))).not.toThrow();
 });
 

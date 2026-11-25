@@ -2,6 +2,9 @@
 import { catalog, kinds, type Kind } from './analysisCardCatalog';
 export { kinds, titles, type Kind } from './analysisCardCatalog';
 export type Tile = { id: Kind; x: number; y: number; w: number; h: number };
+export const dashboardColumns = 12;
+const maxTileHeight = 10;
+const lastTileRow = kinds.length * maxTileHeight;
 export const initial: Tile[] = [
   { id: 'outputs', x: 0, y: 0, w: 4, h: 2 },
   { id: 'cost', x: 4, y: 0, w: 4, h: 2 },
@@ -28,26 +31,31 @@ export const minimum = (id: Kind) =>
             ].includes(id)
           ? [4, 3]
           : [3, 2];
-export const defaultTile = (id: Kind): Tile =>
-  initial.find((t) => t.id === id) || {
-    id,
-    x: 0,
-    y: 0,
-    w: minimum(id)[0] === 4 ? 6 : 4,
-    h: minimum(id)[1] === 3 ? 5 : 2,
-  };
+export function defaultTile(id: Kind): Tile {
+  const existing = initial.find((tile) => tile.id === id);
+  if (existing) return existing;
+  const [width, height] = minimum(id);
+  return { id, x: 0, y: 0, w: width === 4 ? 6 : 4, h: height === 3 ? 5 : 2 };
+}
 export const collides = (a: Tile, b: Tile) =>
   a.id !== b.id && a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+export const tileReadingOrder = (a: Tile, b: Tile) => a.y - b.y || a.x - b.x;
+
+export function movePastOverlappingTiles(tile: Tile, placed: readonly Tile[]) {
+  let hit;
+  while ((hit = placed.find((entry) => collides(tile, entry)))) tile.y = hit.y + hit.h;
+}
+
 export function compact(items: Tile[], fixed?: Kind): Tile[] {
   const placed: Tile[] = [];
   const chosen = items.find((t) => t.id === fixed);
   if (chosen) placed.push({ ...chosen });
-  for (const old of [...items].sort((a, b) => a.y - b.y || a.x - b.x)) {
+  for (const old of [...items].sort(tileReadingOrder)) {
     if (old.id === fixed) continue;
     const tile = { ...old };
     while (tile.y > 0 && !placed.some((p) => collides({ ...tile, y: tile.y - 1 }, p))) tile.y--;
-    let hit;
-    while ((hit = placed.find((p) => collides(tile, p)))) tile.y = hit.y + hit.h;
+    movePastOverlappingTiles(tile, placed);
     placed.push(tile);
   }
   return items.map((t) => placed.find((p) => p.id === t.id)!);
@@ -58,47 +66,63 @@ export function change(items: Tile[], id: Kind, values: Partial<Tile>) {
       if (t.id !== id) return t;
       const next = { ...t, ...values };
       const [w, h] = minimum(id);
-      next.w = Math.max(w, Math.min(12, next.w));
-      next.h = Math.max(h, Math.min(10, next.h));
-      next.x = Math.max(0, Math.min(12 - next.w, next.x));
-      next.y = Math.max(0, Math.min(kinds.length * 10, next.y));
+      next.w = Math.max(w, Math.min(dashboardColumns, next.w));
+      next.h = Math.max(h, Math.min(maxTileHeight, next.h));
+      next.x = Math.max(0, Math.min(dashboardColumns - next.w, next.x));
+      next.y = Math.max(0, Math.min(lastTileRow, next.y));
       return next;
     }),
     id,
   );
 }
+const tileFields = new Set(['id', 'x', 'y', 'w', 'h']);
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isSavedTile(tile: unknown): tile is Tile {
+  return (
+    isObject(tile) &&
+    Object.keys(tile).every((key) => tileFields.has(key)) &&
+    kinds.includes(tile.id as Kind) &&
+    [tile.x, tile.y, tile.w, tile.h].every(Number.isInteger)
+  );
+}
+
+function fitsGrid({ id, x, y, w, h }: Tile) {
+  const [minWidth, minHeight] = minimum(id);
+  return (
+    x >= 0 &&
+    y >= 0 &&
+    y <= lastTileRow &&
+    w >= minWidth &&
+    h >= minHeight &&
+    h <= maxTileHeight &&
+    x + w <= dashboardColumns
+  );
+}
+
+function validGeometry(tiles: Tile[]) {
+  return (
+    tiles.every(fitsGrid) &&
+    new Set(tiles.map((tile) => tile.id)).size === tiles.length &&
+    !tiles.some((tile) => tiles.some((other) => collides(tile, other)))
+  );
+}
+
 export function parseLayout(raw: string | null): Tile[] {
   if (raw === null) return structuredClone(initial);
-  const value = JSON.parse(raw);
-  if (value.version !== 1 || !Array.isArray(value.widgets) || value.widgets.length > kinds.length)
+  const value: unknown = JSON.parse(raw);
+  if (!isObject(value) || value.version !== 1 || !Array.isArray(value.widgets))
     throw Error('Distribución inválida');
-  const tiles = value.widgets as Tile[];
-  if (
-    tiles.some(
-      (t) =>
-        !t ||
-        typeof t !== 'object' ||
-        Array.isArray(t) ||
-        Object.keys(t).some((key) => !['id', 'x', 'y', 'w', 'h'].includes(key)) ||
-        !kinds.includes(t.id) ||
-        ![t.x, t.y, t.w, t.h].every(Number.isInteger) ||
-        t.x < 0 ||
-        t.y < 0 ||
-        t.y > kinds.length * 10 ||
-        t.w < minimum(t.id)[0] ||
-        t.h < minimum(t.id)[1] ||
-        t.w > 12 ||
-        t.h > 10 ||
-        t.x + t.w > 12,
-    ) ||
-    new Set(tiles.map((t) => t.id)).size !== tiles.length ||
-    tiles.some((t) => tiles.some((p) => collides(t, p)))
-  )
+  const tiles: unknown[] = value.widgets;
+  if (tiles.length > kinds.length || !tiles.every(isSavedTile) || !validGeometry(tiles))
     throw Error('Distribución inválida');
   return tiles;
 }
 export function reorder(items: Tile[], id: Kind, delta: number) {
-  const sorted = [...items].sort((a, b) => a.y - b.y || a.x - b.x);
+  const sorted = [...items].sort(tileReadingOrder);
   const i = sorted.findIndex((t) => t.id === id);
   const j = Math.max(0, Math.min(sorted.length - 1, i + delta));
   [sorted[i], sorted[j]] = [sorted[j], sorted[i]];

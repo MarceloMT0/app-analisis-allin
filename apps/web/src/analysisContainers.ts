@@ -1,6 +1,7 @@
 /** Container capabilities are derived from the saved content: v1 layouts stay valid. */
 import {
   catalog,
+  cardVisual,
   extended,
   parseCardFilters,
   sourceOf,
@@ -9,9 +10,16 @@ import {
   hasTopFilter,
   hasBackingUnitFilter,
   type CardFilter,
+  type CardVisual,
   type Kind,
 } from './analysisCardCatalog';
-import { collides, minimum, type Tile } from './analysisDashboardLayout';
+import {
+  dashboardColumns,
+  minimum,
+  movePastOverlappingTiles,
+  tileReadingOrder,
+  type Tile,
+} from './analysisDashboardLayout';
 
 export const containerTypes = {
   indicator: {
@@ -36,26 +44,16 @@ export const containerTypes = {
   },
 } as const;
 export type ContainerType = keyof typeof containerTypes;
+const containerByVisual: Partial<Record<CardVisual, ContainerType>> = {
+  indicator: 'indicator',
+  table: 'table',
+  matrix: 'table',
+  timeline: 'timeline',
+  calendar: 'timeline',
+};
+
 export function containerType(id: Kind): ContainerType {
-  const card = catalog[id];
-  if (['table', 'matrix'].includes(card.visual || '')) return 'table';
-  if (['timeline', 'calendar'].includes(card.visual || '')) return 'timeline';
-  if (card.visual) return card.visual === 'indicator' ? 'indicator' : 'chart';
-  return card.field === 'evolution' || card.source === 'ranking' || card.field === 'rows'
-    ? 'chart'
-    : 'indicator';
-}
-export function chartFamily(id: Kind) {
-  const card = catalog[id];
-  if (id === 'evolution' || ['line', 'columns'].includes(card.visual || '')) return 'Evolución';
-  if (['histogram', 'box'].includes(card.visual || '')) return 'Distribución';
-  if (card.visual === 'scatter') return 'Relación';
-  if (
-    ['stacked', 'coverage', 'waterfall'].includes(card.visual || '') ||
-    ['parts', 'composition', 'preventive'].includes(card.source)
-  )
-    return 'Composición y cobertura';
-  return 'Comparación';
+  return containerByVisual[cardVisual(id)] ?? 'chart';
 }
 export const chartFamilies = [
   'Comparación',
@@ -63,7 +61,27 @@ export const chartFamilies = [
   'Composición y cobertura',
   'Distribución',
   'Relación',
-];
+] as const;
+type ChartFamily = (typeof chartFamilies)[number];
+const familyByVisual: Partial<Record<CardVisual, ChartFamily>> = {
+  line: 'Evolución',
+  columns: 'Evolución',
+  histogram: 'Distribución',
+  box: 'Distribución',
+  scatter: 'Relación',
+  stacked: 'Composición y cobertura',
+  coverage: 'Composición y cobertura',
+  waterfall: 'Composición y cobertura',
+};
+
+export function chartFamily(id: Kind): ChartFamily {
+  return (
+    familyByVisual[cardVisual(id)] ??
+    (['parts', 'composition', 'preventive'].includes(catalog[id].source)
+      ? 'Composición y cobertura'
+      : 'Comparación')
+  );
+}
 
 export function replaceContainer(
   items: Tile[],
@@ -80,22 +98,30 @@ export function replaceContainer(
     throw Error('Selecciona Cambiar tipo para usar este contenido.');
   const [minW, minH] = minimum(to);
   const replacement = { ...old, id: to, w: Math.max(old.w, minW), h: Math.max(old.h, minH) };
-  replacement.x = Math.min(old.x, 12 - replacement.w);
+  replacement.x = Math.min(old.x, dashboardColumns - replacement.w);
   const placed: Tile[] = [replacement];
   // Only displace collisions downwards when the new minimum really grows.
   // Do not compact unrelated gaps or move the other containers upwards.
-  for (const tile of [...items]
-    .filter((t) => t.id !== from)
-    .sort((a, b) => a.y - b.y || a.x - b.x)) {
+  for (const tile of items.filter((t) => t.id !== from).sort(tileReadingOrder)) {
     const next = { ...tile };
-    let hit;
-    while ((hit = placed.find((p) => collides(next, p)))) next.y = hit.y + hit.h;
+    movePastOverlappingTiles(next, placed);
     placed.push(next);
   }
   return items.map((t) => placed.find((p) => p.id === (t.id === from ? to : t.id))!);
 }
 
 const caseSource = (id: Kind) => (sourceOf(id) === 'repeated' ? 'cases' : sourceOf(id));
+const sameCaseSource = (from: Kind, to: Kind) => caseSource(from) === caseSource(to);
+const transferRules = new Map<keyof CardFilter, (from: Kind, to: Kind) => boolean>([
+  ['states', (from, to) => sourceOf(from) === sourceOf(to)],
+  ['caseId', sameCaseSource],
+  ['caseTypes', sameCaseSource],
+  ['severities', sameCaseSource],
+  ['unit', (from, to) => hasBackingUnitFilter(from) === hasBackingUnitFilter(to)],
+  ['top', (_from, to) => hasTopFilter(to)],
+  ['code', (_from, to) => hasCodeSearch(to)],
+  ['workOrder', (_from, to) => hasWorkOrderSearch(to)],
+]);
 export const filterLabels: Record<keyof CardFilter, string> = {
   componentScope: 'Componente',
   system: 'Sistema',
@@ -114,6 +140,17 @@ export const filterLabels: Record<keyof CardFilter, string> = {
   query: 'Búsqueda',
   maintenance: 'Tipo de MP',
 };
+
+function keepsFilter(from: Kind, to: Kind, name: keyof CardFilter, value: unknown) {
+  if (transferRules.get(name)?.(from, to) === false) return false;
+  try {
+    parseCardFilters(JSON.stringify({ [to]: { [name]: value } }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function transferFilters(from: Kind, to: Kind, input: CardFilter) {
   const filter: CardFilter = {},
     removed: string[] = [],
@@ -121,28 +158,10 @@ export function transferFilters(from: Kind, to: Kind, input: CardFilter) {
   for (const [key, value] of Object.entries(input)) {
     if (value === undefined || key === 'offset') continue;
     const name = key as keyof CardFilter;
-    const scoped =
-      name === 'states'
-        ? sourceOf(from) !== sourceOf(to)
-        : ['caseId', 'caseTypes', 'severities'].includes(name)
-          ? caseSource(from) !== caseSource(to)
-          : name === 'unit'
-            ? hasBackingUnitFilter(from) !== hasBackingUnitFilter(to)
-            : name === 'top'
-              ? !hasTopFilter(to)
-              : name === 'code'
-                ? !hasCodeSearch(to)
-                : name === 'workOrder'
-                  ? !hasWorkOrderSearch(to)
-                  : false;
-    try {
-      if (scoped) throw Error('Ámbito diferente');
-      parseCardFilters(JSON.stringify({ [to]: { [name]: value } }));
+    if (keepsFilter(from, to, name, value)) {
       Object.assign(filter, { [name]: value });
       kept.push(filterLabels[name]);
-    } catch {
-      removed.push(filterLabels[name]);
-    }
+    } else removed.push(filterLabels[name]);
   }
   if (extended(to) && Object.keys(filter).length) filter.offset = 0;
   return { filter, removed, kept };
