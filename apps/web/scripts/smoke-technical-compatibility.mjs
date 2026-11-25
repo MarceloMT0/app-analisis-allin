@@ -8,16 +8,18 @@ try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
+  const root = 'http://127.0.0.1:8002';
   await page.route('**/*', (route) => {
     const request = route.request();
+    const url = new URL(request.url());
     const simulation =
       request.method() === 'POST' &&
-      new URL(request.url()).pathname === '/preventivos/componentes/compatibilidades/simular';
+      url.origin === root &&
+      url.pathname === '/preventivos/componentes/compatibilidades/simular';
     return ['GET', 'HEAD'].includes(request.method()) || simulation
       ? route.continue()
       : route.abort();
   });
-  const root = 'http://127.0.0.1:8002';
   const response = await page.request.get(
     `${root}/preventivos/componentes/compatibilidades?component=ACEITE%20MOTOR`,
   );
@@ -33,9 +35,10 @@ try {
   const compatible = await page.request.get(
     `${root}/preventivos/componentes/compatibilidades?code=${encodeURIComponent(policy.code)}&state=compatible&limit=1`,
   );
+  expect(compatible.ok()).toBeTruthy();
   const vehicle = (await compatible.json()).items[0];
   expect(vehicle).toBeTruthy();
-  await page.goto(`${root}/app/ficha/vehiculos/${encodeURIComponent(vehicle.padron)}`);
+  await page.goto(`${root}/app/flota/vehiculos/${encodeURIComponent(vehicle.padron)}`);
   await page.getByRole('tab', { name: 'Datos técnicos', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Editar Motor', exact: true })).toBeVisible();
   await expect(
@@ -47,16 +50,6 @@ try {
   await page.locator('#main').focus();
   await expect(page.getByRole('button', { name: 'Ocultar navegación', exact: true })).toBeVisible();
   await page.screenshot({ path: 'test-results/local-technical-profile.png', fullPage: true });
-  await expect(page.getByRole('tab', { name: 'Compatibilidad', exact: true })).toHaveCount(0);
-  await page.getByRole('tab', { name: 'Estado de componentes', exact: true }).click();
-  await page.getByRole('button', { name: 'Abrir sistema MOTOR', exact: true }).click();
-  await page
-    .getByRole('button', { name: 'Abrir componente ACEITE MOTOR', exact: true })
-    .first()
-    .click();
-  await expect(
-    page.getByRole('table', { name: 'Compatibilidad por padrón y código' }),
-  ).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({
@@ -65,29 +58,26 @@ try {
   });
 
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.goto(`${root}/app/componentes/controlados?edit_component=ACEITE%20MOTOR`);
-  const componentDialog = page.getByRole('dialog', { name: 'ACEITE MOTOR', exact: true });
-  await expect(
-    componentDialog.getByRole('tab', { name: 'Compatibilidad', exact: true }),
-  ).toHaveCount(0);
-  await expect(
-    componentDialog.getByRole('heading', { name: variant.name, exact: true }),
-  ).toBeVisible();
+  await page.getByRole('tab', { name: 'Resumen', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Mostrar todos los componentes', exact: true }).check();
+  await page.getByRole('button', { name: 'Abrir ACEITE MOTOR · MOTOR', exact: true }).click();
+  const shortcut = page.getByRole('dialog').getByRole('link', { name: 'Configurar componente' });
+  await shortcut.click();
+  await expect(page).toHaveURL(/\/app\/catalogo\/componentes\/detalle/);
+  await page.getByRole('tab', { name: 'Productos y uso', exact: true }).click();
+  const products = page.getByRole('tabpanel', { name: 'Productos y uso', exact: true });
+  await expect(products.getByRole('heading', { name: variant.name, exact: true })).toBeVisible();
   await page.screenshot({ path: 'test-results/local-component-variants.png' });
-  const row = componentDialog.locator(`[data-code="${policy.code}"]`);
-  await expect(componentDialog.locator(`[data-scope="${variant.id}"]`)).toContainText('Motor: FPT');
+  const row = products.locator(`[data-code="${policy.code}"]`);
+  const variantSection = products.locator(`[data-scope="${variant.id}"]`);
+  await expect(variantSection).toContainText('Motor: FPT');
   await page.screenshot({ path: 'test-results/local-component-codes-compatibility.png' });
   await page.setViewportSize({ width: 390, height: 844 });
-  expect(
-    await componentDialog.evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
-  ).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: 'test-results/local-component-codes-compatibility-mobile.png' });
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await componentDialog.getByLabel(`Opciones de ${variant.name}`, { exact: true }).click();
-  await componentDialog
-    .locator(`[data-scope="${variant.id}"]`)
-    .getByRole('button', { name: 'Editar compatibilidad', exact: true })
-    .click();
+  await variantSection.getByLabel(`Opciones de ${variant.name}`, { exact: true }).click();
+  await variantSection.getByRole('button', { name: 'Editar compatibilidad', exact: true }).click();
   const variantDialog = page.getByRole('dialog', { name: variant.name, exact: true });
   await expect(
     variantDialog.getByRole('group', { name: 'Motores permitidos', exact: true }),
@@ -109,7 +99,10 @@ try {
   await row.getByRole('button', { name: 'Compatibilidad…', exact: true }).click();
   await page.setViewportSize({ width: 1440, height: 1000 });
   const dialog = page.getByRole('dialog', { name: 'Compatibilidad del código', exact: true });
-  await expect(dialog.getByRole('button', { name: 'Guardar cambios', exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole('tab', { name: 'Regla de uso', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
   const preview = dialog.getByRole('region', { name: 'Previsualización de compatibilidad' });
   await expect(preview).toBeVisible();
   await expect(dialog.locator('.cw-compatibility-sample')).toBeVisible();
@@ -122,6 +115,10 @@ try {
     true,
   );
   await page.screenshot({ path: 'test-results/local-component-applicability-mobile.png' });
+  await dialog.getByRole('tab', { name: 'Ver vehículos', exact: true }).click();
+  await expect(
+    dialog.getByRole('table', { name: 'Compatibilidad por padrón y código' }),
+  ).toBeVisible();
   expect(errors).toEqual([]);
   console.log(
     'Technical profiles, compatibility, real simulation and desktop/mobile passed; operational writes blocked.',
