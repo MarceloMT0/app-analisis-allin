@@ -1,6 +1,10 @@
+import hashlib
 import importlib.util
+import json
 import sys
+import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from allin_api.accounts import administer
@@ -14,6 +18,69 @@ sys.path.insert(0, str(Path("scripts/office").resolve()))
 spec = importlib.util.spec_from_file_location("switch_data", Path("scripts/office/switch_data.py"))
 transfer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(transfer)
+
+
+def data_package(tmp_path, database_bytes, *, schema="0039_alert_query_indexes"):
+    archive = tmp_path / "data.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr(
+            "data-manifest.json", json.dumps({"schema": schema, "database_bytes": database_bytes})
+        )
+    checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+    archive.with_suffix(".zip.sha256").write_text(f"{checksum}  {archive.name}\n", "ascii")
+    return archive
+
+
+def run_preflight(monkeypatch, root, archive, free):
+    monkeypatch.setattr(transfer.shutil, "disk_usage", lambda _: SimpleNamespace(free=free))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "switch_data.py",
+            "preflight",
+            "--root",
+            str(root),
+            "--version",
+            "1.2.0",
+            "--file",
+            str(archive),
+        ],
+    )
+    transfer.main()
+
+
+@pytest.mark.parametrize("database_bytes", [-5000, True, 0, 2.5, "5000"])
+def test_data_switch_preflight_requires_a_positive_integer_database_size(
+    tmp_path, monkeypatch, database_bytes
+):
+    archive = data_package(tmp_path, database_bytes)
+    with pytest.raises(SystemExit, match="no tiene el esquema/tamano esperado"):
+        run_preflight(monkeypatch, tmp_path, archive, 20 * 1024**3)
+
+
+@pytest.mark.parametrize("database_bytes", [1, 4096])
+def test_data_switch_preflight_accepts_exactly_the_required_capacity(
+    tmp_path, monkeypatch, capsys, database_bytes
+):
+    archive = data_package(tmp_path, database_bytes)
+    required = 3 * database_bytes + 2 * archive.stat().st_size + 10 * 1024**3
+    run_preflight(monkeypatch, tmp_path, archive, required)
+    assert json.loads(capsys.readouterr().out) == {
+        "preflight": "pass",
+        "required_free_bytes": required,
+    }
+    with pytest.raises(SystemExit, match="Espacio para conservar ambas BD"):
+        run_preflight(monkeypatch, tmp_path, archive, required - 1)
+
+
+def test_data_switch_preflight_checks_checksum_and_schema(tmp_path, monkeypatch):
+    archive = data_package(tmp_path, 4096, schema="different")
+    with pytest.raises(SystemExit, match="no tiene el esquema/tamano esperado"):
+        run_preflight(monkeypatch, tmp_path, archive, 20 * 1024**3)
+    archive.with_suffix(".zip.sha256").write_text("0" * 64, "ascii")
+    with pytest.raises(SystemExit, match="no coincide con su SHA-256"):
+        run_preflight(monkeypatch, tmp_path, archive, 20 * 1024**3)
 
 
 def test_office_accounts_keep_passwords_roles_and_imported_actors(tmp_path):

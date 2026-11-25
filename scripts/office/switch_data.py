@@ -26,7 +26,12 @@ def bundle_info(archive: Path):
         raise ValueError("El paquete de datos no coincide con su SHA-256.")
     with zipfile.ZipFile(archive) as incoming:
         manifest = json.loads(incoming.read("data-manifest.json"))
-    if manifest["schema"] != "0039_alert_query_indexes" or not manifest.get("database_bytes"):
+    database_bytes = manifest.get("database_bytes")
+    if (
+        manifest["schema"] != "0039_alert_query_indexes"
+        or type(database_bytes) is not int
+        or database_bytes <= 0
+    ):
         raise ValueError("El paquete de datos no tiene el esquema/tamano esperado.")
     return manifest
 
