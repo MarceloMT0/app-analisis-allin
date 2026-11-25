@@ -1,7 +1,7 @@
 import json
 from uuid import UUID
 
-from allin_imports.capture_policy import automatic_sources
+from allin_imports.capture_policy import automatic_sources, bridge_status
 from allin_persistence import AuditEvent, ExcelImportJob
 from allin_persistence.office_models import SourceCapture
 from fastapi import APIRouter, HTTPException, Request
@@ -33,47 +33,38 @@ def version():
     }
 
 
+def _capture_summary(db, source, bridge):
+    by_date = (
+        select(SourceCapture)
+        .where(SourceCapture.source == source)
+        .order_by(SourceCapture.captured_at.desc(), SourceCapture.id)
+        .limit(1)
+    )
+    latest = db.scalar(by_date)
+    success = db.scalar(by_date.where(SourceCapture.status.in_(["published", "stored"])))
+    status = latest.status if latest else "pending"
+    if bridge.get("status") == "pending":
+        status = "source_pending"
+    return {
+        "source": source,
+        "status": status,
+        "target_day": latest.target_day if latest else None,
+        "captured_at": latest.captured_at if latest else None,
+        "loaded_at": latest.loaded_at if latest else None,
+        "published_at": success.published_at if success else None,
+        "last_success_day": success.target_day if success else None,
+    }
+
+
 @router.get("/sources")
-def sources(request: Request):
-    # Public freshness has no file paths, receipts, credentials or operational payloads.
-    result = []
-    bridge = get_settings().allin_shared_root / "bridge/bridge-status.json"
-    try:
-        bridge_status = json.loads(bridge.read_text("utf-8"))
-    except (OSError, ValueError):
-        bridge_status = {}
+def sources():
+    shared = get_settings().allin_shared_root
+    statuses = bridge_status(shared)
     with get_session_factory()() as db:
-        for source in automatic_sources(get_settings().allin_shared_root):
-            latest = db.scalar(
-                select(SourceCapture)
-                .where(SourceCapture.source == source)
-                .order_by(SourceCapture.captured_at.desc())
-                .limit(1)
-            )
-            success = db.scalar(
-                select(SourceCapture)
-                .where(
-                    SourceCapture.source == source,
-                    SourceCapture.status.in_(["published", "stored"]),
-                )
-                .order_by(SourceCapture.captured_at.desc())
-                .limit(1)
-            )
-            status = latest.status if latest else "pending"
-            if bridge_status.get(source, {}).get("status") == "pending":
-                status = "source_pending"
-            result.append(
-                {
-                    "source": source,
-                    "status": status,
-                    "target_day": latest.target_day if latest else None,
-                    "captured_at": latest.captured_at if latest else None,
-                    "loaded_at": latest.loaded_at if latest else None,
-                    "published_at": success.published_at if success else None,
-                    "last_success_day": success.target_day if success else None,
-                }
-            )
-    return result
+        return [
+            _capture_summary(db, source, statuses.get(source, {}))
+            for source in automatic_sources(shared)
+        ]
 
 
 @router.get("/ingestions")

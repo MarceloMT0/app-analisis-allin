@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from allin_imports.capture_policy import automatic_sources
+from allin_imports.capture_policy import automatic_sources, bridge_status
 from allin_imports.captures import STOCK_HEADERS, CaptureManifest, sha256, stock_rows, verify_packet
 from allin_imports.upload import job_directory
 from allin_persistence import Actor, AuditEvent, ExcelImportJob
@@ -183,10 +183,9 @@ def _ingest_inbox(db, shared, enabled):
 
 
 def _verified_daily_pair(db, shared, enabled):
-    status_file = shared / "bridge/bridge-status.json"
-    if not set(DAILY_SOURCES).issubset(enabled) or not status_file.exists():
+    if not set(DAILY_SOURCES).issubset(enabled):
         return ()
-    statuses = json.loads(status_file.read_text("utf-8"))
+    statuses = bridge_status(shared)
     target = datetime.now(ZoneInfo("America/Lima")).date() - timedelta(days=1)
     pair = []
     for source in DAILY_SOURCES:
