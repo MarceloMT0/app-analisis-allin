@@ -3,6 +3,7 @@ import logging
 
 import httpx
 from allin_api.performance import AllinGZipMiddleware, PerformanceMiddleware
+from allin_persistence.telemetry import request_metrics
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
@@ -19,6 +20,7 @@ def test_compression_cache_revalidation_and_private_metrics(tmp_path, caplog):
 
     @app.get("/data")
     def data():
+        request_metrics.get().update(catalog=2.5, catalog_cache="hit")
         return {"value": "x" * 5000}
 
     app.mount("/", StaticFiles(directory=tmp_path, html=True))
@@ -36,6 +38,7 @@ def test_compression_cache_revalidation_and_private_metrics(tmp_path, caplog):
             assert (
                 response.headers["x-request-id"] and "sql;dur=" in response.headers["server-timing"]
             )
+            assert 'catalog;dur=2.50, catalog-cache;desc="hit"' in response.headers["server-timing"]
             assert response.json()["value"] == "x" * 5000
             identity = await client.get("/data", headers={"Accept-Encoding": "identity"})
             assert "content-encoding" not in identity.headers

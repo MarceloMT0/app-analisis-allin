@@ -8,6 +8,28 @@ from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+def _valid_office_origin(origin):
+    if (
+        not origin.hostname
+        or origin.username is not None
+        or origin.password is not None
+        or origin.path not in ("", "/")
+        or origin.query
+        or origin.fragment
+    ):
+        return False
+    try:
+        return origin.port != 0
+    except ValueError:
+        return False
+
+
+def _office_transport_allowed(scheme, secure_cookie, allow_http):
+    if scheme == "https":
+        return secure_cookie
+    return scheme == "http" and allow_http and not secure_cookie
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
@@ -30,23 +52,11 @@ class Settings(BaseSettings):
         if self.app_env != "office":
             return self
         origin = urlsplit(self.allin_public_origin)
-        if (
-            not self.allin_auth_enabled
-            or not origin.hostname
-            or origin.username is not None
-            or origin.password is not None
-            or origin.path not in ("", "/")
-            or origin.query
-            or origin.fragment
-        ):
+        if not self.allin_auth_enabled or not _valid_office_origin(origin):
             raise ValueError("Oficina requiere autenticacion y un origen valido sin ruta.")
-        https = origin.scheme == "https" and self.allin_cookie_secure
-        existing_http = (
-            origin.scheme == "http"
-            and self.allin_allow_office_http
-            and not self.allin_cookie_secure
-        )
-        if not (https or existing_http):
+        if not _office_transport_allowed(
+            origin.scheme, self.allin_cookie_secure, self.allin_allow_office_http
+        ):
             raise ValueError(
                 "Oficina requiere HTTPS y cookie segura; HTTP requiere una excepcion explicita."
             )

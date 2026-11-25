@@ -28,6 +28,9 @@ from pydantic import ValidationError
         ("http://user@office", False, True, True, False),
         ("http://office?redirect=other", False, True, True, False),
         ("http://office#part", False, True, True, False),
+        ("https://office:abc", True, False, True, False),
+        ("https://office:65536", True, False, True, False),
+        ("https://office:0", True, False, True, False),
     ],
 )
 def test_office_http_requires_explicit_exception_and_keeps_authentication(

@@ -93,6 +93,17 @@ def _write_rejection(request, who, settings):
     return None
 
 
+def _office_response_headers(response, path, web):
+    if not web or path.startswith(("/auth/", "/system/")):
+        response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+def _serves_office_ui(path):
+    return path in {"/", "/favicon.ico"} or path.startswith(("/app", "/assets/"))
+
+
 class OfficeAccessMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         settings = get_settings()
@@ -100,7 +111,7 @@ class OfficeAccessMiddleware(BaseHTTPMiddleware):
         if not settings.allin_auth_enabled:
             return await call_next(request)
         public = path in {"/health", "/auth/login", "/auth/me"}
-        web = path in {"/", "/favicon.ico"} or path.startswith(("/app", "/assets/"))
+        web = _serves_office_ui(path)
         who = await run_in_threadpool(identity, request.cookies.get(COOKIE))
         request.state.identity = who
         request.state.actor_id = who["actor_id"] if who else None
@@ -111,10 +122,7 @@ class OfficeAccessMiddleware(BaseHTTPMiddleware):
             if rejection is not None:
                 return rejection
         response = await call_next(request)
-        if path.startswith(("/auth/", "/system/")) or not web:
-            response.headers["Cache-Control"] = "no-store"
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        return response
+        return _office_response_headers(response, path, web)
 
 
 class Credentials(BaseModel):
