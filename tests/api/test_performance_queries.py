@@ -232,7 +232,7 @@ def test_projection_demand_periods_and_need_breakdown_are_published_pages(db):
         "padron": "1",
         "family": "QA",
         "maintenance_type": "MP1",
-        "projected_date": "2026-01-20",
+        "projected_date": "2026-01-31",
         "original_code": "10.0001.R",
         "code": "10.0001.N",
         "component": "ACEITE MOTOR",
@@ -316,6 +316,14 @@ def test_projection_demand_periods_and_need_breakdown_are_published_pages(db):
         session.flush()
         assert prepare_publication(session, run)
         run_id = str(run.id)
+        session.add(
+            DerivedProjectionSnapshot(
+                calculation_run_id=run.id,
+                batch_id=batch,
+                horizon_days=30,
+                payload={"cutoff_date": "2025-01-01", "demand": []},
+            )
+        )
         session.commit()
 
     params = {"calculation_id": run_id, "period_days": 30}
@@ -329,7 +337,9 @@ def test_projection_demand_periods_and_need_breakdown_are_published_pages(db):
         params={**params, "code": "10.0001.N", "unit": "GLN"},
     )
     assert needs.status_code == 200, needs.text
-    assert needs.json()["items"][0]["selection_evidence"]["work_order"] == "OT-77"
+    evidence = needs.json()["items"]
+    assert [row["projected_date"] for row in evidence] == ["2026-01-31"]
+    assert evidence[0]["selection_evidence"]["work_order"] == "OT-77"
     unresolved = request("GET", "/proyeccion/preventiva/demanda/por-resolver", params=params)
     assert unresolved.status_code == 200, unresolved.text
     assert unresolved.json()["total"] == 0

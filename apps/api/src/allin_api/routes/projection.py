@@ -34,13 +34,7 @@ def preventive_projection(session: DatabaseSession) -> ProjectionPanelRead:
     run = _latest_calculation_run(session, batch.id)
     if run is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "No hay cálculo publicado.")
-    snapshot = session.scalar(
-        select(DerivedProjectionSnapshot).where(
-            DerivedProjectionSnapshot.calculation_run_id
-            == product_run_id(session, run.id, "projection"),
-            DerivedProjectionSnapshot.horizon_days == 90,
-        )
-    )
+    snapshot = _projection_snapshot(session, run)
     if snapshot is None:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "La proyección está pendiente de cálculo."
@@ -79,14 +73,23 @@ def _publication(session, calculation_id=None):
     }
 
 
-def _legacy(session, run):
-    snapshot = session.scalar(
+def _projection_snapshot(session, run):
+    return session.scalar(
         select(DerivedProjectionSnapshot).where(
             DerivedProjectionSnapshot.calculation_run_id
             == product_run_id(session, run.id, "projection"),
             DerivedProjectionSnapshot.horizon_days == 90,
         )
     )
+
+
+def _validate_period(period_days):
+    if period_days not in (30, 60, 90):
+        raise HTTPException(422, "El período debe ser 30, 60 o 90 días.")
+
+
+def _legacy(session, run):
+    snapshot = _projection_snapshot(session, run)
     if snapshot is None:
         raise HTTPException(503, "La proyección está pendiente de cálculo.")
     return snapshot.payload
@@ -177,16 +180,9 @@ def projection_demand(
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
 ):
-    if period_days not in (30, 60, 90):
-        raise HTTPException(422, "El período debe ser 30, 60 o 90 días.")
+    _validate_period(period_days)
     run, metadata = _publication(session, calculation_id)
-    snapshot = session.scalar(
-        select(DerivedProjectionSnapshot).where(
-            DerivedProjectionSnapshot.calculation_run_id
-            == product_run_id(session, run.id, "projection"),
-            DerivedProjectionSnapshot.horizon_days == 90,
-        )
-    )
+    snapshot = _projection_snapshot(session, run)
     if snapshot is not None and "demand_periods" not in snapshot.payload:
         if period_days != 90:
             raise HTTPException(409, "Esta publicación no contiene demanda separada por período.")
@@ -226,8 +222,7 @@ def projection_unresolved(
     offset: int = Query(0, ge=0),
     limit: int = Query(25, ge=1, le=100),
 ):
-    if period_days not in (30, 60, 90):
-        raise HTTPException(422, "El período debe ser 30, 60 o 90 días.")
+    _validate_period(period_days)
     run, metadata = _publication(session, calculation_id)
     prefix = f"{period_days:03}|"
     statement = query_rows(run.id, "projection-unresolved").where(
@@ -262,20 +257,13 @@ def projection_demand_needs(
     offset: int = Query(0, ge=0),
     limit: int = Query(25, ge=1, le=100),
 ):
-    if period_days not in (30, 60, 90):
-        raise HTTPException(422, "El período debe ser 30, 60 o 90 días.")
+    _validate_period(period_days)
     run, metadata = _publication(session, calculation_id)
     statement = query_rows(run.id, "projection-need").where(
         PublishedQueryData.payload["code"].as_string() == code,
         PublishedQueryData.payload["unit"].as_string() == unit,
     )
-    snapshot = session.scalar(
-        select(DerivedProjectionSnapshot).where(
-            DerivedProjectionSnapshot.calculation_run_id
-            == product_run_id(session, run.id, "projection"),
-            DerivedProjectionSnapshot.horizon_days == 90,
-        )
-    )
+    snapshot = _projection_snapshot(session, run)
     if snapshot is None or "cutoff_date" not in snapshot.payload:
         return {"items": [], "total": 0, "offset": offset, "limit": limit, **metadata}
     cutoff = date.fromisoformat(snapshot.payload["cutoff_date"])
