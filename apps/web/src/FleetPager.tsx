@@ -1,4 +1,5 @@
 import { number } from './api';
+import { fleetPageState } from './listControls';
 
 export function FleetPager({
   total,
@@ -15,26 +16,28 @@ export function FleetPager({
   onChange: (value: number) => void;
   label: string;
 }) {
+  const { range, showButtons, previous, next, previousDisabled, nextDisabled } = fleetPageState(
+    total,
+    offset,
+    limit,
+    busy,
+  );
   return (
     <nav className="pagination" aria-label={label}>
-      <span>
-        {total && offset < total
-          ? `${offset + 1}–${Math.min(offset + limit, total)} de ${number(total)}`
-          : '0 resultados'}
-      </span>
-      {(total > limit || offset > 0) && (
+      <span>{range ? `${range[0]}–${range[1]} de ${number(total)}` : '0 resultados'}</span>
+      {showButtons && (
         <div>
           <button
             className="button secondary"
-            disabled={!offset || busy}
-            onClick={() => onChange(Math.max(0, offset - limit))}
+            disabled={previousDisabled}
+            onClick={() => onChange(previous)}
           >
             Anterior
           </button>
           <button
             className="button secondary"
-            disabled={offset + limit >= total || busy}
-            onClick={() => onChange(offset + limit)}
+            disabled={nextDisabled}
+            onClick={() => onChange(next)}
           >
             Siguiente
           </button>

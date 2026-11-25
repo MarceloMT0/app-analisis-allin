@@ -1584,7 +1584,13 @@ test('Flota critical picker paginates all components, preserves identities and s
   await expect(page.getByRole('button', { name: 'Elegir componentes', exact: true })).toBeFocused();
   const pager = page.getByRole('navigation', { name: 'Paginación de la comparación' });
   await expect(pager).toContainText('1–25 de 26');
+  await expect(pager.getByRole('button', { name: 'Anterior', exact: true })).toBeDisabled();
   await expect(page.locator('.critical-pieces')).toHaveCount(0);
+  await pager.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await expect(pager).toContainText('26–26 de 26');
+  await expect(pager.getByRole('button', { name: 'Siguiente', exact: true })).toBeDisabled();
+  await pager.getByRole('button', { name: 'Anterior', exact: true }).click();
+  await expect(pager).toContainText('1–25 de 26');
   await pager.getByRole('button', { name: 'Siguiente', exact: true }).click();
   await expect(pager).toContainText('26–26 de 26');
   await page.reload();
