@@ -7,29 +7,38 @@ export function DashboardPager({
   offset,
   busy,
   onPage,
+  pageSize = dashboardPageSize,
+  previousLabel = 'Anterior',
+  nextLabel = 'Siguiente',
+  compact = false,
 }: {
   total: number;
   offset: number;
   busy: boolean;
   onPage: (offset: number) => void;
+  pageSize?: number;
+  previousLabel?: string;
+  nextLabel?: string;
+  compact?: boolean;
 }) {
-  const page = fleetPageState(total, offset, dashboardPageSize, busy);
+  const page = fleetPageState(total, offset, pageSize, busy);
+  const Caption = compact ? 'small' : 'span';
   return (
-    <div className="dashboard-pages">
+    <div className={compact ? 'header-actions' : 'dashboard-pages'}>
       <button
         className="button secondary"
         disabled={page.previousDisabled}
         onClick={() => onPage(page.previous)}
       >
-        Anterior
+        {previousLabel}
       </button>
-      <span>{total === 0 ? '0–0 de 0' : fleetPageCaption(page.range, String(total))}</span>
+      <Caption>{total === 0 ? '0–0 de 0' : fleetPageCaption(page.range, String(total))}</Caption>
       <button
         className="button secondary"
         disabled={page.nextDisabled}
         onClick={() => onPage(page.next)}
       >
-        Siguiente
+        {nextLabel}
       </button>
     </div>
   );

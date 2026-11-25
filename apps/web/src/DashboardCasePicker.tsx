@@ -4,8 +4,8 @@ import type { CardFilter } from './analysisCardCatalog';
 import type { DashboardContext } from './AnalysisDashboardCard';
 import { appApi, date } from './api';
 import { DashboardFilterSearch } from './DashboardFilterSearch';
+import { DashboardPager } from './DashboardPager';
 import { InterventionPicker } from './InterventionPicker';
-import { fleetPageCaption, fleetPageState } from './listControls';
 import { applyViewQuery } from './queryFilters';
 import { ErrorBox } from './ui';
 
@@ -64,39 +64,6 @@ function caseOptions(items: CaseRow[], selected?: number) {
   return [emptyCase, ...retained, ...choices];
 }
 
-function CasePager({
-  total,
-  offset,
-  busy,
-  onPage,
-}: {
-  total: number;
-  offset: number;
-  busy: boolean;
-  onPage: (offset: number) => void;
-}) {
-  const page = fleetPageState(total, offset, pageSize, busy);
-  return (
-    <div className="header-actions">
-      <button
-        className="button secondary"
-        disabled={page.previousDisabled}
-        onClick={() => onPage(page.previous)}
-      >
-        Casos anteriores
-      </button>
-      <small>{total ? fleetPageCaption(page.range, String(total)) : '0–0 de 0'}</small>
-      <button
-        className="button secondary"
-        disabled={page.nextDisabled}
-        onClick={() => onPage(page.next)}
-      >
-        Más casos
-      </button>
-    </div>
-  );
-}
-
 function CaseResults({
   scope,
   ready,
@@ -128,11 +95,15 @@ function CaseResults({
         options={caseOptions(query.data?.items ?? [], value)}
         onChange={(selected) => onChange(selected ? Number(selected) : undefined)}
       />
-      <CasePager
+      <DashboardPager
         total={query.data?.total ?? 0}
         offset={offset}
         busy={query.isFetching}
         onPage={setOffset}
+        pageSize={pageSize}
+        previousLabel="Casos anteriores"
+        nextLabel="Más casos"
+        compact
       />
     </>
   );
