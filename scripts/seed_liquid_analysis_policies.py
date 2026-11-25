@@ -15,15 +15,16 @@ from allin_api.config import get_settings
 from allin_persistence import (
     Actor,
     AuditEvent,
-    CalculationRun,
     DerivedAnalysisMovement,
     ImportBatch,
-    RecalculationJob,
     RepeatedOutputQuotaPolicy,
     build_engine,
     build_session_factory,
 )
 from allin_persistence.component_workspace import workspace_consumption
+from allin_persistence.job_queue import enqueue_job
+from allin_persistence.products import product_run_id
+from allin_persistence.publications import latest_run
 from sqlalchemy import func, select
 
 LIQUID_COMPONENTS = {
@@ -41,12 +42,7 @@ def run(*, apply: bool) -> dict:
     engine = build_engine(settings.database_url)
     try:
         with build_session_factory(engine)() as session:
-            run_row = session.scalar(
-                select(CalculationRun)
-                .where(CalculationRun.status == "published")
-                .order_by(CalculationRun.published_at.desc())
-                .limit(1)
-            )
+            run_row = latest_run(session, "preventive_status")
             if run_row is None:
                 raise RuntimeError("No existe un cálculo publicado.")
             batch = session.get(ImportBatch, run_row.batch_id)
@@ -61,7 +57,8 @@ def run(*, apply: bool) -> dict:
                     func.count(),
                 )
                 .where(
-                    DerivedAnalysisMovement.calculation_run_id == run_row.id,
+                    DerivedAnalysisMovement.calculation_run_id
+                    == product_run_id(session, run_row.id, "analysis"),
                     DerivedAnalysisMovement.component.in_(LIQUID_COMPONENTS),
                     DerivedAnalysisMovement.unit.in_(LIQUID_UNITS),
                 )
@@ -153,15 +150,13 @@ def run(*, apply: bool) -> dict:
                         },
                     )
                 )
-            session.add(
-                RecalculationJob(
-                    batch_id=batch.id,
-                    job_type="preventive_status",
-                    status="pending",
-                    trigger_entity_type="liquid_policy_seed",
-                    trigger_entity_id=batch.batch_key,
-                    requested_by=actor.id,
-                )
+            enqueue_job(
+                session,
+                batch.id,
+                actor.id,
+                "preventive_status",
+                "liquid_policy_seed",
+                batch.batch_key,
             )
             session.commit()
             summary["created"] = len(proposals)

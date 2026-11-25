@@ -30,7 +30,6 @@ from allin_persistence import (
     AuditEvent,
     ImportBatch,
     IndependentComponentPolicy,
-    RecalculationJob,
     build_engine,
     build_session_factory,
 )
@@ -42,6 +41,8 @@ from allin_persistence import (
 )
 from allin_persistence.component_catalog import independent_policy_snapshot as _snapshot
 from allin_persistence.component_catalog import plan_source_rows as _source_rows
+from allin_persistence.job_queue import enqueue_job
+from allin_persistence.publications import latest_batch
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -133,12 +134,7 @@ def run(*, apply: bool) -> dict:
     engine = build_engine(settings.database_url)
     try:
         with build_session_factory(engine)() as session:
-            batch = session.scalar(
-                select(ImportBatch)
-                .where(ImportBatch.status == "published")
-                .order_by(ImportBatch.published_at.desc())
-                .limit(1)
-            )
+            batch = latest_batch(session)
             if batch is None:
                 raise RuntimeError("No existe un lote publicado.")
             proposals, outside_count, skipped_missing, skipped_existing = _policy_proposals(
@@ -195,15 +191,13 @@ def run(*, apply: bool) -> dict:
                         new_values=_snapshot(record),
                     )
                 )
-            session.add(
-                RecalculationJob(
-                    batch_id=batch.id,
-                    job_type="preventive_status",
-                    status="pending",
-                    trigger_entity_type="independent_component_policy_seed",
-                    trigger_entity_id=batch.batch_key,
-                    requested_by=actor.id,
-                )
+            enqueue_job(
+                session,
+                batch.id,
+                actor.id,
+                "preventive_status",
+                "independent_component_policy_seed",
+                batch.batch_key,
             )
             session.commit()
             summary["created"] = len(proposals)
