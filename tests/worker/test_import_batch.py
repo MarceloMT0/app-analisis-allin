@@ -1,10 +1,12 @@
 from collections import defaultdict
 from datetime import date
 from pathlib import Path
+from shutil import copy2
 from uuid import uuid4
 
 import allin_worker.import_batch as batch_worker
 import pytest
+from allin_core.source_fingerprints import VERSION as FINGERPRINT_VERSION
 from allin_imports import PREVENTIVOS_SOURCE_SPECS, build_batch_manifest
 from allin_persistence import (
     Actor,
@@ -109,6 +111,49 @@ def _create_source_workbooks(batch_dir: Path) -> None:
         workbook.save(batch_dir / file_name)
 
 
+def test_identical_source_copy_reuses_mileage_and_fleet_evidence(tmp_path):
+    first_dir = tmp_path / "20260903-120445"
+    next_dir = tmp_path / "20260903-120446"
+    first_dir.mkdir()
+    next_dir.mkdir()
+    _create_source_workbooks(first_dir)
+    for path in first_dir.glob("*.xlsx"):
+        copy2(path, next_dir / path.name)
+    for directory in (first_dir, next_dir):
+        manifest = build_batch_manifest(directory)
+        (directory / "manifest.json").write_text(manifest.model_dump_json(), encoding="utf-8")
+    database_url = f"sqlite+pysqlite:///{(tmp_path / 'test.db').as_posix()}"
+    engine = create_engine(database_url)
+    try:
+        Base.metadata.create_all(engine)
+        first = import_batch(first_dir, database_url, publish=False)
+        fleet_counts = {"500": 20}
+        mileage_counts = {"2026-09-03": 20}
+        with Session(engine) as session, session.begin():
+            original = session.get(ImportBatch, first.batch_id)
+            original.manifest = {
+                **original.manifest,
+                "calculation_sources": {
+                    "version": FINGERPRINT_VERSION,
+                    "km_dates": mileage_counts,
+                    "km_padrones": fleet_counts,
+                },
+            }
+        copied = import_batch(
+            next_dir, database_url, publish=False, prepared_hashes={}, base_batch_id=first.batch_id
+        )
+        assert copied.batch_id != first.batch_id
+        assert copied.rows_by_source == first.rows_by_source
+        with Session(engine) as session:
+            staged = session.get(ImportBatch, copied.batch_id)
+            evidence = staged.manifest["calculation_sources"]
+            assert evidence["km_dates"] == mileage_counts
+            assert evidence["km_padrones"] == fleet_counts
+            assert evidence["erp_digest"] == staged.manifest["erp_sources"]["digest"]
+    finally:
+        engine.dispose()
+
+
 @pytest.mark.parametrize("publish", [False, True])
 def test_batch_key_rejects_different_sources_after_an_identical_retry(
     tmp_path, publish, monkeypatch
@@ -196,7 +241,7 @@ def test_worker_records_job_completion_in_publication_commit(tmp_path, kind):
     assert run_next_job(database_url) is None
 
 
-def test_worker_imports_complete_batch_atomically(tmp_path: Path) -> None:
+def test_worker_imports_complete_batch_atomically(tmp_path: Path, monkeypatch) -> None:
     batch_dir = tmp_path / "20260903-120445"
     batch_dir.mkdir()
     _create_source_workbooks(batch_dir)
@@ -208,6 +253,7 @@ def test_worker_imports_complete_batch_atomically(tmp_path: Path) -> None:
     engine = create_engine(database_url)
     Base.metadata.create_all(engine)
 
+    monkeypatch.setattr(batch_worker, "INSERT_CHUNK_SIZE", 3)
     result = import_batch(batch_dir, database_url)
     assert result.status == "published"
     assert result.total_rows == len(PREVENTIVOS_SOURCE_SPECS) + 38

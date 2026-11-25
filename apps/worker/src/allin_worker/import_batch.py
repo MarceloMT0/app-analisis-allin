@@ -116,14 +116,11 @@ def _maintenance_row(batch_id: UUID, row_number: int, values: dict[str, Any]):
     }
 
 
-def _normalized_row(alias: str, batch_id: UUID, row_number: int, values: dict[str, Any]):
-    if alias == "Flota":
-        return ImportedVehicle, _vehicle_row(batch_id, row_number, values)
-    if alias == "Kilometraje":
-        return ImportedOdometerReading, _odometer_row(batch_id, row_number, values)
-    if alias == "HistoricoPreventivo":
-        return ImportedMaintenance, _maintenance_row(batch_id, row_number, values)
-    return None, None
+NORMALIZED_SOURCES = {
+    "Flota": (ImportedVehicle, _vehicle_row),
+    "Kilometraje": (ImportedOdometerReading, _odometer_row),
+    "HistoricoPreventivo": (ImportedMaintenance, _maintenance_row),
+}
 
 
 def _create_or_reopen_batch(
@@ -183,6 +180,31 @@ def _write_source_rows(session, model, rows, *, use_copy):
         session.execute(insert(model), rows)
 
 
+def _stream_source_rows(session, batch_id, alias, rows, *, use_copy):
+    chunk_size = COPY_CHUNK_SIZE if use_copy else INSERT_CHUNK_SIZE
+    model, normalize = NORMALIZED_SOURCES.get(alias, (None, None))
+    raw_chunk, normalized_chunk = [], []
+    count = 0
+    for row in rows:
+        count += 1
+        raw_chunk.append(_raw_row(batch_id, alias, row.source_row_number, row.values))
+        if normalize is not None:
+            normalized = normalize(batch_id, row.source_row_number, row.values)
+            if normalized is not None:
+                normalized_chunk.append(normalized)
+        if len(raw_chunk) >= chunk_size:
+            _write_source_rows(session, ImportedSourceRow, raw_chunk, use_copy=use_copy)
+            raw_chunk = []
+        if len(normalized_chunk) >= chunk_size:
+            _write_source_rows(session, model, normalized_chunk, use_copy=use_copy)
+            normalized_chunk = []
+    if raw_chunk:
+        _write_source_rows(session, ImportedSourceRow, raw_chunk, use_copy=use_copy)
+    if normalized_chunk:
+        _write_source_rows(session, model, normalized_chunk, use_copy=use_copy)
+    return count
+
+
 def _import_sources(
     session: Session,
     batch: ImportBatch,
@@ -205,8 +227,6 @@ def _import_sources(
             rows_by_source[spec.alias] = copy_source(session, base.id, batch.id, spec.alias)
             continue
         use_copy = postgres and spec.alias in {"Salidas", "Kilometraje"}
-        chunk_size = COPY_CHUNK_SIZE if use_copy else INSERT_CHUNK_SIZE
-        count = 0
         with reviewed_rows(batch_dir, spec, sha256, prepared_hashes.get(spec.alias)) as (
             headers,
             rows,
@@ -217,35 +237,9 @@ def _import_sources(
                     f"{spec.file_name}/{spec.table_name}: faltan columnas {', '.join(missing)}."
                 )
 
-            raw_chunk: list[dict[str, Any]] = []
-            normalized_chunks: dict[type[Any], list[dict[str, Any]]] = {}
-            for row in rows:
-                raw_chunk.append(_raw_row(batch.id, spec.alias, row.source_row_number, row.values))
-                model, normalized = _normalized_row(
-                    spec.alias, batch.id, row.source_row_number, row.values
-                )
-                if model is not None and normalized is not None:
-                    normalized_chunks.setdefault(model, []).append(normalized)
-                count += 1
-
-                if len(raw_chunk) >= chunk_size:
-                    _write_source_rows(session, ImportedSourceRow, raw_chunk, use_copy=use_copy)
-                    raw_chunk = []
-                for normalized_model, normalized_rows in tuple(normalized_chunks.items()):
-                    if len(normalized_rows) >= chunk_size:
-                        _write_source_rows(
-                            session, normalized_model, normalized_rows, use_copy=use_copy
-                        )
-                        normalized_chunks[normalized_model] = []
-
-            if raw_chunk:
-                _write_source_rows(session, ImportedSourceRow, raw_chunk, use_copy=use_copy)
-            for normalized_model, normalized_rows in normalized_chunks.items():
-                if normalized_rows:
-                    _write_source_rows(
-                        session, normalized_model, normalized_rows, use_copy=use_copy
-                    )
-        rows_by_source[spec.alias] = count
+            rows_by_source[spec.alias] = _stream_source_rows(
+                session, batch.id, spec.alias, rows, use_copy=use_copy
+            )
     return rows_by_source
 
 
@@ -276,6 +270,50 @@ def _reuse_source_counts(session, batch, base_id, fingerprints):
             "km_padrones": prior["km_padrones"],
         },
     }
+
+
+def _prepare_source_evidence(session, batch, batch_dir, fingerprints, prepared_hashes, base_id):
+    from allin_persistence.erp_summary import prepare_erp
+
+    batch.manifest = {**batch.manifest, "reader_version": READER_VERSION}
+    if prepared_hashes:
+        batch.manifest = {
+            **batch.manifest,
+            "review_indexes": {
+                spec.alias: [fingerprints[spec.file_name], artifact["index"]]
+                for spec in PREVENTIVOS_SOURCE_SPECS
+                if isinstance(artifact := prepared_hashes.get(spec.alias), dict)
+                and "index" in artifact
+            },
+        }
+    sales_spec = next(spec for spec in PREVENTIVOS_SOURCE_SPECS if spec.alias == "Salidas")
+    sales_index = batch.manifest.get("review_indexes", {}).get("Salidas")
+    source = (
+        read_source_index(batch_dir, sales_spec, *sales_index).get("erp") if sales_index else None
+    )
+    prepare_erp(
+        session,
+        batch.id,
+        base_id=base_id,
+        record_sources=prepared_hashes is not None,
+        source=source,
+    )
+    if prepared_hashes is not None:
+        _reuse_source_counts(session, batch, base_id, fingerprints)
+
+
+def _set_import_status(session, batch, total_rows, publish):
+    batch.status = "published" if publish else "staged"
+    batch.row_count = total_rows
+    batch.published_at = datetime.now(UTC) if publish else None
+    if publish:
+        from allin_persistence.compatibility import enqueue
+
+        actor_id = UUID("00000000-0000-0000-0000-000000000001")
+        if session.get(Actor, actor_id) is None:
+            session.add(Actor(id=actor_id, display_name="Administrador local"))
+            session.flush()
+        enqueue(session, batch.id, actor_id, "import_batch", batch.id)
 
 
 def import_batch(
@@ -313,47 +351,11 @@ def import_batch(
                 prepared_hashes or {},
                 base_batch_id,
             )
-            batch.manifest = {**batch.manifest, "reader_version": READER_VERSION}
-            if prepared_hashes:
-                batch.manifest = {
-                    **batch.manifest,
-                    "review_indexes": {
-                        spec.alias: [fingerprints[spec.file_name], artifact["index"]]
-                        for spec in PREVENTIVOS_SOURCE_SPECS
-                        if isinstance(artifact := prepared_hashes.get(spec.alias), dict)
-                        and "index" in artifact
-                    },
-                }
-            from allin_persistence.erp_summary import prepare_erp
-
-            sales_spec = next(spec for spec in PREVENTIVOS_SOURCE_SPECS if spec.alias == "Salidas")
-            sales_index = batch.manifest.get("review_indexes", {}).get("Salidas")
-            source = (
-                read_source_index(batch_dir, sales_spec, *sales_index).get("erp")
-                if sales_index
-                else None
+            _prepare_source_evidence(
+                session, batch, batch_dir, fingerprints, prepared_hashes, base_batch_id
             )
-            prepare_erp(
-                session,
-                batch.id,
-                base_id=base_batch_id,
-                record_sources=prepared_hashes is not None,
-                source=source,
-            )
-            if prepared_hashes is not None:
-                _reuse_source_counts(session, batch, base_batch_id, fingerprints)
             total_rows = sum(rows_by_source.values())
-            batch.status = "published" if publish else "staged"
-            batch.row_count = total_rows
-            batch.published_at = datetime.now(UTC) if publish else None
-            if publish:
-                from allin_persistence.compatibility import enqueue
-
-                actor_id = UUID("00000000-0000-0000-0000-000000000001")
-                if session.get(Actor, actor_id) is None:
-                    session.add(Actor(id=actor_id, display_name="Administrador local"))
-                    session.flush()
-                enqueue(session, batch.id, actor_id, "import_batch", batch.id)
+            _set_import_status(session, batch, total_rows, publish)
             session.commit()
         except Exception as exc:
             session.rollback()
