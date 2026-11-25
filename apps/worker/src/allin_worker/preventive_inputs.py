@@ -2,10 +2,68 @@
 
 import hashlib
 from collections import defaultdict
-from datetime import date
+from datetime import UTC, date, datetime
 
 from allin_core import latest_reliable_source_date, parse_excel_date
 from allin_core.source_fingerprints import VERSION, digest_sale, odometer_digest
+from allin_persistence import Base
+from allin_persistence.compatibility import json_safe
+from allin_persistence.revisions import revision_key
+from sqlalchemy import func, select
+
+from allin_worker.phase_cache import rules_fingerprint
+
+
+def freeze_operational_inputs(session, run, *, postgres):
+    if postgres:
+        session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+    # The revision read fixes the MVCC snapshot before assigning the cutoff.
+    revisions = revision_key(
+        session,
+        (
+            "catalog",
+            "classification",
+            "frequency",
+            "compatibility",
+            "technical",
+            "keywords",
+            "minimum_quantity",
+            "plan",
+            "maintenance",
+            "consumption",
+            "tracking",
+        ),
+    )
+    cutoff = datetime.now(UTC)
+    if postgres:
+        # The snapshot fixes visibility even if the database clock is ahead.
+        cutoff = max(cutoff, session.scalar(select(func.clock_timestamp())))
+    run.operations_cutoff_at = cutoff
+    operations = {
+        table.name: [
+            json_safe(dict(row))
+            for row in session.execute(
+                select(table).order_by(*table.primary_key.columns)
+            ).mappings()
+        ]
+        for table in Base.metadata.sorted_tables
+        if table.name.startswith("operation_") and table.name != "operation_domain_revisions"
+    }
+    return cutoff, {
+        "batch_id": str(run.batch_id),
+        "rules": rules_fingerprint(),
+        "revisions": revisions,
+        "operations": operations,
+        "operations_cutoff_at": cutoff.isoformat(),
+    }
+
+
+def frozen_subject_values(rows, subjects, field):
+    return {
+        subjects[str(row["subject_id"])]: row[field]
+        for row in rows
+        if row.get(field) is not None and str(row["subject_id"]) in subjects
+    }
 
 
 def _parse_date_counts(counts):

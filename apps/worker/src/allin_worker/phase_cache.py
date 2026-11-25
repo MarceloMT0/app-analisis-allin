@@ -273,12 +273,14 @@ class CachedPhases:
     def rules(self, name, *functions):
         return phase_rules(name, functions)
 
-    def signature(self, name, dependencies, *functions, across_batches=False):
+    def signature(self, name, dependencies, *functions, across_batches=False, rules=None):
+        if rules is None:
+            rules = self.rules(name, *functions)
         return hashlib.sha256(
             canonical(
                 (
                     "phase-v2",
-                    phase_rules(name, functions),
+                    rules,
                     None if across_batches else str(self.run.batch_id),
                     name,
                     dependencies,
@@ -365,12 +367,15 @@ class CachedPhases:
         artifact_metrics=None,
         rule_functions=(),
         across_batches=False,
+        precomputed_signature=None,
         **kwargs,
     ):
         started = perf_counter()
-        signature = self.signature(
-            name, dependencies, function, *rule_functions, across_batches=across_batches
-        )
+        signature = precomputed_signature
+        if signature is None:
+            signature = self.signature(
+                name, dependencies, function, *rule_functions, across_batches=across_batches
+            )
         artifact, value, damaged = self._cached_result(
             name, signature, reuse_value, artifact_restore
         )

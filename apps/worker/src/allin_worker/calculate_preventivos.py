@@ -91,7 +91,7 @@ from allin_persistence.component_workspace import operational_frequencies, works
 from allin_persistence.job_queue import complete_job
 from allin_persistence.publications import latest_batch
 from pydantic import BaseModel
-from sqlalchemy import func, insert, or_, select
+from sqlalchemy import insert, or_, select
 from sqlalchemy.orm import Session
 
 from allin_worker.analysis_artifacts import AnalysisArtifacts
@@ -101,7 +101,12 @@ from allin_worker.event_artifacts import EventArtifacts
 from allin_worker.event_context import build_scoped_context
 from allin_worker.order_reconciliation import OrderReconciliation
 from allin_worker.phase_cache import timed_phase
-from allin_worker.preventive_inputs import selected_cutoff, source_fingerprints
+from allin_worker.preventive_inputs import (
+    freeze_operational_inputs,
+    frozen_subject_values,
+    selected_cutoff,
+    source_fingerprints,
+)
 from allin_worker.replacement_choices import ReplacementChoices
 from allin_worker.vehicle_sales import prepare_vehicle_sales
 from allin_worker.worker_lock import worker_lock
@@ -538,6 +543,57 @@ def _publish_alerts(
     return count
 
 
+def _output_quota_policies(session, cutoff, vehicles):
+    defaults = workspace_consumption(session, cutoff)
+    query = select(RepeatedOutputQuotaPolicy).where(
+        RepeatedOutputQuotaPolicy.is_active.is_(True),
+        RepeatedOutputQuotaPolicy.updated_at <= cutoff,
+    )
+    if defaults:
+        query = query.where(RepeatedOutputQuotaPolicy.component.not_in(list(defaults)))
+    policies = [
+        CoreOutputQuotaPolicy(
+            component=row.component,
+            family=row.family,
+            policy_type=row.policy_type,
+            unit=row.unit,
+            quota_quantity=float(row.quota_quantity) if row.quota_quantity is not None else None,
+            window_km=float(row.window_km),
+            tolerance_percent=float(row.tolerance_percent),
+            minimum_samples=row.minimum_samples,
+            version=row.version,
+        )
+        for row in session.scalars(query)
+    ]
+    volume_defaults = {
+        c: policy for c, policy in defaults.items() if policy["policy_type"] != "pieces"
+    }
+    if not volume_defaults:
+        return policies
+    families = sorted({vehicle.family for vehicle in vehicles if vehicle.family})
+    fields = {
+        "policy_type",
+        "unit",
+        "quota_quantity",
+        "window_km",
+        "tolerance_percent",
+        "minimum_samples",
+        "version",
+    }
+    for component, policy in volume_defaults.items():
+        payload = {key: value for key, value in policy.items() if key in fields}
+        policies.extend(
+            CoreOutputQuotaPolicy(
+                component=component,
+                family=family,
+                convert_volume_units=policy["policy_type"] == "liquid",
+                **payload,
+            )
+            for family in families
+        )
+    return policies
+
+
 def calculate_preventivos(
     database_url: str,
     batch_id: UUID | None = None,
@@ -566,76 +622,23 @@ def calculate_preventivos(
         try:
             import hashlib
 
-            from allin_persistence import Base
             from allin_persistence.compatibility import json_safe
             from allin_persistence.performance_models import CalculationInputSnapshot
 
-            from allin_worker.phase_cache import CachedPhases, canonical, rules_fingerprint
+            from allin_worker.phase_cache import CachedPhases, canonical
 
-            if engine.dialect.name == "postgresql":
-                session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-            # First read fixes the MVCC snapshot before assigning the operational cutoff.
-            from allin_persistence.revisions import revision_key
-
-            revisions = revision_key(
-                session,
-                (
-                    "catalog",
-                    "classification",
-                    "frequency",
-                    "compatibility",
-                    "technical",
-                    "keywords",
-                    "minimum_quantity",
-                    "plan",
-                    "maintenance",
-                    "consumption",
-                    "tracking",
-                ),
+            operations_cutoff_at, input_data = freeze_operational_inputs(
+                session, run, postgres=engine.dialect.name == "postgresql"
             )
-            operations_cutoff_at = datetime.now(UTC)
-            if engine.dialect.name == "postgresql":
-                # Committed rows can be stamped by either clock. The MVCC snapshot
-                # already fixes visibility, even if PostgreSQL is slightly ahead.
-                operations_cutoff_at = max(
-                    operations_cutoff_at, session.scalar(select(func.clock_timestamp()))
-                )
-            run.operations_cutoff_at = operations_cutoff_at
-            frozen_operations = {}
-            for table in Base.metadata.sorted_tables:
-                if (
-                    table.name.startswith("operation_")
-                    and table.name != "operation_domain_revisions"
-                ):
-                    frozen_operations[table.name] = [
-                        json_safe(dict(row))
-                        for row in session.execute(
-                            select(table).order_by(*table.primary_key.columns)
-                        ).mappings()
-                    ]
-            input_data = {
-                "batch_id": str(batch.id),
-                "rules": rules_fingerprint(),
-                "revisions": revisions,
-                "operations": frozen_operations,
-                "operations_cutoff_at": operations_cutoff_at.isoformat(),
-            }
+            frozen_operations = input_data["operations"]
             operation_subjects = {
                 str(row["id"]): (row["component"], row["system"])
                 for row in frozen_operations.get("operation_compatibility_subjects", [])
             }
-            ficha_tracking = {
-                operation_subjects[str(row["subject_id"])]: row["ficha_tracking"]
-                for row in frozen_operations.get("operation_component_workspace", [])
-                if row.get("ficha_tracking") is not None
-                and str(row["subject_id"]) in operation_subjects
-            }
-            session.add(
-                CalculationInputSnapshot(
-                    calculation_run_id=run.id,
-                    signature=hashlib.sha256(canonical(input_data)).hexdigest(),
-                    payload=json_safe(input_data),
-                )
+            ficha_tracking = frozen_subject_values(
+                frozen_operations.get("operation_component_workspace", []),
+                operation_subjects,
+                "ficha_tracking",
             )
             phases = CachedPhases(session, run, force=force_full)
 
@@ -860,64 +863,14 @@ def calculate_preventivos(
                 "technical_profiles": technical_profiles_for_projection,
                 "policies": compatibility_policies,
             }
-            configured_minimums = {
-                operation_subjects[str(row["subject_id"])]: row["default_quantity"]
-                for row in frozen_operations.get("operation_component_minimum_settings", [])
-                if row["default_quantity"] is not None
-                and str(row["subject_id"]) in operation_subjects
-            }
+            configured_minimums = frozen_subject_values(
+                frozen_operations.get("operation_component_minimum_settings", []),
+                operation_subjects,
+                "default_quantity",
+            )
             change_master_rows = apply_component_minimums(master_rows, configured_minimums)
             catalog = build_package_catalog(plan_rows, change_master_rows)
-            consumption_defaults = workspace_consumption(session, operations_cutoff_at)
-            family_quota_rows = select(RepeatedOutputQuotaPolicy).where(
-                RepeatedOutputQuotaPolicy.is_active.is_(True),
-                RepeatedOutputQuotaPolicy.updated_at <= operations_cutoff_at,
-            )
-            if consumption_defaults:
-                family_quota_rows = family_quota_rows.where(
-                    RepeatedOutputQuotaPolicy.component.not_in(list(consumption_defaults))
-                )
-            output_quota_policies = [
-                CoreOutputQuotaPolicy(
-                    component=row.component,
-                    family=row.family,
-                    policy_type=row.policy_type,
-                    unit=row.unit,
-                    quota_quantity=(
-                        float(row.quota_quantity) if row.quota_quantity is not None else None
-                    ),
-                    window_km=float(row.window_km),
-                    tolerance_percent=float(row.tolerance_percent),
-                    minimum_samples=row.minimum_samples,
-                    version=row.version,
-                )
-                for row in session.scalars(family_quota_rows)
-            ]
-            for component, policy in consumption_defaults.items():
-                if policy["policy_type"] == "pieces":
-                    continue
-                for family in sorted({v.family for v in vehicles if v.family}):
-                    output_quota_policies.append(
-                        CoreOutputQuotaPolicy(
-                            component=component,
-                            family=family,
-                            convert_volume_units=policy["policy_type"] == "liquid",
-                            **{
-                                key: value
-                                for key, value in policy.items()
-                                if key
-                                in {
-                                    "policy_type",
-                                    "unit",
-                                    "quota_quantity",
-                                    "window_km",
-                                    "tolerance_percent",
-                                    "minimum_samples",
-                                    "version",
-                                }
-                            },
-                        )
-                    )
+            output_quota_policies = _output_quota_policies(session, operations_cutoff_at, vehicles)
             recorded_changes = _recorded_component_changes(session, operations_cutoff_at)
             fleet_identity = {
                 v.padron: [v.padron, v.plate, v.operational_status, v.family] for v in vehicles
@@ -931,9 +884,6 @@ def calculate_preventivos(
                 canonical((SOURCE_VERSION, sales_signature, km_signatures))
             ).hexdigest()
             input_data["source_signature"] = source_signature
-            snapshot = session.get(CalculationInputSnapshot, run.id)
-            snapshot.payload = json_safe(input_data)
-            snapshot.signature = hashlib.sha256(canonical(input_data)).hexdigest()
             event_source = (
                 operative_sales,
                 km_signatures,
@@ -1026,10 +976,8 @@ def calculate_preventivos(
             phases.metrics["events"].update(event_archive.timings)
             if event_counts.get("conserved"):
                 phases.metrics["events"].update(status="partial", reason="matching vehicle inputs")
-            from allin_persistence.compatibility import profiles as technical_profiles
-
             frequency_profiles = (
-                technical_profiles(session, batch.id)
+                technical_profiles_for_projection
                 if any(
                     row.get("frequency_exceptions")
                     for row in frozen_operations.get("operation_component_workspace", [])
@@ -1048,8 +996,14 @@ def calculate_preventivos(
                 {"key": list(key) if isinstance(key, tuple) else key, "value": value}
                 for key, value in current_frequencies.items()
             ]
-            snapshot.payload = json_safe(input_data)
-            snapshot.signature = hashlib.sha256(canonical(input_data)).hexdigest()
+            frozen_input_payload = json_safe(input_data)
+            session.add(
+                CalculationInputSnapshot(
+                    calculation_run_id=run.id,
+                    signature=hashlib.sha256(canonical(input_data)).hexdigest(),
+                    payload=frozen_input_payload,
+                )
+            )
             interventions = [
                 {**r, "odometer_km": float(r["odometer_km"]), "life_km": float(r["life_km"])}
                 for r in frozen_operations.get("operation_component_interventions", [])
@@ -1088,7 +1042,7 @@ def calculate_preventivos(
                     artifact_value=analysis_archive.store,
                     artifact_restore=analysis_archive.restore,
                     artifact_compression=1,
-                    rule_functions=(cumulative_readings, reconcile_analysis),
+                    precomputed_signature=analysis_net_signature,
                 )
                 analysis_block_keys.update(keys)
                 phases.metrics["analysis_net"].update(analysis_counts)
@@ -1114,26 +1068,17 @@ def calculate_preventivos(
             from allin_core.liquid_consumption import LITERS_PER_GALLON, gallon_factor
 
             analysis_net_inputs = source_signature, event_source, master_rows, SITE_VERSION
-            analysis_net_signature = phases.signature(
+            analysis_net_rules = phases.rules(
                 "analysis_net",
-                analysis_net_inputs,
                 build_net_movements,
                 cumulative_readings,
                 reconcile_analysis,
             )
+            analysis_net_signature = phases.signature(
+                "analysis_net", analysis_net_inputs, rules=analysis_net_rules
+            )
             analytical_inputs = hashlib.sha256(
-                canonical(
-                    (
-                        phases.rules(
-                            "analysis_net",
-                            build_net_movements,
-                            cumulative_readings,
-                            reconcile_analysis,
-                        ),
-                        event_source,
-                        master_rows,
-                    )
-                )
+                canonical((analysis_net_rules, event_source, master_rows))
             ).hexdigest()
             effective_analysis_frequencies = {
                 key: value[0]
@@ -1709,7 +1654,7 @@ def calculate_preventivos(
                 session,
                 run,
                 cutoff,
-                json_safe(input_data["projection_selection_inputs"]),
+                frozen_input_payload["projection_selection_inputs"],
                 movements=analysis_movements,
                 projection=projection,
                 historical=historical_demand,

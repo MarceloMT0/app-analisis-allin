@@ -1,11 +1,22 @@
 from datetime import date
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from allin_core import OdometerReading
 from allin_core.maintenance_package import PlanSourceRow
 from allin_core.source_fingerprints import VERSION
+from allin_imports import build_batch_manifest
+from allin_persistence import Actor, Base, CompatibilitySubject, ComponentWorkspaceSettings
+from allin_persistence import compatibility as compatibility_store
+from allin_persistence.performance_models import CalculationInputSnapshot
+from allin_worker import calculate_preventivos as worker
+from allin_worker import phase_cache
+from allin_worker.import_batch import import_batch
 from allin_worker.preventive_inputs import source_fingerprints
+from sqlalchemy import create_engine, event, select
+from sqlalchemy.orm import Session
+from test_import_batch import _create_source_workbooks
 
 
 @pytest.mark.parametrize("changed", [None, "sales", "odometer"])
@@ -47,3 +58,73 @@ def test_source_fingerprints_prepare_first_and_verify_full_sources_independently
         lambda: read_odometer(distance=2000 if changed == "odometer" else 1000),
     )
     assert full.metrics["verify_source_content"]["matches_import"] is (changed is None)
+
+
+def test_worker_freezes_inputs_and_signs_analysis_once(tmp_path, monkeypatch):
+    source = tmp_path / "sources"
+    source.mkdir()
+    _create_source_workbooks(source)
+    manifest = build_batch_manifest(source)
+    (source / "manifest.json").write_text(manifest.model_dump_json(), encoding="utf-8")
+    url = f"sqlite+pysqlite:///{(tmp_path / 'input-snapshot.db').as_posix()}"
+    engine = create_engine(url)
+    Base.metadata.create_all(engine)
+    batch = import_batch(source, url).batch_id
+    with Session(engine) as session:
+        subject = CompatibilitySubject(component="COMPONENTE QA", system="SISTEMA QA")
+        session.add(subject)
+        session.flush()
+        session.add(
+            ComponentWorkspaceSettings(
+                subject_id=subject.id,
+                updated_by=session.scalar(select(Actor.id)),
+                frequency_exceptions={
+                    "component": [
+                        {
+                            "id": str(uuid4()),
+                            "conditions": [{"attribute": "padron", "values": ["500"]}],
+                            "frequency_km": 23000,
+                        }
+                    ]
+                },
+            )
+        )
+        session.commit()
+
+    writes, net_rules, profile_calls = [], [], []
+    original_rules = phase_cache.phase_rules
+    original_profiles = compatibility_store.profiles
+
+    def capture_write(conn, cursor, statement, params, context, many):
+        verb = statement.split()[0].upper()
+        if verb in {"INSERT", "UPDATE"} and "calculation_input_snapshots" in statement:
+            writes.append(verb)
+
+    def capture_rules(name, functions):
+        if name == "analysis_net" and functions[0].__name__ == "build_net_movements":
+            net_rules.append(name)
+        return original_rules(name, functions)
+
+    def capture_profiles(session, batch_id):
+        profile_calls.append(batch_id)
+        return original_profiles(session, batch_id)
+
+    event.listen(engine, "before_cursor_execute", capture_write)
+    monkeypatch.setattr(worker, "build_engine", lambda _: engine)
+    monkeypatch.setattr(phase_cache, "phase_rules", capture_rules)
+    monkeypatch.setattr(compatibility_store, "profiles", capture_profiles)
+    result = worker.calculate_preventivos(url, batch)
+    with Session(engine) as session:
+        snapshot = session.get(CalculationInputSnapshot, result.calculation_run_id)
+        assert snapshot.payload["preventive_cutoff"]["effective_date"]
+        assert snapshot.payload["source_signature"]
+        assert snapshot.payload["projection_selection_inputs"]["technical_profiles"]
+        assert (
+            snapshot.payload["frequency_profiles"]
+            == snapshot.payload["projection_selection_inputs"]["technical_profiles"]
+        )
+        assert any(
+            row["key"] == ["500", "QA.N"] and row["value"][0] == 23000
+            for row in snapshot.payload["operational_frequencies"]
+        )
+    assert (writes, net_rules, profile_calls) == (["INSERT"], ["analysis_net"], [batch])
