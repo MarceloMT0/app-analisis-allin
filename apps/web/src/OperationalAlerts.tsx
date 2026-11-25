@@ -20,7 +20,7 @@ import {
 import { ApiError, alertLabels, date, number, type AlertStatus } from './api';
 import { canWrite } from './session';
 import { Empty, ErrorBox, Modal } from './ui';
-import { navigate, resolveRoute, useLocation } from './navigation';
+import { navigate, resolveRoute, useLocation, useViewActive } from './navigation';
 import { AlertsNavigation } from './AlertsNavigation';
 import { PartsLink } from './FleetPartsNavigation';
 import { useDraft } from './NavigationGuard';
@@ -74,6 +74,7 @@ const offsetOf = (value: string | null) =>
   Number.isSafeInteger(Number(value)) && Number(value) >= 0 ? Number(value) : 0;
 
 export function OperationalAlerts() {
+  const active = useViewActive();
   const client = useQueryClient();
   const location = useLocation();
   const route = resolveRoute(location);
@@ -147,6 +148,7 @@ export function OperationalAlerts() {
     !!pinned && !!summary.data?.calculation_id && summary.data.calculation_id !== pinned;
   async function refresh() {
     const next = await summary.refetch();
+    if (!active.current) return;
     if (next.data?.available && next.data.calculation_id) {
       if (next.data.calculation_id !== pinned)
         update({ alertsCalculation: next.data.calculation_id, offset: null, alert_case: null });
@@ -450,6 +452,7 @@ export function OperationalAlerts() {
   );
   async function detailRefresh() {
     const next = await summary.refetch();
+    if (!active.current) return;
     if (next.error) throw next.error;
     if (next.data?.available && next.data.calculation_id && next.data.calculation_id !== pinned) {
       client.setQueryData(['operational-alert-summary', next.data.calculation_id], next.data);

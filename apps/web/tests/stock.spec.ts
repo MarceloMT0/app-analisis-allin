@@ -1,4 +1,5 @@
 import { expect, test } from './officeFixture';
+import { deferResponse } from './navigationHelpers';
 
 const a = '11111111-1111-4111-8111-111111111111';
 const b = '22222222-2222-4222-8222-222222222222';
@@ -285,6 +286,44 @@ test('a newer publication is adopted only on explicit update and resets detail/p
   await expect(page).toHaveURL(new RegExp('stockCalculation=' + b));
   await expect(page).not.toHaveURL(/offset=|stockProduct=/);
   await expect.poll(() => calls.at(-1)).toBe(b);
+});
+
+test('opening Stock reuses the options of the resolved publication', async ({ page }) => {
+  const reads: (string | null)[] = [];
+  await page.route('**/stock/opciones*', (route) => {
+    reads.push(new URL(route.request().url()).searchParams.get('calculation_id'));
+    return route.fulfill({ json: options });
+  });
+  await page.goto('/app/datos/stock');
+  await expect(page).toHaveURL(new RegExp('stockCalculation=' + a));
+  await expect(page.getByText(product.description)).toBeVisible();
+  // StrictMode may cancel an immediate development probe of the same URL.
+  expect([...new Set(reads)]).toEqual([null]);
+});
+
+test('a delayed Stock update leaves the destination URL intact', async ({ page }) => {
+  const refresh = deferResponse();
+  await page.route('**/stock/opciones', async (route) => {
+    await refresh.promise;
+    return route.fulfill({ json: { ...options, calculation_id: b, latest_calculation_id: b } });
+  });
+  await page.goto('/app/datos/stock?stockCalculation=' + a);
+  await expect(page.getByText(product.description)).toBeVisible();
+  const requested = page.waitForRequest('**/stock/opciones');
+  await page.getByRole('button', { name: 'Actualizar datos', exact: true }).click();
+  await requested;
+  await page
+    .getByRole('navigation', { name: 'Ubicación' })
+    .getByRole('link', { name: 'Inicio' })
+    .click();
+  await expect(page.getByRole('heading', { name: 'Tu espacio de trabajo' })).toBeVisible();
+  const requestFinished = page.waitForEvent('requestfinished', {
+    predicate: (request) => new URL(request.url()).pathname === '/stock/opciones',
+  });
+  refresh.resolve();
+  await requestFinished;
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+  await expect(page).toHaveURL('/app');
 });
 
 test('import form protects a draft before leaving', async ({ page }) => {

@@ -1,4 +1,5 @@
 import { test, expect, type Page } from './officeFixture';
+import { deferResponse } from './navigationHelpers';
 import { textSearch } from '../src/textSearch';
 
 const A = '00000000-0000-4000-8000-000000000001',
@@ -194,6 +195,33 @@ test('search, dates and multiple exact filters apply before pages and clear all 
   await expect(page.getByRole('alert')).toContainText('Revisa el período');
   await page.getByRole('button', { name: 'Limpiar', exact: true }).click();
   await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('switching query views during a refresh keeps the selected view', async ({ page }) => {
+  await fixture(page);
+  const refresh = deferResponse();
+  const refreshUrl = '**/analisis/movimientos?limit=1';
+  await page.route(refreshUrl, async (route) => {
+    await refresh.promise;
+    await route.fulfill({ json: { calculation_id: B } });
+  });
+  await page.goto(root + '&outputsCalculation=' + A);
+  await expect(page.locator('.data-output-row-trigger')).toHaveCount(25);
+  const requested = page.waitForRequest(refreshUrl);
+  await page.getByRole('button', { name: 'Actualizar datos', exact: true }).click();
+  await requested;
+  await page
+    .getByRole('navigation', { name: 'Consultas de salidas' })
+    .getByRole('link', { name: 'Por componente', exact: true })
+    .click();
+  await expect(page.locator('.data-output-row-trigger')).toHaveCount(0);
+  const requestFinished = page.waitForEvent('requestfinished', {
+    predicate: (request) => request.url().endsWith('/analisis/movimientos?limit=1'),
+  });
+  refresh.resolve();
+  await requestFinished;
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+  await expect(page).toHaveURL('/app/datos/salidas?view=componente');
 });
 
 test('explicit refresh adopts B without A rows or detail; freshness reads pinned calculation', async ({

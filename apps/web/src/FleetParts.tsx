@@ -1,6 +1,6 @@
 import { kilometers } from './distanceFormat';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -19,7 +19,7 @@ import {
   type FichaComponentDetail,
   type FichaComponentVehicle,
 } from './api';
-import { useLocation, navigate } from './navigation';
+import { useLocation, navigate, useViewActive } from './navigation';
 import { historicalLifeTitle } from './reorganization';
 import { queryParams } from './queryFilters';
 import { FilterToolbar } from './FilterToolbar';
@@ -99,6 +99,7 @@ function Life({ item }: { item: FichaComponentVehicle }) {
 }
 
 export default function FleetParts() {
+  const active = useViewActive();
   const location = useLocation();
   const url = new URL(location, window.location.origin),
     params = url.searchParams;
@@ -167,7 +168,8 @@ export default function FleetParts() {
           }),
         { signal },
       ),
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, prior) =>
+      prior?.queryKey[2] === calculation ? previous : undefined,
   });
   const detail = useQuery({
     queryKey: detailKey,
@@ -188,19 +190,20 @@ export default function FleetParts() {
           }),
         { signal },
       ),
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, prior) =>
+      prior?.queryKey[2] === calculation ? previous : undefined,
   });
   const result = selected ? detail : panel;
   const data = selected ? detail.data : panel.data;
   useEffect(() => {
-    if (calculation || !data?.calculation_id) return;
+    if (calculation || !data?.calculation_id || result.isPlaceholderData) return;
     const key = selected ? detailKey : indexKey;
     client.setQueryData(
       key.map((value, index) => (index === 2 ? data.calculation_id : value)),
       data,
     );
     update({ partsCalculation: data.calculation_id }, false);
-  }, [calculation, data?.calculation_id]);
+  }, [calculation, data?.calculation_id, result.isPlaceholderData]);
   const latest = publication.data?.publications.preventive_status;
   const newer = Boolean(
     calculation && latest?.calculation_id && latest.calculation_id !== calculation,
@@ -212,6 +215,7 @@ export default function FleetParts() {
     try {
       const status = await publication.refetch();
       const id = status.data?.publications.preventive_status?.calculation_id;
+      if (!active.current) return;
       if (id && id !== calculation) update({ partsCalculation: id });
       else await client.invalidateQueries({ queryKey: ['fleet-parts'] });
     } finally {

@@ -17,7 +17,7 @@ import {
   type AnalysisOutputs,
   type AnalysisOutputDetail,
 } from './api';
-import { navigate, useLocation } from './navigation';
+import { navigate, useLocation, useViewActive } from './navigation';
 import { SiteFilter, SiteLabels } from './SiteFilter';
 import { MultiSelectFilter } from './MultiSelectFilter';
 import { usePublicationState } from './publicationState';
@@ -173,6 +173,7 @@ function OutputDetail({
 }
 
 export default function DataOutputs() {
+  const active = useViewActive();
   const location = useLocation(),
     params = new URL(location, window.location.origin).searchParams;
   const calculation = params.get('outputsCalculation') || '',
@@ -254,6 +255,7 @@ export default function DataOutputs() {
     setRefreshError(null);
     try {
       const current = await appApi<AnalysisOutputs>('/analisis/movimientos?limit=1');
+      if (!active.current) return;
       if (current.calculation_id !== calculation)
         update({ outputsCalculation: current.calculation_id, outputsOffset: '', output: '' });
       else {

@@ -10,7 +10,7 @@ import {
   type RepeatedOutputPanel,
   type RepeatedOutputDetail,
 } from './api';
-import { navigate, useLocation } from './navigation';
+import { navigate, useLocation, useViewActive } from './navigation';
 import { SiteFilter, SiteLabels } from './SiteFilter';
 import { MultiSelectFilter } from './MultiSelectFilter';
 import { PartsLink } from './FleetPartsNavigation';
@@ -351,6 +351,7 @@ function CaseDetail({
 }
 
 export default function RepeatedOutputs() {
+  const active = useViewActive();
   const location = useLocation(),
     params = new URL(location, window.location.origin).searchParams;
   const calculation = params.get('repeatedCalculation') || '',
@@ -441,6 +442,7 @@ export default function RepeatedOutputs() {
       const latest = await appApi<RepeatedOutputPanel>(
         '/analisis/salidas-repetidas?limit=1&include_events=false',
       );
+      if (!active.current) return;
       update({
         repeatedCalculation: latest.calculation_id,
         offset: '',

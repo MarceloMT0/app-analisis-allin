@@ -1,6 +1,7 @@
+import { FleetPager } from './FleetPager';
 import { kilometers } from './distanceFormat';
 import { Fragment, useEffect, useRef, useState } from 'react';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowUpRight, ChevronDown, ChevronRight, RefreshCw, Search, X } from 'lucide-react';
 import {
   appApi,
@@ -9,7 +10,7 @@ import {
   type FichaComponentPanel,
   type FichaCriticalComparison,
 } from './api';
-import { navigate, useLocation } from './navigation';
+import { navigate, useLocation, useViewActive } from './navigation';
 import { queryParams } from './queryFilters';
 import { searchHint } from './textSearch';
 import { Badge, Empty, ErrorBox } from './ui';
@@ -46,49 +47,8 @@ function selections(values: string[]): Selection[] {
   }
   return [...result.values()].slice(0, 20);
 }
-function Pager({
-  offset,
-  total,
-  busy,
-  onChange,
-  label,
-}: {
-  offset: number;
-  total: number;
-  busy: boolean;
-  onChange: (value: number) => void;
-  label: string;
-}) {
-  return (
-    <nav className="pagination" aria-label={label}>
-      <span>
-        {total && offset < total
-          ? `${offset + 1}–${Math.min(offset + size, total)} de ${number(total)}`
-          : '0 resultados'}
-      </span>
-      {(total > size || offset > 0) && (
-        <div>
-          <button
-            className="button secondary"
-            disabled={!offset || busy}
-            onClick={() => onChange(Math.max(0, offset - size))}
-          >
-            Anterior
-          </button>
-          <button
-            className="button secondary"
-            disabled={offset + size >= total || busy}
-            onClick={() => onChange(offset + size)}
-          >
-            Siguiente
-          </button>
-        </div>
-      )}
-    </nav>
-  );
-}
-
 export default function FleetCritical() {
+  const active = useViewActive();
   const location = useLocation(),
     params = new URL(location, window.location.origin).searchParams;
   const selected = selections(params.getAll('critical'));
@@ -177,7 +137,8 @@ export default function FleetCritical() {
           }),
         { signal },
       ),
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, prior) =>
+      prior?.queryKey[2] === calculation ? previous : undefined,
   });
   useEffect(() => {
     if (!calculation && catalog.data?.calculation_id && !catalog.isPlaceholderData)
@@ -218,7 +179,8 @@ export default function FleetCritical() {
         signal,
       });
     },
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, prior) =>
+      prior?.queryKey[2] === calculation ? previous : undefined,
   });
   const data = comparison.data,
     busy = comparison.isFetching || comparison.isPlaceholderData;
@@ -229,6 +191,7 @@ export default function FleetCritical() {
     try {
       const status = await publication.refetch(),
         id = status.data?.publications.preventive_status?.calculation_id;
+      if (!active.current) return;
       if (id && id !== calculation) update({ criticalCalculation: id, criticalPickerOffset: null });
       else await client.invalidateQueries({ queryKey: ['fleet-critical'] });
     } finally {
@@ -435,7 +398,8 @@ export default function FleetCritical() {
                         </div>
                       )}
                     </div>
-                    <Pager
+                    <FleetPager
+                      limit={size}
                       label="Paginación de componentes críticos"
                       offset={pickerOffset}
                       total={catalog.data?.total || 0}
@@ -795,7 +759,8 @@ export default function FleetCritical() {
               </div>
             )}
           </div>
-          <Pager
+          <FleetPager
+            limit={size}
             label="Paginación de la comparación"
             offset={offset}
             total={data?.total || 0}

@@ -1,3 +1,4 @@
+import { FleetPager } from './FleetPager';
 import { kilometers } from './distanceFormat';
 import { SiteFilter, SiteLabels } from './SiteFilter';
 import { useEffect, useRef, useState } from 'react';
@@ -15,7 +16,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { appApi, date, number } from './api';
-import { navigate, useLocation } from './navigation';
+import { navigate, useLocation, useViewActive } from './navigation';
 import { historicalLifeTitle } from './reorganization';
 import { queryParams, sameReadScope } from './queryFilters';
 import type {
@@ -60,50 +61,6 @@ function historyRequest(
   const params = queryParams(values);
   if (values.component && !values.system) params.set('system', '');
   return params.toString();
-}
-
-function Pager({
-  total,
-  offset,
-  limit,
-  busy,
-  onChange,
-  label,
-}: {
-  total: number;
-  offset: number;
-  limit: number;
-  busy: boolean;
-  onChange: (value: number) => void;
-  label: string;
-}) {
-  return (
-    <nav className="pagination" aria-label={label}>
-      <span>
-        {total && offset < total
-          ? `${offset + 1}–${Math.min(offset + limit, total)} de ${number(total)}`
-          : '0 resultados'}
-      </span>
-      {(total > limit || offset > 0) && (
-        <div>
-          <button
-            className="button secondary"
-            disabled={!offset || busy}
-            onClick={() => onChange(Math.max(0, offset - limit))}
-          >
-            Anterior
-          </button>
-          <button
-            className="button secondary"
-            disabled={offset + limit >= total || busy}
-            onClick={() => onChange(offset + limit)}
-          >
-            Siguiente
-          </button>
-        </div>
-      )}
-    </nav>
-  );
 }
 
 function IntervalRecord({
@@ -370,7 +327,7 @@ function Intervals({
                   }
                 />
               )}
-              <Pager
+              <FleetPager
                 total={data.total}
                 offset={data.offset}
                 limit={data.limit}
@@ -403,6 +360,7 @@ function Intervals({
 }
 
 export default function FleetHistorical() {
+  const active = useViewActive();
   const client = useQueryClient();
   const location = useLocation(),
     params = new URL(location, window.location.origin).searchParams;
@@ -497,6 +455,7 @@ export default function FleetHistorical() {
       const next = await appApi<HistoricalLifePanel>(
         '/analisis/vida-historica?' + requestFor('', 0, failedSelection),
       );
+      if (!active.current) return;
       client.setQueryData(
         ['historical-life', 'fleet', requestFor(next.calculation_id, 0, failedSelection)],
         next,
@@ -884,7 +843,7 @@ export default function FleetHistorical() {
                 Prueba agrupar por familia para incluir eventos sin código único.
               </Empty>
             )}
-            <Pager
+            <FleetPager
               label="Páginas del histórico"
               total={data.total}
               offset={data.offset}

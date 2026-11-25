@@ -1,4 +1,5 @@
 import { expect, test, type Page } from './officeFixture';
+import { deferResponse } from './navigationHelpers';
 
 const vehicle = {
   padron: 'QA-001',
@@ -1302,6 +1303,33 @@ test('Flota vehicle history separates published outputs and current intervention
   );
   await page.keyboard.press('Escape');
   expect(writes).toEqual([]);
+});
+
+test('Flota vehicle never shows old output rows under a newly selected publication', async ({
+  page,
+}) => {
+  const { newPublication } = await fleetBusFixture(page);
+  const response = deferResponse();
+  const nextOutputs = (url: URL) =>
+    url.pathname === '/ficha/padrones/QA-001/salidas' &&
+    url.searchParams.get('calculation_id') === partsNextRun;
+  await page.route(nextOutputs, async (route) => {
+    await response.promise;
+    await route.fulfill({ json: { items: [], total: 0, offset: 0, limit: 25 } });
+  });
+  await page.goto('/app/flota/vehiculos/QA-001?vehicleSection=history');
+  const oldRow = page.getByRole('button', { name: 'PRODUCTO HISTÓRICO 1', exact: true });
+  await expect(oldRow).toBeVisible();
+  newPublication();
+  await page.evaluate(() => window.dispatchEvent(new Event('allin:operation')));
+  const requested = page.waitForRequest((request) => nextOutputs(new URL(request.url())));
+  await page.getByRole('button', { name: 'Actualizar resultados', exact: true }).click();
+  await requested;
+  await expect(page).toHaveURL(new RegExp('vehicleCalculation=' + partsNextRun));
+  await expect(page.getByText('Consultando historial…')).toBeVisible();
+  await expect(oldRow).toHaveCount(0);
+  response.resolve();
+  await expect(page.getByText('No hay registros con esta selección')).toBeVisible();
 });
 
 test('Flota vehicle keeps its snapshot until refresh and preserves the bus return from Catalog', async ({

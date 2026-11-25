@@ -12,7 +12,7 @@ import {
   Search,
 } from 'lucide-react';
 import { appApi, date } from './api';
-import { navigate, useLocation } from './navigation';
+import { navigate, useLocation, useViewActive } from './navigation';
 import { queryParams, sameReadScope } from './queryFilters';
 import { usePublicationState } from './publicationState';
 import { FilterToolbar } from './FilterToolbar';
@@ -67,6 +67,7 @@ function Reference({
 }
 
 export default function FleetLiquids() {
+  const active = useViewActive();
   const location = useLocation(),
     params = new URL(location, window.location.origin).searchParams;
   const calculation = params.get('liquidCalculation') || '',
@@ -173,13 +174,14 @@ export default function FleetLiquids() {
     setRefreshError(null);
     try {
       const next = await appApi<LiquidOptions>('/ficha/consumo-liquidos/opciones');
+      if (!active.current) return;
       if (next.calculation_id)
         client.setQueryData(['liquid-options', 'fleet', next.calculation_id], next);
       if (next.calculation_id === calculation) {
         if (recent) await client.invalidateQueries({ queryKey: ['liquid-recent', calculation] });
         else {
           if (ready) await ranking.refetch();
-          update({ offset: null });
+          if (active.current) update({ offset: null });
         }
       } else
         update({

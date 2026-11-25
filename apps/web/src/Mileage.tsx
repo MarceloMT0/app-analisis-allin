@@ -5,7 +5,7 @@ import { ArrowUpRight, ChevronRight, Gauge, RefreshCw, Search } from 'lucide-rea
 import { appApi, date, number } from './api';
 import { PartsLink } from './FleetPartsNavigation';
 import { MultiSelectFilter } from './MultiSelectFilter';
-import { navigate, useLocation } from './navigation';
+import { navigate, useLocation, useViewActive } from './navigation';
 import { usePublicationState } from './publicationState';
 import { searchHint } from './textSearch';
 import { Empty, ErrorBox, Modal } from './ui';
@@ -260,6 +260,7 @@ function History({
 }
 
 export default function Mileage() {
+  const active = useViewActive();
   const location = useLocation();
   const url = new URL(location, window.location.origin);
   const params = url.searchParams;
@@ -324,6 +325,7 @@ export default function Mileage() {
     setRefreshError(null);
     try {
       const latest = await appApi<MileagePage>(`${endpoint}?limit=1`);
+      if (!active.current) return;
       filter({ mileageCalculation: latest.calculation_id });
       void publication.refetch();
     } catch (error) {

@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronRight, RefreshCw, Upload, Warehouse } from 'lucide-react';
 import { appApi, date, number } from './api';
-import { navigate, useLocation } from './navigation';
+import { navigate, useLocation, useViewActive } from './navigation';
 import { canWrite } from './session';
 import { ErrorBox, Empty, Modal } from './ui';
 import { MultiSelectFilter } from './MultiSelectFilter';
@@ -84,6 +84,7 @@ const numeric = (value: string | null | undefined) =>
   value == null ? 'Sin dato' : number(Number(value));
 const offset = (value: string | null) =>
   value && /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : 0;
+const optionsKey = (calculation: string | null) => ['stock-options', calculation];
 
 function update(values: Record<string, string | string[] | null>, reset = false, replace = false) {
   const url = new URL(window.location.href);
@@ -146,6 +147,8 @@ function Pager({
 export default function Stock() {
   const location = useLocation(),
     params = new URL(location, window.location.origin).searchParams;
+  const client = useQueryClient();
+  const active = useViewActive();
   const pinned = params.get('stockCalculation');
   const tab = ['coverage', 'inventory', 'review'].includes(params.get('stockTab') || '')
     ? params.get('stockTab')!
@@ -165,7 +168,7 @@ export default function Stock() {
     return () => clearTimeout(timer);
   }, [draft, query]);
   const options = useQuery({
-    queryKey: ['stock-options', pinned],
+    queryKey: optionsKey(pinned),
     queryFn: ({ signal }) =>
       appApi<Options>(
         '/stock/opciones' + (pinned ? '?' + new URLSearchParams({ calculation_id: pinned }) : ''),
@@ -176,9 +179,13 @@ export default function Stock() {
     retry: false,
   });
   useEffect(() => {
-    if (!pinned && options.data?.calculation_id)
+    if (!pinned && options.data?.calculation_id) {
+      client.setQueryData(optionsKey(options.data.calculation_id), options.data, {
+        updatedAt: options.dataUpdatedAt,
+      });
       update({ stockCalculation: options.data.calculation_id }, false, true);
-  }, [pinned, options.data?.calculation_id]);
+    }
+  }, [pinned, options.data, options.dataUpdatedAt, client]);
   const identity = pinned || options.data?.calculation_id || '';
   const warehouse = params.get('warehouse');
   const mapping = options.data?.warehouse_sites;
@@ -232,19 +239,38 @@ export default function Stock() {
   });
   const [newVersion, setNewVersion] = useState<string | null>(null);
   useEffect(() => {
+    const controller = new AbortController();
     const check = async () => {
-      const value = await appApi<Options>('/stock/opciones').catch(() => null);
-      if (value?.latest_calculation_id && value.latest_calculation_id !== identity)
-        setNewVersion(value.latest_calculation_id);
+      const value = await appApi<Options>('/stock/opciones', { signal: controller.signal }).catch(
+        () => null,
+      );
+      if (value && !controller.signal.aborted) setNewVersion(value.latest_calculation_id);
     };
     const timer = setInterval(() => void check(), 30000);
-    return () => clearInterval(timer);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+    };
   }, [identity]);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState<Error | null>(null);
   async function refresh() {
-    const result = await appApi<Options>('/stock/opciones');
-    if (result.calculation_id) update({ stockCalculation: result.calculation_id }, true);
-    setNewVersion(null);
-    await options.refetch();
+    setRefreshing(true);
+    setRefreshError(null);
+    try {
+      const result = await appApi<Options>('/stock/opciones');
+      if (!active.current) return;
+      client.setQueryData(optionsKey(null), result);
+      if (result.calculation_id) {
+        client.setQueryData(optionsKey(result.calculation_id), result);
+        update({ stockCalculation: result.calculation_id }, true);
+      }
+      setNewVersion(null);
+    } catch (error) {
+      setRefreshError(error as Error);
+    } finally {
+      setRefreshing(false);
+    }
   }
   const clear = () => {
     setDraft('');
@@ -284,10 +310,7 @@ export default function Stock() {
           </div>
         </div>
         <div className="stock-actions">
-          <button
-            className="button secondary"
-            onClick={() => void refresh().catch(() => options.refetch())}
-          >
+          <button className="button secondary" disabled={refreshing} onClick={() => void refresh()}>
             <RefreshCw size={17} /> Actualizar datos
           </button>
           {canWrite() && (
@@ -297,14 +320,15 @@ export default function Stock() {
           )}
         </div>
       </div>
-      {newVersion && (
+      {newVersion && newVersion !== identity && (
         <div className="notice" role="status">
           Hay una actualización disponible.{' '}
-          <button className="link-button" onClick={() => void refresh()}>
+          <button className="link-button" disabled={refreshing} onClick={() => void refresh()}>
             Actualizar datos
           </button>
         </div>
       )}
+      {refreshError && <ErrorBox error={refreshError} retry={() => void refresh()} />}
       {options.data?.error && (
         <div className="notice error" role="alert">
           {options.data.error}
