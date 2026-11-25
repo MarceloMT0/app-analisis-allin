@@ -12,6 +12,7 @@ from allin_core.component_progress import (
     build_component_context,
     enrich_package,
     item_progress,
+    merge_context_vehicles,
 )
 from allin_core.maintenance_package import (
     PlanSourceRow,
@@ -105,6 +106,42 @@ def item():
 
 def progress(ctx, target=None):
     return item_progress(target or item(), "QA", "QA-1", ctx)["progress"]
+
+
+def test_incremental_vehicle_context_matches_rebuild_and_discards_removed_evidence():
+    cutoff = date(2026, 9, 2)
+    old_rows = [
+        sale(2, Padron="QA-3", **{"Orden Mantenimiento": "OT-3"}),
+        sale(3, Padron="QA-2", Cantidad=3, **{"Orden Mantenimiento": "OT-2"}),
+        sale(4, Padron="QA-1", **{"Orden Mantenimiento": "OT-OLD"}),
+    ]
+    new_rows = [sale(5, Padron="QA-1", Cantidad=2, **{"Orden Mantenimiento": "OT-1"})]
+
+    def build(padrons, sales, with_intervals=True):
+        return build_component_context(
+            [plan()],
+            [master(**{"Cantidad Minima Cambio": 3})],
+            sales,
+            {p: [p, "", "OPERATIVO", "QA"] for p in padrons},
+            {p: [OdometerReading(date(2026, 9, 1), 1_000)] for p in padrons},
+            cutoff,
+            output_interval_families={("FILTRO", "QA")} if with_intervals else None,
+        )
+
+    previous = build(("QA-1", "QA-2", "QA-3"), old_rows)
+    rebuilt = build(("QA-1",), new_rows)
+    combined = merge_context_vehicles(previous, rebuilt, {"QA-2"})
+    expected = build(("QA-1", "QA-2"), [old_rows[1], *new_rows])
+    assert combined == expected
+    assert [row[1] for row in combined.output_interval_events] == ["OT-1", "OT-2"]
+    assert [(row["padron"], row["work_order"]) for row in combined.insufficient_outputs] == [
+        ("QA-1", "OT-1"),
+    ]
+    rebuilt_without_intervals = build(("QA-1",), new_rows, with_intervals=False)
+    assert (
+        merge_context_vehicles(previous, rebuilt_without_intervals, {"QA-2"}).output_interval_events
+        is None
+    )
 
 
 def test_progress_uses_cutoff_not_next_mp_target_and_retains_over_100():

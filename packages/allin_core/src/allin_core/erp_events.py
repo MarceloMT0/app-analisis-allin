@@ -26,6 +26,8 @@ TXT_SIN_FRECUENCIA = "Sin frecuencia"
 ERP_CONDITION_VERSION = "erp-condition-v2"
 _QUANTITY_TOLERANCE = 0.000001
 
+event_order = itemgetter(2, 6, 0, 1)
+
 
 def upper_key(value: Any) -> str:
     return key(value).upper()

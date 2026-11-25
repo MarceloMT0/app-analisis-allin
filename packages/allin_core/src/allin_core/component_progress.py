@@ -11,6 +11,7 @@ import re
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date
+from operator import itemgetter
 from typing import Any
 
 from allin_core import erp_events as erp
@@ -127,7 +128,7 @@ def apply_change_minimums_to_context(
     events = [
         event for event in baseline.historical_events if (event[2], event[1]) not in affected_orders
     ] + updated.historical_events
-    events.sort(key=lambda event: (event[2], event[6], event[0], event[1]))
+    events.sort(key=erp.event_order)
     return replace(
         baseline,
         latest=_latest_changes(events),
@@ -372,52 +373,79 @@ def build_component_context(
     )
 
 
+def _merge_vehicle_map(old, new, kept):
+    retained = {key: value for key, value in old.items() if key in kept}
+    retained.update(new)
+    return retained
+
+
+def _merge_scoped_map(old, new, kept):
+    retained = {key: value for key, value in old.items() if key[0] in kept}
+    retained.update(new)
+    return retained
+
+
+def _merge_vehicle_rows(old, new, kept, padron_at, *, order=None):
+    retained = [row for row in old if padron_at(row) in kept]
+    retained.extend(new)
+    if order is not None:
+        retained.sort(key=order)
+    return retained
+
+
+def _liquid_net_order(row):
+    return (
+        row["_ot"],
+        row["_padron"],
+        row["_code"],
+        erp.upper_key(row.get("Unidad") or row.get("Unidad Medida")),
+        row["_fecha"],
+        erp.key(row.get("Descripcion")),
+    )
+
+
+def _merge_interval_events(previous, rebuilt, kept):
+    if rebuilt is None:
+        return None
+    return _merge_vehicle_rows(previous or [], rebuilt, kept, itemgetter(2), order=erp.event_order)
+
+
 def merge_context_vehicles(previous, rebuilt, kept):
     """Combine disjoint vehicle evidence under the same frozen domain rules."""
 
-    def by_vehicle(old, new):
-        return {**{key: value for key, value in old.items() if key in kept}, **new}
-
-    def by_scope(old, new):
-        return {**{key: value for key, value in old.items() if key[0] in kept}, **new}
-
-    def events(old, new):
-        return sorted(
-            [event for event in old if event[2] in kept] + new,
-            key=lambda event: (event[2], event[6], event[0], event[1]),
-        )
-
     return replace(
         rebuilt,
-        km=by_vehicle(previous.km, rebuilt.km),
-        latest=by_scope(previous.latest, rebuilt.latest),
-        evidence_rows=by_scope(previous.evidence_rows, rebuilt.evidence_rows),
-        recorded_exact=by_scope(previous.recorded_exact, rebuilt.recorded_exact),
-        recorded_component=by_scope(previous.recorded_component, rebuilt.recorded_component),
-        historical_events=events(previous.historical_events, rebuilt.historical_events),
-        output_interval_events=events(
-            previous.output_interval_events or [],
-            rebuilt.output_interval_events or [],
-        )
-        if rebuilt.output_interval_events is not None
-        else None,
-        output_interval_quantities=by_scope(
+        km=_merge_vehicle_map(previous.km, rebuilt.km, kept),
+        latest=_merge_scoped_map(previous.latest, rebuilt.latest, kept),
+        evidence_rows=_merge_scoped_map(previous.evidence_rows, rebuilt.evidence_rows, kept),
+        recorded_exact=_merge_scoped_map(previous.recorded_exact, rebuilt.recorded_exact, kept),
+        recorded_component=_merge_scoped_map(
+            previous.recorded_component, rebuilt.recorded_component, kept
+        ),
+        historical_events=_merge_vehicle_rows(
+            previous.historical_events,
+            rebuilt.historical_events,
+            kept,
+            itemgetter(2),
+            order=erp.event_order,
+        ),
+        output_interval_events=_merge_interval_events(
+            previous.output_interval_events, rebuilt.output_interval_events, kept
+        ),
+        output_interval_quantities=_merge_scoped_map(
             previous.output_interval_quantities,
             rebuilt.output_interval_quantities,
+            kept,
         ),
-        insufficient_outputs=[row for row in previous.insufficient_outputs if row["padron"] in kept]
-        + rebuilt.insufficient_outputs,
-        liquid_net_rows=sorted(
-            [row for row in previous.liquid_net_rows if row["_padron"] in kept]
-            + rebuilt.liquid_net_rows,
-            key=lambda row: (
-                row["_ot"],
-                row["_padron"],
-                row["_code"],
-                erp.upper_key(row.get("Unidad") or row.get("Unidad Medida")),
-                row["_fecha"],
-                erp.key(row.get("Descripcion")),
-            ),
+        insufficient_outputs=_merge_vehicle_rows(
+            previous.insufficient_outputs, rebuilt.insufficient_outputs, kept, itemgetter("padron")
+        ),
+        liquid_net_rows=_merge_vehicle_rows(
+            previous.liquid_net_rows,
+            rebuilt.liquid_net_rows,
+            kept,
+            itemgetter("_padron"),
+            order=_liquid_net_order,
         ),
     )
 
