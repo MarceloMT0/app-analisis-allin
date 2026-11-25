@@ -5,6 +5,11 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+def require_unique_attributes(attributes: list[str], message: str) -> None:
+    if len(set(attributes)) != len(attributes):
+        raise ValueError(message)
+
+
 class Condition(BaseModel):
     attribute: str = Field(min_length=1, max_length=50)
     values: list[str] = Field(min_length=1, max_length=500)
@@ -32,8 +37,10 @@ class Declaration(BaseModel):
         for branch in (*self.alternatives, *(self.exclusions or [])):
             if not branch or len(branch) > 15:
                 raise ValueError("Cada alternativa necesita entre una y quince condiciones.")
-            if len({item.attribute for item in branch}) != len(branch):
-                raise ValueError("Usa una sola condición por atributo dentro de cada alternativa.")
+            require_unique_attributes(
+                [item.attribute for item in branch],
+                "Usa una sola condición por atributo dentro de cada alternativa.",
+            )
         return self
 
 
@@ -139,8 +146,9 @@ class TechnicalChanges(BaseModel):
 
     @model_validator(mode="after")
     def unique_attributes(self):
-        if len({change.attribute for change in self.changes}) != len(self.changes):
-            raise ValueError("No repitas un atributo.")
+        require_unique_attributes(
+            [change.attribute for change in self.changes], "No repitas un atributo."
+        )
         return self
 
 

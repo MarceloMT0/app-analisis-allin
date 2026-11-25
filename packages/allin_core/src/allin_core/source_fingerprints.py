@@ -9,7 +9,7 @@ from decimal import Decimal
 
 from allin_core.identifiers import normalize_identifier, parse_excel_date
 
-VERSION = "calculation-source-content-v3"
+VERSION = "calculation-source-content-v4"
 _ROW_ENCODER = json.JSONEncoder(
     sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
 )
@@ -86,10 +86,7 @@ class SourceScopes:
         else:
             key = (normalize_identifier(payload.get("PADRON")),)
             raw_day = payload.get("FECHA")
-        try:
-            day = parse_excel_date(raw_day)
-        except (ValueError, OverflowError, TypeError):
-            day = None
+        day = parse_excel_date(raw_day)
         if key not in self.scopes:
             self.scopes[key] = [hashlib.sha256(), 0, None, None]
         scope = self.scopes[key]

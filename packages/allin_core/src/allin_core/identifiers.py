@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-import math
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
+
+_EXCEL_EPOCH_ORDINAL = date(1899, 12, 30).toordinal()
 
 
 def normalize_identifier(value: Any) -> str:
@@ -17,7 +18,7 @@ def normalize_identifier(value: Any) -> str:
         return str(value)
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
-    if isinstance(value, Decimal) and value == value.to_integral_value():
+    if isinstance(value, Decimal) and value.is_finite() and value == value.to_integral_value():
         return str(int(value))
     return str(value).strip()
 
@@ -27,27 +28,26 @@ def normalize_maintenance_type(value: Any) -> str:
 
 
 def parse_excel_date(value: Any) -> date | None:
-    if value is None or value == "":
+    if value is None or isinstance(value, bool):
         return None
     if isinstance(value, datetime):
         return value.date()
     if isinstance(value, date):
         return value
-    if isinstance(value, (int, float)):
-        return datetime.fromordinal(datetime(1899, 12, 30).toordinal() + int(value)).date()
     try:
+        if isinstance(value, (int, float)):
+            return date.fromordinal(_EXCEL_EPOCH_ORDINAL + int(value))
         return datetime.fromisoformat(str(value)[:10]).date()
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 
 def parse_decimal(value: Any) -> Decimal | None:
     if value is None or value == "":
         return None
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
     text = str(value).replace(",", ".").strip()
     try:
-        return Decimal(text)
+        number = Decimal(text)
     except InvalidOperation:
         return None
+    return number if number.is_finite() else None

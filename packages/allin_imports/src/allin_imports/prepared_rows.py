@@ -1,7 +1,6 @@
 """Private, typed spill files for a confirmed Excel review."""
 
 import gzip
-import hashlib
 import json
 from contextlib import ExitStack, contextmanager
 from datetime import date, datetime, time, timedelta
@@ -13,8 +12,9 @@ from allin_core.source_fingerprints import VERSION as INDEX_VERSION
 from allin_core.source_fingerprints import SourceScopes
 
 from allin_imports.excel_tables import ExcelTableRow, open_excel_table
+from allin_imports.manifest import sha256_file as digest
 
-VERSION = "excel-review-rows-v1"
+VERSION = "excel-review-rows-v2"
 TYPES = {
     "date": date.fromisoformat,
     "datetime": datetime.fromisoformat,
@@ -33,11 +33,6 @@ def encode_cell(value):
     if isinstance(value, Decimal):
         return ["Decimal", str(value)]
     return value
-
-
-def digest(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def prepared_path(folder, spec):

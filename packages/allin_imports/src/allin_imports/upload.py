@@ -4,6 +4,7 @@ import logging
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import ExitStack, nullcontext
+from math import isfinite
 from multiprocessing import get_context
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,6 +12,7 @@ from uuid import UUID
 from zipfile import BadZipFile, ZipFile
 
 from allin_core import normalize_identifier, parse_decimal, parse_excel_date
+from allin_core.erp_events import num as erp_quantity
 
 from allin_imports.excel_tables import open_excel_table, open_workbook
 from allin_imports.prepared_rows import index_path, prepare_rows, prepared_path
@@ -222,19 +224,17 @@ def _inspect_sources(
                     for row in reviewed:
                         count += 1
                         values = row.values
-                        if spec.alias == "Salidas":
-                            site = site_key(values.get("Sede"))
-                            site_counts[site] = site_counts.get(site, 0) + 1
                         valid = True
                         day = None
                         if date_column:
-                            try:
-                                day = parse_excel_date(values.get(date_column))
-                            except (ValueError, OverflowError, TypeError):
-                                day = None
+                            day = parse_excel_date(values.get(date_column))
                             valid = day is not None
                             if day is not None:
                                 last_date = max(last_date, day) if last_date else day
+                        if spec.alias == "Salidas":
+                            site = site_key(values.get("Sede"))
+                            site_counts[site] = site_counts.get(site, 0) + 1
+                            valid = valid and isfinite(erp_quantity(values.get("Cantidad")))
                         if spec.alias in {"Kilometraje", "Flota", "HistoricoPreventivo"}:
                             padron = normalize_identifier(values.get("PADRON"))
                             valid = valid and bool(padron)
@@ -243,7 +243,7 @@ def _inspect_sources(
                                 seen_padrones.add(padron)
                         if spec.alias == "Kilometraje":
                             distance = parse_decimal(values.get("RECORRIDO"))
-                            valid = valid and distance is not None and distance.is_finite()
+                            valid = valid and distance is not None
                         if spec.alias == "HistoricoPreventivo":
                             valid = valid and bool(
                                 normalize_identifier(values.get("TIPO_PREVENTIVO"))

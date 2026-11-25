@@ -36,7 +36,7 @@ def load_and_verify_batch_manifest(batch_dir: Path) -> BatchManifest:
 
     expected_names = set(PILOT_SOURCE_FILENAMES)
     manifest_by_name = {item.file_name: item for item in manifest.files}
-    if set(manifest_by_name) != expected_names:
+    if len(manifest.files) != len(expected_names) or set(manifest_by_name) != expected_names:
         raise ValueError("Los archivos del manifiesto no coinciden con el contrato del piloto.")
 
     for file_name in PILOT_SOURCE_FILENAMES:
@@ -46,18 +46,15 @@ def load_and_verify_batch_manifest(batch_dir: Path) -> BatchManifest:
         fingerprint = manifest_by_name[file_name]
         if source_path.stat().st_size != fingerprint.size_bytes:
             raise ValueError(f"El tamano de {file_name} no coincide con el manifiesto.")
-        if _sha256(source_path) != fingerprint.sha256.lower():
+        if sha256_file(source_path) != fingerprint.sha256.lower():
             raise ValueError(f"La huella SHA-256 de {file_name} no coincide con el manifiesto.")
 
     return manifest
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
+def sha256_file(path: Path) -> str:
     with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def build_batch_manifest(batch_dir: Path) -> BatchManifest:
@@ -69,7 +66,7 @@ def build_batch_manifest(batch_dir: Path) -> BatchManifest:
     files = tuple(
         SourceFingerprint(
             file_name=name,
-            sha256=_sha256(batch_dir / name),
+            sha256=sha256_file(batch_dir / name),
             size_bytes=(batch_dir / name).stat().st_size,
         )
         for name in PILOT_SOURCE_FILENAMES

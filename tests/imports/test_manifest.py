@@ -37,3 +37,14 @@ def test_manifest_detects_modified_source(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="no coincide"):
         load_and_verify_batch_manifest(tmp_path)
+
+
+def test_manifest_rejects_duplicate_source_entries(tmp_path: Path) -> None:
+    for file_name in PILOT_SOURCE_FILENAMES:
+        (tmp_path / file_name).touch()
+    manifest = build_batch_manifest(tmp_path)
+    manifest.files += (manifest.files[0],)
+    (tmp_path / "manifest.json").write_text(manifest.model_dump_json(), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="archivos del manifiesto"):
+        load_and_verify_batch_manifest(tmp_path)

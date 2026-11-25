@@ -15,6 +15,8 @@ from uuid import uuid4
 from openpyxl import load_workbook
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from allin_imports.manifest import sha256_file as sha256
+
 STOCK_HEADERS = (
     "Tipo",
     "Producto",
@@ -33,11 +35,6 @@ SOURCE_FILES = {
     "salidas": "BD_SalidasERP.xlsx",
     "stock": "stock.xlsx",
 }
-
-
-def sha256(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 class CaptureManifest(BaseModel):
@@ -196,10 +193,15 @@ def stage_capture(
             stream.flush()
             os.fsync(stream.fileno())
         final = inbox / manifest.identity
-        if final.exists():
-            verify_packet(final)
-            return final
-        temporary.rename(final)
+        if not final.exists():
+            try:
+                temporary.rename(final)
+            except OSError:
+                if not final.exists():
+                    raise
+            else:
+                return final
+        verify_packet(final)
         return final
     finally:
         if temporary.exists():

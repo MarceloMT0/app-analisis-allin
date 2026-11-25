@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, model_validator
 
+from allin_contracts.operations import AuditReason
+
 
 class InterventionItem(BaseModel):
     component: str = Field(min_length=1, max_length=300)
@@ -56,4 +58,4 @@ class InterventionWrite(BaseModel):
 
 class InterventionCancel(BaseModel):
     expected_version: int = Field(ge=1)
-    reason: str = Field(min_length=3, max_length=2000)
+    reason: AuditReason

@@ -1,4 +1,5 @@
 from datetime import date
+from uuid import UUID
 
 import pytest
 from allin_contracts import (
@@ -7,6 +8,13 @@ from allin_contracts import (
     MaintenanceRecordCreate,
     MaintenanceStatus,
 )
+from allin_contracts.alerts import AlertSettingsWrite
+from allin_contracts.components import (
+    ComponentUndoWrite,
+    PlanSequenceIntervalRestoreWrite,
+    PlanSequenceIntervalWrite,
+)
+from allin_contracts.interventions import InterventionCancel
 from pydantic import ValidationError
 
 
@@ -39,9 +47,7 @@ def test_execution_observation_is_trimmed():
         maintenance_type="MP2",
         performed_on=date(2026, 9, 3),
         work_order="OT-100",
-        execution_items=[
-            {"source_row": 12, "completed": False, "observation": "  No llegó  "}
-        ],
+        execution_items=[{"source_row": 12, "completed": False, "observation": "  No llegó  "}],
     )
     assert record.execution_items[0].observation == "No llegó"
 
@@ -65,3 +71,41 @@ def test_dismissed_alert_requires_reason() -> None:
         dismissal_reason="No corresponde al padron.",
     )
     assert action.dismissal_reason == "No corresponde al padron."
+
+
+@pytest.mark.parametrize(
+    "contract,fields",
+    [
+        (InterventionCancel, {"expected_version": 1}),
+        (AlertSettingsWrite, {"simulation_id": UUID(int=1)}),
+        (ComponentUndoWrite, {"expected_version": 1}),
+        (
+            PlanSequenceIntervalWrite,
+            {
+                "family": "F1",
+                "current_maintenance": "MP1",
+                "next_maintenance": "MP2",
+                "interval_km": 1000,
+            },
+        ),
+        (
+            PlanSequenceIntervalRestoreWrite,
+            {
+                "family": "F1",
+                "current_maintenance": "MP1",
+                "next_maintenance": "MP2",
+                "expected_version": 1,
+            },
+        ),
+    ],
+)
+def test_audited_operation_requires_reason_after_stripping_whitespace(contract, fields):
+    with pytest.raises(ValidationError, match="reason"):
+        contract(reason=" \t  ", **fields)
+
+    with pytest.raises(ValidationError, match="reason"):
+        contract(reason="  OK  ", **fields)
+
+    assert (
+        contract(reason="  Corrección de registro  ", **fields).reason == "Corrección de registro"
+    )

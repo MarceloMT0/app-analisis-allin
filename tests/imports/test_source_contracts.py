@@ -1,4 +1,10 @@
+from datetime import date
+
+import pytest
 from allin_imports import PILOT_SOURCE_FILENAMES, PREVENTIVOS_SOURCE_SPECS
+from allin_imports.upload import inspect_sources
+from openpyxl import Workbook
+from openpyxl.worksheet.table import Table
 
 
 def test_preventivos_uses_seven_xlsx_files_and_ten_logical_sources() -> None:
@@ -6,3 +12,30 @@ def test_preventivos_uses_seven_xlsx_files_and_ten_logical_sources() -> None:
     assert len(PREVENTIVOS_SOURCE_SPECS) == 10
     assert all(name.endswith(".xlsx") for name in PILOT_SOURCE_FILENAMES)
     assert len({source.table_name for source in PREVENTIVOS_SOURCE_SPECS}) == 10
+
+
+@pytest.mark.parametrize(
+    ("movement_date", "quantity"), [(True, 1), (date(2026, 11, 12), "Infinity")]
+)
+def test_excel_review_reports_invalid_movement_before_confirmation(
+    tmp_path, movement_date, quantity
+):
+    sales = next(spec for spec in PREVENTIVOS_SOURCE_SPECS if spec.alias == "Salidas")
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(sales.required_columns)
+    sheet.append([movement_date, "OT1", "A.N", "Producto", quantity, "888"])
+    sheet.append([date(2026, 11, 11), "OT2", "A.N", "Producto", "-1", "888"])
+    sheet.add_table(Table(displayName=sales.table_name, ref="A1:F3"))
+    workbook.save(tmp_path / sales.file_name)
+    workbook.close()
+    reused_tables = {spec.alias: {} for spec in PREVENTIVOS_SOURCE_SPECS if spec != sales}
+
+    report = inspect_sources(tmp_path, {}, reused_tables=reused_tables)
+
+    assert report["errors"] == [
+        "Salidas: 1 filas incompletas o invalidas. Revisar filas de Excel: 2. "
+        "Comprueba fechas, padrones y valores guardados (no solo formulas)."
+    ]
+    report_table = next(table for table in report["tables"] if table.get("source") == "Salidas")
+    assert report_table["last_valid_date"] == "2026-11-11"

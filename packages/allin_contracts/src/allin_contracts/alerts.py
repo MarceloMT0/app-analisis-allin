@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from allin_contracts.operations import AuditReason
+
 AlertKind = Literal["incompatibility", "liquid", "repeated", "overdue"]
 
 
@@ -34,7 +36,7 @@ class AlertThresholds(BaseModel):
 class AlertSettingsWrite(BaseModel):
     expected_version: int | None = Field(default=None, ge=1)
     thresholds: AlertThresholds | None = None
-    reason: str = Field(min_length=3, max_length=2000)
+    reason: AuditReason
     simulation_id: UUID
 
 

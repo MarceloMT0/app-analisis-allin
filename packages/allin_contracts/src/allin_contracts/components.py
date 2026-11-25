@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from allin_contracts.operations import AuditReason
+
 
 class ComponentPlanUsageRead(BaseModel):
     source_row: int
@@ -73,11 +75,11 @@ class PlanSequenceIntervalWrite(BaseModel):
     current_maintenance: str = Field(min_length=1, max_length=30)
     next_maintenance: str = Field(min_length=1, max_length=30)
     interval_km: float = Field(gt=0, le=10_000_000)
-    reason: str = Field(min_length=3, max_length=2_000)
+    reason: AuditReason
     expected_version: int | None = Field(default=None, ge=1)
     recalculate: bool = True
 
-    @field_validator("family", "current_maintenance", "next_maintenance", "reason")
+    @field_validator("family", "current_maintenance", "next_maintenance")
     @classmethod
     def strip_sequence_text(cls, value: str) -> str:
         return value.strip()
@@ -87,11 +89,11 @@ class PlanSequenceIntervalRestoreWrite(BaseModel):
     family: str = Field(min_length=1, max_length=200)
     current_maintenance: str = Field(min_length=1, max_length=30)
     next_maintenance: str = Field(min_length=1, max_length=30)
-    reason: str = Field(min_length=3, max_length=2_000)
+    reason: AuditReason
     expected_version: int = Field(ge=1)
     recalculate: bool = True
 
-    @field_validator("family", "current_maintenance", "next_maintenance", "reason")
+    @field_validator("family", "current_maintenance", "next_maintenance")
     @classmethod
     def strip_restore_text(cls, value: str) -> str:
         return value.strip()
@@ -459,13 +461,8 @@ class ComponentCorrectionWrite(BaseModel):
 
 class ComponentUndoWrite(BaseModel):
     expected_version: int = Field(ge=1)
-    reason: str = Field(min_length=3, max_length=2_000)
+    reason: AuditReason
     recalculate: bool = True
-
-    @field_validator("reason")
-    @classmethod
-    def strip_reason(cls, value: str) -> str:
-        return value.strip()
 
 
 class ComponentHistoryRead(BaseModel):
