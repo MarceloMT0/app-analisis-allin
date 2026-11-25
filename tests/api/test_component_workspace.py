@@ -1,7 +1,7 @@
 import pytest
 from allin_persistence import ComponentWorkspaceSettings, ImportedSourceRow, RecalculationJob
 from allin_persistence.component_workspace import operational_frequencies
-from sqlalchemy import select
+from sqlalchemy import event, select
 from test_compatibility_api import db as db
 from test_compatibility_api import request
 
@@ -25,14 +25,38 @@ def change(**kwargs):
     return response.json()
 
 
-def create_variant():
+def create_variant(name="ACEITE 15W40"):
     response = request(
         "POST",
         "/preventivos/componentes/compatibilidades/variantes",
-        json={**SCOPE, "name": "ACEITE 15W40", "alternatives": []},
+        json={**SCOPE, "name": name, "alternatives": []},
     )
     assert response.status_code == 201, response.text
     return response.json()
+
+
+def test_workspace_reads_variant_keywords_only_for_suggestions(db):
+    factory, _, _ = db
+    variants = [create_variant(name)["id"] for name in ("ACEITE 15W40", "ACEITE 5W30")]
+    statements = []
+
+    def track(connection, cursor, statement, parameters, context, executemany):
+        if "operation_variant_keywords" in statement:
+            statements.append(statement)
+
+    with factory() as session:
+        engine = session.get_bind()
+    event.listen(engine, "before_cursor_execute", track)
+    try:
+        response = request("GET", BASE + "/configuracion", params=SCOPE)
+        assert response.status_code == 200, response.text
+        assert set(variants).issubset(response.json()["frequency_results"])
+        assert not statements
+        response = request("GET", BASE + "/bandeja", params=SCOPE)
+        assert response.status_code == 200, response.text
+        assert len(statements) <= 1
+    finally:
+        event.remove(engine, "before_cursor_execute", track)
 
 
 def test_current_frequency_hierarchy_restore_concurrency_and_worker_input(db):

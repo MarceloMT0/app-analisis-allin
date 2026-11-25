@@ -66,25 +66,23 @@ router = APIRouter(prefix="/preventivos/componentes/mesa", tags=["componentes"])
 
 def _component_scope(session, batch, component, system):
     groups, items = _cached_component_snapshot(session, batch)
-    group = next((g for g in groups if g.component == normalized(component)), None)
+    component_key = normalized(component)
+    group = next((g for g in groups if g.component == component_key), None)
     if group is None:
         raise HTTPException(404, "Componente no encontrado.")
     if system is None and len(group.systems) > 1:
         raise HTTPException(422, "Selecciona el sistema del componente.")
     system = normalized(system) if system is not None else group.system
-    valid_systems = {
-        normalized(item.effective_system)
+    matching = [
+        (normalized(item.effective_system), item)
         for item in items
-        if normalized(item.effective_component) == group.component
-    } or set(group.systems)
+        if normalized(item.effective_component) == component_key
+    ]
+    valid_systems = {system_key for system_key, _ in matching} or set(group.systems)
     if system not in valid_systems:
         raise HTTPException(409, "El sistema cambió. Actualiza el componente.")
-    return {
-        item.code: item
-        for item in items
-        if normalized(item.effective_component) == normalized(component)
-        and normalized(item.effective_system) == system
-    }
+    return {item.code: item for system_key, item in matching if system_key == system}
+
 
 
 _minimum_import_cache = CompiledReadCache()
@@ -275,19 +273,18 @@ def recent_outputs(
 
 
 def settings_read(row):
+    frequency = getattr(row, "default_frequency_km", None)
     return {
-        "ficha_tracking": row.ficha_tracking if row else None,
-        "version": row.version if row else None,
-        "keywords": row.keywords if row else [],
-        "dismissed_codes": row.dismissed_codes if row else [],
-        "default_alternatives": row.default_alternatives if row else [],
-        "consumption_policy": row.consumption_policy if row else None,
-        "default_frequency_km": float(row.default_frequency_km)
-        if row and row.default_frequency_km is not None
-        else None,
-        "variant_frequencies": row.variant_frequencies if row else {},
-        "code_frequencies": row.code_frequencies if row else {},
-        "frequency_exceptions": row.frequency_exceptions if row else {},
+        "ficha_tracking": getattr(row, "ficha_tracking", None),
+        "version": getattr(row, "version", None),
+        "keywords": getattr(row, "keywords", []),
+        "dismissed_codes": getattr(row, "dismissed_codes", []),
+        "default_alternatives": getattr(row, "default_alternatives", []),
+        "consumption_policy": getattr(row, "consumption_policy", None),
+        "default_frequency_km": float(frequency) if frequency is not None else None,
+        "variant_frequencies": getattr(row, "variant_frequencies", {}),
+        "code_frequencies": getattr(row, "code_frequencies", {}),
+        "frequency_exceptions": getattr(row, "frequency_exceptions", {}),
         "family_frequencies": {},
     }
 
@@ -349,22 +346,138 @@ def _imported_tracking_scopes(session, batch):
     )
 
 
+def _suggestion_candidates(session, batch, catalog, query):
+    candidates = [
+        item for item in catalog if item.status == "unclassified" and not item.effective_component
+    ]
+    if not candidates:
+        return []
+    evidence = _erp_descriptions_for_codes(session, batch, {item.code for item in candidates})
+    policies = dict(
+        session.execute(select(CompatibilityPolicy.code, CompatibilityPolicy.version)).all()
+    )
+    thin = []
+    matcher = text_search(query)
+    for item in candidates:
+        descriptions = [
+            {"description": value.description, "source": "Salidas ERP"}
+            for value in evidence.get(item.code, [])
+        ]
+        if item.erp_name:
+            descriptions.append({"description": item.erp_name, "source": "Maestro/Plan"})
+        if not matcher.matches_fields(
+            [item.code, *(d["description"] for d in descriptions)], joined=True
+        ):
+            continue
+        thin.append(
+            {
+                "code": item.code,
+                "description": descriptions[0]["description"] if descriptions else item.code,
+                "descriptions": descriptions,
+                "classification_version": item.classification_version,
+                "policy_version": policies.get(item.code),
+                "is_active": item.is_active,
+                "activity_version": item.activity_version,
+            }
+        )
+    return thin
+
+
+def _inbox_suggestions(session, batch, catalog, settings, variants, query, view):
+    thin = _suggestion_candidates(session, batch, catalog, query)
+    patterns = {"component": settings["keywords"]}
+    if thin and variants:
+        keywords = dict(
+            session.execute(
+                select(VariantKeywords.variant_id, VariantKeywords.patterns).where(
+                    VariantKeywords.variant_id.in_([variant.id for variant in variants])
+                )
+            ).all()
+        )
+        patterns.update({str(v.id): keywords.get(v.id, []) for v in variants})
+    items = unified_suggestions(thin, patterns, settings["dismissed_codes"])
+    counts = {
+        "all": len(items),
+        "suggested": sum(bool(i["destinations"]) and not i["dismissed"] for i in items),
+        "discarded": sum(i["dismissed"] for i in items),
+    }
+    if view == "suggested":
+        items = [i for i in items if i["destinations"] and not i["dismissed"]]
+    elif view == "discarded":
+        items = [i for i in items if i["dismissed"]]
+    return items, counts
+
+
+def _legacy_frequencies(detail):
+    legacy = uniform_frequency(
+        [f.frequency_km if not f.conflicting else None for f in detail.frequencies]
+    )
+    if not detail.is_in_plan and detail.independent_policy:
+        legacy = detail.independent_policy.default_frequency_km
+    legacy_codes = {}
+    code_rules = {}
+    policy = detail.independent_policy
+    if policy and policy.vary_by_code and not policy.vary_by_family:
+        for rule in policy.frequency_rules:
+            code_rules.setdefault(rule.code, rule.frequency_km)
+    for code in detail.codes:
+        values = [u.frequency_km for u in code.item.plan_usages if "CAMBIO" in u.activity_types]
+        fallback = uniform_frequency(values) if detail.is_in_plan else legacy
+        legacy_codes[code.item.code] = code_rules.get(code.item.code, fallback)
+    return legacy, legacy_codes
+
+
+def _frequency_result(settings, fallback, code="", variant_id=None):
+    value, origin = resolve_frequency(settings, code, variant_id, fallback)
+    parent = (
+        {**settings, "code_frequencies": {}} if code else {**settings, "variant_frequencies": {}}
+    )
+    inherited, inherited_origin = resolve_frequency(
+        parent, "", variant_id if code else None, fallback
+    )
+    return {
+        "km": value,
+        "origin": origin,
+        "inherited_km": inherited,
+        "inherited_origin": inherited_origin,
+    }
+
+
+def _frequency_results(session, subject, settings, variants, legacy, legacy_codes):
+    results = {"component": _frequency_result(settings, legacy)}
+    for variant in variants:
+        key = str(variant.id)
+        results[key] = _frequency_result(settings, legacy, variant_id=key)
+    assignments = {}
+    if subject:
+        pairs = session.execute(
+            select(CompatibilityPolicy.code, CompatibilityPolicy.variant_id).where(
+                CompatibilityPolicy.subject_id == subject.id,
+                CompatibilityPolicy.variant_id.is_not(None),
+            )
+        )
+        assignments = {code: str(variant_id) for code, variant_id in pairs}
+    for code, fallback in legacy_codes.items():
+        results[code] = _frequency_result(settings, fallback, code, assignments.get(code))
+    return results
+
+
 def _workspace_read(
     component: str,
     session: DatabaseSession,
     system: str | None = None,
     query: str = "",
     view: str = "suggested",
-    offset: int = Query(default=0, ge=0),
+    offset: int = 0,
     limit: int = 25,
     section: str = "all",
 ):
     batch = _latest_batch(session)
-    groups, _ = _cached_component_snapshot(session, batch)
-    group = next((g for g in groups if g.component == normalized(component)), None)
+    groups, catalog = _cached_component_snapshot(session, batch)
+    component_key = normalized(component)
+    group = next((g for g in groups if g.component == component_key), None)
     if group is None:
         raise HTTPException(404, "Componente controlado no encontrado.")
-    detail = _controlled_detail(session, batch, component) if section != "inbox" else None
     system = (
         normalized(system)
         if system is not None
@@ -382,61 +495,9 @@ def _workspace_read(
         if subject
         else []
     )
-    patterns = {"component": settings["keywords"]}
-    patterns.update(
-        {
-            str(v.id): (
-                session.get(VariantKeywords, v.id).patterns
-                if session.get(VariantKeywords, v.id)
-                else []
-            )
-            for v in variants
-        }
-    )
     items, counts = [], {"all": 0, "suggested": 0, "discarded": 0}
     if section != "configuration":
-        _, catalog = _cached_component_snapshot(session, batch)
-        candidates = [
-            item
-            for item in catalog
-            if item.status == "unclassified" and not item.effective_component
-        ]
-        evidence = _erp_descriptions_for_codes(session, batch, {item.code for item in candidates})
-        policies = {p.code: p.version for p in session.scalars(select(CompatibilityPolicy))}
-        thin = []
-        matcher = text_search(query)
-        for item in candidates:
-            descriptions = [
-                {"description": value.description, "source": "Salidas ERP"}
-                for value in evidence.get(item.code, [])
-            ]
-            if item.erp_name:
-                descriptions.append({"description": item.erp_name, "source": "Maestro/Plan"})
-            if not matcher.matches_fields(
-                [item.code, *(d["description"] for d in descriptions)], joined=True
-            ):
-                continue
-            thin.append(
-                {
-                    "code": item.code,
-                    "description": descriptions[0]["description"] if descriptions else item.code,
-                    "descriptions": descriptions,
-                    "classification_version": item.classification_version,
-                    "policy_version": policies.get(item.code),
-                    "is_active": item.is_active,
-                    "activity_version": item.activity_version,
-                }
-            )
-        items = unified_suggestions(thin, patterns, settings["dismissed_codes"])
-        counts = {
-            "all": len(items),
-            "suggested": sum(bool(i["destinations"]) and not i["dismissed"] for i in items),
-            "discarded": sum(i["dismissed"] for i in items),
-        }
-        if view == "suggested":
-            items = [i for i in items if i["destinations"] and not i["dismissed"]]
-        elif view == "discarded":
-            items = [i for i in items if i["dismissed"]]
+        items, counts = _inbox_suggestions(session, batch, catalog, settings, variants, query, view)
     base = {
         "items": items[offset : offset + limit],
         "total": len(items),
@@ -448,61 +509,9 @@ def _workspace_read(
     }
     if section == "inbox":
         return base
-    legacy = uniform_frequency(
-        [f.frequency_km if not f.conflicting else None for f in detail.frequencies]
-    )
-    if not detail.is_in_plan and detail.independent_policy:
-        legacy = detail.independent_policy.default_frequency_km
-    legacy_codes = {}
-    for code in detail.codes:
-        values = [u.frequency_km for u in code.item.plan_usages if "CAMBIO" in u.activity_types]
-        fallback = uniform_frequency(values) if detail.is_in_plan else legacy
-        if (
-            detail.independent_policy
-            and detail.independent_policy.vary_by_code
-            and not detail.independent_policy.vary_by_family
-        ):
-            fallback = next(
-                (
-                    r.frequency_km
-                    for r in detail.independent_policy.frequency_rules
-                    if r.code == code.item.code
-                ),
-                fallback,
-            )
-        legacy_codes[code.item.code] = fallback
-    frequency_results = {}
-    assignments = {p.code: p for p in session.scalars(select(CompatibilityPolicy))}
-
-    def frequency_result(key, code="", variant_id=None, fallback=legacy):
-        value, origin = resolve_frequency(settings, code, variant_id, fallback)
-        parent = (
-            {**settings, "code_frequencies": {}}
-            if code
-            else {**settings, "variant_frequencies": {}}
-        )
-        inherited, inherited_origin = resolve_frequency(
-            parent, "", variant_id if code else None, fallback
-        )
-        frequency_results[key] = {
-            "km": value,
-            "origin": origin,
-            "inherited_km": inherited,
-            "inherited_origin": inherited_origin,
-        }
-
-    frequency_result("component")
-    for variant in variants:
-        frequency_result(str(variant.id), variant_id=str(variant.id))
-    for item in detail.codes:
-        policy = assignments.get(item.item.code)
-        variant_id = (
-            str(policy.variant_id)
-            if policy and subject and policy.subject_id == subject.id and policy.variant_id
-            else None
-        )
-        frequency_result(item.item.code, item.item.code, variant_id, legacy_codes[item.item.code])
-    imported_tracking = (normalized(component), system) in _imported_tracking_scopes(session, batch)
+    detail = _controlled_detail(session, batch, component)
+    legacy, legacy_codes = _legacy_frequencies(detail)
+    imported_tracking = (component_key, system) in _imported_tracking_scopes(session, batch)
     return {
         "settings": settings,
         "tracking": {
@@ -512,16 +521,12 @@ def _workspace_read(
             "imported_enabled": imported_tracking,
             "source": "configuration" if row and row.ficha_tracking is not None else "imported",
         },
-        "frequency_results": frequency_results,
+        "frequency_results": _frequency_results(
+            session, subject, settings, variants, legacy, legacy_codes
+        ),
         "legacy_frequency_km": legacy,
         "legacy_code_frequencies": legacy_codes,
-        "items": items[offset : offset + limit],
-        "total": len(items),
-        "counts": counts,
-        "offset": offset,
-        "limit": limit,
-        "batch_key": batch.batch_key,
-        "subject_id": str(subject.id) if subject else None,
+        **base,
         "publication": _publication(session, batch, "preventive_status")[1],
     }
 
