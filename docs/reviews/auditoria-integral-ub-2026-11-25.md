@@ -139,6 +139,13 @@ cinco cambios simulados en la recuperación del worker y los 16 de los dos
 lectores web corregidos. El contraste completo y parcial de Preventivos
 pasó en PostgreSQL 17 después de las correcciones del worker.
 
+El barrido completo de los dos módulos del worker ejecutó todas las
+mutaciones que inventarió, incluidas las de líneas sin cobertura previa.
+En el bloqueo las pruebas detectaron 4 de 4 y en la caché detectaron 26
+de 63. Las cuatro del decodificador quedaron detectadas. Quedaron 37
+supervivientes en el módulo de caché, entre ellos cambios en tiempos,
+contadores y selección de artefactos. Aún requieren clasificación.
+
 ### Verificación posterior
 
 | Corte | Pruebas Python | Playwright instrumentado | CRAP ≥10 | Pares de Dryer ≥0,80 |
@@ -157,7 +164,10 @@ en Vite y se aprobaron 340 en la primera pasada y 11 en un reintento serial
 tras tiempos de espera de navegación inicial. El build y el formato de
 ese mismo árbol pasaron.
 
-En `3206b95` pasaron las 953 pruebas Python de la suite. Para `d048af2` se
+En `3206b95` pasaron las 953 pruebas Python de la suite instrumentada.
+En `1fe7051` pasaron las 958 pruebas de la suite sin instrumentación. El
+último cambio de pruebas añade tres casos al indicador de kilometraje y el
+archivo completo que los contiene pasó sus 26 pruebas. Para `d048af2` se
 consolidó esa cobertura con los resultados dirigidos de Compatibilidad,
 respaldo, Panel, worker y navegador, usando solo archivos de código fuente
 idénticos a los ejecutados. De 2.302 funciones, 263 marcaron CRAP 10 o más.
