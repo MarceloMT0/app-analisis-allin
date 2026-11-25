@@ -14,13 +14,20 @@ from allin_persistence import Actor, AuditEvent, ExcelImportJob
 from allin_persistence.office_models import SourceCapture, StockRow, StockSnapshot
 from allin_persistence.publications import latest_batch
 from allin_persistence.stock import enqueue_stock
-from sqlalchemy import insert, select
+from sqlalchemy import and_, insert, or_, select
 
 from allin_worker.calculate_preventivos import worker_resources
 from allin_worker.capacity import check_capacity
 from allin_worker.worker_lock import worker_lock
 
 SYSTEM_ACTOR = UUID("00000000-0000-0000-0000-000000000002")
+DAILY_SOURCES = ("kilometraje", "salidas")
+
+
+def _ensure_system_actor(db):
+    if db.get(Actor, SYSTEM_ACTOR) is None:
+        db.add(Actor(id=SYSTEM_ACTOR, display_name="Actualizacion diaria appAllin"))
+        db.flush()
 
 
 def ingest_packet(db, folder: Path):
@@ -28,9 +35,7 @@ def ingest_packet(db, folder: Path):
     existing = db.scalar(select(SourceCapture).where(SourceCapture.identity == manifest.identity))
     if existing:
         return existing
-    if db.get(Actor, SYSTEM_ACTOR) is None:
-        db.add(Actor(id=SYSTEM_ACTOR, display_name="Actualizacion diaria appAllin"))
-        db.flush()
+    _ensure_system_actor(db)
     capture = SourceCapture(
         identity=manifest.identity,
         source=manifest.source,
@@ -88,10 +93,38 @@ def ingest_packet(db, folder: Path):
     return capture
 
 
+def _captures_to_sync(db):
+    capture, job = SourceCapture, ExcelImportJob
+    return db.execute(
+        select(capture, job)
+        .join(job, job.id == capture.job_id)
+        .where(
+            or_(
+                job.status == "ready",
+                and_(
+                    job.status.in_(("completed", "unchanged")),
+                    or_(
+                        capture.status != "published",
+                        capture.loaded_at.is_(None),
+                        capture.published_at.is_distinct_from(job.completed_at),
+                    ),
+                ),
+                and_(
+                    job.status.in_(("failed", "cancelled")),
+                    or_(
+                        capture.status != "review_required",
+                        capture.error.is_distinct_from(job.error_message),
+                    ),
+                ),
+                and_(job.status == "importing", capture.status != "loading"),
+            )
+        )
+    )
+
+
 def _synchronize(db):
     published = False
-    for capture in db.scalars(select(SourceCapture).where(SourceCapture.job_id.is_not(None))):
-        job = db.get(ExcelImportJob, capture.job_id)
+    for capture, job in _captures_to_sync(db):
         if job.status == "ready":
             if job.report.get("warnings") or job.report.get("errors"):
                 capture.status = "review_required"
@@ -100,7 +133,7 @@ def _synchronize(db):
                 job.confirmed_at = datetime.now(UTC)
                 capture.status = "queued"
         elif job.status in {"completed", "unchanged"}:
-            published = published or capture.status != "published"
+            published |= capture.status != "published"
             capture.status = "published"
             capture.loaded_at = capture.loaded_at or job.completed_at
             capture.published_at = job.completed_at
@@ -110,6 +143,109 @@ def _synchronize(db):
         elif job.status == "importing":
             capture.status = "loading"
     return published
+
+
+def _quarantine_packet(shared, folder, error):
+    # Preserve evidence; one corrupt packet must not starve other jobs.
+    quarantine = shared / "bridge/quarantine"
+    quarantine.mkdir(exist_ok=True)
+    if folder.is_symlink() or folder.resolve().parent != (shared / "bridge/inbox").resolve():
+        raise ValueError("Bandeja fuera de la ruta autorizada.") from None
+    report = {
+        "identity": folder.name,
+        "error_type": type(error).__name__,
+        "detected_at": datetime.now(UTC).isoformat(),
+    }
+    destination = quarantine / (folder.name + "-" + uuid4().hex)
+    folder.rename(destination)
+    (destination / "rejection.json").write_text(json.dumps(report), "utf-8")
+
+
+def _ingest_inbox(db, shared, enabled):
+    for folder in sorted((shared / "bridge/inbox").glob("[a-f0-9]" * 64)):
+        if db.scalar(select(SourceCapture.id).where(SourceCapture.identity == folder.name)):
+            continue
+        # Keep space for a new complete publication, plus a local recovery copy.
+        if not check_capacity(db, shared):
+            return False
+        try:
+            policy_manifest = CaptureManifest.model_validate_json(
+                (folder / "capture.json").read_text("utf-8")
+            )
+            if policy_manifest.source not in enabled:
+                continue
+            ingest_packet(db, folder)
+            db.commit()
+        except (ValueError, OSError) as error:
+            db.rollback()
+            _quarantine_packet(shared, folder, error)
+    return True
+
+
+def _verified_daily_pair(db, shared, enabled):
+    status_file = shared / "bridge/bridge-status.json"
+    if not set(DAILY_SOURCES).issubset(enabled) or not status_file.exists():
+        return ()
+    statuses = json.loads(status_file.read_text("utf-8"))
+    target = datetime.now(ZoneInfo("America/Lima")).date() - timedelta(days=1)
+    pair = []
+    for source in DAILY_SOURCES:
+        status = statuses.get(source, {})
+        if status.get("status") != "verified" or status.get("target_day") != str(target):
+            return ()
+        capture = db.scalar(
+            select(SourceCapture).where(SourceCapture.identity == status.get("identity"))
+        )
+        if not capture or capture.status not in {"verified", "published"}:
+            return ()
+        pair.append(capture)
+    return () if all(capture.status == "published" for capture in pair) else pair
+
+
+def _create_daily_review(db, source_root, base_id, pair):
+    _ensure_system_actor(db)
+    job_id = uuid4()
+    folder = job_directory(source_root, job_id)
+    folder.mkdir(parents=True)
+    files = {}
+    for capture in pair:
+        packet = Path(capture.packet_path)
+        manifest = verify_packet(packet)
+        shutil.copyfile(packet / manifest.file_name, folder / manifest.file_name)
+        files[manifest.file_name] = {
+            "sha256": manifest.sha256,
+            "size_bytes": manifest.size_bytes,
+        }
+    db.add(
+        ExcelImportJob(
+            id=job_id,
+            base_batch_id=base_id,
+            status="queued",
+            selected_files=list(files),
+            uploaded_files=files,
+            report={},
+            requested_by=SYSTEM_ACTOR,
+        )
+    )
+    db.flush()
+    for capture in pair:
+        capture.job_id = job_id
+        capture.status = "queued"
+
+
+def _enqueue_daily_pair(db, shared, source_root, pair):
+    if db.scalar(
+        select(ExcelImportJob.id)
+        .where(ExcelImportJob.status.in_(("queued", "validating", "approved", "importing")))
+        .limit(1)
+    ):
+        return False
+    base = latest_batch(db)
+    if base is None or not check_capacity(db, shared):
+        return False
+    _create_daily_review(db, source_root, base.id, pair)
+    db.commit()
+    return True
 
 
 def process_office_ingestion(database_url: str, shared: Path, source_root: Path) -> bool:
@@ -124,99 +260,7 @@ def process_office_ingestion(database_url: str, shared: Path, source_root: Path)
             if _synchronize(db):
                 check_capacity(db, shared)
             db.commit()
-            for folder in sorted((shared / "bridge/inbox").glob("[a-f0-9]" * 64)):
-                if db.scalar(select(SourceCapture.id).where(SourceCapture.identity == folder.name)):
-                    continue
-                # Keep space for a new complete publication, plus a local recovery copy.
-                if not check_capacity(db, shared):
-                    return False
-                try:
-                    policy_manifest = CaptureManifest.model_validate_json(
-                        (folder / "capture.json").read_text("utf-8")
-                    )
-                    if policy_manifest.source not in enabled:
-                        continue
-                    ingest_packet(db, folder)
-                    db.commit()
-                except (ValueError, OSError) as error:
-                    db.rollback()
-                    # Preserve evidence; one corrupt packet must not starve other jobs.
-                    quarantine = shared / "bridge/quarantine"
-                    quarantine.mkdir(exist_ok=True)
-                    if (
-                        folder.is_symlink()
-                        or folder.resolve().parent != (shared / "bridge/inbox").resolve()
-                    ):
-                        raise ValueError("Bandeja fuera de la ruta autorizada.") from None
-                    report = {
-                        "identity": folder.name,
-                        "error_type": type(error).__name__,
-                        "detected_at": datetime.now(UTC).isoformat(),
-                    }
-                    destination = quarantine / (folder.name + "-" + uuid4().hex)
-                    folder.rename(destination)
-                    (destination / "rejection.json").write_text(json.dumps(report), "utf-8")
-            status_file = shared / "bridge/bridge-status.json"
-            if not {"kilometraje", "salidas"}.issubset(enabled):
+            if not _ingest_inbox(db, shared, enabled):
                 return False
-            if not status_file.exists():
-                return False
-            statuses = json.loads(status_file.read_text("utf-8"))
-            target = datetime.now(ZoneInfo("America/Lima")).date() - timedelta(days=1)
-            pair = []
-            for source in ("kilometraje", "salidas"):
-                status = statuses.get(source, {})
-                if status.get("status") != "verified" or status.get("target_day") != str(target):
-                    return False
-                capture = db.scalar(
-                    select(SourceCapture).where(SourceCapture.identity == status.get("identity"))
-                )
-                if not capture or capture.status not in {"verified", "published"}:
-                    return False
-                pair.append(capture)
-            if all(capture.status == "published" for capture in pair):
-                return False
-            if db.scalar(
-                select(ExcelImportJob.id).where(
-                    ExcelImportJob.status.in_(["queued", "validating", "approved", "importing"])
-                )
-            ):
-                return False
-            base = latest_batch(db)
-            if not base:
-                return False
-            if not check_capacity(db, shared):
-                return False
-            if db.get(Actor, SYSTEM_ACTOR) is None:
-                db.add(Actor(id=SYSTEM_ACTOR, display_name="Actualizacion diaria appAllin"))
-                db.flush()
-            job_id = uuid4()
-            folder = job_directory(source_root, job_id)
-            folder.mkdir(parents=True)
-            files = {}
-            for capture in pair:
-                manifest = verify_packet(Path(capture.packet_path))
-                shutil.copyfile(
-                    Path(capture.packet_path) / manifest.file_name, folder / manifest.file_name
-                )
-                files[manifest.file_name] = {
-                    "sha256": manifest.sha256,
-                    "size_bytes": manifest.size_bytes,
-                }
-            db.add(
-                ExcelImportJob(
-                    id=job_id,
-                    base_batch_id=base.id,
-                    status="queued",
-                    selected_files=list(files),
-                    uploaded_files=files,
-                    report={},
-                    requested_by=SYSTEM_ACTOR,
-                )
-            )
-            db.flush()
-            for capture in pair:
-                capture.job_id = job_id
-                capture.status = "queued"
-            db.commit()
-            return True
+            pair = _verified_daily_pair(db, shared, enabled)
+            return bool(pair) and _enqueue_daily_pair(db, shared, source_root, pair)

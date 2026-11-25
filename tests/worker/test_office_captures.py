@@ -1,11 +1,14 @@
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from uuid import uuid4
 
 import pytest
 from allin_imports.captures import STOCK_HEADERS, stage_capture, verify_packet
 from allin_persistence import (
+    Actor,
     Base,
     CalculationRun,
+    ExcelImportJob,
     ImportBatch,
     RecalculationJob,
     build_session_factory,
@@ -13,7 +16,7 @@ from allin_persistence import (
 from allin_persistence.office_models import SourceCapture, StockRow, StockSnapshot
 from allin_worker.office_ingestion import ingest_packet
 from openpyxl import Workbook
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, event, func, select
 
 
 def test_stock_is_exact_idempotent_and_transactional(tmp_path):
@@ -134,6 +137,83 @@ def test_corrupt_packet_is_quarantined_and_other_stock_can_continue(tmp_path):
     with build_session_factory(engine)() as db:
         assert db.scalar(select(func.count()).select_from(StockSnapshot)) == 1
     assert len(list((shared / "bridge/quarantine").glob("*/rejection.json"))) == 1
+
+
+def test_capture_sync_reads_only_unsynchronized_captures_in_one_query(tmp_path, monkeypatch):
+    from allin_worker import office_ingestion as worker
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    factory = build_session_factory(engine)
+    monkeypatch.setattr(worker, "worker_resources", lambda _: (engine, factory))
+    monkeypatch.setattr(worker, "check_capacity", lambda *_: True)
+    now = datetime.now(UTC)
+    with factory.begin() as session:
+        actor = Actor(id=uuid4(), display_name="QA")
+        session.add(actor)
+
+        def add(job_status, capture_status, **fields):
+            job_id = uuid4()
+            capture_id = uuid4()
+            session.add(
+                ExcelImportJob(
+                    id=job_id,
+                    selected_files=[],
+                    status=job_status,
+                    completed_at=now,
+                    error_message="missing rows" if job_status == "failed" else None,
+                    requested_by=actor.id,
+                )
+            )
+            session.add(
+                SourceCapture(
+                    id=capture_id,
+                    identity=capture_id.hex,
+                    source="salidas",
+                    target_day=now.date(),
+                    captured_at=now,
+                    status=capture_status,
+                    manifest={},
+                    packet_path="synthetic",
+                    job_id=job_id,
+                    **fields,
+                )
+            )
+            return capture_id
+
+        for _ in range(10):
+            add("completed", "published", loaded_at=now, published_at=now)
+            add("failed", "review_required", error="missing rows")
+        newly_published = add("completed", "queued")
+        changed_error = add("failed", "review_required")
+
+    loaded = []
+    queries = []
+
+    def capture_loaded(capture, context):
+        loaded.append(capture.id)
+
+    def record_query(conn, cursor, statement, params, context, many):
+        if statement.startswith("SELECT") and (
+            "source_captures" in statement or "excel_import_jobs" in statement
+        ):
+            queries.append(statement)
+
+    event.listen(SourceCapture, "load", capture_loaded)
+    event.listen(engine, "before_cursor_execute", record_query)
+    try:
+        worker.process_office_ingestion("sqlite://", tmp_path, tmp_path / "sources")
+    finally:
+        event.remove(SourceCapture, "load", capture_loaded)
+        event.remove(engine, "before_cursor_execute", record_query)
+
+    assert len(queries) == 1, (len(queries), len(loaded))
+    assert set(loaded) == {newly_published, changed_error}
+    with factory() as session:
+        capture = session.get(SourceCapture, newly_published)
+        assert capture.status == "published" and capture.loaded_at == capture.published_at
+        assert capture.published_at is not None
+        assert session.get(SourceCapture, changed_error).error == "missing rows"
 
 
 def test_bridge_does_not_allocate_capture_when_disk_reserve_is_missing(tmp_path, monkeypatch):
