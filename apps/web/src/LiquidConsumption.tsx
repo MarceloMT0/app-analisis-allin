@@ -1,3 +1,4 @@
+import { fleetPageCaption, fleetPageState } from './listControls';
 import { kilometers } from './distanceFormat';
 import { SiteLabels } from './SiteFilter';
 import { useQuery } from '@tanstack/react-query';
@@ -50,24 +51,23 @@ function Pager({
   change: (value: number) => void;
   disabled?: boolean;
 }) {
+  const state = fleetPageState(total, offset, 25, disabled);
   return (
     <div className="liquid-pager">
-      <small>
-        {total ? `${offset + 1}–${Math.min(offset + 25, total)} de ${total}` : '0 resultados'}
-      </small>
+      <small>{fleetPageCaption(state.range, String(total))}</small>
       <button
         type="button"
         aria-label="Página anterior"
-        disabled={disabled || !offset}
-        onClick={() => change(offset - 25)}
+        disabled={state.previousDisabled}
+        onClick={() => change(state.previous)}
       >
         <ChevronLeft size={18} />
       </button>
       <button
         type="button"
         aria-label="Página siguiente"
-        disabled={disabled || offset + 25 >= total}
-        onClick={() => change(offset + 25)}
+        disabled={state.nextDisabled}
+        onClick={() => change(state.next)}
       >
         <ChevronRight size={18} />
       </button>

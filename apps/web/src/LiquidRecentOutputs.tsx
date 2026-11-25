@@ -16,6 +16,8 @@ import type {
   LiquidReference,
 } from './liquidConsumptionApi';
 import { queryParams, sameReadScope } from './queryFilters';
+import { FleetPageBar } from './FleetPager';
+import { fleetPageCaption, fleetPageState } from './listControls';
 import { searchHint } from './textSearch';
 import { Empty, ErrorBox } from './ui';
 
@@ -205,6 +207,10 @@ function RecentRanking({
     onPage(offset);
     results.current?.scrollIntoView({ block: 'start' });
   }
+  const pagination = fleetPageState(data.total, data.offset, data.limit, busy);
+  const range: [number, number] | null = data.items.length
+    ? [data.offset + 1, data.offset + data.items.length]
+    : null;
   return (
     <article className="fleet-liquid-results" ref={results} aria-busy={busy}>
       <div className="fleet-liquid-result-bar">
@@ -249,32 +255,13 @@ function RecentRanking({
       ) : (
         <Empty title="Sin padrones para esta búsqueda" />
       )}
-      {(data.total > data.limit || data.offset > 0) && (
-        <nav className="pagination" aria-label="Páginas del ranking de salidas recientes">
-          <span>
-            {data.items.length
-              ? `${data.offset + 1}–${data.offset + data.items.length} de ${data.total}`
-              : '0 resultados'}
-          </span>
-          <div>
-            <button
-              type="button"
-              className="button secondary"
-              disabled={!data.offset || busy}
-              onClick={() => page(Math.max(0, data.offset - data.limit))}
-            >
-              Anterior
-            </button>
-            <button
-              type="button"
-              className="button secondary"
-              disabled={data.offset + data.limit >= data.total || busy}
-              onClick={() => page(data.offset + data.limit)}
-            >
-              Siguiente
-            </button>
-          </div>
-        </nav>
+      {pagination.showButtons && (
+        <FleetPageBar
+          label="Páginas del ranking de salidas recientes"
+          caption={fleetPageCaption(range, String(data.total))}
+          controls={pagination}
+          onChange={page}
+        />
       )}
     </article>
   );

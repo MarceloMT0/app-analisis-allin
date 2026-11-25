@@ -1,3 +1,5 @@
+import { FleetPageBar } from './FleetPager';
+import { fleetPageCaption, fleetPageControls, fleetPageRange } from './listControls';
 import { useEffect, useRef, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ArrowUpRight, ChevronRight, Search } from 'lucide-react';
@@ -51,32 +53,18 @@ export function FleetVehiclePages({
   busy: boolean;
   onChange: (value: number) => void;
 }) {
+  const caption =
+    total == null
+      ? 'Página ' + (Math.floor(offset / size) + 1)
+      : fleetPageCaption(fleetPageRange(total, offset, size), number(total));
+  const reachedEnd = total == null ? !more : offset + size >= total;
   return (
-    <nav className="pagination" aria-label="Paginación de la ficha del bus">
-      <span>
-        {total != null
-          ? total && offset < total
-            ? `${offset + 1}–${Math.min(offset + size, total)} de ${number(total)}`
-            : '0 resultados'
-          : `Página ${Math.floor(offset / size) + 1}`}
-      </span>
-      <div>
-        <button
-          className="button secondary"
-          disabled={!offset || busy}
-          onClick={() => onChange(Math.max(0, offset - size))}
-        >
-          Anterior
-        </button>
-        <button
-          className="button secondary"
-          disabled={busy || (total != null ? offset + size >= total : !more)}
-          onClick={() => onChange(offset + size)}
-        >
-          Siguiente
-        </button>
-      </div>
-    </nav>
+    <FleetPageBar
+      label="Paginación de la ficha del bus"
+      caption={caption}
+      controls={fleetPageControls(offset, size, busy, reachedEnd)}
+      onChange={onChange}
+    />
   );
 }
 

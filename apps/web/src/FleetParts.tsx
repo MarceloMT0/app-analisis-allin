@@ -1,3 +1,5 @@
+import { FleetPageBar } from './FleetPager';
+import { fleetPageCaption, fleetPageState } from './listControls';
 import { kilometers } from './distanceFormat';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -49,34 +51,17 @@ function Pager({
   busy: boolean;
   onChange: (offset: number) => void;
 }) {
+  const state = fleetPageState(total, offset, size, busy);
   return (
-    <nav className="pagination" aria-label="Paginación de Estado de piezas">
-      <span>
-        {total && offset < total
-          ? `${offset + 1}–${Math.min(offset + size, total)} de ${number(total)}`
-          : '0 resultados'}
-      </span>
-      {total > size && (
-        <div>
-          <button
-            className="button secondary"
-            disabled={!offset || busy}
-            onClick={() => onChange(Math.max(0, offset - size))}
-          >
-            <ChevronLeft size={16} />
-            Anterior
-          </button>
-          <button
-            className="button secondary"
-            disabled={offset + size >= total || busy}
-            onClick={() => onChange(offset + size)}
-          >
-            Siguiente
-            <ChevronRight size={16} />
-          </button>
-        </div>
-      )}
-    </nav>
+    <FleetPageBar
+      label="Paginación de Estado de piezas"
+      caption={fleetPageCaption(state.range, number(total))}
+      controls={state}
+      showButtons={total > size}
+      previousIcon={<ChevronLeft size={16} />}
+      nextIcon={<ChevronRight size={16} />}
+      onChange={onChange}
+    />
   );
 }
 function Life({ item }: { item: FichaComponentVehicle }) {

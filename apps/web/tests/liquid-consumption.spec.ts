@@ -110,6 +110,7 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
     if (url.pathname.endsWith('/salidas')) {
       evidenceCalls++;
       evidenceReads.push(url);
+      const evidenceOffset = Number(url.searchParams.get('offset'));
       return route.fulfill({
         json: {
           calculation_id: 'qa',
@@ -118,15 +119,16 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
               day: '2026-10-28',
               source_row: 2,
               code: 'ERP-1',
-              description: 'ACEITE MOTOR ERP 15W40',
+              description:
+                evidenceOffset >= 25 ? 'ACEITE MOTOR PÁGINA 2' : 'ACEITE MOTOR ERP 15W40',
               work_order: 'OT-1',
               quantity: 7,
               unit: 'GLN',
               issue: '',
             },
           ],
-          total: 1,
-          offset: 0,
+          total: 26,
+          offset: evidenceOffset,
           limit: 25,
         },
       });
@@ -223,6 +225,16 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
   await page.reload();
   await expect(dialog.getByText('ACEITE MOTOR ERP 15W40')).toBeVisible();
   await expect(page).toHaveURL(bookmark);
+  await page.goto(bookmark + '&liquidOutputOffset=1');
+  const evidencePrevious = dialog.getByRole('button', { name: 'Página anterior', exact: true });
+  await evidencePrevious.click();
+  await expect(page).not.toHaveURL(/[?&]liquidOutputOffset=/);
+  await expect(evidencePrevious).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Página siguiente', exact: true }).click();
+  await expect(page).toHaveURL(/[?&]liquidOutputOffset=25/);
+  await expect(dialog.getByText('ACEITE MOTOR PÁGINA 2', { exact: true })).toBeVisible();
+  await evidencePrevious.click();
+  await expect(dialog.getByText('ACEITE MOTOR ERP 15W40', { exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(dialog).not.toBeVisible();
   await expect(

@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from '@playwright/test';
-import { filterLabel, fleetPageState, toggleFilterSelection } from '../src/listControls';
+import {
+  filterLabel,
+  fleetPageCaption,
+  fleetPageState,
+  toggleFilterSelection,
+} from '../src/listControls';
 
 test('selection labels use exact identities, including a blank value', () => {
   const options = [
@@ -79,4 +84,9 @@ test('pagination handles exact boundaries, incomplete pages and busy results', (
     previousDisabled: false,
     nextDisabled: true,
   });
+});
+
+test('the caption preserves server ranges and their display format', () => {
+  assert.equal(fleetPageCaption([51, 62], '1.280'), '51–62 de 1.280');
+  assert.equal(fleetPageCaption(null, '1.280'), '0 resultados');
 });

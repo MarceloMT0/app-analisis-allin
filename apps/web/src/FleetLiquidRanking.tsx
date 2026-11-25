@@ -1,3 +1,5 @@
+import { FleetPageBar } from './FleetPager';
+import { fleetPageCaption, fleetPageRange, fleetPageState } from './listControls';
 import { useRef } from 'react';
 import type { UseQueryResult } from '@tanstack/react-query';
 import { AlertTriangle, BusFront, ChevronRight, Gauge } from 'lucide-react';
@@ -200,32 +202,16 @@ function RankingPager({
   fetching: boolean;
   onPage: (offset: number) => void;
 }) {
+  const state = fleetPageState(data.total, offset, 25, fetching);
+  const range = fleetPageRange(data.total, data.offset, data.limit);
   return (
-    <nav className="pagination" aria-label="Páginas del consumo">
-      <span>
-        {data.total && data.offset < data.total
-          ? `${data.offset + 1}–${Math.min(data.offset + data.limit, data.total)} de ${data.total}`
-          : '0 resultados'}
-      </span>
-      {(data.total > 25 || offset > 0) && (
-        <div>
-          <button
-            className="button secondary"
-            disabled={!offset || fetching}
-            onClick={() => onPage(Math.max(0, offset - 25))}
-          >
-            Anterior
-          </button>
-          <button
-            className="button secondary"
-            disabled={offset + 25 >= data.total || fetching}
-            onClick={() => onPage(offset + 25)}
-          >
-            Siguiente
-          </button>
-        </div>
-      )}
-    </nav>
+    <FleetPageBar
+      label="Páginas del consumo"
+      caption={fleetPageCaption(range, String(data.total))}
+      controls={state}
+      showButtons={state.showButtons}
+      onChange={onPage}
+    />
   );
 }
 

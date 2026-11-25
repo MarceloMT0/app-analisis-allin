@@ -1,5 +1,50 @@
+import type { ReactNode } from 'react';
 import { number } from './api';
-import { fleetPageState } from './listControls';
+import { fleetPageCaption, fleetPageState, type fleetPageControls } from './listControls';
+
+export function FleetPageBar({
+  label,
+  caption,
+  controls,
+  onChange,
+  showButtons = true,
+  previousIcon,
+  nextIcon,
+}: {
+  label: string;
+  caption: string;
+  controls: ReturnType<typeof fleetPageControls>;
+  onChange: (value: number) => void;
+  showButtons?: boolean;
+  previousIcon?: ReactNode;
+  nextIcon?: ReactNode;
+}) {
+  return (
+    <nav className="pagination" aria-label={label}>
+      <span>{caption}</span>
+      {showButtons && (
+        <div>
+          <button
+            className="button secondary"
+            disabled={controls.previousDisabled}
+            onClick={() => onChange(controls.previous)}
+          >
+            {previousIcon}
+            Anterior
+          </button>
+          <button
+            className="button secondary"
+            disabled={controls.nextDisabled}
+            onClick={() => onChange(controls.next)}
+          >
+            {nextIcon}
+            Siguiente
+          </button>
+        </div>
+      )}
+    </nav>
+  );
+}
 
 export function FleetPager({
   total,
@@ -16,33 +61,14 @@ export function FleetPager({
   onChange: (value: number) => void;
   label: string;
 }) {
-  const { range, showButtons, previous, next, previousDisabled, nextDisabled } = fleetPageState(
-    total,
-    offset,
-    limit,
-    busy,
-  );
+  const state = fleetPageState(total, offset, limit, busy);
   return (
-    <nav className="pagination" aria-label={label}>
-      <span>{range ? `${range[0]}–${range[1]} de ${number(total)}` : '0 resultados'}</span>
-      {showButtons && (
-        <div>
-          <button
-            className="button secondary"
-            disabled={previousDisabled}
-            onClick={() => onChange(previous)}
-          >
-            Anterior
-          </button>
-          <button
-            className="button secondary"
-            disabled={nextDisabled}
-            onClick={() => onChange(next)}
-          >
-            Siguiente
-          </button>
-        </div>
-      )}
-    </nav>
+    <FleetPageBar
+      label={label}
+      caption={fleetPageCaption(state.range, number(total))}
+      controls={state}
+      onChange={onChange}
+      showButtons={state.showButtons}
+    />
   );
 }
