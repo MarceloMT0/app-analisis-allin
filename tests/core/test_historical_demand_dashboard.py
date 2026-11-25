@@ -29,3 +29,211 @@ def test_backing_kilometres_count_each_bus_once_and_respect_backing_unit():
     assert shown["sample"] == 2
     with pytest.raises(MissingDashboardFacts, match="ventanas de 12 y 24 meses"):
         describe_historical_demand(card, outputs + exposures, {})
+
+
+@pytest.fixture
+def demand_records():
+    support = {
+        "kind": "support",
+        "support_id": "A",
+        "family": "F1",
+        "component": "FILTRO",
+        "system": "",
+        "unit": "UN",
+        "events": 6,
+        "event_buses": 3,
+        "buses": 3,
+        "observed_buses": ["1", "2", "3"],
+        "months": 12,
+        "start": "2025-11-01",
+        "date": "2026-10-31",
+        "distance": "300",
+        "quantity": "10",
+        "rate": "2000",
+        "median_quantity": "1.5",
+        "latest": "2026-10-30",
+        "state": "Respaldo suficiente",
+        "origin": "Familia · 12 meses",
+    }
+    need = {
+        "kind": "need",
+        "support_id": "A",
+        "padron": "1",
+        "family": "F1",
+        "component": "FILTRO",
+        "system": "",
+        "unit": "UN",
+        "horizon": 90,
+        "code": "A.N",
+        "description": "Filtro motor",
+        "state": "Resuelta",
+        "reason": "",
+        "expected_quantity": "1.5",
+        "preventive_quantity": "1",
+        "additional_quantity": "0.5",
+        "total_quantity": "1.5",
+        "unit_price": "12",
+        "origin": "padron",
+        "future_km": "150",
+        "preventive_needs": ["MP1"],
+        "maintenance": "MP1",
+        "conversion": None,
+        "selection_evidence": {
+            "date": "2026-10-30",
+            "padron": "1",
+            "unit": "UN",
+            "work_order": "OT-A",
+        },
+    }
+    return [
+        support,
+        {
+            **support,
+            "support_id": "B",
+            "family": "F2",
+            "events": 2,
+            "distance": "100",
+            "rate": None,
+            "latest": None,
+            "months": 24,
+            "start": "2024-11-01",
+            "observed_buses": ["2", "4"],
+            "state": "Respaldo insuficiente",
+            "origin": "Flota",
+        },
+        need,
+        {
+            **need,
+            "support_id": "B",
+            "padron": "2",
+            "family": "F2",
+            "code": "B.N",
+            "additional_quantity": "0",
+            "state": "Respaldo insuficiente",
+            "origin": "flota",
+            "preventive_needs": [],
+            "future_km": "200",
+            "unit_price": None,
+        },
+        {
+            **need,
+            "support_id": "missing",
+            "padron": "3",
+            "code": "C.N",
+            "additional_quantity": None,
+            "preventive_needs": [],
+            "origin": "unresolved",
+        },
+        {
+            **need,
+            "padron": "4",
+            "code": "D.N",
+            "additional_quantity": None,
+            "preventive_needs": [],
+            "future_km": None,
+        },
+        {**need, "horizon": 30, "additional_quantity": "1.25"},
+        {**need, "horizon": 60, "additional_quantity": None},
+        {
+            "kind": "exposure",
+            "support_id": "A",
+            "padron": "1",
+            "distance": "150",
+            "events": 3,
+            "component": "FILTRO",
+            "unit": "UN",
+        },
+        {
+            "kind": "exposure",
+            "support_id": "B",
+            "padron": "2",
+            "distance": None,
+            "events": 0,
+            "component": "FILTRO",
+            "unit": "UN",
+        },
+        {"kind": "quality", "padron": "2", "distance": "5", "reason": "KM sin respaldo"},
+    ]
+
+
+def test_demand_counts_positive_additional_needs_and_estimates_only_supported_events(
+    demand_records,
+):
+    count = describe_historical_demand(CATALOG["doc_12_historical"], demand_records, {})
+    assert count["value"] == 1
+    assert count["unit"] == "necesidades adicionales"
+    events = describe_historical_demand(CATALOG["doc_12_events"], demand_records, {})
+    assert events["rows"] == [
+        {
+            "label": "FILTRO · Sin sistema",
+            "value": 4,
+            "series": [
+                {"label": "MP con necesidad", "value": 1},
+                {"label": "Eventos históricos estimados", "value": 3.0},
+            ],
+        }
+    ]
+    horizons = describe_historical_demand(CATALOG["doc_12_horizons"], demand_records, {})
+    assert [(row["label"], row["value"]) for row in horizons["rows"]] == [
+        ("30 días", 1.25),
+        ("60 días", None),
+        ("90 días", 0.5),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "unit"),
+    [
+        ("events", 8, "eventos válidos"),
+        ("buses", 4, "buses observados"),
+        ("window", "12 / 24", "meses"),
+        ("latest", "2026-10-30", ""),
+    ],
+)
+def test_support_indicators_keep_their_published_units(demand_records, key, value, unit):
+    data = describe_historical_demand(CATALOG[f"doc_13_{key}"], demand_records, {})
+    assert (data["value"], data["unit"]) == (value, unit)
+    assert data["sample"] == 2
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "unit"),
+    [
+        ("rate", 2000.0, "UN / 100.000 km"),
+        ("quantity", 1.5, "UN / evento"),
+    ],
+)
+def test_single_support_statistics_follow_the_selected_product(demand_records, key, value, unit):
+    spec = CATALOG[f"doc_13_{key}"]
+    data = describe_historical_demand(spec, demand_records, {"code": "A.*"})
+    assert (data["value"], data["unit"], data["sample"]) == (value, unit, 1)
+    with pytest.raises(MissingDashboardFacts, match="sin mezclar poblaciones"):
+        describe_historical_demand(spec, demand_records, {})
+
+
+@pytest.mark.parametrize(
+    ("key", "values", "unit"),
+    [
+        ("rates", [2000, None], "según unidad · / 100.000 km"),
+        ("events_rank", [6, 2], "eventos"),
+        ("km_rank", [300, 100], "km"),
+    ],
+)
+def test_support_rankings_keep_their_measure_and_missing_values(demand_records, key, values, unit):
+    data = describe_historical_demand(CATALOG[f"doc_13_{key}"], demand_records, {})
+    assert data["unit"] == unit
+    assert [row["value"] for row in data["rows"]] == values
+    assert data["rows"][0]["label"] == "F1 · FILTRO · Sin sistema · UN"
+
+
+def test_quality_scatter_and_product_tables_keep_separate_evidence(demand_records):
+    quality = describe_historical_demand(CATALOG["doc_13_quality"], demand_records, {})
+    assert [(row["padron"], row["distance"]) for row in quality["rows"]] == [("2", 5.0)]
+    scatter = describe_historical_demand(CATALOG["doc_13_scatter"], demand_records, {})
+    assert scatter["rows"] == [{"label": "1 · FILTRO · UN", "x": 150.0, "value": 3}]
+    product = describe_historical_demand(CATALOG["doc_13_product"], demand_records, {})
+    associations = describe_historical_demand(CATALOG["doc_13_associations"], demand_records, {})
+    assert "source_unit" in product["columns"]
+    assert "future_km" in associations["columns"]
+    assert product["rows"][0]["price"] == 12.0
+    assert product["rows"][0]["work_order"] == "OT-A"
