@@ -326,6 +326,103 @@ def get_analysis_output(
     return AnalysisOutputDetailRead(item=item, **context)
 
 
+def _analysis_publication(session, calculation_id):
+    if calculation_id is not None:
+        batch, run = preventive_publication(session, calculation_id)
+    else:
+        batch = _latest_batch(session)
+        run = _latest_calculation_run(session, batch.id)
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Todavía no existe un cálculo publicado para Análisis.",
+        )
+
+    return batch, run
+
+
+def _check_date_range(date_from, date_to):
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(422, "La fecha inicial no puede ser posterior a la fecha final.")
+
+
+def _monthly_movements(session, movement, filters):
+    evolution_rows = session.execute(
+        select(
+            movement.movement_month,
+            func.count(movement.id),
+            func.coalesce(func.sum(movement.quantity), 0),
+            func.sum(movement.estimated_cost),
+        )
+        .where(*filters)
+        .group_by(movement.movement_month)
+        .order_by(movement.movement_month)
+    )
+
+    return [
+        {
+            "month": month,
+            "outputs": int(outputs),
+            "quantity": _number(quantity),
+            "estimated_cost": _optional_number(cost),
+        }
+        for month, outputs, quantity, cost in evolution_rows
+    ]
+
+
+def _movement_ranking(session, movement, filters, dimension, ranking_metric):
+    dimension_column = getattr(movement, dimension)
+    outputs_expression = func.count(movement.id)
+    quantity_expression = func.coalesce(func.sum(movement.quantity), 0)
+    cost_expression = func.sum(movement.estimated_cost)
+    order_expression = {
+        "outputs": outputs_expression,
+        "quantity": quantity_expression,
+        "cost": func.coalesce(cost_expression, 0),
+    }[ranking_metric]
+    ranking_rows = session.execute(
+        select(
+            dimension_column,
+            outputs_expression,
+            quantity_expression,
+            cost_expression,
+            func.count(distinct(movement.padron)),
+            func.max(movement.movement_date),
+        )
+        .where(*filters, dimension_column != "")
+        .group_by(dimension_column)
+        .order_by(order_expression.desc(), dimension_column)
+        .limit(10)
+    )
+
+    return [
+        {
+            "label": label,
+            "outputs": int(outputs),
+            "quantity": _number(quantity),
+            "estimated_cost": _optional_number(cost),
+            "affected_vehicles": int(vehicles),
+            "latest_movement_date": latest,
+        }
+        for label, outputs, quantity, cost, vehicles, latest in ranking_rows
+    ]
+
+
+def _movement_filters(movement, date_from, date_to, choices, *, uppercase=()):
+    filters = []
+    if date_from:
+        filters.append(movement.movement_date >= date_from)
+    if date_to:
+        filters.append(movement.movement_date <= date_to)
+    for field, selected in choices.items():
+        values = [text for item in selected or [] if (text := normalize_identifier(item))]
+        if values:
+            if field in uppercase:
+                values = [value.upper() for value in values]
+            filters.append(getattr(movement, field).in_(values))
+    return filters
+
+
 @router.get("/general", response_model=AnalysisGeneralRead)
 @cached_publication_read
 def get_analysis_general(
@@ -349,40 +446,20 @@ def get_analysis_general(
     ranking_dimension: RankingDimension = "component",
     ranking_metric: RankingMetric = "outputs",
 ) -> AnalysisGeneralRead:
-    if date_from and date_to and date_from > date_to:
-        raise HTTPException(422, "La fecha inicial no puede ser posterior a la fecha final.")
-
-    if calculation_id is not None:
-        batch, run = preventive_publication(session, calculation_id)
-    else:
-        batch = _latest_batch(session)
-        run = _latest_calculation_run(session, batch.id)
-    if run is None or run.published_at is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Todavía no existe un cálculo publicado para Análisis.",
-        )
-
+    _check_date_range(date_from, date_to)
+    batch, run = _analysis_publication(session, calculation_id)
     DerivedAnalysisMovement = movement_model(session, run.id, site)
     filters = [
         DerivedAnalysisMovement.calculation_run_id == product_run_id(session, run.id, "analysis")
     ]
-    if date_from:
-        filters.append(DerivedAnalysisMovement.movement_date >= date_from)
-    if date_to:
-        filters.append(DerivedAnalysisMovement.movement_date <= date_to)
-    for column, value in (
-        (DerivedAnalysisMovement.family, family),
-        (DerivedAnalysisMovement.system, system),
-        (DerivedAnalysisMovement.component, component),
-        (DerivedAnalysisMovement.padron, padron),
-    ):
-        normalized = [
-            normalize_identifier(entry) for entry in value or [] if normalize_identifier(entry)
-        ]
-        if normalized:
-            filters.append(column.in_(normalized))
-
+    filters.extend(
+        _movement_filters(
+            DerivedAnalysisMovement,
+            date_from,
+            date_to,
+            {"family": family, "system": system, "component": component, "padron": padron},
+        )
+    )
     kpi = session.execute(
         select(
             func.count(DerivedAnalysisMovement.id),
@@ -400,47 +477,6 @@ def get_analysis_general(
     output_count = int(kpi[0] or 0)
     priced_count = int(kpi[3] or 0)
 
-    evolution_rows = session.execute(
-        select(
-            DerivedAnalysisMovement.movement_month,
-            func.count(DerivedAnalysisMovement.id),
-            func.coalesce(func.sum(DerivedAnalysisMovement.quantity), 0),
-            func.sum(DerivedAnalysisMovement.estimated_cost),
-        )
-        .where(*filters)
-        .group_by(DerivedAnalysisMovement.movement_month)
-        .order_by(DerivedAnalysisMovement.movement_month)
-    )
-
-    dimension_column = {
-        "component": DerivedAnalysisMovement.component,
-        "system": DerivedAnalysisMovement.system,
-        "family": DerivedAnalysisMovement.family,
-        "padron": DerivedAnalysisMovement.padron,
-    }[ranking_dimension]
-    outputs_expression = func.count(DerivedAnalysisMovement.id)
-    quantity_expression = func.coalesce(func.sum(DerivedAnalysisMovement.quantity), 0)
-    cost_expression = func.sum(DerivedAnalysisMovement.estimated_cost)
-    order_expression = {
-        "outputs": outputs_expression,
-        "quantity": quantity_expression,
-        "cost": func.coalesce(cost_expression, 0),
-    }[ranking_metric]
-    ranking_rows = session.execute(
-        select(
-            dimension_column,
-            outputs_expression,
-            quantity_expression,
-            cost_expression,
-            func.count(distinct(DerivedAnalysisMovement.padron)),
-            func.max(DerivedAnalysisMovement.movement_date),
-        )
-        .where(*filters, dimension_column != "")
-        .group_by(dimension_column)
-        .order_by(order_expression.desc(), dimension_column)
-        .limit(10)
-    )
-
     return AnalysisGeneralRead(
         rules_version=ANALYSIS_RULES_VERSION,
         kpis={
@@ -456,26 +492,10 @@ def get_analysis_general(
             "erp_codes": int(kpi[8] or 0),
             "latest_movement_date": kpi[9],
         },
-        evolution=[
-            {
-                "month": month,
-                "outputs": int(outputs),
-                "quantity": _number(quantity),
-                "estimated_cost": _optional_number(cost),
-            }
-            for month, outputs, quantity, cost in evolution_rows
-        ],
-        ranking=[
-            {
-                "label": label,
-                "outputs": int(outputs),
-                "quantity": _number(quantity),
-                "estimated_cost": _optional_number(cost),
-                "affected_vehicles": int(vehicles),
-                "latest_movement_date": latest,
-            }
-            for label, outputs, quantity, cost, vehicles, latest in ranking_rows
-        ],
+        evolution=_monthly_movements(session, DerivedAnalysisMovement, filters),
+        ranking=_movement_ranking(
+            session, DerivedAnalysisMovement, filters, ranking_dimension, ranking_metric
+        ),
         ranking_dimension=ranking_dimension,
         ranking_metric=ranking_metric,
         ranking_dimensions=RANKING_DIMENSIONS,
@@ -485,6 +505,66 @@ def get_analysis_general(
         calculation_id=run.id,
         calculated_at=run.published_at,
     )
+
+
+def _component_scope(session, movement, origin, component, system):
+    component_value = normalize_identifier(component)
+    system_value = normalize_identifier(system)
+    if component_value and not system_value:
+        systems = list(
+            session.scalars(
+                select(movement.system)
+                .where(
+                    movement.calculation_run_id == origin,
+                    movement.component == component_value,
+                    movement.system != "",
+                )
+                .distinct()
+                .order_by(movement.system)
+            )
+        )
+        if len(systems) > 1:
+            raise HTTPException(422, "El componente pertenece a varios sistemas; selecciona uno.")
+        if systems:
+            system_value = systems[0]
+
+    identity_filters = [movement.calculation_run_id == origin]
+    if component_value:
+        identity_filters.extend(
+            [
+                movement.component == component_value,
+                movement.system == system_value,
+            ]
+        )
+
+    return component_value, system_value, identity_filters
+
+
+def _component_kpis(session, movement, filters):
+    kpi = session.execute(
+        select(
+            func.count(movement.id),
+            func.sum(movement.estimated_cost),
+            func.count(movement.estimated_cost),
+            func.count(distinct(movement.padron)),
+            func.count(distinct(movement.family)),
+            func.count(distinct(movement.code)),
+            func.max(movement.movement_date),
+        ).where(*filters)
+    ).one()
+    output_count = int(kpi[0] or 0)
+    priced_count = int(kpi[2] or 0)
+
+    return {
+        "outputs": output_count,
+        "estimated_cost": _optional_number(kpi[1]),
+        "priced_outputs": priced_count,
+        "unpriced_outputs": output_count - priced_count,
+        "affected_vehicles": int(kpi[3] or 0),
+        "affected_families": int(kpi[4] or 0),
+        "erp_codes": int(kpi[5] or 0),
+        "latest_movement_date": kpi[6],
+    }
 
 
 @router.get("/componentes", response_model=AnalysisComponentRead)
@@ -512,51 +592,19 @@ def get_analysis_component(
     ranking_dimension: ComponentRankingDimension = "padron",
     ranking_metric: ComponentRankingMetric = "outputs",
 ) -> AnalysisComponentRead:
-    if date_from and date_to and date_from > date_to:
-        raise HTTPException(422, "La fecha inicial no puede ser posterior a la fecha final.")
+    _check_date_range(date_from, date_to)
     if system and not component:
         raise HTTPException(422, "Selecciona primero un componente.")
 
-    if calculation_id is not None:
-        batch, run = preventive_publication(session, calculation_id)
-    else:
-        batch = _latest_batch(session)
-        run = _latest_calculation_run(session, batch.id)
-    if run is None or run.published_at is None:
-        raise HTTPException(503, "Todavía no existe un cálculo publicado para Análisis.")
-
+    batch, run = _analysis_publication(session, calculation_id)
     DerivedAnalysisMovement = movement_model(session, run.id, site)
-    component_value = normalize_identifier(component)
-    system_value = normalize_identifier(system)
-    if component_value and not system_value:
-        systems = list(
-            session.scalars(
-                select(DerivedAnalysisMovement.system)
-                .where(
-                    DerivedAnalysisMovement.calculation_run_id
-                    == product_run_id(session, run.id, "analysis"),
-                    DerivedAnalysisMovement.component == component_value,
-                    DerivedAnalysisMovement.system != "",
-                )
-                .distinct()
-                .order_by(DerivedAnalysisMovement.system)
-            )
-        )
-        if len(systems) > 1:
-            raise HTTPException(422, "El componente pertenece a varios sistemas; selecciona uno.")
-        if systems:
-            system_value = systems[0]
-
-    identity_filters = [
-        DerivedAnalysisMovement.calculation_run_id == product_run_id(session, run.id, "analysis")
-    ]
-    if component_value:
-        identity_filters.extend(
-            [
-                DerivedAnalysisMovement.component == component_value,
-                DerivedAnalysisMovement.system == system_value,
-            ]
-        )
+    component_value, system_value, identity_filters = _component_scope(
+        session,
+        DerivedAnalysisMovement,
+        product_run_id(session, run.id, "analysis"),
+        component,
+        system,
+    )
 
     def scoped_values(column) -> list[str]:
         return list(
@@ -611,48 +659,14 @@ def get_analysis_component(
             recent_total=0,
         )
 
-    filters = list(identity_filters)
-    if date_from:
-        filters.append(DerivedAnalysisMovement.movement_date >= date_from)
-    if date_to:
-        filters.append(DerivedAnalysisMovement.movement_date <= date_to)
-    for column, value in (
-        (DerivedAnalysisMovement.family, family),
-        (DerivedAnalysisMovement.padron, padron),
-        (DerivedAnalysisMovement.condition, condition),
-        (DerivedAnalysisMovement.unit, unit),
-    ):
-        normalized = [
-            normalize_identifier(entry) for entry in value or [] if normalize_identifier(entry)
-        ]
-        if normalized:
-            uppercase_columns = {
-                DerivedAnalysisMovement.condition,
-                DerivedAnalysisMovement.unit,
-            }
-            filters.append(
-                column.in_(
-                    [
-                        entry.upper() if column in uppercase_columns else entry
-                        for entry in normalized
-                    ]
-                )
-            )
-
-    kpi = session.execute(
-        select(
-            func.count(DerivedAnalysisMovement.id),
-            func.sum(DerivedAnalysisMovement.estimated_cost),
-            func.count(DerivedAnalysisMovement.estimated_cost),
-            func.count(distinct(DerivedAnalysisMovement.padron)),
-            func.count(distinct(DerivedAnalysisMovement.family)),
-            func.count(distinct(DerivedAnalysisMovement.code)),
-            func.max(DerivedAnalysisMovement.movement_date),
-        ).where(*filters)
-    ).one()
-    output_count = int(kpi[0] or 0)
-    priced_count = int(kpi[2] or 0)
-
+    filters = identity_filters + _movement_filters(
+        DerivedAnalysisMovement,
+        date_from,
+        date_to,
+        {"family": family, "padron": padron, "condition": condition, "unit": unit},
+        uppercase=("condition", "unit"),
+    )
+    kpis = _component_kpis(session, DerivedAnalysisMovement, filters)
     quantity_rows = session.execute(
         select(
             DerivedAnalysisMovement.unit,
@@ -662,46 +676,6 @@ def get_analysis_component(
         .where(*filters)
         .group_by(DerivedAnalysisMovement.unit)
         .order_by(DerivedAnalysisMovement.unit)
-    )
-    evolution_rows = session.execute(
-        select(
-            DerivedAnalysisMovement.movement_month,
-            func.count(DerivedAnalysisMovement.id),
-            func.coalesce(func.sum(DerivedAnalysisMovement.quantity), 0),
-            func.sum(DerivedAnalysisMovement.estimated_cost),
-        )
-        .where(*filters)
-        .group_by(DerivedAnalysisMovement.movement_month)
-        .order_by(DerivedAnalysisMovement.movement_month)
-    )
-
-    dimension_column = {
-        "padron": DerivedAnalysisMovement.padron,
-        "family": DerivedAnalysisMovement.family,
-        "code": DerivedAnalysisMovement.code,
-    }[ranking_dimension]
-    outputs_expression = func.count(DerivedAnalysisMovement.id)
-    cost_expression = func.sum(DerivedAnalysisMovement.estimated_cost)
-    order_expression = (
-        outputs_expression if ranking_metric == "outputs" else func.coalesce(cost_expression, 0)
-    )
-    ranking_rows = session.execute(
-        select(
-            dimension_column,
-            outputs_expression,
-            func.coalesce(func.sum(DerivedAnalysisMovement.quantity), 0),
-            cost_expression,
-            func.count(distinct(DerivedAnalysisMovement.padron)),
-            func.max(DerivedAnalysisMovement.movement_date),
-        )
-        .where(*filters, dimension_column != "")
-        .group_by(dimension_column)
-        .order_by(order_expression.desc(), dimension_column)
-        .limit(10)
-    )
-    recent_total = int(
-        session.scalar(select(func.count()).select_from(DerivedAnalysisMovement).where(*filters))
-        or 0
     )
     recent_rows = session.scalars(
         select(DerivedAnalysisMovement)
@@ -715,16 +689,7 @@ def get_analysis_component(
 
     return AnalysisComponentRead(
         **common,
-        kpis={
-            "outputs": output_count,
-            "estimated_cost": _optional_number(kpi[1]),
-            "priced_outputs": priced_count,
-            "unpriced_outputs": output_count - priced_count,
-            "affected_vehicles": int(kpi[3] or 0),
-            "affected_families": int(kpi[4] or 0),
-            "erp_codes": int(kpi[5] or 0),
-            "latest_movement_date": kpi[6],
-        },
+        kpis=kpis,
         quantities_by_unit=[
             {
                 "unit": current_unit or "SIN UNIDAD",
@@ -733,26 +698,10 @@ def get_analysis_component(
             }
             for current_unit, quantity, outputs in quantity_rows
         ],
-        evolution=[
-            {
-                "month": month,
-                "outputs": int(outputs),
-                "quantity": _number(quantity),
-                "estimated_cost": _optional_number(cost),
-            }
-            for month, outputs, quantity, cost in evolution_rows
-        ],
-        ranking=[
-            {
-                "label": label,
-                "outputs": int(outputs),
-                "quantity": _number(quantity),
-                "estimated_cost": _optional_number(cost),
-                "affected_vehicles": int(vehicles),
-                "latest_movement_date": latest,
-            }
-            for label, outputs, quantity, cost, vehicles, latest in ranking_rows
-        ],
+        evolution=_monthly_movements(session, DerivedAnalysisMovement, filters),
+        ranking=_movement_ranking(
+            session, DerivedAnalysisMovement, filters, ranking_dimension, ranking_metric
+        ),
         recent_movements=[
             {
                 "id": row.id,
@@ -770,7 +719,7 @@ def get_analysis_component(
             }
             for row in recent_rows
         ],
-        recent_total=recent_total,
+        recent_total=kpis["outputs"],
     )
 
 
@@ -873,8 +822,14 @@ def get_repeated_outputs(
         (DerivedRepeatedOutputCase.severity, severity),
     )
     scope = _repeated_scope_filters(
-        session, run.id, system=system, component_scope=component_scope, query=query,
-        date_from=date_from, date_to=date_to, site=site,
+        session,
+        run.id,
+        system=system,
+        component_scope=component_scope,
+        query=query,
+        date_from=date_from,
+        date_to=date_to,
+        site=site,
     )
     filters = [base, *scope, *_repeated_selection_filters(selections)]
 
