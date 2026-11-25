@@ -13,11 +13,15 @@ def worker_lock(engine):
         yield True
         return
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as guard:
-        acquired = guard.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": WORKER_LOCK})
+        acquired = None
         try:
+            acquired = guard.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": WORKER_LOCK})
             yield acquired
         finally:
-            if acquired and not guard.invalidated:
+            if acquired is None:
+                # PostgreSQL may already hold the lock even if the client never got a result.
+                guard.invalidate()
+            elif acquired and not guard.invalidated:
                 try:
                     guard.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": WORKER_LOCK})
                 except BaseException:
