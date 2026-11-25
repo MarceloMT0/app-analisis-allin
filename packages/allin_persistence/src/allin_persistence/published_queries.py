@@ -8,7 +8,7 @@ from allin_core.component_fleet_sheet import (
     build_component_fleet_detail,
     build_component_fleet_index,
 )
-from sqlalchemy import and_, delete, insert, or_, select
+from sqlalchemy import and_, delete, func, insert, or_, select
 
 from allin_persistence.models import (
     DerivedAnalysisMovement,
@@ -147,6 +147,47 @@ def _ficha(session, run, add):
             add("ficha-detail-row", key + f"|{rank:06}", vehicle)
 
 
+def _projection_summary(projection, vehicles, demand):
+    return {
+        **{k: v for k, v in projection.items() if k not in ("vehicles", "demand")},
+        "families": sorted({v["family"] for v in vehicles}),
+        "upcoming_count": sum(v["within_horizon"] and not v["issues"] for v in vehicles),
+        "review_count": sum(bool(v["issues"]) for v in vehicles),
+        "demand_count": len(demand),
+        "known_cost": sum(v["known_cost"] for v in demand),
+        "missing_price_events": sum(v["missing_price_events"] for v in demand),
+        "unresolved_code_events": sum(v["unresolved_code_events"] for v in demand),
+        "unresolved_count": len(projection.get("unresolved", [])),
+    }
+
+
+def _projection_vehicle_rows(add, vehicles):
+    for position, vehicle in enumerate(vehicles):
+        padron, lines = vehicle["padron"], vehicle["lines"]
+        add(
+            "projection-vehicle",
+            padron,
+            {
+                **{k: v for k, v in vehicle.items() if k != "lines"},
+                "line_count": len(lines),
+                "position": position,
+                "view": "review"
+                if vehicle["issues"]
+                else "upcoming"
+                if vehicle["within_horizon"]
+                else "outside",
+            },
+        )
+        for rank, line in enumerate(lines):
+            add("projection-line", padron + f"|{rank:06}", line)
+
+
+def _projection_period_rows(add, kind, periods):
+    for period, items in periods.items():
+        for rank, item in enumerate(items):
+            add(kind, f"{int(period):03}|{rank:06}", item)
+
+
 def _projection(session, run, add):
     snapshot = session.scalar(
         select(DerivedProjectionSnapshot).where(
@@ -155,98 +196,64 @@ def _projection(session, run, add):
             DerivedProjectionSnapshot.horizon_days == 90,
         )
     )
-    if snapshot:
-        projection = snapshot.payload
-        vehicles, demand = projection["vehicles"], projection["demand"]
-        add(
-            "projection-summary",
-            "",
-            {
-                **{k: v for k, v in projection.items() if k not in ("vehicles", "demand")},
-                "families": sorted({v["family"] for v in vehicles}),
-                "upcoming_count": sum(v["within_horizon"] and not v["issues"] for v in vehicles),
-                "review_count": sum(bool(v["issues"]) for v in vehicles),
-                "demand_count": len(demand),
-                "known_cost": sum(v["known_cost"] for v in demand),
-                "missing_price_events": sum(v["missing_price_events"] for v in demand),
-                "unresolved_code_events": sum(v["unresolved_code_events"] for v in demand),
-                "unresolved_count": len(projection.get("unresolved", [])),
-            },
-        )
-        for position, vehicle in enumerate(vehicles):
-            lines = vehicle["lines"]
-            add(
-                "projection-vehicle",
-                vehicle["padron"],
-                {
-                    **{k: v for k, v in vehicle.items() if k != "lines"},
-                    "line_count": len(lines),
-                    "position": position,
-                    "view": "review"
-                    if vehicle["issues"]
-                    else "upcoming"
-                    if vehicle["within_horizon"]
-                    else "outside",
-                },
-            )
-            for rank, line in enumerate(lines):
-                add("projection-line", vehicle["padron"] + f"|{rank:06}", line)
-        for need in projection.get("needs", []):
-            add("projection-need", need["need_id"], need)
-        for period, items in projection.get("demand_periods", {"90": demand}).items():
-            for rank, item in enumerate(items):
-                add("projection-demand", f"{int(period):03}|{rank:06}", item)
-        for period, items in projection.get("unresolved_periods", {}).items():
-            for rank, item in enumerate(items):
-                add("projection-unresolved", f"{int(period):03}|{rank:06}", item)
+    if snapshot is None:
+        return
+    projection = snapshot.payload
+    vehicles, demand = projection["vehicles"], projection["demand"]
+    add("projection-summary", "", _projection_summary(projection, vehicles, demand))
+    _projection_vehicle_rows(add, vehicles)
+    for need in projection.get("needs", []):
+        add("projection-need", need["need_id"], need)
+    _projection_period_rows(
+        add, "projection-demand", projection.get("demand_periods", {"90": demand})
+    )
+    _projection_period_rows(add, "projection-unresolved", projection.get("unresolved_periods", {}))
 
 
-def _analysis(session, run, add):
-    dimensions = {"family": set(), "system": set(), "component": set(), "padron": set()}
+def _analysis_dimension_rows(session, run_id):
+    movement = DerivedAnalysisMovement
+    dimensions = (movement.family, movement.system, movement.component, movement.padron)
+    return session.execute(
+        select(*dimensions, func.min(movement.movement_date), func.max(movement.movement_date))
+        .where(movement.calculation_run_id == product_run_id(session, run_id, "analysis"))
+        .group_by(*dimensions)
+    )
+
+
+def _analysis_options(rows):
+    dimensions = {"families": set(), "systems": set(), "components": set(), "padrones": set()}
     component_options = set()
     min_date = max_date = None
-    for family, system, component, padron, movement_date in session.execute(
-        select(
-            DerivedAnalysisMovement.family,
-            DerivedAnalysisMovement.system,
-            DerivedAnalysisMovement.component,
-            DerivedAnalysisMovement.padron,
-            DerivedAnalysisMovement.movement_date,
-        )
-        .where(
-            DerivedAnalysisMovement.calculation_run_id
-            == product_run_id(session, run.id, "analysis")
-        )
-        .distinct()
-    ):
+    for family, system, component, padron, start, end in rows:
         for key, value in zip(dimensions, (family, system, component, padron), strict=True):
             if value:
                 dimensions[key].add(value)
         if component and system:
             component_options.add((component, system))
-        if movement_date:
-            min_date = min(min_date, movement_date) if min_date else movement_date
-            max_date = max(max_date, movement_date) if max_date else movement_date
-    add(
-        "analysis-options",
-        "",
-        {
-            "families": sorted(dimensions["family"]),
-            "systems": sorted(dimensions["system"]),
-            "components": sorted(dimensions["component"]),
-            "padrones": sorted(dimensions["padron"]),
-            "min_date": min_date.isoformat() if min_date else None,
-            "max_date": max_date.isoformat() if max_date else None,
-        },
-    )
-    add(
-        "analysis-components",
-        "",
-        {"items": [{"component": c, "system": s} for c, s in sorted(component_options)]},
-    )
+        if min_date is None:
+            min_date, max_date = start, end
+        else:
+            min_date, max_date = min(min_date, start), max(max_date, end)
+    options = {
+        **{key: sorted(values) for key, values in dimensions.items()},
+        "min_date": min_date.isoformat() if min_date else None,
+        "max_date": max_date.isoformat() if max_date else None,
+    }
+    components = [{"component": c, "system": s} for c, s in sorted(component_options)]
+    return options, components
+
+
+def _analysis(session, run, add):
+    options, components = _analysis_options(_analysis_dimension_rows(session, run.id))
+    add("analysis-options", "", options)
+    add("analysis-components", "", {"items": components})
 
 
 GROUPS = {"ficha": _ficha, "projection": _projection, "analysis": _analysis}
+GROUP_DEPENDENCIES = {
+    "analysis": (_analysis_dimension_rows, _analysis_options),
+    "projection": (_projection_summary, _projection_vehicle_rows, _projection_period_rows),
+}
 
 
 def prepare_group(session, run, group):

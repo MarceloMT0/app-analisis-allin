@@ -731,6 +731,7 @@ def _publish_analytic_rows(phases, movements, movement_signatures, repeated_bloc
 def _prepare_published_queries(phases, fleet, sheets, analysis_net_signature, historical_demand):
     from allin_persistence.historical_demand import prepare_historical_demand
     from allin_persistence.published_queries import (
+        GROUP_DEPENDENCIES,
         GROUPS,
         identity,
         mark_prepared,
@@ -754,7 +755,7 @@ def _prepare_published_queries(phases, fleet, sheets, analysis_net_signature, hi
             group,
             product=product,
             reuse_value=0,
-            rule_functions=(GROUPS[group], identity),
+            rule_functions=(GROUPS[group], *GROUP_DEPENDENCIES.get(group, ()), identity),
             across_batches=group == "projection",
         )
         phases.metrics[product]["rows_written"] = count
