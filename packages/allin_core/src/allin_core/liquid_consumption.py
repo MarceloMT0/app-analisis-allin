@@ -316,41 +316,6 @@ def evaluate_period(
     return compare_rows(result)
 
 
-def evaluate_totals(vehicles, totals, *, start, end, coverage_start, coverage_end, unit):
-    """Same rules over SQL-aggregated facts; no daily rows need to cross HTTP."""
-    days = (end - start).days + 1
-    if not 1 <= days <= 365:
-        raise ValueError("El periodo debe tener entre 1 y 365 días.")
-    result = []
-    for vehicle in vehicles:
-        total = totals.get(vehicle.padron, {})
-        issues = []
-        if start < coverage_start or end > coverage_end:
-            issues.append("Fuera de cobertura de las fuentes")
-        if total.get("invalid", 0):
-            issues.append("Kilometraje inválido")
-        distance = total.get("distance_km", 0)
-        if distance <= 0:
-            issues.append("Sin recorrido positivo")
-        if total.get("quantity_incomplete", 0):
-            issues.append("Cantidad o unidad no confirmada")
-        quantity = total.get("quantity", 0)
-        result.append(
-            {
-                "padron": vehicle.padron,
-                "family": vehicle.family,
-                "quantity": quantity,
-                "distance_km": distance,
-                "unit": unit,
-                "rate_per_15000_km": quantity / distance * RATE_DISTANCE_KM if not issues else None,
-                "minimum_peers": max(1, vehicle.minimum_peers),
-                "issues": sorted(issues),
-                "status": "review" if issues else "comparable",
-            }
-        )
-    return compare_rows(result)
-
-
 def _write_peer_reference(row, peers, scope, minimum, statistic):
     for metric, field in (("rate", "rate_per_15000_km"), ("quantity", "quantity")):
         row[f"{scope}_{metric}"] = _reference([p[field] for p in peers], minimum, statistic)
