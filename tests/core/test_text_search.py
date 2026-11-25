@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
-from allin_core.text_search import text_search
+from allin_core.text_search import TextSearch, text_search
 from allin_persistence.text_search import (
     search_array_condition,
     search_condition,
@@ -38,6 +38,10 @@ def test_exact_identifiers_are_unchanged_and_patterns_match_individual_fields():
 
 def test_repeated_wildcards_do_not_use_backtracking():
     assert not text_search("*A" * 200 + "*B").matches("A" * 10000)
+
+
+def test_pattern_constructed_with_one_fragment_matches_its_prefix():
+    assert TextSearch(("AB",), wildcard=True).matches("ABC")
 
 
 @pytest.mark.parametrize(
