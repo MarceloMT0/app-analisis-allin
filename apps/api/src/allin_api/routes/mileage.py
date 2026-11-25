@@ -30,6 +30,61 @@ DatabaseSession = Annotated[Session, Depends(get_session)]
 SOURCE = next(spec for spec in PREVENTIVOS_SOURCE_SPECS if spec.alias == "Kilometraje")
 
 
+def _vehicle_mileage(session, batch_id):
+    vehicle = ImportedVehicle
+    reading = ImportedOdometerReading
+    # The existing (batch, padron, date) index resolves the last day of each vehicle.
+    latest = (
+        select(
+            vehicle.padron,
+            vehicle.family,
+            select(reading.reading_date)
+            .where(reading.batch_id == batch_id, reading.padron == vehicle.padron)
+            .order_by(reading.reading_date.desc())
+            .limit(1)
+            .scalar_subquery()
+            .label("reading_date"),
+        )
+        .where(vehicle.batch_id == batch_id)
+        .cte("latest_mileage")
+    )
+    latest_reading_date = session.scalar(select(func.max(latest.c.reading_date)))
+    daily_distance = (
+        select(func.sum(reading.distance_km))
+        .where(
+            reading.batch_id == batch_id,
+            reading.padron == latest.c.padron,
+            reading.reading_date == latest.c.reading_date,
+        )
+        .scalar_subquery()
+    )
+    observation_cases = [
+        (latest.c.reading_date.is_(None), "missing"),
+        (daily_distance < 0, "negative"),
+    ]
+    if latest_reading_date is not None:
+        observation_cases.append((latest.c.reading_date < latest_reading_date, "behind"))
+    summaries = select(
+        latest,
+        daily_distance.label("distance_km"),
+        case(*observation_cases, else_="current").label("observation"),
+    )
+    return summaries, latest_reading_date
+
+
+def _filter_mileage(summaries, query, family, date_from, date_to):
+    latest = summaries.selected_columns
+    if query.strip():
+        summaries = summaries.where(search_fields_condition([latest.padron], query))
+    if family:
+        summaries = summaries.where(latest.family.in_(family))
+    if date_from:
+        summaries = summaries.where(latest.reading_date >= date_from)
+    if date_to:
+        summaries = summaries.where(latest.reading_date <= date_to)
+    return summaries
+
+
 @router.get("", response_model=MileagePage)
 @cached_publication_read
 def mileage_page(
@@ -50,50 +105,8 @@ def mileage_page(
     batch, run = preventive_publication(session, calculation_id)
     vehicle = ImportedVehicle
     reading = ImportedOdometerReading
-    # The existing (batch, padron, date) index resolves the last day of each vehicle.
-    latest = (
-        select(
-            vehicle.padron,
-            vehicle.family,
-            select(reading.reading_date)
-            .where(reading.batch_id == batch.id, reading.padron == vehicle.padron)
-            .order_by(reading.reading_date.desc())
-            .limit(1)
-            .scalar_subquery()
-            .label("reading_date"),
-        )
-        .where(vehicle.batch_id == batch.id)
-        .cte("latest_mileage")
-    )
-    latest_reading_date = session.scalar(select(func.max(latest.c.reading_date)))
-    daily_distance = (
-        select(func.sum(reading.distance_km))
-        .where(
-            reading.batch_id == batch.id,
-            reading.padron == latest.c.padron,
-            reading.reading_date == latest.c.reading_date,
-        )
-        .scalar_subquery()
-    )
-    observation_cases = [
-        (latest.c.reading_date.is_(None), "missing"),
-        (daily_distance < 0, "negative"),
-    ]
-    if latest_reading_date is not None:
-        observation_cases.append((latest.c.reading_date < latest_reading_date, "behind"))
-    summaries = select(
-        latest,
-        daily_distance.label("distance_km"),
-        case(*observation_cases, else_="current").label("observation"),
-    )
-    if query.strip():
-        summaries = summaries.where(search_fields_condition([latest.c.padron], query))
-    if family:
-        summaries = summaries.where(latest.c.family.in_(family))
-    if date_from:
-        summaries = summaries.where(latest.c.reading_date >= date_from)
-    if date_to:
-        summaries = summaries.where(latest.c.reading_date <= date_to)
+    summaries, latest_reading_date = _vehicle_mileage(session, batch.id)
+    summaries = _filter_mileage(summaries, query, family, date_from, date_to)
     filtered = summaries.subquery()
     selection = select(filtered)
     if observation:

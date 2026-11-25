@@ -192,6 +192,24 @@ def validate_upload(job_id: UUID, session: DatabaseSession) -> dict:
     return _read(job)
 
 
+def _validate_confirmation(session, job, payload):
+    is_stock = job.selected_files == ["stock.xlsx"]
+    if not is_stock:
+        base = _base(session)
+        if getattr(base, "id", None) != job.base_batch_id:
+            raise HTTPException(
+                409, "La base de la app cambio. Descarta esta revision y carga de nuevo."
+            )
+    confirmed = payload.capture_confirmed if is_stock else payload.complete_sources
+    if not confirmed or (job.report.get("warnings") and not payload.accept_warnings):
+        raise HTTPException(
+            422,
+            "Confirma la fecha y alcance de la captura y revisa las advertencias."
+            if is_stock
+            else "Confirma que son bases completas y revisa las advertencias.",
+        )
+
+
 @router.post("/{job_id}/confirmar")
 def confirm_upload(job_id: UUID, payload: Approval, session: DatabaseSession) -> dict:
     job = _job(session, job_id)
@@ -199,23 +217,7 @@ def confirm_upload(job_id: UUID, payload: Approval, session: DatabaseSession) ->
         return _read(job)
     if job.status != "ready":
         raise HTTPException(409, "Primero debe terminar la revision del Excel sin errores.")
-    base = _base(session)
-    if job.selected_files != ["stock.xlsx"] and (base.id if base else None) != job.base_batch_id:
-        raise HTTPException(
-            409, "La base de la app cambio. Descarta esta revision y carga de nuevo."
-        )
-    confirmed = (
-        payload.capture_confirmed
-        if job.selected_files == ["stock.xlsx"]
-        else payload.complete_sources
-    )
-    if not confirmed or (job.report.get("warnings") and not payload.accept_warnings):
-        raise HTTPException(
-            422,
-            "Confirma la fecha y alcance de la captura y revisa las advertencias."
-            if job.selected_files == ["stock.xlsx"]
-            else "Confirma que son bases completas y revisa las advertencias.",
-        )
+    _validate_confirmation(session, job, payload)
     job.status = "approved"
     job.confirmed_at = datetime.now(UTC)
     _audit(session, job, "upload_approved", payload.model_dump())
