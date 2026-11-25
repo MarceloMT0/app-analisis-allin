@@ -250,62 +250,74 @@ def repeated_observation(case, subject, config):
     )
 
 
-def advance_timeline(previous, profiles, policies, activation_from, observed_through, now_date):
-    """Append prospective values. Unknown import-change intervals are never filled."""
-    result = deepcopy(previous or {"fields": {}, "policies": {}})
-    next_day = now_date + timedelta(days=1)
-    for padron, profile in profiles.items():
-        for attr, field in profile["fields"].items():
-            key = f"{padron}:{attr}"
-            entries = result["fields"].setdefault(key, [])
-            value = {k: field.get(k) for k in ("state", "value_id", "value")}
-            if entries and entries[-1]["value"] == value:
-                entries[-1]["observed_through"] = str(observed_through)
-                continue
-            correction = field.get("correction") or {}
-            effective = next_day
-            if correction.get("active") and correction.get("known_since"):
-                known = datetime.fromisoformat(correction["known_since"])
-                known = known.replace(tzinfo=UTC) if known.tzinfo is None else known
-                # A daily movement cannot be ordered relative to a same-day correction.
-                effective = max(
-                    activation_from,
-                    known.astimezone(ZoneInfo("America/Lima")).date() + timedelta(days=1),
-                )
-            if not entries:
-                effective = activation_from if not previous else effective
-            else:
-                entries[-1]["through"] = (
-                    str(effective - timedelta(days=1))
-                    if correction.get("active")
-                    else entries[-1]["observed_through"]
-                )
-            entries.append(
-                {
-                    "from": str(effective),
-                    "through": None,
-                    "observed_through": str(observed_through),
-                    "value": value,
-                }
-            )
-    current = {p["code"]: p for p in policies}
-    for code in set(current) | set(result["policies"]):
+def _correction_effective_date(correction, activation_from, next_day):
+    if not correction.get("active") or not correction.get("known_since"):
+        return next_day
+    known = datetime.fromisoformat(correction["known_since"])
+    if known.tzinfo is None:
+        known = known.replace(tzinfo=UTC)
+    # A movement cannot be ordered relative to a correction on the same Lima day.
+    return max(
+        activation_from, known.astimezone(ZoneInfo("America/Lima")).date() + timedelta(days=1)
+    )
+
+
+def _record_field_observation(entries, field, first, activation_from, observed_through, next_day):
+    value = {key: field.get(key) for key in ("state", "value_id", "value")}
+    if entries and entries[-1]["value"] == value:
+        entries[-1]["observed_through"] = str(observed_through)
+        return
+    correction = field.get("correction") or {}
+    effective = _correction_effective_date(correction, activation_from, next_day)
+    if entries:
+        last = entries[-1]
+        last["through"] = (
+            str(effective - timedelta(days=1))
+            if correction.get("active")
+            else last["observed_through"]
+        )
+    elif first:
+        effective = activation_from
+    entries.append(
+        {
+            "from": str(effective),
+            "through": None,
+            "observed_through": str(observed_through),
+            "value": value,
+        }
+    )
+
+
+def _significant_policy(policy):
+    if not policy:
+        return None
+    return {key: policy.get(key) for key in ("subject_id", "alternatives", "exclusions", "active")}
+
+
+def _record_policy_changes(history, policies, effective):
+    current = {policy["code"]: policy for policy in policies}
+    for code in set(current) | set(history):
         policy = current.get(code)
-        entries = result["policies"].setdefault(code, [])
-
-        def significant(p):
-            return (
-                {k: p.get(k) for k in ("subject_id", "alternatives", "exclusions", "active")}
-                if p
-                else None
-            )
-
-        if entries and significant(entries[-1]["value"]) == significant(policy):
+        entries = history.setdefault(code, [])
+        if entries and _significant_policy(entries[-1]["value"]) == _significant_policy(policy):
             continue
-        effective = activation_from if not previous else next_day
         if entries:
             entries[-1]["through"] = str(effective - timedelta(days=1))
         entries.append({"from": str(effective), "through": None, "value": deepcopy(policy)})
+
+
+def advance_timeline(previous, profiles, policies, activation_from, observed_through, now_date):
+    """Append prospective values and preserve unobserved gaps in imported fields."""
+    result = deepcopy(previous or {"fields": {}, "policies": {}})
+    first = not previous
+    next_day = now_date + timedelta(days=1)
+    for padron, profile in profiles.items():
+        for attribute, field in profile["fields"].items():
+            entries = result["fields"].setdefault(f"{padron}:{attribute}", [])
+            _record_field_observation(
+                entries, field, first, activation_from, observed_through, next_day
+            )
+    _record_policy_changes(result["policies"], policies, activation_from if first else next_day)
     return result
 
 

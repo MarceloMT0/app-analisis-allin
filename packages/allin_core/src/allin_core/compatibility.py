@@ -84,45 +84,49 @@ def source_profile(row: dict, catalog: dict, corrections: dict) -> dict:
     return fields
 
 
-def branches_result(branches: list[list[dict]], profile: dict) -> tuple[str, list]:
-    """OR alternatives, AND predicates, OR values. False dominates unknown in AND."""
-    evaluated = []
-    results = []
-    for branch in branches:
-        conditions = []
-        for condition in branch:
-            field = profile.get(condition["attribute"], {})
-            if field.get("state") == "conflict":
-                result = "conflict"
-            elif field.get("state") == "not_applicable":
-                result = "false"
-            elif field.get("state") != "known":
-                result = "unknown"
-            else:
-                result = "true" if field.get("value_id") in condition["values"] else "false"
-            conditions.append({**condition, "actual": field.get("value"), "result": result})
-        states = [item["result"] for item in conditions]
-        result = (
-            "false"
-            if "false" in states
-            else "conflict"
-            if "conflict" in states
-            else "unknown"
-            if "unknown" in states
-            else "true"
-        )
-        evaluated.append({"conditions": conditions, "result": result})
-        results.append(result)
-    aggregate = (
-        "true"
-        if "true" in results
-        else "conflict"
-        if "conflict" in results
-        else "unknown"
-        if "unknown" in results
-        else "false"
+def _condition_result(condition, field):
+    state = field.get("state")
+    if state == "conflict":
+        return "conflict"
+    if state == "not_applicable":
+        return "false"
+    if state != "known":
+        return "unknown"
+    return "true" if field.get("value_id") in condition["values"] else "false"
+
+
+def _condition_evidence(condition, profile):
+    field = profile.get(condition["attribute"], {})
+    return {
+        **condition,
+        "actual": field.get("value"),
+        "result": _condition_result(condition, field),
+    }
+
+
+def _composed_state(states, *, decisive, default):
+    if decisive in states:
+        return decisive
+    if "conflict" in states:
+        return "conflict"
+    return "unknown" if "unknown" in states else default
+
+
+def _branch_evidence(branch, profile):
+    conditions = [_condition_evidence(condition, profile) for condition in branch]
+    state = _composed_state(
+        [item["result"] for item in conditions], decisive="false", default="true"
     )
-    return aggregate, evaluated
+    return {"conditions": conditions, "result": state}
+
+
+def branches_result(branches: list[list[dict]], profile: dict) -> tuple[str, list]:
+    """Evaluate OR alternatives and AND predicates with their full evidence."""
+    evidence = [_branch_evidence(branch, profile) for branch in branches]
+    state = _composed_state(
+        [branch["result"] for branch in evidence], decisive="true", default="false"
+    )
+    return state, evidence
 
 
 def resolve_variant(policy: dict, variant: dict | None) -> dict:
@@ -140,30 +144,37 @@ def resolve_variant(policy: dict, variant: dict | None) -> dict:
     return result
 
 
-def evaluate(profile: dict, policy: dict | None, exclusions: list, conflict: str = "") -> dict:
-    excluded, exclusion_evidence = branches_result(exclusions, profile)
-    alternatives = policy.get("alternatives", []) if policy and policy.get("active") else []
-    matched, evidence = branches_result(alternatives, profile)
+def _declared_compatibility_state(matched, excluded):
+    if matched == "conflict":
+        return "conflict", "Datos técnicos contradictorios."
+    if excluded == "unknown":
+        return "missing_data", "Faltan datos para descartar una exclusión de aplicabilidad."
+    if matched == "true":
+        return "compatible", "Cumple al menos una alternativa declarada."
+    if matched == "unknown":
+        return "missing_data", "Faltan datos que podrían cambiar la compatibilidad."
+    return "incompatible", "No cumple ninguna de las compatibilidades declaradas."
+
+
+def _compatibility_state(excluded, matched, alternatives, conflict):
     if excluded == "true":
-        state, reason = "not_applicable", "Cumple una exclusión de aplicabilidad declarada."
-    elif conflict or excluded == "conflict":
-        state, reason = "conflict", conflict or "Datos técnicos contradictorios."
-    elif not alternatives:
-        state, reason = "undefined", "Este código no tiene compatibilidades declaradas."
-    elif matched == "conflict":
-        state, reason = "conflict", "Datos técnicos contradictorios."
-    elif excluded == "unknown":
-        state, reason = (
-            "missing_data",
-            "Faltan datos para descartar una exclusión de aplicabilidad.",
-        )
-    elif matched == "true":
-        state, reason = "compatible", "Cumple al menos una alternativa declarada."
-    elif matched == "unknown":
-        state, reason = "missing_data", "Faltan datos que podrían cambiar la compatibilidad."
-    else:
-        state, reason = "incompatible", "No cumple ninguna de las compatibilidades declaradas."
-    used = {p["attribute"] for group in (*exclusions, *alternatives) for p in group}
+        return "not_applicable", "Cumple una exclusión de aplicabilidad declarada."
+    if conflict or excluded == "conflict":
+        return "conflict", conflict or "Datos técnicos contradictorios."
+    if not alternatives:
+        return "undefined", "Este código no tiene compatibilidades declaradas."
+    return _declared_compatibility_state(matched, excluded)
+
+
+def evaluate(profile: dict, policy: dict | None, exclusions: list, conflict: str = "") -> dict:
+    declaration = policy or {}
+    excluded, exclusion_evidence = branches_result(exclusions, profile)
+    alternatives = declaration.get("alternatives", []) if declaration.get("active") else []
+    matched, evidence = branches_result(alternatives, profile)
+    state, reason = _compatibility_state(excluded, matched, alternatives, conflict)
+    used = {
+        condition["attribute"] for branch in (*exclusions, *alternatives) for condition in branch
+    }
     return {
         "state": state,
         "label": STATES[state],
@@ -171,11 +182,11 @@ def evaluate(profile: dict, policy: dict | None, exclusions: list, conflict: str
         "alternatives": evidence,
         "exclusions": exclusion_evidence,
         "attributes": {key: profile[key] for key in used if key in profile},
-        "policy_version": policy.get("version") if policy else None,
-        "variant_id": policy.get("variant_id") if policy else None,
-        "variant_version": policy.get("variant_version") if policy else None,
-        "variant_name": policy.get("variant_name") if policy else None,
-        "inherit_variant": policy.get("inherit_variant", False) if policy else False,
+        "policy_version": declaration.get("version"),
+        "variant_id": declaration.get("variant_id"),
+        "variant_version": declaration.get("variant_version"),
+        "variant_name": declaration.get("variant_name"),
+        "inherit_variant": declaration.get("inherit_variant", False),
         "rules_version": VERSION,
     }
 

@@ -57,6 +57,28 @@ def test_exclusion_conflict_and_undefined_precedence():
     assert evaluate({}, None, [])["state"] == "undefined"
 
 
+def test_conflicts_preserve_condition_evidence_and_follow_branch_precedence():
+    profile = {
+        "engine_make": field("FPT"),
+        "gearbox_model": field("ZF", "conflict"),
+        "fuel": field("GAS", "not_applicable"),
+    }
+    engine = {"attribute": "engine_make", "values": ["FPT"]}
+    gearbox = {"attribute": "gearbox_model", "values": ["ZF"]}
+    fuel = {"attribute": "fuel", "values": ["GAS"]}
+    state, evidence = branches_result([[gearbox, fuel], [gearbox], [engine]], profile)
+    assert state == "true"
+    assert [branch["result"] for branch in evidence] == ["false", "conflict", "true"]
+    assert evidence[0]["conditions"] == [
+        {**gearbox, "actual": "ZF", "result": "conflict"},
+        {**fuel, "actual": "GAS", "result": "false"},
+    ]
+    unknown_exclusion = [[{"attribute": "emissions", "values": ["EURO VI"]}]]
+    result = evaluate(profile, {"active": True, "alternatives": [[gearbox]]}, unknown_exclusion)
+    assert result["state"] == "conflict"
+    assert result["exclusions"][0]["result"] == "unknown"
+
+
 @pytest.mark.parametrize(
     ("text", "grade"),
     [
