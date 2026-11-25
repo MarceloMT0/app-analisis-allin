@@ -286,6 +286,71 @@ class CachedPhases:
             )
         ).hexdigest()
 
+    def _matching_artifact(self, name, signature, *, with_payload):
+        if self.force:
+            return None
+        statement = (
+            select(PhaseArtifact)
+            if with_payload
+            else select(PhaseArtifact.signature, PhaseArtifact.source_run_id)
+        )
+        statement = statement.join(
+            CalculationRun, CalculationRun.id == PhaseArtifact.source_run_id
+        ).where(
+            PhaseArtifact.signature == signature,
+            PhaseArtifact.phase == name,
+            CalculationRun.status == "published",
+            CalculationRun.published_at.is_not(None),
+        )
+        if with_payload:
+            return self.session.scalar(statement)
+        return self.session.execute(statement).first()
+
+    def _cached_result(self, name, signature, reuse_value, restore):
+        with_payload = reuse_value is REFERENCE_UNSET
+        artifact = self._matching_artifact(name, signature, with_payload=with_payload)
+        if artifact is None:
+            return None, None, False
+        if not with_payload:
+            return artifact, reuse_value, False
+        try:
+            value = decode(json.loads(gzip.decompress(artifact.payload)))
+            return artifact, restore(value) if restore is not None else value, False
+        except (ValueError, OSError, EOFError, KeyError, TypeError, IndexError, AttributeError):
+            return None, None, True
+
+    def _save_artifact(self, name, signature, value, transform, compression, metrics):
+        # Forced comparison must not overwrite an artifact's immutable origin.
+        if (
+            self.force
+            and self.session.scalar(
+                select(PhaseArtifact.signature).where(PhaseArtifact.signature == signature)
+            )
+            is not None
+        ):
+            return
+        # Some products are read from published rows. Keep only what later
+        # worker phases need to load from this artifact.
+        payload = value if transform is None else transform(value)
+        encode_started = perf_counter()
+        raw = canonical(payload)
+        compress_started = perf_counter()
+        encoded = gzip.compress(raw, compresslevel=compression, mtime=0)
+        persist_started = perf_counter()
+        record = self.session.merge(
+            PhaseArtifact(
+                signature=signature, phase=name, source_run_id=self.run.id, payload=encoded
+            )
+        )
+        if metrics is not None:
+            self.session.flush([record])
+            metrics.update(
+                artifact_encode_ms=(compress_started - encode_started) * 1000,
+                artifact_compress_ms=(persist_started - compress_started) * 1000,
+                artifact_persist_ms=(perf_counter() - persist_started) * 1000,
+                artifact_bytes=len(encoded),
+            )
+
     def call(
         self,
         name,
@@ -306,39 +371,11 @@ class CachedPhases:
         signature = self.signature(
             name, dependencies, function, *rule_functions, across_batches=across_batches
         )
-        if self.force:
-            artifact = None
-        else:
-            statement = (
-                select(PhaseArtifact)
-                if reuse_value is REFERENCE_UNSET
-                else select(PhaseArtifact.signature, PhaseArtifact.source_run_id)
-            )
-            statement = statement.join(
-                CalculationRun, CalculationRun.id == PhaseArtifact.source_run_id
-            ).where(
-                PhaseArtifact.signature == signature,
-                PhaseArtifact.phase == name,
-                CalculationRun.status == "published",
-                CalculationRun.published_at.is_not(None),
-            )
-            artifact = (
-                self.session.scalar(statement)
-                if reuse_value is REFERENCE_UNSET
-                else self.session.execute(statement).first()
-            )
-        damaged = False
-        if artifact is not None and reuse_value is REFERENCE_UNSET:
-            try:
-                value = decode(json.loads(gzip.decompress(artifact.payload)))
-                if artifact_restore is not None:
-                    value = artifact_restore(value)
-            except (ValueError, OSError, EOFError, KeyError, TypeError, IndexError, AttributeError):
-                damaged = True
-                artifact = None
-        if artifact is not None:
-            if reuse_value is not REFERENCE_UNSET:
-                value = reuse_value
+        artifact, value, damaged = self._cached_result(
+            name, signature, reuse_value, artifact_restore
+        )
+        reused = artifact is not None
+        if reused:
             if product:
                 self.reused_products.add(product)
                 self.session.merge(
@@ -351,42 +388,16 @@ class CachedPhases:
                 )
         else:
             value = function(*args, **kwargs)
-            if self.force:
-                # Forced comparison must not overwrite an artifact's immutable origin.
-                existing = self.session.scalar(
-                    select(PhaseArtifact.signature).where(PhaseArtifact.signature == signature)
-                )
-            else:
-                existing = None
-            if existing is None:
-                # Some products are read from published rows. Keep only what later
-                # worker phases need to load from this artifact.
-                payload = value if artifact_value is None else artifact_value(value)
-                encode_started = perf_counter()
-                raw = canonical(payload)
-                compress_started = perf_counter()
-                encoded = gzip.compress(raw, compresslevel=artifact_compression, mtime=0)
-                persist_started = perf_counter()
-                record = self.session.merge(
-                    PhaseArtifact(
-                        signature=signature, phase=name, source_run_id=self.run.id, payload=encoded
-                    )
-                )
-                if artifact_metrics is not None:
-                    self.session.flush([record])
-                    artifact_metrics.update(
-                        artifact_encode_ms=(compress_started - encode_started) * 1000,
-                        artifact_compress_ms=(persist_started - compress_started) * 1000,
-                        artifact_persist_ms=(perf_counter() - persist_started) * 1000,
-                        artifact_bytes=len(encoded),
-                    )
+            self._save_artifact(
+                name, signature, value, artifact_value, artifact_compression, artifact_metrics
+            )
         self.metrics[name] = {
             "ms": round((perf_counter() - started) * 1000, 2),
-            "reused": artifact is not None,
-            "status": "reused" if artifact is not None else "calculated",
+            "reused": reused,
+            "status": "reused" if reused else "calculated",
             "reason": (
                 "matching signature"
-                if artifact is not None
+                if reused
                 else "forced"
                 if self.force
                 else "invalid artifact"
