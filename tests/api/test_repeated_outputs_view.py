@@ -47,7 +47,7 @@ def seed(factory, batch, count=63, *, status="published", kind="preventive_statu
                     end_date=day,
                     unit="GLN",
                     event_count=2,
-                    codes=[f"OIL-{i}.N"],
+                    codes=[f"OIL-{i}.N", f"CASE-{i}"],
                     quantity_total=0 if i == 0 else None,
                     days_between=0,
                     km_between=0 if i == 0 else None,
@@ -63,7 +63,7 @@ def seed(factory, batch, count=63, *, status="published", kind="preventive_statu
                             family="QA",
                             component="ACEITE MOTOR",
                             system="MOTOR",
-                            codes=[f"OIL-{i}.N"],
+                            codes=[f"OIL-{i}.N", f"EVENT-{i}"],
                             descriptions=["ACEITE TOTAL 10W40"],
                             quantity=0,
                             unit="GLN",
@@ -104,6 +104,11 @@ def test_priority_search_dates_paging_and_lazy_evidence_are_published_read_only(
         assert result.status_code == 200, result.text
         first = result.json()
         assert first["total"] == 63 and len(first["items"]) == 25
+        case_counts = [
+            sql for sql in queries
+            if "count(" in sql.lower() and "derived_repeated_output_cases" in sql
+        ]
+        assert len(case_counts) == 1
         assert all(not item["events"] for item in first["items"])
         rows = (
             first["items"]
@@ -162,10 +167,39 @@ def test_priority_search_dates_paging_and_lazy_evidence_are_published_read_only(
         ]
 
 
+def test_wildcards_match_individual_published_values_before_paging(db):
+    factory, _, batch = db
+    calculation = seed(factory, batch, 3)
+    for query, expected in (
+        ("OIL-1*", 1),
+        ("CASE-1*", 1),
+        ("EVENT-1*", 1),
+        ("*.N", 3),
+        ("OT-*2", 1),
+        ("ACEITE*10W40", 3),
+        ("*OT-0*ACEITE TOTAL*", 0),
+        ("***", 3),
+        ("MOTOR 814", 2),
+    ):
+        response = request(
+            "GET", BASE, params={"calculation_id": str(calculation), "query": query, "limit": 1}
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["total"] == expected, query
+        assert sum(body["counts"].values()) == expected
+        assert len(body["items"]) == min(expected, 1)
+
+
 def test_fixed_publication_reused_product_and_invalid_versions(db):
     factory, _, batch = db
+    assert request("GET", BASE).status_code == 503
     a = seed(factory, batch, 1)
     params = {"calculation_id": str(a)}
+    scoped = {**params, "query": "OIL-*", "component_scope": '["ACEITE MOTOR","MOTOR"]'}
+    assert request("GET", BASE, params={**scoped, "system": "MOTOR"}).json()["total"] == 1
+    assert request("GET", BASE, params={**scoped, "system": "CABINA"}).json()["total"] == 0
+    assert request("GET", BASE, params={**scoped, "site": "QA"}).status_code == 409
     first = request("GET", BASE, params=params).json()
     with factory() as session:
         new_batch = ImportBatch(

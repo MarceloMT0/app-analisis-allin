@@ -403,6 +403,13 @@ el índice disperso y los hechos publicados. Sumar cero a una fecha ausente es
 equivalente a omitirla en el acumulado. Versionar el lector separa el resultado
 sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura.
 
+- **Salidas repetidas (2026-11-25).** La API suma los conteos por tipo para
+  obtener el total filtrado antes de paginar. Así se evita una segunda consulta
+  de conteo con los mismos filtros, incluida la búsqueda en las evidencias.
+  La respuesta usa la misma referencia de publicación que el filtro, resuelta
+  una sola vez. Una consulta vacía o formada solo por asteriscos omite el filtro textual.
+  La regresión cubre páginas de un elemento con cero, una y tres coincidencias.
+
 - **Pendiente — búsqueda de componentes en Ficha (2026-11-25).** Cuando una
   publicación carece del índice preparado, el filtro en memoria de
   `/ficha/componentes` consulta la caché de `text_search` por cada componente

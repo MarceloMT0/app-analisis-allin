@@ -18,6 +18,7 @@ from allin_core import (
     normalize_identifier,
 )
 from allin_core.repeated_outputs import REPEATED_OUTPUT_SEVERITY_ORDER
+from allin_core.text_search import text_search
 from allin_persistence import DerivedAnalysisMovement, DerivedRepeatedOutputCase
 from allin_persistence.products import product_run_id
 from allin_persistence.sites import (
@@ -27,7 +28,11 @@ from allin_persistence.sites import (
     participation,
     publication_sites,
 )
-from allin_persistence.text_search import search_fields_condition
+from allin_persistence.text_search import (
+    search_array_condition,
+    search_fields_condition,
+    search_json_values_condition,
+)
 from fastapi import APIRouter, HTTPException, Path, Query, status
 from pydantic import Field
 from sqlalchemy import Text, case, cast, distinct, func, select
@@ -769,6 +774,61 @@ def get_analysis_component(
     )
 
 
+def _repeated_search_condition(query, session):
+    case_row = DerivedRepeatedOutputCase
+    fields = (case_row.component, case_row.system, case_row.padron, case_row.family)
+    if text_search(query).wildcard:
+        return (
+            search_fields_condition(fields, query)
+            | search_array_condition(case_row.codes, query, session)
+            | search_json_values_condition(case_row.events, query, session)
+        )
+    return search_fields_condition(
+        (*fields, cast(case_row.codes, Text), cast(case_row.events, Text)), query, joined=True
+    )
+
+
+def _repeated_scope_filters(
+    session, run_id, *, system, component_scope, query, date_from, date_to, site
+):
+    filters = []
+    if system is not None:
+        filters.append(DerivedRepeatedOutputCase.system == system)
+    if component_scope is not None:
+        from allin_api.analysis_panel import scope_filter
+
+        filters.extend(scope_filter(DerivedRepeatedOutputCase, component_scope))
+    if not text_search(query).unrestricted:
+        filters.append(_repeated_search_condition(query, session))
+    if date_from:
+        filters.append(DerivedRepeatedOutputCase.end_date >= date_from)
+    if date_to:
+        filters.append(DerivedRepeatedOutputCase.start_date <= date_to)
+    if site:
+        filters.append(
+            participation(session, run_id, "repeated", DerivedRepeatedOutputCase.id, site)
+        )
+    return filters
+
+
+def _repeated_selection_filters(selections):
+    for column, values in selections:
+        names = map(normalize_identifier, values or ())
+        normalized = [name.upper() for name in names if name]
+        if normalized:
+            yield func.upper(column).in_(normalized)
+
+
+def _repeated_publication(session, calculation_id):
+    if calculation_id is not None:
+        return preventive_publication(session, calculation_id)
+    batch = _latest_batch(session)
+    run = _latest_calculation_run(session, batch.id)
+    if run is None or run.published_at is None:
+        raise HTTPException(503, "Todavía no existe un cálculo publicado para Análisis.")
+    return batch, run
+
+
 @router.get("/salidas-repetidas", response_model=RepeatedOutputPanelRead)
 @cached_publication_read
 def get_repeated_outputs(
@@ -802,76 +862,33 @@ def get_repeated_outputs(
 ) -> RepeatedOutputPanelRead:
     if date_from and date_to and date_from > date_to:
         raise HTTPException(422, "La fecha inicial no puede ser posterior a la fecha final.")
-    if calculation_id is not None:
-        batch, run = preventive_publication(session, calculation_id)
-    else:
-        batch = _latest_batch(session)
-        run = _latest_calculation_run(session, batch.id)
-    if run is None or run.published_at is None:
-        raise HTTPException(503, "Todavía no existe un cálculo publicado para Análisis.")
-
-    base = [
-        DerivedRepeatedOutputCase.calculation_run_id == product_run_id(session, run.id, "repeated")
-    ]
-    filters = list(base)
-    if system is not None:
-        filters.append(DerivedRepeatedOutputCase.system == system)
-    if component_scope is not None:
-        from allin_api.analysis_panel import scope_filter
-
-        filters.extend(scope_filter(DerivedRepeatedOutputCase, component_scope))
-    if query.strip():
-        filters.append(
-            search_fields_condition(
-                (
-                    DerivedRepeatedOutputCase.component,
-                    DerivedRepeatedOutputCase.system,
-                    DerivedRepeatedOutputCase.padron,
-                    DerivedRepeatedOutputCase.family,
-                    cast(DerivedRepeatedOutputCase.codes, Text),
-                    cast(DerivedRepeatedOutputCase.events, Text),
-                ),
-                query,
-                joined=True,
-            )
-        )
-    if date_from:
-        filters.append(DerivedRepeatedOutputCase.end_date >= date_from)
-    if date_to:
-        filters.append(DerivedRepeatedOutputCase.start_date <= date_to)
-    for column, value in (
+    batch, run = _repeated_publication(session, calculation_id)
+    source_run_id = product_run_id(session, run.id, "repeated")
+    base = DerivedRepeatedOutputCase.calculation_run_id == source_run_id
+    selections = (
         (DerivedRepeatedOutputCase.family, family),
         (DerivedRepeatedOutputCase.component, component),
         (DerivedRepeatedOutputCase.padron, padron),
         (DerivedRepeatedOutputCase.case_type, case_type),
         (DerivedRepeatedOutputCase.severity, severity),
-    ):
-        normalized = [
-            normalize_identifier(entry).upper()
-            for entry in value or []
-            if normalize_identifier(entry)
-        ]
-        if normalized:
-            filters.append(func.upper(column).in_(normalized))
+    )
+    scope = _repeated_scope_filters(
+        session, run.id, system=system, component_scope=component_scope, query=query,
+        date_from=date_from, date_to=date_to, site=site,
+    )
+    filters = [base, *scope, *_repeated_selection_filters(selections)]
 
     def options(column) -> list[str]:
         return list(
-            session.scalars(select(column).where(*base, column != "").distinct().order_by(column))
+            session.scalars(select(column).where(base, column != "").distinct().order_by(column))
         )
 
-    if site:
-        filters.append(
-            participation(session, run.id, "repeated", DerivedRepeatedOutputCase.id, site)
-        )
     count_rows = session.execute(
         select(DerivedRepeatedOutputCase.case_type, func.count())
         .where(*filters)
         .group_by(DerivedRepeatedOutputCase.case_type)
     ).all()
-    total = int(
-        session.scalar(select(func.count()).select_from(DerivedRepeatedOutputCase).where(*filters))
-        or 0
-    )
+    counts = {key: int(count) for key, count in count_rows}
     ordering = [DerivedRepeatedOutputCase.end_date.desc(), DerivedRepeatedOutputCase.id.desc()]
     if sort == "priority":
         ordering.insert(
@@ -903,10 +920,10 @@ def get_repeated_outputs(
             )
             for row in rows
         ],
-        total=total,
+        total=sum(counts.values()),
         offset=offset,
         limit=limit,
-        counts={key: int(count) for key, count in count_rows},
+        counts=counts,
         families=options(DerivedRepeatedOutputCase.family),
         components=options(DerivedRepeatedOutputCase.component),
         padrones=options(DerivedRepeatedOutputCase.padron),
@@ -915,7 +932,7 @@ def get_repeated_outputs(
         batch_key=batch.batch_key,
         calculation_id=run.id,
         calculated_at=run.published_at,
-        source_calculation_id=product_run_id(session, run.id, "repeated"),
+        source_calculation_id=source_run_id,
     )
 
 

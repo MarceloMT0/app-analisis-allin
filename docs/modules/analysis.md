@@ -368,6 +368,13 @@ conservan bajo un despliegue; los problemas de datos se muestran explícitamente
 El panel admite publicación preventiva opcional, búsqueda DEC-075, orden por
 prioridad o fecha e `include_events=false`. La presentación nueva pide páginas de
 25 sin evidencias, y GET `/analisis/salidas-repetidas/{id}` carga el caso al abrirlo.
+Con comodín, cada código y cada valor de la evidencia se compara por separado.
+Por ejemplo, `OT-12*` encuentra una OT que empieza por ese texto y `*.N` un
+código que termina en `.N`. El total y los conteos por tipo incluyen todas
+las coincidencias antes de paginar.
+Para verificar esta búsqueda, usar PostgreSQL también con descripciones como
+`válvula` y cantidades como `0.000001`. SQLite, usado en las pruebas, difiere
+al convertir minúsculas acentuadas a mayúsculas y al representar números pequeños.
 `repeatedCalculation` fija panel, detalle y cobertura. Sigue la referencia al producto
 `repeated`, incluso si procede de otra ejecución/lote. La caché respeta el UUID
 solicitado, sin consultar primero la última publicación para reemplazarlo.
