@@ -12,23 +12,29 @@ export interface RecentOutputsContext {
   calculationId: string | null;
 }
 
-export function RecentOutputs({
+type RecentOutputsProps = RecentOutputsContext & { padron: string };
+
+export function RecentOutputs(props: RecentOutputsProps) {
+  if (!props.calculationId || !props.component) return null;
+  return <PublishedRecentOutputs {...props} calculationId={props.calculationId} />;
+}
+
+function PublishedRecentOutputs({
   padron,
   component,
   system,
   calculationId,
-}: RecentOutputsContext & { padron: string }) {
+}: RecentOutputsProps & { calculationId: string }) {
   const query = useQuery({
     queryKey: ['ficha', 'recent-outputs', calculationId, padron, component, system],
-    enabled: Boolean(calculationId && component),
     staleTime: Infinity,
     queryFn: ({ signal }) =>
       appApi<FichaRecentOutputs>(
-        `/ficha/padrones/${encodeURIComponent(padron)}/ultimas-salidas?${new URLSearchParams({ calculation_id: calculationId!, component, system })}`,
+        `/ficha/padrones/${encodeURIComponent(padron)}/ultimas-salidas?${new URLSearchParams({ calculation_id: calculationId, component, system })}`,
         { signal },
       ),
   });
-  if (!calculationId || !component || (query.isSuccess && !query.data.items.length)) return null;
+  if (query.isSuccess && !query.data.items.length) return null;
   return (
     <section className="part-recent-outputs" aria-label="Últimas salidas del componente">
       <h3>Últimas salidas del componente</h3>
@@ -38,28 +44,33 @@ export function RecentOutputs({
         </p>
       )}
       {query.error && <ErrorBox error={query.error} retry={() => void query.refetch()} />}
-      {!!query.data?.items.length && (
-        <>
-          <p className="part-recent-caption">Salidas ERP · más recientes primero</p>
-          <ol>
-            {query.data.items.map((row) => (
-              <li key={row.id}>
-                <div>
-                  <SiteLabels sites={row.sites} />
-                  <strong>{row.description || 'Descripción no disponible'}</strong>
-                  <small>
-                    <time dateTime={row.date}>{date(row.date)}</time> ·{' '}
-                    {row.work_order ? `OT ${row.work_order}` : 'Sin OT'}
-                  </small>
-                </div>
-                <span className="part-output-quantity">
-                  {quantityFormatter.format(row.quantity)} <small>{row.unit || 'Sin unidad'}</small>
-                </span>
-              </li>
-            ))}
-          </ol>
-        </>
-      )}
+      {query.data && <RecentOutputList rows={query.data.items} />}
     </section>
+  );
+}
+
+function RecentOutputList({ rows }: { rows: FichaRecentOutputs['items'] }) {
+  if (!rows.length) return null;
+  return (
+    <>
+      <p className="part-recent-caption">Salidas ERP · más recientes primero</p>
+      <ol>
+        {rows.map((row) => (
+          <li key={row.id}>
+            <div>
+              <SiteLabels sites={row.sites} />
+              <strong>{row.description || 'Descripción no disponible'}</strong>
+              <small>
+                <time dateTime={row.date}>{date(row.date)}</time> ·{' '}
+                {row.work_order ? `OT ${row.work_order}` : 'Sin OT'}
+              </small>
+            </div>
+            <span className="part-output-quantity">
+              {quantityFormatter.format(row.quantity)} <small>{row.unit || 'Sin unidad'}</small>
+            </span>
+          </li>
+        ))}
+      </ol>
+    </>
   );
 }

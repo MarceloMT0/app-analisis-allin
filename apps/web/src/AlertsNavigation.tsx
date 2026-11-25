@@ -3,28 +3,35 @@ import type { MouseEvent } from 'react';
 import { PartsLink } from './FleetPartsNavigation';
 import { navigate } from './navigation';
 
+const alertViews = [
+  { href: '/app/alertas/bandeja', label: 'Bandeja', Icon: Bell, settings: false },
+  {
+    href: '/app/alertas/criterios',
+    label: 'Criterios de severidad',
+    Icon: SlidersHorizontal,
+    settings: true,
+  },
+];
+
+function followAlertView(event: MouseEvent<HTMLAnchorElement>, href: string) {
+  if ([event.ctrlKey, event.metaKey, event.shiftKey, event.altKey].some(Boolean)) return;
+  event.preventDefault();
+  navigate(href);
+}
+
 export function AlertsNavigation({ settings = false }: { settings?: boolean }) {
-  function follow(event: MouseEvent<HTMLAnchorElement>) {
-    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    navigate(event.currentTarget.getAttribute('href')!);
-  }
   return (
     <nav className="sa-navigation" aria-label="Vistas de Alertas">
-      <PartsLink
-        href="/app/alertas/bandeja"
-        onClick={follow}
-        aria-current={!settings ? 'page' : undefined}
-      >
-        <Bell size={18} aria-hidden="true" /> Bandeja
-      </PartsLink>
-      <PartsLink
-        href="/app/alertas/criterios"
-        onClick={follow}
-        aria-current={settings ? 'page' : undefined}
-      >
-        <SlidersHorizontal size={18} aria-hidden="true" /> Criterios de severidad
-      </PartsLink>
+      {alertViews.map(({ href, label, Icon, settings: settingsView }) => (
+        <PartsLink
+          key={href}
+          href={href}
+          onClick={(event) => followAlertView(event, href)}
+          aria-current={settingsView === settings ? 'page' : undefined}
+        >
+          <Icon size={18} aria-hidden="true" /> {label}
+        </PartsLink>
+      ))}
     </nav>
   );
 }
