@@ -7,6 +7,7 @@ import secrets
 import subprocess
 import tempfile
 import time
+from contextlib import ExitStack
 from datetime import date
 from pathlib import Path
 
@@ -23,51 +24,39 @@ NATIVE = PRIVATE / "native-probe"
 PG = PRIVATE / "native-postgres/pgsql/bin"
 
 
-def main():
-    from allin_api.config import Settings
-    from allin_persistence import (
-        Actor,
-        AuditEvent,
-        ImportedVehicle,
-        MaintenanceRecord,
-        build_session_factory,
-    )
+def _activate_release(version):
+    pending = PROBE / "active.pending"
+    pending.write_text(json.dumps({"version": version}), "utf-8")
+    pending.replace(PROBE / "active.json")
 
-    require_probe_space(PRIVATE)
-    settings = Settings(_env_file=NATIVE / "server.env")
-    url = settings.database_url
-    os.environ["ALLIN_CONFIG_FILE"] = str(NATIVE / "server.env")
-    pg_run(
-        PG, "pg_ctl", url, "-D", NATIVE / "postgres", "-l", NATIVE / "postgres.log", "-w", "start"
-    )
-    process = None
-    log = (PRIVATE / "portable-update.log").open("wb")
-    report = {"status": "running", "windows_service_update": "not_exercised"}
-    engine = create_engine(url)
-    factory = build_session_factory(engine)
-    (PROBE / "shared/config").mkdir(parents=True, exist_ok=True)
-    config = (NATIVE / "server.env").read_text("utf-8")
-    (PROBE / "shared/config/server.env").write_text(config, "utf-8")
-    (PROBE / "shared/config/network.json").write_text(json.dumps({"api_port": 18002}), "utf-8")
 
-    def active(version):
-        (PROBE / "active.pending").write_text(json.dumps({"version": version}), "utf-8")
-        (PROBE / "active.pending").replace(PROBE / "active.json")
+def _api_command():
+    return [
+        str(PROBE / "runtime/python/python.exe"),
+        str(ROOT / "scripts/office/service_entry.py"),
+        "api",
+        "--root",
+        str(PROBE),
+    ]
 
-    def start(version):
-        active(version)
-        child = subprocess.Popen(
-            [
-                str(PROBE / "runtime/python/python.exe"),
-                str(ROOT / "scripts/office/service_entry.py"),
-                "api",
-                "--root",
-                str(PROBE),
-            ],
-            stdout=log,
-            stderr=log,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+
+def _stop_api(child):
+    if child and child.poll() is None:
+        subprocess.run(
+            ["taskkill", "/PID", str(child.pid), "/T", "/F"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
         )
+        child.wait(timeout=20)
+
+
+def _start_api(version, log):
+    _activate_release(version)
+    child = subprocess.Popen(
+        _api_command(), stdout=log, stderr=log, creationflags=subprocess.CREATE_NO_WINDOW
+    )
+    try:
         for _ in range(60):
             try:
                 if httpx.get("http://127.0.0.1:18002/health", timeout=1).status_code == 200:
@@ -78,19 +67,17 @@ def main():
                 raise RuntimeError("La version de prueba no arranco.")
             time.sleep(0.5)
         raise RuntimeError("La API de prueba no respondio.")
+    except BaseException:
+        _stop_api(child)
+        raise
 
-    def stop(child):
-        if child and child.poll() is None:
-            subprocess.run(
-                ["taskkill", "/PID", str(child.pid), "/T", "/F"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
-            child.wait(timeout=20)
 
+def _check_running_release(url, factory, log, report):
+    from allin_persistence import Actor, AuditEvent, ImportedVehicle, MaintenanceRecord
+
+    process = None
     try:
-        process = start("1.0.0")
+        process = _start_api("1.0.0", log)
         with factory() as db:
             actor = db.scalar(select(Actor).where(Actor.display_name == "probe_admin"))
             vehicle = db.scalar(select(ImportedVehicle.padron).limit(1))
@@ -115,26 +102,20 @@ def main():
                 )
             )
             db.commit()
-        stop(process)
-        process = start("1.0.1-probe")
+        _stop_api(process)
+        process = _start_api("1.0.1-probe", log)
         with factory() as db:
             assert db.get(MaintenanceRecord, record_id).work_order == "OFFICE-VERSION-PROBE"
-        stop(process)
-        active("9.9.9-missing-probe")
+        _stop_api(process)
+        _activate_release("9.9.9-missing-probe")
         failed = subprocess.run(
-            [
-                str(PROBE / "runtime/python/python.exe"),
-                str(ROOT / "scripts/office/service_entry.py"),
-                "api",
-                "--root",
-                str(PROBE),
-            ],
+            _api_command(),
             stdout=log,
             stderr=log,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         assert failed.returncode != 0
-        process = start("1.0.0")
+        process = _start_api("1.0.0", log)
         with factory() as db:
             assert db.get(MaintenanceRecord, record_id).work_order == "OFFICE-VERSION-PROBE"
 
@@ -189,10 +170,38 @@ def main():
         }
         report["status"] = "pass"
     finally:
-        stop(process)
-        engine.dispose()
-        log.close()
-        pg_run(PG, "pg_ctl", url, "-D", NATIVE / "postgres", "-m", "fast", "-w", "stop")
+        _stop_api(process)
+
+
+def main():
+    from allin_api.config import Settings
+    from allin_persistence import build_session_factory
+
+    require_probe_space(PRIVATE)
+    settings = Settings(_env_file=NATIVE / "server.env")
+    url = settings.database_url
+    os.environ["ALLIN_CONFIG_FILE"] = str(NATIVE / "server.env")
+    pg_run(
+        PG, "pg_ctl", url, "-D", NATIVE / "postgres", "-l", NATIVE / "postgres.log", "-w", "start"
+    )
+    report = {"status": "running", "windows_service_update": "not_exercised"}
+    try:
+        with ExitStack() as resources:
+            resources.callback(
+                pg_run, PG, "pg_ctl", url, "-D", NATIVE / "postgres", "-m", "fast", "-w", "stop"
+            )
+            log = resources.enter_context((PRIVATE / "portable-update.log").open("wb"))
+            engine = create_engine(url)
+            resources.callback(engine.dispose)
+            factory = build_session_factory(engine)
+            (PROBE / "shared/config").mkdir(parents=True, exist_ok=True)
+            config = (NATIVE / "server.env").read_text("utf-8")
+            (PROBE / "shared/config/server.env").write_text(config, "utf-8")
+            (PROBE / "shared/config/network.json").write_text(
+                json.dumps({"api_port": 18002}), "utf-8"
+            )
+            _check_running_release(url, factory, log, report)
+    finally:
         (PRIVATE / "portable-update-report.json").write_text(json.dumps(report, indent=2), "utf-8")
     print(json.dumps(report, indent=2))
 

@@ -921,6 +921,69 @@ def test_initial_component_frequency_keeps_defaults_without_creating_family_exce
         command._initial_frequency("FILTRO", ["001"], {"A", "B"}, read_frequency, policy)
 
 
+@pytest.fixture
+def portable_probe(load_cli, monkeypatch, tmp_path):
+    import allin_api.config
+
+    command = load_cli("probe_portable_update")
+    private = tmp_path / "private"
+    native = private / "native"
+    native.mkdir(parents=True)
+    (native / "server.env").write_text("DATABASE_URL=synthetic\n", "utf-8")
+    monkeypatch.setattr(command, "PRIVATE", private)
+    monkeypatch.setattr(command, "NATIVE", native)
+    monkeypatch.setattr(command, "PROBE", private / "portable")
+    monkeypatch.setattr(command, "require_probe_space", lambda _: None)
+    monkeypatch.setenv("ALLIN_CONFIG_FILE", "synthetic")
+    monkeypatch.setattr(
+        allin_api.config,
+        "Settings",
+        lambda **_: SimpleNamespace(database_url="postgresql://localhost:55434/test"),
+    )
+    postgres = []
+    monkeypatch.setattr(command, "pg_run", lambda *args: postgres.append(args[-1]))
+    return command, private, postgres
+
+
+def test_portable_probe_stops_postgres_if_it_cannot_open_the_api_log(portable_probe):
+    command, private, postgres = portable_probe
+    (private / "portable-update.log").mkdir()
+
+    with pytest.raises(OSError):
+        command.main()
+
+    assert postgres == ["start", "stop"]
+
+
+def test_portable_probe_stops_child_when_api_never_becomes_ready(portable_probe, monkeypatch):
+    command, private, postgres = portable_probe
+    api_actions = []
+    child = SimpleNamespace(
+        pid=123,
+        poll=lambda: None,
+        wait=lambda **_: api_actions.append("wait"),
+    )
+    engine = SimpleNamespace(dispose=lambda: api_actions.append("dispose"))
+    monkeypatch.setattr(command, "create_engine", lambda *_: engine)
+    monkeypatch.setattr(
+        "allin_persistence.build_session_factory",
+        lambda *_: lambda: pytest.fail("Se intentó acceder a datos con la API detenida"),
+    )
+    monkeypatch.setattr(command.time, "sleep", lambda _: None)
+    monkeypatch.setattr(
+        command.httpx, "get", lambda *_args, **_kw: SimpleNamespace(status_code=503)
+    )
+    monkeypatch.setattr(command.subprocess, "Popen", lambda *_args, **_kw: child)
+    monkeypatch.setattr(command.subprocess, "run", lambda args, **_: api_actions.append(list(args)))
+
+    with pytest.raises(RuntimeError, match="La API de prueba no respondio"):
+        command.main()
+
+    assert api_actions == [["taskkill", "/PID", "123", "/T", "/F"], "wait", "dispose"]
+    assert postgres == ["start", "stop"]
+    assert (private / "portable-update.log").is_file()
+
+
 def test_electric_oil_normalization_removes_only_the_original_exclusion_once(
     load_cli, monkeypatch, tmp_path, capsys, db
 ):
