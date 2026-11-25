@@ -17,7 +17,13 @@ from allin_persistence import (
     TechnicalAlias,
     TechnicalValue,
 )
-from allin_persistence.compatibility import declarations, oil_proposals, save_policy, save_variant
+from allin_persistence.compatibility import (
+    assign_existing_code_variant,
+    declarations,
+    oil_proposals,
+    save_policy,
+    save_variant,
+)
 from allin_persistence.erp_summary import prepare_erp
 from allin_worker.compatibility import seed_oils
 from sqlalchemy import event, select
@@ -100,6 +106,113 @@ def _verify_oil_review_scope(session, batch_id, prepared, expected_reads):
     assert [row["existing_policy"] for row in proposals] == [True, False]
     assert [row["description_changed"] for row in proposals] == [True, False]
     assert reads == expected_reads
+
+
+@pytest.mark.parametrize("code", ["OIL10", "OTHER"])
+def test_assignment_locks_subject_variant_and_policy_once(db, code):
+    factory, _, batch_id = db
+    with factory() as session:
+        _verify_assignment_locks(session, batch_id, code, ["subject", "variant", "policy"])
+
+
+def _assignment_fixture(session, batch_id, code):
+    batch = session.get(ImportBatch, batch_id)
+    actor = Actor(id=uuid4(), display_name="QA")
+    subject = CompatibilitySubject(component="ACEITE MOTOR", system="MOTOR")
+    session.add_all([actor, subject])
+    session.flush()
+    own = [[{"attribute": "padron", "values": ["1"]}]]
+    variant = ComponentVariant(subject_id=subject.id, name="Variante QA", updated_by=actor.id)
+    session.add(variant)
+    session.flush()
+    existing = code == "OIL10"
+    if existing:
+        session.add(
+            CompatibilityPolicy(
+                code=code,
+                subject_id=subject.id,
+                updated_by=actor.id,
+                alternatives=own,
+                is_active=False,
+                reason="QA",
+            )
+        )
+    data = {
+        "component": subject.component,
+        "system": subject.system,
+        "code": code,
+        "variant_id": variant.id,
+        "variant_expected_version": 1,
+        "expected_version": 1 if existing else None,
+    }
+    return batch, actor, data, own
+
+
+def _verify_assignment_locks(session, batch_id, code, expected_locks):
+    batch, actor, data, own = _assignment_fixture(session, batch_id, code)
+    session.commit()
+    tables = {
+        CompatibilitySubject.__tablename__: "subject",
+        ComponentVariant.__tablename__: "variant",
+        CompatibilityPolicy.__tablename__: "policy",
+    }
+    locks = []
+
+    def observe(state):
+        statement = str(state.statement)
+        if "FOR UPDATE" in statement:
+            locks.extend(kind for table, kind in tables.items() if f"FROM {table}" in statement)
+
+    event.listen(session, "do_orm_execute", observe)
+    try:
+        saved = assign_existing_code_variant(session, batch, actor, data)
+        session.commit()
+    finally:
+        event.remove(session, "do_orm_execute", observe)
+
+    existing = data["expected_version"] is not None
+    assert saved["variant_id"] == str(data["variant_id"])
+    assert saved["inherit_variant"] is not existing
+    assert saved["active"] is not existing
+    assert saved["alternatives"] == (own if existing else [])
+    assert saved["version"] == (2 if existing else 1)
+    recorded = session.scalar(
+        select(AuditEvent).where(
+            AuditEvent.entity_id == saved["id"], AuditEvent.action == "compatibility_saved"
+        )
+    )
+    assert recorded.new_values["variant_id"] == saved["variant_id"]
+    if existing:
+        assert recorded.previous_values["version"] == 1
+        assert recorded.previous_values["variant_id"] is None
+        assert recorded.previous_values["alternatives"] == own
+    else:
+        assert recorded.previous_values is None
+    assert locks == expected_locks
+
+
+@pytest.mark.parametrize("updated", [CompatibilityPolicy, ComponentVariant])
+def test_assignment_checks_the_locked_version_when_the_session_loaded_an_older_row(db, updated):
+    factory, _, batch_id = db
+    with factory() as session:
+        batch, actor, data, _ = _assignment_fixture(session, batch_id, "OIL10")
+        session.commit()
+        cached = session.scalar(select(updated))
+        with factory() as writer:
+            row = writer.get(updated, cached.id)
+            row.version += 1
+            writer.commit()
+        assert cached.version == 1
+        with pytest.raises(ValueError, match="versión cambió"):
+            assign_existing_code_variant(session, batch, actor, data)
+        session.rollback()
+
+    with factory() as session:
+        assert session.scalar(select(CompatibilityPolicy)).variant_id is None
+        assert (
+            session.scalar(select(AuditEvent).where(AuditEvent.action == "compatibility_saved"))
+            is None
+        )
 
 
 def test_scoped_read_skips_unrelated_policies_but_keeps_inheritance_and_conflicts(db, monkeypatch):

@@ -449,8 +449,9 @@ def _save_subject_exclusions(
     audit(session, actor_id, "compatibility", subject.id, "exclusions_updated", before, after)
 
 
-def _policy_subject(session, actor_id, component, system, exclusions, expected_version):
-    subject = _locked_subject(session, component, system)
+def _policy_subject(session, actor_id, subject, component, system, data):
+    exclusions = data.get("exclusions")
+    expected_version = data.get("subject_expected_version")
     if subject is None:
         if expected_version is not None:
             raise ValueError("La versión del componente cambió.")
@@ -524,17 +525,22 @@ def _persist_policy(session, actor, data, code, subject, policy, variant):
     return after
 
 
+def _locked_policy(session, code):
+    return session.scalar(
+        select(CompatibilityPolicy)
+        .where(CompatibilityPolicy.code == code)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
 def save_policy(session, batch, actor, data, policy_id=None, catalog=None):
     """Called inside one transaction/actor lock, including bulk seeds."""
     code, component, system = _require_policy_scope(session, batch, data, catalog)
-    exclusions = data.get("exclusions")
-    _validate_compatibility_conditions(session, data["alternatives"], exclusions)
-    subject = _policy_subject(
-        session, actor.id, component, system, exclusions, data.get("subject_expected_version")
-    )
-    policy = session.scalar(
-        select(CompatibilityPolicy).where(CompatibilityPolicy.code == code).with_for_update()
-    )
+    _validate_compatibility_conditions(session, data["alternatives"], data.get("exclusions"))
+    subject = _locked_subject(session, component, system)
+    subject = _policy_subject(session, actor.id, subject, component, system, data)
+    policy = _locked_policy(session, code)
     if policy_id and (not policy or policy.id != UUID(str(policy_id))):
         raise ValueError("La política no corresponde al código seleccionado.")
     check_version(policy, data.get("expected_version"))
@@ -542,38 +548,41 @@ def save_policy(session, batch, actor, data, policy_id=None, catalog=None):
     return _persist_policy(session, actor, data, code, subject, policy, variant)
 
 
+def _locked_assignment_variant(session, subject, data):
+    identity = data.get("variant_id")
+    if not identity:
+        return None
+    variant = session.scalar(
+        select(ComponentVariant)
+        .where(ComponentVariant.id == UUID(str(identity)))
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if not variant or not variant.is_active or variant.subject_id != subject.id:
+        raise ValueError("La variante ya no está disponible para este componente y sistema.")
+    check_version(variant, data.get("variant_expected_version"))
+    return variant
+
+
 def assign_existing_code_variant(session, batch, actor, data):
     """Move a classified code using the existing policy contract in the caller transaction."""
     subject = _locked_subject(session, normalized(data["component"]), normalized(data["system"]))
     if not subject:
         raise ValueError("El componente o sistema de la variante cambió. Actualiza el formulario.")
-    variant = None
-    if data.get("variant_id"):
-        variant = session.scalar(
-            select(ComponentVariant)
-            .where(ComponentVariant.id == UUID(str(data["variant_id"])))
-            .with_for_update()
-        )
-        if not variant or not variant.is_active or variant.subject_id != subject.id:
-            raise ValueError("La variante ya no está disponible para este componente y sistema.")
-        check_version(variant, data.get("variant_expected_version"))
-    policy = session.scalar(
-        select(CompatibilityPolicy)
-        .where(CompatibilityPolicy.code == normalized(data["code"]))
-        .with_for_update()
-    )
+    variant = _locked_assignment_variant(session, subject, data)
+    policy = _locked_policy(session, normalized(data["code"]))
     own = policy.alternatives if policy and not policy.inherit_variant else []
-    return save_policy(
-        session,
-        batch,
-        actor,
-        {
-            **data,
-            "alternatives": own,
-            "inherit_variant": bool(variant and not own),
-            "active": policy.is_active if policy else True,
-        },
-    )
+    assignment = {
+        **data,
+        "alternatives": own,
+        "inherit_variant": bool(variant and not own),
+        "active": policy.is_active if policy else True,
+    }
+    code, component, system = _require_policy_scope(session, batch, assignment, None)
+    _validate_compatibility_conditions(session, own, assignment.get("exclusions"))
+    subject = _policy_subject(session, actor.id, subject, component, system, assignment)
+    check_version(policy, assignment.get("expected_version"))
+    return _persist_policy(session, actor, assignment, code, subject, policy, variant)
 
 
 def _require_variant_scope(session, batch, data, assignments):
