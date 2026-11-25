@@ -301,6 +301,22 @@ conservaron las mismas ocho coincidencias de Dryer. La evidencia
 consolidada permanece en `data/local/ub-mode` e incluye un
 inventario por función, cobertura por archivo y resultados dirigidos.
 
+El recorrido web instrumentado de `5bc39af` aprobó 379 pruebas.
+Tres aserciones fallaron porque Vite inició y canceló una primera
+solicitud al montar la vista. En Ficha se pasó a verificar la
+secuencia de solicitudes completadas y se siguieron comprobando
+los filtros de todos los intentos. En Stock, la captura del
+simulador aparece al simular el POST incierto y su recuperación
+se verifica mediante el historial. Las tres pruebas corregidas
+pasaron tres repeticiones cada una, con un Chromium y sin cambiar
+el código de la aplicación.
+
+La segunda ejecución completa de Python pasó 1.103 pruebas en
+`16ebfc3`. Después, la prueba dirigida documentó la espera de
+salud de la sonda nativa ante errores transitorios. Ruff y Alembic
+volvieron a pasar. Se verificó que el diff acumulado conserva las
+migraciones, las referencias legacy y los datos fuera de Git.
+
 ## Correcciones comprobadas
 
 | Superficie | Problema o cambio | Evidencia |
