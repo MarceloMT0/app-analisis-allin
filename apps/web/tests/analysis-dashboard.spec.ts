@@ -676,6 +676,89 @@ test('new catalog, saved geometry and explicit current versus future scopes', as
   expect(writes).toEqual([]);
 });
 
+test('an extended demand card opens its canonical reader with the selected period and query', async ({
+  page,
+}) => {
+  const { writes } = await fixture(page);
+  const card = 'doc_12_quantities';
+  await page.addInitScript(
+    ({ card, storage }) => {
+      localStorage.setItem(
+        storage,
+        JSON.stringify({ version: 1, widgets: [{ id: card, x: 0, y: 0, w: 6, h: 4 }] }),
+      );
+    },
+    { card, storage },
+  );
+  await page.route('**/analisis/panel/elemento?**', (route) =>
+    route.fulfill({
+      json: {
+        available: true,
+        reason: null,
+        value: null,
+        unit: 'UN',
+        rows: [{ label: 'FILTRO QA', value: 4 }],
+        columns: ['label', 'value'],
+        sample: 1,
+        total: 1,
+        warnings: [],
+        offset: 0,
+        limit: 25,
+        priced: 1,
+        unpriced: 0,
+        context: 'QA demanda',
+        cutoff: null,
+      },
+    }),
+  );
+  const reads: URL[] = [];
+  await page.route('**/proyeccion/preventiva/demanda?**', (route) => {
+    const url = new URL(route.request().url());
+    reads.push(url);
+    return route.fulfill({
+      json: { calculation_id: A, items: [], total: 0, offset: 0, limit: 50 },
+    });
+  });
+  const cardFilters = JSON.stringify({ [card]: { horizon: 30, query: 'FILTRO*QA' } });
+  const panel = root + '?' + new URLSearchParams({ analysisCalculation: A, cardFilters });
+  await page.goto(panel);
+  await page
+    .locator(`[data-widget="${card}"]`)
+    .getByRole('button', { name: 'Ver datos', exact: true })
+    .click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Abrir consulta de origen', exact: true })
+    .click();
+  await expect(page).toHaveURL((url) => url.pathname === '/app/mantenimiento/programacion');
+  await expect(
+    page.getByRole('button', { name: 'Demanda de repuestos', exact: true }),
+  ).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('combobox', { name: 'Período de demanda', exact: true })).toHaveValue(
+    '30',
+  );
+  await expect(
+    page.getByRole('textbox', { name: 'Buscar producto en demanda', exact: true }),
+  ).toHaveValue('FILTRO*QA');
+  await expect.poll(() => reads.length).toBeGreaterThan(0);
+  const request = reads.at(-1)!.searchParams;
+  expect([request.get('calculation_id'), request.get('period_days'), request.get('query')]).toEqual(
+    [A, '30', 'FILTRO*QA'],
+  );
+  const current = new URL(page.url());
+  const returnTo = new URL(current.searchParams.get('analysisReturn')!, current.origin);
+  expect(returnTo.pathname).toBe(root);
+  expect(returnTo.searchParams.get('cardFilters')).toBe(cardFilters);
+  await page.getByRole('link', { name: 'Volver al Panel de análisis', exact: true }).click();
+  await expect(page).toHaveURL(
+    (url) => url.pathname === root && url.searchParams.get('cardFilters') === cardFilters,
+  );
+  await expect(
+    page.locator(`[data-widget="${card}"]`).getByRole('button', { name: 'Ver datos', exact: true }),
+  ).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
 test('invalid local filters never broaden a query and remain removable', async ({ page }) => {
   const { reads } = await fixture(page);
   await page.goto(

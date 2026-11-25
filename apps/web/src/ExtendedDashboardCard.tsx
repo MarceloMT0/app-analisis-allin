@@ -12,6 +12,7 @@ import {
   type Kind,
 } from './analysisCardCatalog';
 import type { DashboardContext } from './AnalysisDashboardCard';
+import { dashboardOrigin, hasDashboardOrigin } from './dashboardOrigin';
 import { DashboardGraphic, DashboardTable, formatCell, exportPage } from './dashboardVisuals';
 import './styles/dashboard-visuals.css';
 
@@ -61,6 +62,7 @@ export default function ExtendedDashboardCard({
 }) {
   const spec = documentCatalog[id],
     root = useRef<HTMLDivElement>(null);
+  const domain = spec.domain;
   const [visible, setVisible] = useState(false),
     [details, setDetails] = useState(false);
   useEffect(() => {
@@ -116,53 +118,6 @@ export default function ExtendedDashboardCard({
       locals = parseCardFilters(url.searchParams.get('cardFilters'));
     locals[id] = { ...filter, offset };
     updateDetailQuery({ cardFilters: JSON.stringify(locals) });
-  }
-  function origin() {
-    const path = ['cases', 'liquids'].includes(spec.domain)
-      ? '/app/datos/salidas/repeticiones'
-      : spec.domain === 'outputs' || spec.domain === 'recurrence'
-        ? '/app/datos/salidas'
-        : spec.domain === 'historical' || spec.domain === 'life_reference'
-          ? '/app/flota/estado-piezas/historico'
-          : spec.domain === 'demand'
-            ? '/app/mantenimiento/programacion/demanda'
-            : '/app/flota/estado-piezas';
-    const target = new URLSearchParams({ analysisReturn: context.location });
-    context.site?.forEach((v) => target.append('site', v));
-    if (path.includes('repeticiones')) target.set('repeatedCalculation', context.calculation);
-    else if (path === '/app/datos/salidas') {
-      target.set('outputsCalculation', context.calculation);
-      target.set('view', 'movimientos');
-    } else
-      target.set(
-        path.includes('programacion')
-          ? 'scheduleCalculation'
-          : path.endsWith('historico')
-            ? 'historyCalculation'
-            : 'partsCalculation',
-        context.calculation,
-      );
-    const repeat = path.includes('repeticiones'),
-      outputs = path === '/app/datos/salidas';
-    context.family.forEach((v) => target.append(outputs ? 'outputsFamily' : 'family', v));
-    context.padron.forEach((v) => target.append(outputs ? 'outputsPadron' : 'padron', v));
-    if (filter.componentScope) target.set('componentScope', filter.componentScope);
-    if (filter.condition) target.set(outputs ? 'outputsCondition' : 'condition', filter.condition);
-    if (filter.system !== undefined)
-      target.set(outputs ? 'outputsExactSystem' : 'exactSystem', filter.system);
-    if (filter.query) target.set(outputs ? 'outputsQuery' : 'query', filter.query);
-    if (path.endsWith('historico') && filter.componentScope) {
-      const [component, system] = JSON.parse(filter.componentScope);
-      target.set('component', component);
-      target.set('system', system);
-    }
-    if (path.includes('programacion')) target.set('horizon', String(filter.horizon || 90));
-    if (spec.time === 'period') {
-      if (context.from) target.set(outputs ? 'outputsFrom' : 'dateFrom', context.from);
-      if (context.to) target.set(outputs ? 'outputsTo' : 'dateTo', context.to);
-    }
-    if (repeat && filter.caseId) target.set('repeatedCase', String(filter.caseId));
-    navigate(path + '?' + target, false);
   }
   const pager =
     data &&
@@ -342,17 +297,13 @@ export default function ExtendedDashboardCard({
               >
                 Descargar esta página CSV
               </button>
-              {[
-                'outputs',
-                'recurrence',
-                'historical',
-                'life_reference',
-                'cases',
-                'liquids',
-                'parts',
-                'demand',
-              ].includes(spec.domain) && (
-                <button className="text-button" onClick={origin}>
+              {hasDashboardOrigin(domain) && (
+                <button
+                  className="text-button"
+                  onClick={() =>
+                    navigate(dashboardOrigin(domain, spec.time, context, filter), false)
+                  }
+                >
                   Abrir consulta de origen
                 </button>
               )}
