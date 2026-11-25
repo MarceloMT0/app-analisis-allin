@@ -1,16 +1,6 @@
-import { kilometers } from './distanceFormat';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  AlertTriangle,
-  BusFront,
-  CalendarDays,
-  ChevronRight,
-  Droplets,
-  Gauge,
-  RefreshCw,
-  Search,
-} from 'lucide-react';
+import { CalendarDays, Droplets, RefreshCw, Search } from 'lucide-react';
 import { appApi, date } from './api';
 import { navigate, useLocation, useViewActive } from './navigation';
 import { queryParams, sameReadScope } from './queryFilters';
@@ -20,13 +10,12 @@ import { SiteFilter } from './SiteFilter';
 import { MultiSelectFilter } from './MultiSelectFilter';
 import { Empty, ErrorBox } from './ui';
 import { LiquidDetail, type LiquidDetailState } from './LiquidConsumption';
+import { FleetLiquidRanking } from './FleetLiquidRanking';
 import { LiquidRecentOutputs } from './LiquidRecentOutputs';
-import type { LiquidOptions, LiquidRanking, LiquidReference } from './liquidConsumptionApi';
+import type { LiquidOptions, LiquidRanking } from './liquidConsumptionApi';
 import { searchHint } from './textSearch';
 import './styles/fleet-liquids.css';
 
-const fmt = new Intl.NumberFormat('es-PE', { maximumFractionDigits: 2 });
-const num = (value: number | null) => (value == null ? '—' : fmt.format(value));
 const offsetOf = (raw: string | null) =>
   Number.isFinite(Number(raw)) ? Math.max(0, Math.floor(Number(raw))) : 0;
 type Patch = Record<string, string | string[] | null>;
@@ -38,33 +27,6 @@ const detailKeys = [
   'liquidOutputFrom',
   'liquidOutputTo',
 ];
-
-function Reference({
-  value,
-  difference,
-  label,
-}: {
-  value: LiquidReference;
-  difference: number | null;
-  label: string;
-}) {
-  return (
-    <span className="fleet-liquid-reference">
-      <small>{label}</small>
-      <strong>{value.value == null ? 'Referencia insuficiente' : `${num(value.value)} GLN`}</strong>
-      <small>
-        {difference != null && (
-          <span className={difference > 0 ? 'liquid-excess' : ''}>
-            {difference > 0 ? '+' : ''}
-            {num(difference)} % ·{' '}
-          </span>
-        )}
-        {value.sample_count} otros buses
-        {value.value == null ? ` · mínimo ${value.minimum_samples}` : ''}
-      </small>
-    </span>
-  );
-}
 
 export default function FleetLiquids() {
   const active = useViewActive();
@@ -84,8 +46,7 @@ export default function FleetLiquids() {
     [refreshing, setRefreshing] = useState(false),
     [refreshError, setRefreshError] = useState<Error | null>(null);
   const client = useQueryClient();
-  const publication = usePublicationState(),
-    results = useRef<HTMLElement>(null);
+  const publication = usePublicationState();
   function update(patch: Patch, reset = true, push = false) {
     const target = new URL(window.location.href);
     if (reset) for (const key of ['offset', ...detailKeys]) target.searchParams.delete(key);
@@ -438,204 +399,18 @@ export default function FleetLiquids() {
             </div>
           )}
           {ready && (
-            <>
-              <div className="fleet-liquid-summary" aria-busy={ranking.isFetching}>
-                <div>
-                  <span>
-                    <Gauge size={18} aria-hidden="true" />
-                    Ventana por bus
-                  </span>
-                  <strong>15.000 km</strong>
-                  <small>Hasta {date(end)}</small>
-                </div>
-                <div>
-                  <span>
-                    <BusFront size={18} aria-hidden="true" />
-                    Buses comparables
-                  </span>
-                  <strong>{data ? num(data.comparable_count) : '—'}</strong>
-                  <small>Con ventana completa y datos válidos</small>
-                </div>
-                <div>
-                  <span>
-                    <AlertTriangle size={18} aria-hidden="true" />
-                    Por revisar
-                  </span>
-                  <strong>{data ? num(data.review_count) : '—'}</strong>
-                  <small>Ventana incompleta o datos por revisar</small>
-                </div>
-              </div>
-              <article className="fleet-liquid-results" ref={results}>
-                <div className="fleet-liquid-result-bar">
-                  <div className="liquid-tabs" role="group" aria-label="Vista de consumo">
-                    {(['comparable', 'review'] as const).map((value) => (
-                      <button
-                        key={value}
-                        type="button"
-                        aria-pressed={view === value}
-                        onClick={() => update({ view: value })}
-                      >
-                        {value === 'comparable' ? 'Ranking' : 'Por revisar'}{' '}
-                        <span>
-                          {data
-                            ? num(
-                                value === 'comparable' ? data.comparable_count : data.review_count,
-                              )
-                            : '—'}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                  <div className="fleet-liquid-result-actions">
-                    {view === 'comparable' && (
-                      <label className="fleet-liquid-result-order">
-                        Orden
-                        <select
-                          value={sort}
-                          onChange={(event) =>
-                            update({ sort: event.target.value === 'asc' ? 'asc' : null })
-                          }
-                        >
-                          <option value="desc">Mayor consumo</option>
-                          <option value="asc">Menor consumo</option>
-                        </select>
-                      </label>
-                    )}
-                    <small role="status">
-                      {ranking.isFetching ? 'Consultando…' : `${num(data?.total ?? 0)} buses`}
-                    </small>
-                  </div>
-                </div>
-                {data?.activity_from && (
-                  <p className="fleet-liquid-activity">
-                    Solo buses con recorrido del {date(data.activity_from)} al {date(data.date_to)}.
-                  </p>
-                )}
-                {ranking.error && (
-                  <ErrorBox error={ranking.error} retry={() => void ranking.refetch()} />
-                )}
-                {ranking.isPending && <Empty title="Consultando ranking…" />}
-                {data && (
-                  <>
-                    <ul
-                      className="fleet-liquid-list"
-                      aria-label="Ranking de consumo por bus"
-                      aria-busy={ranking.isFetching}
-                    >
-                      {data.items.map((row) => (
-                        <li key={row.padron}>
-                          <button
-                            type="button"
-                            className="fleet-liquid-card"
-                            id={'liquid-bus-' + encodeURIComponent(row.padron)}
-                            disabled={blocked}
-                            aria-label={`Abrir consumo del padrón ${row.padron}`}
-                            onClick={(event) => {
-                              event.currentTarget.focus();
-                              update({ vehicle: row.padron }, false, true);
-                            }}
-                          >
-                            <span className="fleet-liquid-bus-icon">
-                              <BusFront size={24} aria-hidden="true" />
-                            </span>
-                            <span className="fleet-liquid-bus">
-                              <strong>Padrón {row.padron}</strong>
-                              <small>{row.family}</small>
-                              <span
-                                className={`badge ${row.status === 'review' ? 'orange' : 'neutral'}`}
-                              >
-                                {row.status === 'review'
-                                  ? 'Por revisar'
-                                  : `Puesto ${row.rank ?? '—'}`}
-                              </span>
-                            </span>
-                            <span className="fleet-liquid-quantity">
-                              <strong>
-                                {num(row.quantity)} <small>GLN</small>
-                              </strong>
-                              <small>
-                                {row.status === 'comparable'
-                                  ? 'en los últimos 15.000 km'
-                                  : `${kilometers(row.distance_km)} km registrados`}
-                              </small>
-                              {row.status === 'review' && <small>Sin tasa comparable</small>}
-                            </span>
-                            <Reference
-                              value={row.family_rate}
-                              difference={row.family_difference_percent}
-                              label="Promedio familia"
-                            />
-                            <Reference
-                              value={row.fleet_rate}
-                              difference={row.fleet_difference_percent}
-                              label="Promedio flota"
-                            />
-                            {row.issues.length > 0 && (
-                              <span className="fleet-liquid-issues">{row.issues.join(' · ')}</span>
-                            )}
-                            <ChevronRight size={18} aria-hidden="true" />
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                    {!data.items.length && (
-                      <Empty
-                        title={
-                          view === 'review'
-                            ? 'Sin buses pendientes de revisión'
-                            : 'Sin buses comparables para estos filtros'
-                        }
-                      />
-                    )}
-                    <nav className="pagination" aria-label="Páginas del consumo">
-                      <span>
-                        {data.total && data.offset < data.total
-                          ? `${data.offset + 1}–${Math.min(data.offset + data.limit, data.total)} de ${data.total}`
-                          : '0 resultados'}
-                      </span>
-                      {(data.total > 25 || offset > 0) && (
-                        <div>
-                          <button
-                            className="button secondary"
-                            disabled={!offset || ranking.isFetching}
-                            onClick={() => {
-                              update({ offset: String(Math.max(0, offset - 25)) });
-                              results.current?.scrollIntoView({ block: 'start' });
-                            }}
-                          >
-                            Anterior
-                          </button>
-                          <button
-                            className="button secondary"
-                            disabled={offset + 25 >= data.total || ranking.isFetching}
-                            onClick={() => {
-                              update({ offset: String(offset + 25) });
-                              results.current?.scrollIntoView({ block: 'start' });
-                            }}
-                          >
-                            Siguiente
-                          </button>
-                        </div>
-                      )}
-                    </nav>
-                  </>
-                )}
-              </article>
-              <details className="fleet-liquid-method">
-                <summary>Criterios del cálculo</summary>
-                <p>
-                  Galones retirados en los últimos 15.000 km de cada bus; incluye cambios y
-                  rellenos. Familia y flota son promedios de otros buses comparables, excluyendo el
-                  propio padrón. No se extrapolan ventanas incompletas ni se interpreta una salida
-                  como consumo real del motor.
-                </p>
-                <p>
-                  Litros convertidos a galón US: 1 GLN = 3,785411784 L. El detalle conserva las
-                  cantidades y unidades originales. Cada cierre mensual evalúa su propia ventana de
-                  15.000 km, no la suma del mes.
-                </p>
-              </details>
-            </>
+            <FleetLiquidRanking
+              ranking={ranking}
+              end={end}
+              offset={offset}
+              view={view}
+              sort={sort}
+              blocked={blocked}
+              onView={(value) => update({ view: value })}
+              onSort={(value) => update({ sort: value === 'asc' ? 'asc' : null })}
+              onOpen={(padron) => update({ vehicle: padron }, false, true)}
+              onPage={(value) => update({ offset: String(value) })}
+            />
           )}
           {padron && ready && !blocked && (
             <LiquidDetail

@@ -3,6 +3,7 @@ import { expect, test } from './officeFixture';
 test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ page }) => {
   let historyCalls = 0;
   let evidenceCalls = 0;
+  let rankingUnavailable = false;
   const optionReads: URL[] = [];
   const evidenceReads: URL[] = [];
   const reference = { value: 50, sample_count: 12, minimum_samples: 10 };
@@ -55,24 +56,44 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
       });
     }
     expect(url.searchParams.get('calculation_id')).toBe('qa');
-    if (url.pathname.endsWith('/ranking'))
+    if (url.pathname.endsWith('/ranking')) {
+      if (rankingUnavailable)
+        return route.fulfill({ status: 503, json: { detail: 'Ranking no disponible' } });
+      const offset = Number(url.searchParams.get('offset'));
+      const review = url.searchParams.get('view') === 'review';
+      const rows = review
+        ? [
+            {
+              ...row,
+              padron: '103',
+              status: 'review',
+              rank: null,
+              distance_km: 1250,
+              issues: ['Falta lectura de referencia'],
+              family_rate: { ...reference, value: null },
+              family_difference_percent: null,
+            },
+          ]
+        : offset
+          ? [{ ...row, padron: '126', rank: 26 }]
+          : url.searchParams.get('sort') === 'asc'
+            ? [{ ...row, padron: '102', quantity: 0, rate_per_15000_km: 0, rank: 2 }]
+            : [row];
       return route.fulfill({
         json: {
           calculation_id: 'qa',
           date_from: '2026-10-22',
           date_to: '2026-10-28',
           activity_from: '2026-09-01',
-          items:
-            url.searchParams.get('sort') === 'asc'
-              ? [{ ...row, padron: '102', quantity: 0, rate_per_15000_km: 0, rank: 2 }]
-              : [row],
-          total: 1,
-          comparable_count: 1,
-          review_count: 0,
-          offset: 0,
+          items: rows,
+          total: review ? 1 : 26,
+          comparable_count: 26,
+          review_count: 1,
+          offset,
           limit: 25,
         },
       });
+    }
     if (url.pathname.endsWith('/salidas')) {
       evidenceCalls++;
       evidenceReads.push(url);
@@ -165,6 +186,35 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
   await expect(
     workspace.getByRole('button', { name: 'Abrir consumo del padrón 101', exact: true }),
   ).toBeFocused();
+  const pager = workspace.getByRole('navigation', { name: 'Páginas del consumo' });
+  await pager.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await expect(page).toHaveURL(/[?&]offset=25(?:&|$)/);
+  await expect(pager).toContainText('26–26 de 26');
+  await expect(
+    workspace.getByRole('button', { name: 'Abrir consumo del padrón 126' }),
+  ).toBeVisible();
+  await pager.getByRole('button', { name: 'Anterior', exact: true }).click();
+  await expect(page).toHaveURL(/[?&]offset=0(?:&|$)/);
+  await expect(
+    workspace.getByRole('button', { name: 'Abrir consumo del padrón 101' }),
+  ).toBeVisible();
+  await pager.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await workspace.getByRole('button', { name: /^Por revisar/ }).click();
+  await expect(page).toHaveURL(/[?&]view=review(?:&|$)/);
+  await expect(page).not.toHaveURL(/offset=/);
+  const review = workspace.getByRole('button', { name: 'Abrir consumo del padrón 103' });
+  await expect(review).toContainText('Sin tasa comparable');
+  await expect(review).toContainText('Falta lectura de referencia');
+  await expect(review).toContainText('Referencia insuficiente');
+  await workspace.getByRole('button', { name: /^Ranking/ }).click();
+  rankingUnavailable = true;
+  await workspace.getByPlaceholder('Padrón o familia…').fill('FAMI*');
+  await expect(workspace.getByRole('alert')).toContainText('Ranking no disponible');
+  rankingUnavailable = false;
+  await workspace.getByRole('button', { name: 'Reintentar', exact: true }).click();
+  await expect(
+    workspace.getByRole('button', { name: 'Abrir consumo del padrón 101' }),
+  ).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await workspace.getByRole('button', { name: /^Filtros/ }).click();
   await expect(workspace.getByLabel('Líquido')).toBeVisible();
