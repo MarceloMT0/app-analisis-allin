@@ -204,6 +204,50 @@ def _output_context(session, calculation_id):
     }
 
 
+def _movement_criteria(statement, model, condition, exact_system, component_scope, query):
+    if condition:
+        statement = statement.where(model.condition == condition)
+    if exact_system is not None:
+        statement = statement.where(model.system == exact_system)
+    if component_scope is not None:
+        from allin_api.analysis_panel import scope_filter
+
+        statement = statement.where(*scope_filter(model, component_scope))
+    if query.strip():
+        statement = statement.where(
+            search_fields_condition(
+                (
+                    model.description,
+                    model.code,
+                    model.component,
+                    model.system,
+                    model.padron,
+                    model.work_order,
+                ),
+                query,
+                joined=True,
+            )
+        )
+    return statement
+
+
+def _movement_list_scope(statement, model, date_from, date_to, component, padron, family, system):
+    if date_from:
+        statement = statement.where(model.movement_date >= date_from)
+    if date_to:
+        statement = statement.where(model.movement_date <= date_to)
+    for column, values in (
+        (model.component, component),
+        (model.padron, padron),
+        (model.family, family),
+        (model.system, system),
+    ):
+        normalized = [normalize_identifier(value) for value in values or [] if value.strip()]
+        if normalized:
+            statement = statement.where(column.in_(normalized))
+    return statement
+
+
 @router.get("/movimientos", response_model=AnalysisOutputPageRead)
 def list_analysis_outputs(
     session: DatabaseSession,
@@ -238,42 +282,12 @@ def list_analysis_outputs(
     statement = select(DerivedAnalysisMovement).where(
         DerivedAnalysisMovement.calculation_run_id == context["source_calculation_id"]
     )
-    if condition:
-        statement = statement.where(DerivedAnalysisMovement.condition == condition)
-    if exact_system is not None:
-        statement = statement.where(DerivedAnalysisMovement.system == exact_system)
-    if component_scope is not None:
-        from allin_api.analysis_panel import scope_filter
-
-        statement = statement.where(*scope_filter(DerivedAnalysisMovement, component_scope))
-    if query.strip():
-        statement = statement.where(
-            search_fields_condition(
-                (
-                    DerivedAnalysisMovement.description,
-                    DerivedAnalysisMovement.code,
-                    DerivedAnalysisMovement.component,
-                    DerivedAnalysisMovement.system,
-                    DerivedAnalysisMovement.padron,
-                    DerivedAnalysisMovement.work_order,
-                ),
-                query,
-                joined=True,
-            )
-        )
-    if date_from:
-        statement = statement.where(DerivedAnalysisMovement.movement_date >= date_from)
-    if date_to:
-        statement = statement.where(DerivedAnalysisMovement.movement_date <= date_to)
-    for column, values in (
-        (DerivedAnalysisMovement.component, component),
-        (DerivedAnalysisMovement.padron, padron),
-        (DerivedAnalysisMovement.family, family),
-        (DerivedAnalysisMovement.system, system),
-    ):
-        normalized = [normalize_identifier(value) for value in values or [] if value.strip()]
-        if normalized:
-            statement = statement.where(column.in_(normalized))
+    statement = _movement_criteria(
+        statement, DerivedAnalysisMovement, condition, exact_system, component_scope, query
+    )
+    statement = _movement_list_scope(
+        statement, DerivedAnalysisMovement, date_from, date_to, component, padron, family, system
+    )
     total = session.scalar(select(func.count()).select_from(statement.subquery())) or 0
     order = (DerivedAnalysisMovement.movement_date, DerivedAnalysisMovement.id)
     rows = session.scalars(
