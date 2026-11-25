@@ -66,6 +66,15 @@ def test_scope_reversible_and_activity_can_be_associated_to_multiple_mps(db):
     initial = read_slot("MP1")
     assert initial["included"] and initial["items"][0]["quantity"] == 4
     assert initial["families"][SCOPE["family"]] == ["MP1", "MP2", "MP3"]
+    defaults = request(
+        "GET", PATH, params={key: value for key, value in SCOPE.items() if key != "family"}
+    )
+    assert defaults.status_code == 200, defaults.text
+    assert defaults.json() == initial
+    assert save_slot("MP1", True).json() == initial
+    assert save_slot("MP1", True, expected_batch_key="otro lote").status_code == 409
+    assert save_slot("MP1", True, additional_mp_versions={"MP1": None}).status_code == 422
+    assert save_slot("MP1", True, additional_mp_versions={"MP2": None}).status_code == 422
     excluded = save_slot("MP1", False)
     assert excluded.status_code == 200, excluded.text
     assert excluded.json()["excluded"] and not excluded.json()["included"]

@@ -60,40 +60,34 @@ class _PlanScope:
         ] + manual
 
 
-def _plan_scope(session, batch, codes, family, maintenance_type, subject):
-    plan = _rows(session, batch.id, "PlanComponentes")
-    families = available_plan_slots(
-        plan,
-        _rows(session, batch.id, "PlanSecuencia"),
-        _rows(session, batch.id, "PlanEspeciales"),
-    )
+def _selected_plan_family(codes, families, family):
     if family:
-        family = normalize_family(family)
-    else:
-        assigned_families = {
-            normalize_family(value) for item in codes.values() for value in item.families
-        }
-        family = next((value for value in families if value in assigned_families), "") or next(
-            iter(families), ""
+        return normalize_family(family)
+    assigned = {normalize_family(value) for item in codes.values() for value in item.families}
+    return next((value for value in families if value in assigned), "") or next(iter(families), "")
+
+
+def _add_plan_activity(activities, activity, activity_type):
+    activity_type = normalize_identifier(activity_type)
+    key = plan_activity_key("", activity, activity_type)[1:]
+    if key[0] and key[1] and key[1] != ("SIN TIPO",):
+        activities.setdefault(
+            key, ComponentPlanActivityRead(activity=activity, activity_type=activity_type)
         )
-    options = families.get(family, [])
-    mp = maintenance_type.strip().upper()
-    if (family and family not in families) or (mp and mp not in options):
-        raise HTTPException(422, "Selecciona una familia y un MP definidos en el plan.")
+
+
+def _family_plan_activities(plan, family):
     activities = {}
-
-    def add_activity(activity, activity_type):
-        activity_type = normalize_identifier(activity_type)
-        key = plan_activity_key("", activity, activity_type)[1:]
-        if key[0] and key[1] and key[1] != ("SIN TIPO",):
-            activities.setdefault(
-                key, ComponentPlanActivityRead(activity=activity, activity_type=activity_type)
-            )
-
     for source in plan:
         row = source.values
         if normalize_family(row.get("FAMILIA")) == family and is_active(row.get("ACTIVO_PLAN")):
-            add_activity(normalize_identifier(row.get("ACTIVIDADES")), row.get("TIPOS_ACTIVIDAD"))
+            _add_plan_activity(
+                activities, normalize_identifier(row.get("ACTIVIDADES")), row.get("TIPOS_ACTIVIDAD")
+            )
+    return activities
+
+
+def _family_plan_settings(session, family, subject, activities):
     settings = {}
     conditions = [ComponentPlanSetting.mode.in_(("manual", "excluded"))]
     if subject:
@@ -104,7 +98,24 @@ def _plan_scope(session, batch, codes, family, maintenance_type, subject):
         if subject and setting.subject_id == subject.id:
             settings[setting.maintenance_type] = setting
         for item in setting.items:
-            add_activity(item["activity"], item["activity_type"])
+            _add_plan_activity(activities, item["activity"], item["activity_type"])
+    return settings
+
+
+def _plan_scope(session, batch, codes, family, maintenance_type, subject):
+    plan = _rows(session, batch.id, "PlanComponentes")
+    families = available_plan_slots(
+        plan,
+        _rows(session, batch.id, "PlanSecuencia"),
+        _rows(session, batch.id, "PlanEspeciales"),
+    )
+    family = _selected_plan_family(codes, families, family)
+    options = families.get(family, [])
+    mp = maintenance_type.strip().upper()
+    if (family and family not in families) or (mp and mp not in options):
+        raise HTTPException(422, "Selecciona una familia y un MP definidos en el plan.")
+    activities = _family_plan_activities(plan, family)
+    settings = _family_plan_settings(session, family, subject, activities)
     scope = _PlanScope(
         codes, families, family, mp, family_plan_slots(plan, codes, family), settings, activities
     )
@@ -169,102 +180,121 @@ def read_component_plan(
     )
 
 
+def _editable_plan_subject(session, payload):
+    try:
+        return _subject(session, payload.component, payload.system, create=True)
+    except IntegrityError as exc:
+        if getattr(exc.orig, "sqlstate", None) != "23505":
+            raise
+        raise HTTPException(409, "El componente cambió. Actualiza antes de guardar.") from exc
+
+
+def _requested_plan_versions(scope, payload):
+    additional = payload.additional_mp_versions
+    versions = {scope.mp: payload.expected_version, **additional}
+    if scope.mp in additional or any(mp not in scope.families[scope.family] for mp in versions):
+        raise HTTPException(422, "Selecciona los MP definidos para esta familia.")
+    return versions
+
+
+def _updated_plan_items(scope, mp, setting, include, additions):
+    rows = scope.rows(mp)
+    items = setting.items if setting else []
+    if additions:
+        return _merged_plan_items(rows, items, mp, additions)
+    included = bool(rows) and (not setting or setting.mode != "excluded")
+    if include == included:
+        return None
+    if include and not rows:
+        raise ValueError("Agrega una actividad para incluir el componente en este MP.")
+    return items
+
+
+def _merged_plan_items(rows, items, mp, additions):
+    keys = {source_activity_key(row.values) for row in rows}
+    if keys.intersection(additions):
+        raise ValueError(f"Una de las actividades ya está asociada al código en {mp}.")
+    if len(items) + len(additions) > MAX_PLAN_ITEMS:
+        raise ValueError(f"Se permiten hasta {MAX_PLAN_ITEMS} actividades creadas en Allin por MP.")
+    return [*items, *additions.values()]
+
+
+def _requested_plan_additions(scope, payload):
+    if (payload.items and not payload.included) or (
+        payload.additional_mp_versions and not payload.items
+    ):
+        raise ValueError("Indica las actividades que quieres agregar a los MP seleccionados.")
+    return _plan_additions(payload.items, scope)
+
+
+def _plan_changes(scope, versions, payload, additions):
+    changes = []
+    for mp, expected in versions.items():
+        setting = scope.settings.get(mp)
+        check_version(setting, expected)
+        items = _updated_plan_items(scope, mp, setting, payload.included, additions)
+        if items is not None:
+            changes.append((mp, setting, items))
+    return changes
+
+
+def _write_plan_change(session, actor, subject, scope, change, included, action):
+    mp, setting, items = change
+    before = (
+        {"mode": setting.mode, "items": setting.items, "version": setting.version}
+        if setting
+        else None
+    )
+    if setting is None:
+        setting = ComponentPlanSetting(
+            subject_id=subject.id, family=scope.family, maintenance_type=mp
+        )
+        session.add(setting)
+        scope.settings[mp] = setting
+    else:
+        setting.version += 1
+    setting.mode = ("manual" if items else "inherited") if included else "excluded"
+    setting.items = items
+    setting.updated_by, setting.updated_at = actor.id, datetime.now(UTC)
+    session.flush()
+    audit(
+        session,
+        actor.id,
+        "component_plan",
+        setting.id,
+        action,
+        before,
+        {
+            "component": subject.component,
+            "system": subject.system,
+            "family": scope.family,
+            "maintenance_type": mp,
+            "mode": setting.mode,
+            "items": items,
+            "version": setting.version,
+        },
+    )
+
+
 @router.put("/plan", response_model=ComponentPlanRead)
 def save_component_plan(payload: ComponentPlanWrite, session: DatabaseSession):
     actor, batch = _writer(session), _latest_batch(session)
     if payload.expected_batch_key != batch.batch_key:
         raise HTTPException(409, "El lote cambió. Actualiza antes de guardar.")
     codes = _component_scope(session, batch, payload.component, payload.system)
+    subject = _editable_plan_subject(session, payload)
+    scope = _plan_scope(session, batch, codes, payload.family, payload.maintenance_type, subject)
+    versions = _requested_plan_versions(scope, payload)
     try:
-        subject = _subject(session, payload.component, payload.system, create=True)
-    except IntegrityError as exc:
-        if getattr(exc.orig, "sqlstate", None) != "23505":
-            raise
-        raise HTTPException(409, "El componente cambió. Actualiza antes de guardar.") from exc
-    scope = _plan_scope(
-        session,
-        batch,
-        codes,
-        payload.family,
-        payload.maintenance_type,
-        subject,
-    )
-    versions = {scope.mp: payload.expected_version, **payload.additional_mp_versions}
-    if scope.mp in payload.additional_mp_versions or any(
-        mp not in scope.families[scope.family] for mp in versions
-    ):
-        raise HTTPException(422, "Selecciona los MP definidos para esta familia.")
-    try:
-        if (payload.items and not payload.included) or (
-            payload.additional_mp_versions and not payload.items
-        ):
-            raise ValueError("Indica las actividades que quieres agregar a los MP seleccionados.")
-        additions = _plan_additions(payload.items, scope)
-        changes = []
-        for mp, expected in versions.items():
-            setting = scope.settings.get(mp)
-            check_version(setting, expected)
-            rows = scope.rows(mp)
-            included = bool(rows) and (not setting or setting.mode != "excluded")
-            if payload.included == included and not additions:
-                continue
-            if payload.included and not rows and not additions:
-                raise ValueError("Agrega una actividad para incluir el componente en este MP.")
-            items = setting.items if setting else []
-            if additions:
-                keys = {source_activity_key(row.values) for row in rows}
-                if keys.intersection(additions):
-                    raise ValueError(f"Una de las actividades ya está asociada al código en {mp}.")
-                if len(items) + len(additions) > MAX_PLAN_ITEMS:
-                    raise ValueError(
-                        f"Se permiten hasta {MAX_PLAN_ITEMS} actividades creadas en Allin por MP."
-                    )
-                items = [*items, *additions.values()]
-            changes.append((mp, setting, items))
+        additions = _requested_plan_additions(scope, payload)
+        changes = _plan_changes(scope, versions, payload, additions)
         if not changes:
             return _plan_read(batch, scope)
-        for mp, setting, items in changes:
-            before = (
-                {"mode": setting.mode, "items": setting.items, "version": setting.version}
-                if setting
-                else None
-            )
-            if setting is None:
-                setting = ComponentPlanSetting(
-                    subject_id=subject.id, family=scope.family, maintenance_type=mp
-                )
-                session.add(setting)
-                scope.settings[mp] = setting
-            else:
-                setting.version += 1
-            setting.mode = ("manual" if items else "inherited") if payload.included else "excluded"
-            setting.items = items
-            setting.updated_by, setting.updated_at = actor.id, datetime.now(UTC)
-            session.flush()
-            audit(
-                session,
-                actor.id,
-                "component_plan",
-                setting.id,
-                "activity_added" if additions else "included" if payload.included else "excluded",
-                before,
-                {
-                    "component": subject.component,
-                    "system": subject.system,
-                    "family": scope.family,
-                    "maintenance_type": mp,
-                    "mode": setting.mode,
-                    "items": items,
-                    "version": setting.version,
-                },
-            )
-        for (_, activity, types), item in additions.items():
-            scope.activities.setdefault(
-                (activity, types),
-                ComponentPlanActivityRead(
-                    activity=item["activity"], activity_type=item["activity_type"]
-                ),
-            )
+        action = "activity_added" if additions else "included" if payload.included else "excluded"
+        for change in changes:
+            _write_plan_change(session, actor, subject, scope, change, payload.included, action)
+        for item in additions.values():
+            _add_plan_activity(scope.activities, item["activity"], item["activity_type"])
         _enqueue(session, batch, actor, str(scope.settings[changes[0][0]].id), "component_plan")
         session.commit()
         return _plan_read(batch, scope)

@@ -2,6 +2,7 @@ import asyncio
 import sys
 from datetime import UTC, datetime
 from typing import Annotated
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -274,6 +275,90 @@ def test_office_capacity_and_ingestions_are_visible_only_to_admins(office, monke
             assert [(row["id"], row["status"]) for row in captures] == [(capture_id, "stored")]
 
     asyncio.run(check())
+
+
+def test_ingestion_retry_detaches_failed_group_and_audits_once(office, monkeypatch):
+    from allin_api import office_status
+    from allin_persistence import ExcelImportJob
+    from allin_persistence.office_models import SourceCapture
+
+    app, factory, _ = office
+    monkeypatch.setattr(office_status, "get_session_factory", lambda: factory)
+    app.include_router(office_status.router)
+    with factory.begin() as session:
+        actor_id = session.scalar(select(LocalAccount.actor_id).where(LocalAccount.role == "admin"))
+        failed = ExcelImportJob(status="failed", requested_by=actor_id, selected_files=[])
+        ready = ExcelImportJob(status="ready", requested_by=actor_id, selected_files=[])
+        session.add_all([failed, ready])
+        session.flush()
+        failed_id, ready_id = failed.id, ready.id
+        now = datetime.now(UTC)
+        captures = {
+            name: SourceCapture(
+                identity=name,
+                source=source,
+                status=status,
+                target_day=now.date(),
+                captured_at=now,
+                manifest={},
+                packet_path="synthetic",
+                job_id=job_id,
+                error="Revisar captura",
+            )
+            for name, source, status, job_id in (
+                ("failed", "salidas", "review_required", failed_id),
+                ("failed_peer", "kilometraje", "verified", failed_id),
+                ("awaiting", "salidas", "review_required", ready_id),
+                ("unassigned", "stock", "review_required", None),
+            )
+        }
+        session.add_all(captures.values())
+        session.flush()
+        ids = {name: row.id for name, row in captures.items()}
+
+    async def check():
+        origin = {"Origin": "https://office:8443"}
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="https://office:8443"
+        ) as client:
+            login = await client.post(
+                "/auth/login",
+                headers=origin,
+                json={"username": "admin", "password": "LongPassword1234"},
+            )
+            assert login.status_code == 200, login.text
+            headers = {**origin, "X-Allin-CSRF": login.json()["csrf_token"]}
+
+            async def retry(capture_id):
+                return await client.post(f"/system/ingestions/{capture_id}/retry", headers=headers)
+
+            for capture_id in (uuid4(), ids["failed_peer"], ids["unassigned"]):
+                response = await retry(capture_id)
+                assert response.status_code == 409
+                assert response.json()["detail"] == "Esta captura no admite un reintento."
+            response = await retry(ids["awaiting"])
+            assert response.status_code == 409
+            assert "confirma las advertencias" in response.json()["detail"]
+            response = await retry(ids["failed"])
+            assert response.status_code == 200
+            assert response.json() == {"ok": True}
+            assert (await retry(ids["failed"])).status_code == 409
+
+    asyncio.run(check())
+    with factory() as session:
+        rows = {name: session.get(SourceCapture, capture_id) for name, capture_id in ids.items()}
+        for row in (rows["failed"], rows["failed_peer"]):
+            assert (row.status, row.job_id, row.error) == ("verified", None, None)
+        assert rows["awaiting"].job_id == ready_id
+        assert rows["awaiting"].error == "Revisar captura"
+        assert session.get(ExcelImportJob, failed_id).status == "failed"
+        event = session.scalars(
+            select(AuditEvent).where(AuditEvent.action == "ingestion_retry")
+        ).one()
+        assert event.actor_id == actor_id
+        assert event.entity_type == "source_capture"
+        assert event.entity_id == str(ids["failed"])
+        assert event.new_values == {"previous_job": str(failed_id)}
 
 
 def test_existing_http_mode_keeps_login_csrf_and_viewer_permissions(office, monkeypatch):
