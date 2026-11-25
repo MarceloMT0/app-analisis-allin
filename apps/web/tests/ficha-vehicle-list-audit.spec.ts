@@ -1,9 +1,21 @@
-import { expect, test } from './officeFixture';
+import { expect, test, type Page } from './officeFixture';
 import { deferResponse } from './navigationHelpers';
 
 const vehicles = '/app/flota/vehiculos';
 const familyA = 'FAMILIA A';
 const familyB = 'FAMILIA, B';
+
+function observeFichaReads(page: Page) {
+  const attempted: URLSearchParams[] = [];
+  const completed: URLSearchParams[] = [];
+  const collect = (reads: URLSearchParams[], requestUrl: string) => {
+    const url = new URL(requestUrl);
+    if (url.pathname === '/ficha/padrones') reads.push(url.searchParams);
+  };
+  page.on('request', (request) => collect(attempted, request.url()));
+  page.on('requestfinished', (request) => collect(completed, request.url()));
+  return { attempted, completed };
+}
 
 function vehicle(padron: string, family = familyA) {
   return {
@@ -95,12 +107,13 @@ test('Ficha keeps the displayed page range while the next page loads', async ({ 
 test('Ficha falls back from a retired bookmark and keeps an unmatched explicit search', async ({
   page,
 }) => {
-  const searches: (string | null)[] = [];
+  const { completed } = observeFichaReads(page);
+  const initialSearches = () =>
+    completed.filter((params) => params.get('limit') === '1').map((params) => params.get('query'));
   await page.addInitScript(() => sessionStorage.setItem('allin.ficha.last-padron', 'RETIRADO'));
   await page.route('**/ficha/**', (route) => route.fulfill({ json: {} }));
   await page.route('**/ficha/padrones?*', (route) => {
     const params = new URL(route.request().url()).searchParams;
-    if (params.get('limit') === '1') searches.push(params.get('query'));
     const items = params.has('query') ? [] : [vehicle('PRIMERO')];
     return route.fulfill({ json: panel(items, items.length, 0, Number(params.get('limit'))) });
   });
@@ -108,11 +121,11 @@ test('Ficha falls back from a retired bookmark and keeps an unmatched explicit s
     waitUntil: 'domcontentloaded',
   });
   await expect(page).toHaveURL(/\/app\/flota\/vehiculos\/PRIMERO\?family=/);
-  expect(searches).toEqual(['RETIRADO', null]);
+  await expect.poll(initialSearches).toEqual(['RETIRADO', null]);
   await page.goto(`${vehicles}?query=NINGUNO*`, { waitUntil: 'domcontentloaded' });
   const list = page.getByRole('button', { name: 'Ver lista de vehículos', exact: true });
   await expect(list).toBeVisible();
-  expect(searches).toEqual(['RETIRADO', null, 'NINGUNO*']);
+  await expect.poll(initialSearches).toEqual(['RETIRADO', null, 'NINGUNO*']);
   await list.click();
   const params = new URL(page.url()).searchParams;
   expect(params.get('lista')).toBe('1');
@@ -123,10 +136,9 @@ test('Ficha falls back from a retired bookmark and keeps an unmatched explicit s
 });
 
 test('Ficha applies the wildcard and page reset in the same read', async ({ page }) => {
-  const requests: URLSearchParams[] = [];
+  const { attempted, completed } = observeFichaReads(page);
   await page.route('**/ficha/padrones?*', (route) => {
     const params = new URL(route.request().url()).searchParams;
-    requests.push(params);
     const items = params.has('query') ? [] : [vehicle('PÁGINA INICIAL')];
     return route.fulfill({
       json: panel(items, items.length ? 30 : 0, Number(params.get('offset'))),
@@ -139,10 +151,14 @@ test('Ficha applies the wildcard and page reset in the same read', async ({ page
   await expect(page.getByRole('button', { name: 'PÁGINA INICIAL', exact: true })).toBeVisible();
   await page.getByRole('textbox', { name: 'Buscar ficha por padrón exacto' }).fill('CUAL*');
   await expect(page.getByText('No encontramos vehículos', { exact: true })).toBeVisible();
-  expect(requests.map((params) => [params.get('query'), params.get('offset')])).toEqual([
+  const scope = (params: URLSearchParams) => [params.get('query'), params.get('offset')];
+  const expected = [
     [null, '25'],
     ['CUAL*', '0'],
-  ]);
-  expect(requests[1].getAll('family')).toEqual([familyA, familyB]);
-  expect(requests[1].getAll('operational_status')).toEqual(['OPERATIVO']);
+  ];
+  await expect.poll(() => completed.map(scope)).toEqual(expected);
+  // Development may cancel and restart the same read, but no other scope should be requested.
+  for (const params of attempted) expect(expected).toContainEqual(scope(params));
+  expect(completed[1].getAll('family')).toEqual([familyA, familyB]);
+  expect(completed[1].getAll('operational_status')).toEqual(['OPERATIVO']);
 });
