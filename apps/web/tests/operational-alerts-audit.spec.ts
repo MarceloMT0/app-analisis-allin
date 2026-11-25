@@ -125,3 +125,36 @@ test('the component picker filters by wildcard while retaining the selected comp
   await expect.poll(() => requests.at(-1)?.get('subject_id')).toBe('shaft');
   expect(requests.at(-1)?.get('offset')).toBe('0');
 });
+
+test('an incompatibility explains its allowed, excluded and observed configurations', async ({
+  page,
+}) => {
+  const incompatible = {
+    ...item,
+    kind: 'incompatibility',
+    codes: ['RAD-01', 'RAD-02'],
+    metrics: {
+      allowed_configurations: ['Motor Volvo'],
+      excluded_configurations: ['Motor Eléctrico'],
+      attributes: {
+        engine_make: { value: 'FPT', label: 'Motor observado' },
+        gearbox: { value: 'AL3' },
+      },
+    },
+  };
+  await page.route('**/alertas**', (route) => {
+    if (route.request().isNavigationRequest()) return route.continue();
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/alertas/resumen') return route.fulfill({ json: summary });
+    if (path === '/alertas') return route.fulfill({ json: { items: [incompatible], total: 1 } });
+    return route.fulfill({ json: { ...incompatible, calculation_id: 'run-1', history: [] } });
+  });
+  await page.goto(`/app/alertas/bandeja?alertsCalculation=run-1&alert_case=${caseId}`);
+  const dialog = page.getByRole('dialog', { name: 'RADIADOR', exact: true });
+  await expect(dialog.getByRole('heading', { name: 'Condición evaluada' })).toBeVisible();
+  await expect(dialog.getByText('RAD-01 · RAD-02', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Permitido: Motor Volvo', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('No aplica: Motor Eléctrico', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Motor observado: FPT', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('gearbox: AL3', { exact: true })).toBeVisible();
+});

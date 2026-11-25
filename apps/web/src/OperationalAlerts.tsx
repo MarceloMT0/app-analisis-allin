@@ -1,8 +1,8 @@
 import { SiteLabels } from './SiteFilter';
 import './styles/alerts.css';
 import './styles/alerts-workspace.css';
-import { searchHint } from './textSearch';
-import { useEffect, useState } from 'react';
+import { searchHint, textSearch } from './textSearch';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowUpRight,
@@ -23,7 +23,6 @@ import { AlertsNavigation } from './AlertsNavigation';
 import { PartsLink } from './FleetPartsNavigation';
 import { useDraft } from './NavigationGuard';
 import { requestNavigation } from './navigationBlocker';
-import { textSearch } from './textSearch';
 import { sameReadScope } from './queryFilters';
 import {
   alertsApi,
@@ -60,315 +59,523 @@ const kindIcons = {
 const offsetOf = (value: string | null) =>
   Number.isSafeInteger(Number(value)) && Number(value) >= 0 ? Number(value) : 0;
 
-export function OperationalAlerts() {
-  const active = useViewActive();
-  const client = useQueryClient();
-  const location = useLocation();
-  const route = resolveRoute(location);
-  const settings = route.view?.[0] === 'configuracion';
-  const url = new URL(location, window.location.origin);
-  const pinned = url.searchParams.get('alertsCalculation') || '';
-  const kind = url.searchParams.get('kind') || '';
-  const view = url.searchParams.get('view') || 'active';
-  const subject = url.searchParams.get('subject') || '';
-  const search = url.searchParams.get('query') || '';
-  const offset = offsetOf(url.searchParams.get('offset'));
-  const selected = url.searchParams.get('alert_case') || '';
-  const target = url.searchParams.get('target') || '';
-  const [componentSearch, setComponentSearch] = useState('');
-  function update(values: Record<string, string | null>, replace = false, force = false) {
-    const next = new URLSearchParams(window.location.search);
-    for (const [key, value] of Object.entries(values)) {
-      if (value) next.set(key, value);
-      else next.delete(key);
-    }
-    navigate(window.location.pathname + (next.size ? `?${next}` : ''), false, replace, force);
+const alertSummaryKey = ['operational-alert-summary'] as const;
+
+function alertAddress(location: string) {
+  const params = new URL(location, window.location.origin).searchParams;
+  const param = (key: string, fallback = '') => params.get(key) || fallback;
+  return {
+    location,
+    settings: resolveRoute(location).view?.[0] === 'configuracion',
+    pinned: param('alertsCalculation'),
+    kind: param('kind'),
+    view: param('view', 'active'),
+    subject: param('subject'),
+    search: param('query'),
+    offset: offsetOf(params.get('offset')),
+    selected: param('alert_case'),
+    target: param('target'),
+  };
+}
+
+type AlertAddress = ReturnType<typeof alertAddress>;
+
+function updateAlertAddress(values: Record<string, string | null>, replace = false, force = false) {
+  const next = new URLSearchParams(window.location.search);
+  for (const [key, value] of Object.entries(values)) {
+    if (value) next.set(key, value);
+    else next.delete(key);
   }
-  const summary = useQuery({
-    queryKey: ['operational-alert-summary'],
+  navigate(window.location.pathname + (next.size ? `?${next}` : ''), false, replace, force);
+}
+
+function filterAlertAddress(values: Record<string, string | null>) {
+  updateAlertAddress({ ...values, offset: null, alert_case: null });
+}
+
+function availableCalculation(publication?: AlertSummary) {
+  return publication?.available ? publication.calculation_id : null;
+}
+
+function useAlertPublication({ settings, pinned }: AlertAddress) {
+  const latest = useQuery({
+    queryKey: alertSummaryKey,
     queryFn: ({ signal }) => alertsApi<AlertSummary>('/resumen', { signal }),
     enabled: !settings,
     refetchOnWindowFocus: false,
   });
   const fixed = useQuery({
-    queryKey: ['operational-alert-summary', pinned],
+    queryKey: [...alertSummaryKey, pinned],
     queryFn: ({ signal }) =>
       alertsApi<AlertSummary>(`/resumen?calculation_id=${encodeURIComponent(pinned)}`, { signal }),
-    enabled: !!pinned && !settings,
+    enabled: Boolean(pinned) && !settings,
     refetchOnWindowFocus: false,
   });
+  const currentId = availableCalculation(latest.data);
   useEffect(() => {
-    if (!settings && !pinned && summary.data?.available && summary.data.calculation_id)
-      update({ alertsCalculation: summary.data.calculation_id }, true);
-  }, [settings, pinned, summary.data?.calculation_id]);
-  const published = pinned ? fixed.data : summary.data;
+    if (!settings && !pinned && currentId)
+      updateAlertAddress({ alertsCalculation: currentId }, true);
+  }, [settings, pinned, currentId]);
+  return { latest, fixed, active: pinned ? fixed : latest };
+}
+
+type AlertPublication = ReturnType<typeof useAlertPublication>;
+
+function useAlertSearch(search: string) {
   const [debounced, setDebounced] = useState(search);
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(search), 250);
     return () => clearTimeout(timer);
   }, [search]);
+  return debounced;
+}
+
+function useAlertResults(address: AlertAddress, published?: AlertSummary) {
+  const { pinned, view, kind, subject, target, offset, settings } = address;
+  const search = useAlertSearch(address.search);
   const params = operationalAlertRequest({
     calculation: pinned,
     view,
     kind,
     subject,
-    search: debounced,
+    search,
     target,
     offset,
   });
-  const list = useQuery({
+  const query = useQuery({
     queryKey: ['operational-alerts', pinned, params],
     queryFn: ({ signal }) =>
       alertsApi<{ items: SevereAlert[]; total: number }>(`?${params}`, { signal }),
-    enabled: !!pinned && !!published?.available && !settings,
+    enabled: Boolean(pinned) && Boolean(published?.available) && !settings,
     placeholderData: (previous, previousQuery) =>
       sameReadScope(previousQuery?.queryKey.at(-1), params) ? previous : undefined,
   });
-  const changed =
-    !!pinned && !!summary.data?.calculation_id && summary.data.calculation_id !== pinned;
+  return { query, searchPending: address.search !== search };
+}
+
+type AlertResults = ReturnType<typeof useAlertResults>;
+
+function useAlertRefresh(pinned: string, publication: AlertPublication, results: AlertResults) {
+  const active = useViewActive();
+  const client = useQueryClient();
+  const { latest, fixed } = publication;
+
   async function refresh() {
-    const next = await summary.refetch();
+    const next = await latest.refetch();
     if (!active.current) return;
-    if (next.data?.available && next.data.calculation_id) {
-      if (next.data.calculation_id !== pinned)
-        update({ alertsCalculation: next.data.calculation_id, offset: null, alert_case: null });
-      else {
-        void fixed.refetch();
-        void list.refetch();
-      }
+    const calculation = availableCalculation(next.data);
+    if (!calculation) return;
+    if (calculation !== pinned) {
+      updateAlertAddress({ alertsCalculation: calculation, offset: null, alert_case: null });
+    } else {
+      void fixed.refetch();
+      void results.query.refetch();
     }
   }
-  function filter(values: Record<string, string | null>) {
-    update({ ...values, offset: null, alert_case: null });
-  }
-  if (settings) return <AlertConfiguration />;
-  const failure = pinned ? fixed.error : summary.error;
-  return (
-    <section className="severe-alerts sa-workspace">
-      <header className="page-heading">
-        <div className="page-title-group">
-          <span className="page-title-icon">
-            <Bell size={26} aria-hidden="true" />
-          </span>
-          <div>
-            <h1>Alertas</h1>
-            <p>Prioriza los casos y registra su atención.</p>
-          </div>
-        </div>
-        <button
-          className="button secondary"
-          disabled={summary.isFetching || fixed.isFetching}
-          onClick={() => requestNavigation(() => void refresh())}
-        >
-          <RefreshCw size={18} aria-hidden="true" /> Actualizar datos
-        </button>
-      </header>
-      <AlertsNavigation />
-      {failure ? (
-        <>
-          <ErrorBox error={failure} retry={() => void (pinned ? fixed : summary).refetch()} />
-          {pinned && (
-            <button
-              className="button secondary"
-              onClick={() => update({ alertsCalculation: null, alert_case: null, offset: null })}
-            >
-              Abrir versión actual
-            </button>
-          )}
-        </>
-      ) : !published ? (
-        <Empty title="Cargando alertas…" />
-      ) : !published.available ? (
-        <Empty title={published.status || 'Pendiente de cálculo'} />
-      ) : (
-        <>
-          <div className="sa-toolbar">
-            <span className="sa-caption">Solo casos severos</span>
-            <span
-              className="sa-info"
-              tabIndex={0}
-              title={`Evaluación al ${date(published.cutoff)}. ${number(published.indeterminate)} evaluaciones sin datos suficientes.`}
-            >
-              <Info size={16} aria-hidden="true" />
-              <span className="sr-only">Información de la evaluación</span>
-            </span>
-            {changed ? (
-              <button
-                className="text-button"
-                onClick={() => requestNavigation(() => void refresh())}
-              >
-                Actualizar vista
-              </button>
-            ) : summary.data?.status || summary.data?.pending_update ? (
-              <span className="sa-caption">{summary.data.status || 'Actualización pendiente'}</span>
-            ) : null}
-          </div>
-          {summary.error && <ErrorBox error={summary.error} retry={() => void summary.refetch()} />}
-          <div className="sa-counts" aria-label="Casos por atender de toda la publicación">
-            {Object.entries(alertKinds).map(([value, label]) => {
-              const Icon = kindIcons[value as AlertKind];
-              return (
-                <button
-                  key={value}
-                  aria-pressed={kind === value}
-                  onClick={() => filter({ kind: kind === value ? null : value })}
-                >
-                  <span>
-                    <Icon size={19} aria-hidden="true" />
-                    {label}
-                  </span>
-                  <strong>{number(published.counts[value as AlertKind] ?? 0)}</strong>
-                </button>
-              );
-            })}
-          </div>
-          <section className="sa-panel">
-            <div className="sa-quick" aria-label="Vistas rápidas">
-              <button
-                className="button secondary"
-                aria-pressed={view === 'active'}
-                onClick={() => filter({ view: null })}
-              >
-                Por atender
-              </button>
-              <button
-                className="button secondary"
-                aria-pressed={view === 'attended'}
-                onClick={() => filter({ view: 'attended' })}
-              >
-                Atendidas
-              </button>
-              <button
-                className="button secondary"
-                aria-pressed={view === 'history'}
-                onClick={() => filter({ view: 'history' })}
-              >
-                Historial
-              </button>
-            </div>
-            <div className="sa-filters">
-              <label>
-                Buscar
-                <span className="sa-search">
-                  <Search size={18} aria-hidden="true" />
-                  <input
-                    placeholder="Padrón, código, descripción u OT"
-                    title={searchHint}
-                    value={search}
-                    onChange={(e) => filter({ query: e.target.value || null })}
-                  />
-                </span>
-              </label>
-              <div className="sa-component-filter">
-                <label>
-                  Componente
-                  <select
-                    value={subject}
-                    onChange={(e) => filter({ subject: e.target.value || null })}
-                  >
-                    <option value="">Todos</option>
-                    {published.components.map((c) => (
-                      <option
-                        key={c.id}
-                        value={c.id}
-                        hidden={
-                          !!componentSearch &&
-                          !textSearch(componentSearch, { words: true, ignoreAccents: true })(
-                            `${c.component} ${c.system}`,
-                          ) &&
-                          c.id !== subject
-                        }
-                      >
-                        {c.component}
-                        {c.system ? ` · ${c.system}` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <details>
-                  <summary>Buscar componente</summary>
-                  <input
-                    aria-label="Buscar componente"
-                    title={searchHint}
-                    placeholder="Nombre o sistema…"
-                    value={componentSearch}
-                    onChange={(e) => setComponentSearch(e.target.value)}
-                  />
-                </details>
-              </div>
-              <label>
-                Mostrar
-                <select
-                  value={view}
-                  onChange={(e) =>
-                    filter({ view: e.target.value === 'active' ? null : e.target.value })
-                  }
-                >
-                  <option value="active">Por atender</option>
-                  <option value="pending">Pendientes</option>
-                  <option value="reviewed">Revisadas</option>
-                  <option value="in_progress">En curso</option>
-                  <option value="attended">Atendidas</option>
-                  <option value="resolved">Resueltas</option>
-                  <option value="dismissed">Descartadas</option>
-                  <option value="history">Historial completo</option>
-                </select>
-              </label>
-              <button
-                className="text-button"
-                onClick={() => {
-                  setComponentSearch('');
-                  filter({ kind: null, subject: null, query: null, target: null, view: null });
-                }}
-              >
-                Limpiar
-              </button>
-            </div>
-            {target === 'mp' && (
-              <p className="sa-caption">
-                Mantenimientos preventivos{' '}
-                <button className="text-button" onClick={() => filter({ target: null })}>
-                  Mostrar todos los casos
-                </button>
-              </p>
-            )}
-            <OperationalAlertResults
-              query={list}
-              offset={offset}
-              searchPending={search !== debounced}
-              onOpen={(id) => update({ alert_case: id })}
-              onPage={(value) => update({ offset: String(value), alert_case: null })}
-            />
-          </section>
-          {selected && pinned && (
-            <AlertDetail
-              key={selected}
-              id={selected}
-              calculation={pinned}
-              returnTo={location}
-              refresh={async () => {
-                await detailRefresh();
-              }}
-              close={() => update({ alert_case: null }, false, true)}
-              saved={() => {
-                void client.invalidateQueries({ queryKey: ['operational-alerts'] });
-                void client.invalidateQueries({ queryKey: ['operational-alert-summary'] });
-              }}
-            />
-          )}
-        </>
-      )}
-    </section>
-  );
-  async function detailRefresh() {
-    const next = await summary.refetch();
+
+  async function refreshCase() {
+    const next = await latest.refetch();
     if (!active.current) return;
     if (next.error) throw next.error;
-    if (next.data?.available && next.data.calculation_id && next.data.calculation_id !== pinned) {
-      client.setQueryData(['operational-alert-summary', next.data.calculation_id], next.data);
-      update({ alertsCalculation: next.data.calculation_id, offset: null }, false, true);
-    }
+    const calculation = availableCalculation(next.data);
+    if (!calculation || calculation === pinned) return;
+    client.setQueryData([...alertSummaryKey, calculation], next.data);
+    updateAlertAddress({ alertsCalculation: calculation, offset: null }, false, true);
   }
+
+  function invalidateAttention() {
+    void client.invalidateQueries({ queryKey: ['operational-alerts'] });
+    void client.invalidateQueries({ queryKey: alertSummaryKey });
+  }
+
+  return { refresh, refreshCase, invalidateAttention };
+}
+
+type AlertRefresh = ReturnType<typeof useAlertRefresh>;
+
+function AlertInboxHeading({ busy, onRefresh }: { busy: boolean; onRefresh: () => void }) {
+  return (
+    <header className="page-heading">
+      <div className="page-title-group">
+        <span className="page-title-icon">
+          <Bell size={26} aria-hidden="true" />
+        </span>
+        <div>
+          <h1>Alertas</h1>
+          <p>Prioriza los casos y registra su atención.</p>
+        </div>
+      </div>
+      <button
+        className="button secondary"
+        disabled={busy}
+        onClick={() => requestNavigation(onRefresh)}
+      >
+        <RefreshCw size={18} aria-hidden="true" /> Actualizar datos
+      </button>
+    </header>
+  );
+}
+
+function AlertPublicationNotice({
+  pinned,
+  latest,
+  onRefresh,
+}: {
+  pinned: string;
+  latest?: AlertSummary;
+  onRefresh: () => void;
+}) {
+  if (!latest) return null;
+  const { calculation_id: calculation, pending_update: pending, status } = latest;
+  if (pinned && calculation && calculation !== pinned) {
+    return (
+      <button className="text-button" onClick={() => requestNavigation(onRefresh)}>
+        Actualizar vista
+      </button>
+    );
+  }
+  const message = status || (pending ? 'Actualización pendiente' : '');
+  return message ? <span className="sa-caption">{message}</span> : null;
+}
+
+function AlertInboxToolbar({
+  published,
+  pinned,
+  latest,
+  onRefresh,
+}: {
+  published: AlertSummary;
+  pinned: string;
+  latest?: AlertSummary;
+  onRefresh: () => void;
+}) {
+  return (
+    <div className="sa-toolbar">
+      <span className="sa-caption">Solo casos severos</span>
+      <span
+        className="sa-info"
+        tabIndex={0}
+        title={`Evaluación al ${date(published.cutoff)}. ${number(published.indeterminate)} evaluaciones sin datos suficientes.`}
+      >
+        <Info size={16} aria-hidden="true" />
+        <span className="sr-only">Información de la evaluación</span>
+      </span>
+      <AlertPublicationNotice pinned={pinned} latest={latest} onRefresh={onRefresh} />
+    </div>
+  );
+}
+
+function AlertKindCounts({ published, kind }: { published: AlertSummary; kind: string }) {
+  return (
+    <div className="sa-counts" aria-label="Casos por atender de toda la publicación">
+      {Object.entries(alertKinds).map(([value, label]) => {
+        const Icon = kindIcons[value as AlertKind];
+        return (
+          <button
+            key={value}
+            aria-pressed={kind === value}
+            onClick={() => filterAlertAddress({ kind: kind === value ? null : value })}
+          >
+            <span>
+              <Icon size={19} aria-hidden="true" />
+              {label}
+            </span>
+            <strong>{number(published.counts[value as AlertKind] ?? 0)}</strong>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+const quickAlertViews = [
+  ['active', 'Por atender'],
+  ['attended', 'Atendidas'],
+  ['history', 'Historial'],
+] as const;
+const alertViews = [
+  ['active', 'Por atender'],
+  ['pending', 'Pendientes'],
+  ['reviewed', 'Revisadas'],
+  ['in_progress', 'En curso'],
+  ['attended', 'Atendidas'],
+  ['resolved', 'Resueltas'],
+  ['dismissed', 'Descartadas'],
+  ['history', 'Historial completo'],
+] as const;
+
+function changeAlertView(view: string) {
+  filterAlertAddress({ view: view === 'active' ? null : view });
+}
+
+function AlertQuickViews({ view }: { view: string }) {
+  return (
+    <div className="sa-quick" aria-label="Vistas rápidas">
+      {quickAlertViews.map(([value, label]) => (
+        <button
+          key={value}
+          className="button secondary"
+          aria-pressed={view === value}
+          onClick={() => changeAlertView(value)}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+type AlertComponentSearch = {
+  search: string;
+  setSearch: (value: string) => void;
+};
+
+function AlertComponentFilter({
+  components,
+  subject,
+  search,
+  setSearch,
+}: AlertComponentSearch & { components: AlertSummary['components']; subject: string }) {
+  const matches = useMemo(
+    () => (search ? textSearch(search, { words: true, ignoreAccents: true }) : null),
+    [search],
+  );
+  return (
+    <div className="sa-component-filter">
+      <label>
+        Componente
+        <select
+          value={subject}
+          onChange={(event) => filterAlertAddress({ subject: event.target.value || null })}
+        >
+          <option value="">Todos</option>
+          {components.map((component) => (
+            <option
+              key={component.id}
+              value={component.id}
+              hidden={
+                component.id !== subject &&
+                Boolean(matches && !matches(`${component.component} ${component.system}`))
+              }
+            >
+              {component.component}
+              {component.system ? ` · ${component.system}` : ''}
+            </option>
+          ))}
+        </select>
+      </label>
+      <details>
+        <summary>Buscar componente</summary>
+        <input
+          aria-label="Buscar componente"
+          title={searchHint}
+          placeholder="Nombre o sistema…"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+        />
+      </details>
+    </div>
+  );
+}
+
+function AlertInboxFilters({
+  address,
+  components,
+  componentSearch,
+}: {
+  address: AlertAddress;
+  components: AlertSummary['components'];
+  componentSearch: AlertComponentSearch;
+}) {
+  function clear() {
+    componentSearch.setSearch('');
+    filterAlertAddress({ kind: null, subject: null, query: null, target: null, view: null });
+  }
+  return (
+    <div className="sa-filters">
+      <label>
+        Buscar
+        <span className="sa-search">
+          <Search size={18} aria-hidden="true" />
+          <input
+            placeholder="Padrón, código, descripción u OT"
+            title={searchHint}
+            value={address.search}
+            onChange={(event) => filterAlertAddress({ query: event.target.value || null })}
+          />
+        </span>
+      </label>
+      <AlertComponentFilter
+        components={components}
+        subject={address.subject}
+        {...componentSearch}
+      />
+      <label>
+        Mostrar
+        <select value={address.view} onChange={(event) => changeAlertView(event.target.value)}>
+          {alertViews.map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <button className="text-button" onClick={clear}>
+        Limpiar
+      </button>
+    </div>
+  );
+}
+
+function AlertInboxPanel({
+  address,
+  components,
+  componentSearch,
+  results,
+}: {
+  address: AlertAddress;
+  components: AlertSummary['components'];
+  componentSearch: AlertComponentSearch;
+  results: AlertResults;
+}) {
+  return (
+    <section className="sa-panel">
+      <AlertQuickViews view={address.view} />
+      <AlertInboxFilters
+        address={address}
+        components={components}
+        componentSearch={componentSearch}
+      />
+      {address.target === 'mp' && (
+        <p className="sa-caption">
+          Mantenimientos preventivos{' '}
+          <button className="text-button" onClick={() => filterAlertAddress({ target: null })}>
+            Mostrar todos los casos
+          </button>
+        </p>
+      )}
+      <OperationalAlertResults
+        query={results.query}
+        offset={address.offset}
+        searchPending={results.searchPending}
+        onOpen={(id) => updateAlertAddress({ alert_case: id })}
+        onPage={(value) => updateAlertAddress({ offset: String(value), alert_case: null })}
+      />
+    </section>
+  );
+}
+
+function AlertPublicationFailure({
+  error,
+  retry,
+  pinned,
+}: {
+  error: Error;
+  retry: () => void;
+  pinned: string;
+}) {
+  return (
+    <>
+      <ErrorBox error={error} retry={retry} />
+      {pinned && (
+        <button
+          className="button secondary"
+          onClick={() =>
+            updateAlertAddress({ alertsCalculation: null, alert_case: null, offset: null })
+          }
+        >
+          Abrir versión actual
+        </button>
+      )}
+    </>
+  );
+}
+
+function SelectedAlert({ address, actions }: { address: AlertAddress; actions: AlertRefresh }) {
+  const { selected, pinned, location } = address;
+  if (!selected || !pinned) return null;
+  return (
+    <AlertDetail
+      key={selected}
+      id={selected}
+      calculation={pinned}
+      returnTo={location}
+      refresh={actions.refreshCase}
+      close={() => updateAlertAddress({ alert_case: null }, false, true)}
+      saved={actions.invalidateAttention}
+    />
+  );
+}
+
+function AlertInboxBody({
+  address,
+  publication,
+  results,
+  componentSearch,
+  actions,
+}: {
+  address: AlertAddress;
+  publication: AlertPublication;
+  results: AlertResults;
+  componentSearch: AlertComponentSearch;
+  actions: AlertRefresh;
+}) {
+  const { active, latest } = publication;
+  const published = active.data;
+  if (active.error)
+    return (
+      <AlertPublicationFailure
+        error={active.error}
+        retry={() => void active.refetch()}
+        pinned={address.pinned}
+      />
+    );
+  if (!published) return <Empty title="Cargando alertas…" />;
+  if (!published.available) return <Empty title={published.status || 'Pendiente de cálculo'} />;
+  return (
+    <>
+      <AlertInboxToolbar
+        published={published}
+        pinned={address.pinned}
+        latest={latest.data}
+        onRefresh={() => void actions.refresh()}
+      />
+      {latest.error && <ErrorBox error={latest.error} retry={() => void latest.refetch()} />}
+      <AlertKindCounts published={published} kind={address.kind} />
+      <AlertInboxPanel
+        address={address}
+        components={published.components}
+        componentSearch={componentSearch}
+        results={results}
+      />
+      <SelectedAlert address={address} actions={actions} />
+    </>
+  );
+}
+
+export function OperationalAlerts() {
+  const address = alertAddress(useLocation());
+  const [search, setSearch] = useState('');
+  const publication = useAlertPublication(address);
+  const results = useAlertResults(address, publication.active.data);
+  const actions = useAlertRefresh(address.pinned, publication, results);
+  if (address.settings) return <AlertConfiguration />;
+  return (
+    <section className="severe-alerts sa-workspace">
+      <AlertInboxHeading
+        busy={publication.latest.isFetching || publication.fixed.isFetching}
+        onRefresh={() => void actions.refresh()}
+      />
+      <AlertsNavigation />
+      <AlertInboxBody
+        address={address}
+        publication={publication}
+        results={results}
+        componentSearch={{ search, setSearch }}
+        actions={actions}
+      />
+    </section>
+  );
 }
 
 type AlertDetailProps = {
@@ -425,6 +632,16 @@ function alertError(cause: unknown) {
   return cause instanceof Error ? cause : new Error(String(cause));
 }
 
+function alertAttentionState(status: AlertStatus, comment: string, saving: boolean, error?: Error) {
+  const uncertain = error instanceof ApiError && error.uncertain;
+  const needsComment = status === 'resolved' || status === 'dismissed';
+  return {
+    uncertain,
+    needsComment,
+    blocked: saving || uncertain || (needsComment && !comment.trim()),
+  };
+}
+
 function useAlertAttention(props: AlertDetailProps, detail: AlertDetailQuery) {
   const { id, calculation, saved, refresh } = props;
   const client = useQueryClient();
@@ -433,10 +650,10 @@ function useAlertAttention(props: AlertDetailProps, detail: AlertDetailQuery) {
   const [error, setError] = useState<Error>();
   const [saving, setSaving] = useState(false);
   const releaseDraft = useDraft(!!comment.trim() || status !== 'reviewed');
-  const uncertain = error instanceof ApiError && error.uncertain;
+  const state = alertAttentionState(status, comment, saving, error);
 
   async function save() {
-    if (!detail.data || saving || uncertain || !canWrite()) return;
+    if (!detail.data || state.blocked || !canWrite()) return;
     setSaving(true);
     setError(undefined);
     try {
@@ -465,21 +682,31 @@ function useAlertAttention(props: AlertDetailProps, detail: AlertDetailQuery) {
     try {
       await refresh();
       await client.invalidateQueries({ queryKey: ['operational-alert-detail', id] });
-      if (!uncertain) setError(undefined);
+      if (!state.uncertain) setError(undefined);
     } catch (cause) {
       setError(alertError(cause));
     }
   }
 
-  return { status, setStatus, comment, setComment, saving, uncertain, error, save, refreshCase };
+  return { status, setStatus, comment, setComment, saving, ...state, error, save, refreshCase };
 }
 
 type AlertAttentionDraft = ReturnType<typeof useAlertAttention>;
 
 function AlertAttention({ attention }: { attention: AlertAttentionDraft }) {
-  const { status, setStatus, comment, setComment, saving, uncertain, error, save, refreshCase } =
-    attention;
-  const needsComment = status === 'resolved' || status === 'dismissed';
+  const {
+    status,
+    setStatus,
+    comment,
+    setComment,
+    saving,
+    uncertain,
+    needsComment,
+    blocked,
+    error,
+    save,
+    refreshCase,
+  } = attention;
   return (
     <section className="sa-attention">
       <h3>Atender alerta</h3>
@@ -519,11 +746,7 @@ function AlertAttention({ attention }: { attention: AlertAttentionDraft }) {
           </button>
         </>
       )}
-      <button
-        className="button primary"
-        disabled={saving || uncertain || (needsComment && !comment.trim())}
-        onClick={() => void save()}
-      >
+      <button className="button primary" disabled={blocked} onClick={() => void save()}>
         {saving ? 'Guardando…' : 'Guardar atención'}
       </button>
     </section>
