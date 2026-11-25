@@ -12,8 +12,9 @@ from pydantic import ValidationError
 
 def test_technical_changes_require_unique_attributes():
     change = {"attribute": "engine_make", "state": "unknown"}
-    with pytest.raises(ValidationError, match="No repitas un atributo"):
+    with pytest.raises(ValidationError, match="No repitas un atributo") as invalid:
         TechnicalChanges(changes=[change, change])
+    assert invalid.value.errors()[0]["loc"] == ()
 
     assert (
         len(TechnicalChanges(changes=[change, {**change, "attribute": "engine_model"}]).changes)
@@ -23,8 +24,9 @@ def test_technical_changes_require_unique_attributes():
 
 def test_frequency_and_compatibility_require_unique_conditions_in_each_branch():
     condition = {"attribute": "engine_make", "values": ["FPT"]}
-    with pytest.raises(ValidationError, match="una sola condición por característica"):
+    with pytest.raises(ValidationError, match="una sola condición por característica") as invalid:
         FrequencyException(id=UUID(int=1), conditions=[condition, condition], frequency_km=1000)
+    assert invalid.value.errors()[0]["loc"] == ()
 
     distinct = [condition, {**condition, "attribute": "engine_model", "values": ["N67"]}]
     assert (

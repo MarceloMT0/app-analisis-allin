@@ -10,6 +10,17 @@ def require_unique_attributes(attributes: list[str], message: str) -> None:
         raise ValueError(message)
 
 
+def unique_attribute_model_validator(field_name: str, message: str):
+    """Validate parsed attributes while preserving a model-level error."""
+
+    @model_validator(mode="after")
+    def validate(self):
+        require_unique_attributes([item.attribute for item in getattr(self, field_name)], message)
+        return self
+
+    return validate
+
+
 class Condition(BaseModel):
     attribute: str = Field(min_length=1, max_length=50)
     values: list[str] = Field(min_length=1, max_length=500)
@@ -144,12 +155,7 @@ class TechnicalChange(BaseModel):
 class TechnicalChanges(BaseModel):
     changes: list[TechnicalChange] = Field(min_length=1, max_length=14)
 
-    @model_validator(mode="after")
-    def unique_attributes(self):
-        require_unique_attributes(
-            [change.attribute for change in self.changes], "No repitas un atributo."
-        )
-        return self
+    unique_attributes = unique_attribute_model_validator("changes", "No repitas un atributo.")
 
 
 class TechnicalRestore(BaseModel):

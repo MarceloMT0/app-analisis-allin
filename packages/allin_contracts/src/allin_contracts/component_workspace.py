@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, StrictBool, model_validator
 
-from allin_contracts.compatibility import Condition, Declaration, require_unique_attributes
+from allin_contracts.compatibility import Condition, Declaration, unique_attribute_model_validator
 
 
 class FrequencyException(BaseModel):
@@ -13,13 +13,9 @@ class FrequencyException(BaseModel):
     conditions: list[Condition] = Field(min_length=1, max_length=15)
     frequency_km: float = Field(gt=0, le=10_000_000, allow_inf_nan=False)
 
-    @model_validator(mode="after")
-    def unique_attributes(self):
-        require_unique_attributes(
-            [condition.attribute for condition in self.conditions],
-            "Usa una sola condición por característica.",
-        )
-        return self
+    unique_attributes = unique_attribute_model_validator(
+        "conditions", "Usa una sola condición por característica."
+    )
 
 
 class WorkspaceChange(BaseModel):
