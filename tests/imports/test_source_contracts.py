@@ -39,3 +39,23 @@ def test_excel_review_reports_invalid_movement_before_confirmation(
     ]
     report_table = next(table for table in report["tables"] if table.get("source") == "Salidas")
     assert report_table["last_valid_date"] == "2026-11-11"
+
+
+def test_excel_review_preserves_fleet_row_count_and_samples_duplicate_padrones(tmp_path):
+    fleet = next(spec for spec in PREVENTIVOS_SOURCE_SPECS if spec.alias == "Flota")
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(fleet.required_columns)
+    for padron in [800, " 800 ", "800", "800", "800", "800", "800", "801"]:
+        sheet.append([padron, "PLACA", "OPERATIVO", "Familia"])
+    sheet.add_table(Table(displayName=fleet.table_name, ref="A1:D9"))
+    workbook.save(tmp_path / fleet.file_name)
+    workbook.close()
+    reused_tables = {spec.alias: {} for spec in PREVENTIVOS_SOURCE_SPECS if spec != fleet}
+
+    report = inspect_sources(tmp_path, {"Flota": 9}, reused_tables=reused_tables)
+
+    assert "Revisar filas de Excel: 3, 4, 5, 6, 7" in report["errors"][0]
+    assert "disminuye de 9 a 8 filas" in report["warnings"][0]
+    table = next(table for table in report["tables"] if table.get("source") == "Flota")
+    assert (table["row_count"], table["invalid_rows"], table["last_valid_date"]) == (8, 6, None)

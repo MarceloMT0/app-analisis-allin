@@ -35,6 +35,13 @@ SOURCE_FILES = {
     "salidas": "BD_SalidasERP.xlsx",
     "stock": "stock.xlsx",
 }
+DAILY_CAPTURE_TABLES = {
+    "kilometraje": ("tblBDKilometrajeAllin", ("FECHA", "PADRON", "RECORRIDO")),
+    "salidas": (
+        "tblBDSalidasERP",
+        ("Fecha Movimiento", "Orden Mantenimiento", "Codigo Producto", "Cantidad", "Padron"),
+    ),
+}
 
 
 class CaptureManifest(BaseModel):
@@ -94,41 +101,33 @@ def stock_rows(path: Path):
         workbook.close()
 
 
+def _count_daily_rows(rows, required_day):
+    from allin_core import parse_excel_date
+
+    count = 0
+    covered = required_day is None
+    for row in rows:
+        count += 1
+        if not covered:
+            day = parse_excel_date(row.values["FECHA"])
+            covered = day is not None and day >= required_day
+    if not covered:
+        raise ValueError("La base de kilometraje no llega al dia acreditado por el recibo.")
+    return count
+
+
 def validate_file(path: Path, source: str, required_day: date | None = None) -> int:
+    from allin_imports.excel_tables import open_excel_table
     from allin_imports.upload import validate_archive
 
     validate_archive(path)
     if source == "stock":
         return sum(1 for _ in stock_rows(path))
-    table_name = {"kilometraje": "tblBDKilometrajeAllin", "salidas": "tblBDSalidasERP"}[source]
-    from allin_imports.excel_tables import open_excel_table
-
+    table_name, required = DAILY_CAPTURE_TABLES[source]
     with open_excel_table(path, table_name) as (headers, rows):
-        expected = (
-            ["FECHA", "PADRON", "RECORRIDO"]
-            if source == "kilometraje"
-            else [
-                "Fecha Movimiento",
-                "Orden Mantenimiento",
-                "Codigo Producto",
-                "Cantidad",
-                "Padron",
-            ]
-        )
-        if not all(header in headers for header in expected):
+        if not set(required).issubset(headers):
             raise ValueError("Estructura de la base incompatible.")
-        count, latest = 0, None
-        from allin_core import parse_excel_date
-
-        for row in rows:
-            count += 1
-            if source == "kilometraje":
-                day = parse_excel_date(row.values["FECHA"])
-                if day and (latest is None or day > latest):
-                    latest = day
-        if source == "kilometraje" and required_day and (not latest or latest < required_day):
-            raise ValueError("La base de kilometraje no llega al dia acreditado por el recibo.")
-        return count
+        return _count_daily_rows(rows, required_day if source == "kilometraje" else None)
 
 
 def verify_packet(folder: Path) -> CaptureManifest:

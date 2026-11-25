@@ -39,11 +39,15 @@ def odometer_digest(rows):
     return digest.hexdigest()
 
 
-def digest_sale(full, operational, row_number, payload):
-    digest_row(full, (row_number, payload))
+def _digest_operational_sale(operational, row_number, payload):
     digest_row(
         operational, (row_number, {key: value for key, value in payload.items() if key != "Sede"})
     )
+
+
+def digest_sale(full, operational, row_number, payload):
+    digest_row(full, (row_number, payload))
+    _digest_operational_sale(operational, row_number, payload)
 
 
 def source_value(value):
@@ -80,7 +84,8 @@ class SourceScopes:
 
     def add(self, row_number, values):
         payload = {key: source_value(value) for key, value in values.items()}
-        if self.alias == "Salidas":
+        sale = self.alias == "Salidas"
+        if sale:
             key = order_scope(payload)
             raw_day = payload.get("Fecha Movimiento")
         else:
@@ -100,19 +105,19 @@ class SourceScopes:
         if number not in self.blocks:
             self.blocks[number] = hashlib.sha256()
         self.blocks[number].update(item)
-        if self.alias == "Salidas":
-            self.contents.update(item)
-            digest_row(
-                self.operational,
-                (row_number, {key: value for key, value in payload.items() if key != "Sede"}),
-            )
-            if day is not None:
-                self.dates[day.isoformat()] += 1
-            code = normalize_identifier(payload.get("Codigo Producto")).upper()
-            if code:
-                digest_row(self.code_hashes[code], (row_number, erp_summary_values(payload)))
-                self.code_rows[code].append(row_number)
+        if sale:
+            self._remember_sale(row_number, payload, item, day)
         self.count += 1
+
+    def _remember_sale(self, row_number, payload, packed, day):
+        self.contents.update(packed)
+        _digest_operational_sale(self.operational, row_number, payload)
+        if day is not None:
+            self.dates[day.isoformat()] += 1
+        code = normalize_identifier(payload.get("Codigo Producto")).upper()
+        if code:
+            digest_row(self.code_hashes[code], (row_number, erp_summary_values(payload)))
+            self.code_rows[code].append(row_number)
 
     def manifest(self):
         result = {

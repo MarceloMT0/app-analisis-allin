@@ -1,9 +1,12 @@
 """File transport and structural validation, never preventive business rules."""
 
 import logging
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import ExitStack, nullcontext
+from dataclasses import dataclass, field
+from datetime import date
 from math import isfinite
 from multiprocessing import get_context
 from pathlib import Path
@@ -11,6 +14,7 @@ from tempfile import TemporaryDirectory
 from uuid import UUID
 from zipfile import BadZipFile, ZipFile
 
+from allin_contracts.sites import MISSING_SITE, SITE_WAREHOUSES, site_key, site_options
 from allin_core import normalize_identifier, parse_decimal, parse_excel_date
 from allin_core.erp_events import num as erp_quantity
 
@@ -156,6 +160,131 @@ def _inspect_daily_pair(
         return report
 
 
+@dataclass(slots=True)
+class _SourceReview:
+    count: int = 0
+    invalid: int = 0
+    samples: list[int] = field(default_factory=list)
+    last_date: date | None = None
+    last_valid_date: date | None = None
+    site_counts: Counter[str] = field(default_factory=Counter)
+
+    def record(self, row_number, day, valid):
+        self.count += 1
+        if day is not None:
+            self.last_date = max(self.last_date, day) if self.last_date else day
+        if not valid:
+            self.invalid += 1
+            if len(self.samples) < 5:
+                self.samples.append(row_number)
+        elif day is not None:
+            self.last_valid_date = max(self.last_valid_date, day) if self.last_valid_date else day
+
+
+def _fleet_padron_validator():
+    seen = set()
+
+    def valid(values):
+        padron = normalize_identifier(values.get("PADRON"))
+        first = bool(padron) and padron not in seen
+        seen.add(padron)
+        return first
+
+    return valid
+
+
+def _valid_odometer_row(values):
+    return bool(normalize_identifier(values.get("PADRON"))) and (
+        parse_decimal(values.get("RECORRIDO")) is not None
+    )
+
+
+def _valid_maintenance_row(values):
+    return bool(normalize_identifier(values.get("PADRON"))) and bool(
+        normalize_identifier(values.get("TIPO_PREVENTIVO"))
+    )
+
+
+def _valid_output_row(values):
+    return isfinite(erp_quantity(values.get("Cantidad")))
+
+
+_DATED_SOURCE_REVIEWS = {
+    "Kilometraje": ("FECHA", _valid_odometer_row),
+    "Salidas": ("Fecha Movimiento", _valid_output_row),
+    "HistoricoPreventivo": ("FECHA_PREVENTIVO", _valid_maintenance_row),
+}
+
+
+def _collect_source_review(alias, rows):
+    date_column, check = _DATED_SOURCE_REVIEWS.get(alias, (None, None))
+    if alias == "Flota":
+        check = _fleet_padron_validator()
+    review = _SourceReview()
+    count_sites = alias == "Salidas"
+    for row in rows:
+        day = parse_excel_date(row.values.get(date_column)) if date_column else None
+        if count_sites:
+            review.site_counts[site_key(row.values.get("Sede"))] += 1
+        has_date = date_column is None or day is not None
+        valid = has_date and (check is None or check(row.values))
+        review.record(row.source_row_number, day, valid)
+    return review
+
+
+def _review_table_file(path, workbook, spec, prepared_dir, prepared_hashes, fingerprints):
+    with open_excel_table(path, spec.table_name, workbook=workbook) as (headers, rows):
+        missing = sorted(set(spec.required_columns) - set(headers))
+        if missing:
+            raise ValueError(f"{spec.file_name}: faltan columnas {', '.join(missing)}.")
+        sink = (
+            prepare_rows(
+                prepared_dir, spec, fingerprints[spec.file_name], prepared_hashes, headers, rows
+            )
+            if prepared_hashes is not None
+            else nullcontext(rows)
+        )
+        with sink as reviewed:
+            return _collect_source_review(spec.alias, reviewed), headers
+
+
+def _add_review_result(report, spec, review, previous_count, headers):
+    if not review.count:
+        report["errors"].append(f"{spec.alias}: la tabla esta vacia.")
+    if review.invalid:
+        report["errors"].append(
+            f"{spec.alias}: {review.invalid} filas incompletas o invalidas. "
+            f"Revisar filas de Excel: {', '.join(map(str, review.samples))}. "
+            "Comprueba fechas, padrones y valores guardados (no solo formulas)."
+        )
+    if spec.alias == "Salidas":
+        counts = review.site_counts
+        report["sites"] = dict(
+            column_present="Sede" in headers,
+            sites=site_options(counts),
+            missing_rows=counts.get(MISSING_SITE, 0),
+            unmapped_sites=sorted(set(counts) - set(SITE_WAREHOUSES) - {MISSING_SITE}),
+        )
+    if previous_count is not None and review.count < previous_count:
+        report["warnings"].append(
+            f"{spec.alias}: disminuye de {previous_count} a {review.count} filas. "
+            "Este Excel debe contener la base completa, no solo las filas nuevas."
+        )
+    report["tables"].append(
+        {
+            "source": spec.alias,
+            "file_name": spec.file_name,
+            "row_count": review.count,
+            "previous_row_count": previous_count,
+            "invalid_rows": review.invalid,
+            "last_date": review.last_date.isoformat() if review.last_date else None,
+            "last_valid_date": review.last_valid_date.isoformat()
+            if review.last_valid_date
+            else None,
+        }
+    )
+
+
 def _inspect_sources(
     batch_dir,
     specs,
@@ -173,117 +302,25 @@ def _inspect_sources(
         spec.file_name for spec in specs if spec.alias not in reused_tables
     ):
         validate_archive(batch_dir / file_name)
-    from allin_contracts.sites import MISSING_SITE, SITE_WAREHOUSES, site_key, site_options
 
     previous_file = None
     with ExitStack() as stack:
         for spec in specs:
+            previous_count = previous_counts.get(spec.alias)
             if spec.alias in reused_tables:
                 report["tables"].append(
-                    {
-                        **reused_tables[spec.alias],
-                        "previous_row_count": previous_counts.get(spec.alias),
-                    }
+                    {**reused_tables[spec.alias], "previous_row_count": previous_count}
                 )
                 if spec.alias == "Salidas" and reused_sites is not None:
                     report["sites"] = reused_sites
                 continue
+            path = batch_dir / spec.file_name
             if spec.file_name != previous_file:
                 stack.close()
-                workbook = stack.enter_context(open_workbook(batch_dir / spec.file_name))
+                workbook = stack.enter_context(open_workbook(path))
                 previous_file = spec.file_name
-            site_counts = {}
-            count = invalid = 0
-            last_date = last_valid_date = None
-            samples: list[int] = []
-            seen_padrones: set[str] = set()
-            date_column = {
-                "Kilometraje": "FECHA",
-                "Salidas": "Fecha Movimiento",
-                "HistoricoPreventivo": "FECHA_PREVENTIVO",
-            }.get(spec.alias)
-            with open_excel_table(
-                batch_dir / spec.file_name, spec.table_name, workbook=workbook
-            ) as (headers, rows):
-                missing = sorted(set(spec.required_columns) - set(headers))
-                if missing:
-                    raise ValueError(f"{spec.file_name}: faltan columnas {', '.join(missing)}.")
-                sink = (
-                    prepare_rows(
-                        prepared_dir,
-                        spec,
-                        fingerprints[spec.file_name],
-                        prepared_hashes,
-                        headers,
-                        rows,
-                    )
-                    if prepared_hashes is not None
-                    else nullcontext(rows)
-                )
-                with sink as reviewed:
-                    for row in reviewed:
-                        count += 1
-                        values = row.values
-                        valid = True
-                        day = None
-                        if date_column:
-                            day = parse_excel_date(values.get(date_column))
-                            valid = day is not None
-                            if day is not None:
-                                last_date = max(last_date, day) if last_date else day
-                        if spec.alias == "Salidas":
-                            site = site_key(values.get("Sede"))
-                            site_counts[site] = site_counts.get(site, 0) + 1
-                            valid = valid and isfinite(erp_quantity(values.get("Cantidad")))
-                        if spec.alias in {"Kilometraje", "Flota", "HistoricoPreventivo"}:
-                            padron = normalize_identifier(values.get("PADRON"))
-                            valid = valid and bool(padron)
-                            if spec.alias == "Flota":
-                                valid = valid and padron not in seen_padrones
-                                seen_padrones.add(padron)
-                        if spec.alias == "Kilometraje":
-                            distance = parse_decimal(values.get("RECORRIDO"))
-                            valid = valid and distance is not None
-                        if spec.alias == "HistoricoPreventivo":
-                            valid = valid and bool(
-                                normalize_identifier(values.get("TIPO_PREVENTIVO"))
-                            )
-                        if valid and day is not None:
-                            last_valid_date = max(last_valid_date, day) if last_valid_date else day
-                        if not valid:
-                            invalid += 1
-                            if len(samples) < 5:
-                                samples.append(row.source_row_number)
-            if not count:
-                report["errors"].append(f"{spec.alias}: la tabla esta vacia.")
-            if invalid:
-                report["errors"].append(
-                    f"{spec.alias}: {invalid} filas incompletas o invalidas. "
-                    f"Revisar filas de Excel: {', '.join(map(str, samples))}. "
-                    "Comprueba fechas, padrones y valores guardados (no solo formulas)."
-                )
-            if spec.alias == "Salidas":
-                report["sites"] = dict(
-                    column_present="Sede" in headers,
-                    sites=site_options(site_counts),
-                    missing_rows=site_counts.get(MISSING_SITE, 0),
-                    unmapped_sites=sorted(set(site_counts) - set(SITE_WAREHOUSES) - {MISSING_SITE}),
-                )
-            previous_count = previous_counts.get(spec.alias)
-            if previous_count is not None and count < previous_count:
-                report["warnings"].append(
-                    f"{spec.alias}: disminuye de {previous_count} a {count} filas. "
-                    "Este Excel debe contener la base completa, no solo las filas nuevas."
-                )
-            report["tables"].append(
-                {
-                    "source": spec.alias,
-                    "file_name": spec.file_name,
-                    "row_count": count,
-                    "previous_row_count": previous_count,
-                    "invalid_rows": invalid,
-                    "last_date": last_date.isoformat() if last_date else None,
-                    "last_valid_date": last_valid_date.isoformat() if last_valid_date else None,
-                }
+            review, headers = _review_table_file(
+                path, workbook, spec, prepared_dir, prepared_hashes, fingerprints
             )
+            _add_review_result(report, spec, review, previous_count, headers)
     return report
