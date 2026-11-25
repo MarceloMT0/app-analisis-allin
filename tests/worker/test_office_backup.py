@@ -57,6 +57,71 @@ def test_office_archive_extracts_and_verifies_synthetic_data(tmp_path):
         office.verify_bundle(extracted)
 
 
+def test_office_restore_keeps_pending_inputs_and_rebases_published_batch(tmp_path):
+    extracted = tmp_path / "archive"
+    source_root = tmp_path / "office" / "batches"
+    for name in ("published", "awaiting-import"):
+        folder = extracted / "sources" / name
+        folder.mkdir(parents=True)
+        (folder / "manifest.json").write_text(name, encoding="utf-8")
+    changes = []
+
+    class ImportBatches:
+        def execute(self, statement, params):
+            assert str(statement) == "UPDATE import_batches SET source_path=:path WHERE id=:id"
+            changes.append(params)
+
+    manifest = {
+        "sources": [{"id": "known", "batch_key": "published", "path": "sources/published"}],
+        "pending_sources": ["awaiting-import"],
+    }
+    office._restore_import_sources(ImportBatches(), extracted, manifest, source_root)
+
+    for name in ("published", "awaiting-import"):
+        assert (source_root / name / "manifest.json").read_text("utf-8") == name
+    assert changes == [{"path": str(source_root / "published"), "id": "known"}]
+
+
+@pytest.mark.parametrize(
+    ("sources", "pending", "error"),
+    [
+        (
+            [{"id": "known", "batch_key": "nested/source", "path": "sources/recorded"}],
+            [],
+            "Ruta de fuente no permitida",
+        ),
+        (
+            [{"id": "known", "batch_key": "existing", "path": "sources/recorded"}],
+            [],
+            "El destino de fuentes no esta vacio",
+        ),
+        ([], ["existing"], "Carpeta de trabajo no permitida"),
+    ],
+)
+def test_office_restore_refuses_conflicting_source_folders(tmp_path, sources, pending, error):
+    extracted = tmp_path / "archive"
+    target = tmp_path / "office" / "batches"
+    existing = target / "existing"
+    existing.mkdir(parents=True)
+    (existing / "existing.json").write_text("conservar", encoding="utf-8")
+    (extracted / "sources" / "recorded").mkdir(parents=True)
+
+    class ImportBatches:
+        def execute(self, *_):
+            pytest.fail("La restauración de fuentes no debía actualizar la base")
+
+    with pytest.raises(ValueError, match=error):
+        office._restore_import_sources(
+            ImportBatches(),
+            extracted,
+            {"sources": sources, "pending_sources": pending},
+            target,
+        )
+
+    assert list(target.iterdir()) == [existing]
+    assert (existing / "existing.json").read_text("utf-8") == "conservar"
+
+
 @pytest.fixture
 def backup_workspace(tmp_path, monkeypatch):
     class BackupClock:
