@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -288,12 +289,12 @@ def import_batch(
     batch_dir = batch_dir.resolve(strict=True)
     manifest = load_and_verify_batch_manifest(batch_dir)
     engine = build_engine(database_url)
-    session_factory = build_session_factory(engine)
 
-    with session_factory() as session:
+    with ExitStack() as resources:
+        resources.callback(engine.dispose)
+        session = resources.enter_context(build_session_factory(engine)())
         batch = _create_or_reopen_batch(session, batch_dir, manifest)
         if batch.status in {"published", "staged"}:
-            engine.dispose()
             return ImportBatchResult(
                 batch_id=batch.id,
                 batch_key=batch.batch_key,
@@ -363,8 +364,6 @@ def import_batch(
                 failed_batch.error_message = str(exc)[:4_000]
                 session.commit()
             raise
-        finally:
-            engine.dispose()
 
     return ImportBatchResult(
         batch_id=batch.id,

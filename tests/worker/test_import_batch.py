@@ -3,6 +3,7 @@ from datetime import date
 from pathlib import Path
 from uuid import uuid4
 
+import allin_worker.import_batch as batch_worker
 import pytest
 from allin_imports import PREVENTIVOS_SOURCE_SPECS, build_batch_manifest
 from allin_persistence import (
@@ -109,7 +110,9 @@ def _create_source_workbooks(batch_dir: Path) -> None:
 
 
 @pytest.mark.parametrize("publish", [False, True])
-def test_batch_key_rejects_different_sources_after_an_identical_retry(tmp_path, publish):
+def test_batch_key_rejects_different_sources_after_an_identical_retry(
+    tmp_path, publish, monkeypatch
+):
     batch_dir = tmp_path / "20260903-120445"
     batch_dir.mkdir()
     _create_source_workbooks(batch_dir)
@@ -134,8 +137,13 @@ def test_batch_key_rejects_different_sources_after_an_identical_retry(tmp_path, 
     workbook.close()
     save_manifest()
 
-    with pytest.raises(ValueError, match="fuentes distintas"):
-        import_batch(batch_dir, database_url, publish=publish)
+    disposed = []
+    event.listen(engine, "engine_disposed", disposed.append)
+    with monkeypatch.context() as patch:
+        patch.setattr(batch_worker, "build_engine", lambda _: engine)
+        with pytest.raises(ValueError, match="fuentes distintas"):
+            import_batch(batch_dir, database_url, publish=publish)
+    assert disposed == [engine]
 
     with build_session_factory(engine)() as session:
         batch = session.get(ImportBatch, first.batch_id)
