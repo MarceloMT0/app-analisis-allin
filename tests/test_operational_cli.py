@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 import sys
+from asyncio import run as run_async
 from contextlib import nullcontext
 from datetime import UTC, date, datetime
 from io import BytesIO
@@ -982,6 +983,130 @@ def test_portable_probe_stops_child_when_api_never_becomes_ready(portable_probe,
     assert api_actions == [["taskkill", "/PID", "123", "/T", "/F"], "wait", "dispose"]
     assert postgres == ["start", "stop"]
     assert (private / "portable-update.log").is_file()
+
+
+def test_native_probe_removes_the_temporary_password_when_initdb_fails(
+    load_cli, monkeypatch, tmp_path
+):
+    command = load_cli("probe_native")
+    work = tmp_path / "work"
+    monkeypatch.setattr(command, "PRIVATE", tmp_path)
+    monkeypatch.setattr(command, "WORK", work)
+    monkeypatch.setattr(command, "require_probe_space", lambda _: None)
+    monkeypatch.setattr(
+        command.socket, "socket", lambda: nullcontext(SimpleNamespace(connect_ex=lambda _: 1))
+    )
+
+    def initdb(*args, **_kwargs):
+        assert Path(args[0]).name == "initdb.exe"
+        assert (work / "password.private").is_file()
+        raise OSError("synthetic initdb failure")
+
+    monkeypatch.setattr(command, "run", initdb)
+    monkeypatch.setattr(command, "pg_run", lambda *_: pytest.fail("Se intentó arrancar PostgreSQL"))
+
+    with pytest.raises(OSError, match="synthetic initdb failure"):
+        command.main()
+
+    assert not (work / "password.private").exists()
+
+
+def test_native_probe_closes_the_api_log_and_database_after_proxy_shutdown_times_out(
+    load_cli, monkeypatch, tmp_path
+):
+    from zipfile import ZipFile
+
+    command = load_cli("probe_native")
+    work = tmp_path / "work"
+    vendor = tmp_path / "vendors"
+    vendor.mkdir()
+    with ZipFile(vendor / "caddy.zip", "w") as archive:
+        archive.writestr("caddy.exe", "synthetic executable")
+    monkeypatch.setattr(command, "PRIVATE", tmp_path)
+    monkeypatch.setattr(command, "WORK", work)
+    monkeypatch.setattr(command, "require_probe_space", lambda _: None)
+    monkeypatch.setattr(command, "_require_free_ports", lambda: None)
+    monkeypatch.setattr(command, "_start_database", lambda _: "postgresql://test")
+    monkeypatch.setattr(command, "_restore_probe_snapshot", lambda _: {"tables": 2})
+    monkeypatch.setattr(command, "_prepare_environment", lambda _: None)
+    monkeypatch.setattr(command, "_probe_stock", lambda *_: {"snapshots": 1})
+    monkeypatch.setattr(command, "_wait_for_native_api", lambda: None)
+
+    async def check(*_):
+        return None
+
+    monkeypatch.setattr(command, "_check_native_https", check)
+    events, handles = [], []
+
+    def open_process(argv, *, stdout, **_kwargs):
+        role = "api" if "uvicorn" in argv else "proxy"
+        handles.append(stdout)
+
+        def wait(**_):
+            events.append(("wait", role))
+            if role == "proxy":
+                raise TimeoutError("synthetic proxy timeout")
+
+        return SimpleNamespace(terminate=lambda: events.append(("stop", role)), wait=wait)
+
+    monkeypatch.setattr(command.subprocess, "Popen", open_process)
+    monkeypatch.setattr(command, "pg_run", lambda *args: events.append((args[-1], "db")))
+
+    with pytest.raises(TimeoutError, match="synthetic proxy timeout"):
+        command.main()
+
+    assert events == [
+        ("stop", "proxy"),
+        ("wait", "proxy"),
+        ("stop", "api"),
+        ("wait", "api"),
+        ("stop", "db"),
+    ]
+    assert len(handles) == 2 and all(handle.closed for handle in handles)
+    report = json.loads((work / "report.json").read_text("utf-8"))
+    assert report["seed_restore"] == {"tables": 2}
+    assert report["status"] == "failed"
+
+
+def test_native_https_checks_direct_routes_assets_and_permissions(load_cli, monkeypatch):
+    command = load_cli("probe_native")
+    calls = []
+    authenticated = False
+
+    def handle(request):
+        nonlocal authenticated
+        path = request.url.path
+        calls.append((request.method, path))
+        if path == "/auth/login":
+            assert request.headers["Origin"] == "https://localhost:18443"
+            assert json.loads(request.read()) == {
+                "username": "probe_reader",
+                "password": "synthetic",
+            }
+            authenticated = True
+            return httpx.Response(200, json={"csrf_token": "synthetic"})
+        if path == "/preventivos/importaciones/excel":
+            assert request.headers["X-Allin-CSRF"] == "synthetic"
+            return httpx.Response(403)
+        if path == "/preventivos/panel":
+            return httpx.Response(200 if authenticated else 401)
+        if path.startswith("/app"):
+            return httpx.Response(200, text='<script src="/assets/allin.js"></script>')
+        assert path == "/assets/allin.js"
+        return httpx.Response(200)
+
+    create_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        command.httpx,
+        "AsyncClient",
+        lambda **kw: create_client(transport=httpx.MockTransport(handle), **kw),
+    )
+    report = {}
+    run_async(command._check_native_https(False, "synthetic", report))
+    assert calls.count(("GET", "/preventivos/panel")) == 11
+    assert calls.count(("GET", "/assets/allin.js")) == 6
+    assert report["ten_concurrent_queries"]["status"] == "pass"
+    assert report["https_assets_direct_links_auth"] == "pass"
 
 
 def test_electric_oil_normalization_removes_only_the_original_exclusion_once(
