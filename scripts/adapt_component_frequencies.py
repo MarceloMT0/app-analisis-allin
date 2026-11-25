@@ -118,12 +118,15 @@ def _adapt_subject(
 
 
 def _verify_frequencies(fleet, catalog, scopes, base_frequency, before, after):
+    codes_by_family = defaultdict(list)
+    for code, item in catalog.items():
+        component, system = item.effective_component, item.effective_system
+        for family in scopes[(component, system)]:
+            codes_by_family[family].append((code, component))
     comparisons = 0
     for padron, family in fleet.items():
-        for code, item in catalog.items():
-            if family not in scopes[(item.effective_component, item.effective_system)]:
-                continue
-            fallback = base_frequency(family, code, item.effective_component)
+        for code, component in codes_by_family[family]:
+            fallback = base_frequency(family, code, component)
             old = before.get((padron, code), before.get(code, (fallback, "")))[0]
             new = after.get((padron, code), after.get(code, (fallback, "")))[0]
             if old != new:
@@ -194,10 +197,10 @@ def main():
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     engine = build_engine(get_settings().database_url)
-    if engine.url.port != 5434 or engine.url.database != "allin_analisis":
-        raise RuntimeError("Esta herramienta está limitada a la copia de análisis.")
     report = []
     try:
+        if engine.url.port != 5434 or engine.url.database != "allin_analisis":
+            raise RuntimeError("Esta herramienta está limitada a la copia de análisis.")
         with build_session_factory(engine)() as session:
             result = adapt(session, report)
             output = Path(
