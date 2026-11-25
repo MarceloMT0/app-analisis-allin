@@ -1,0 +1,305 @@
+import importlib
+import json
+import shutil
+import sys
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+
+@pytest.fixture
+def load_cli(monkeypatch):
+    scripts = Path(__file__).parents[1] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    monkeypatch.syspath_prepend(str(scripts / "office"))
+    return importlib.import_module
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["office.test:5434/allin_analisis", "localhost:5432/allin_analisis", "localhost:5434/postgres"],
+)
+def test_query_metrics_rejects_other_postgres_instances(load_cli, monkeypatch, address):
+    command = load_cli("enable_query_metrics")
+    monkeypatch.setattr(
+        command, "get_settings", lambda: SimpleNamespace(database_url="postgresql://" + address)
+    )
+    monkeypatch.setattr(command, "build_engine", lambda _: pytest.fail("connected to another DB"))
+    with pytest.raises(RuntimeError, match="copia local"):
+        command.main()
+
+
+@pytest.mark.parametrize("preloaded", [True, False])
+def test_query_metrics_checks_preload_and_disposes_the_connection(
+    load_cli, monkeypatch, capsys, preloaded
+):
+    command = load_cli("enable_query_metrics")
+    url = "postgresql://127.0.0.1:5434/allin_analisis"
+    queries = []
+    disposed = []
+
+    def read(query):
+        assert str(query) == "SHOW shared_preload_libraries"
+        return "auto_explain,pg_stat_statements" if preloaded else "auto_explain"
+
+    connection = SimpleNamespace(scalar=read, execute=lambda query: queries.append(str(query)))
+
+    def build(database):
+        assert database == url
+        return SimpleNamespace(
+            begin=lambda: nullcontext(connection), dispose=lambda: disposed.append(True)
+        )
+
+    monkeypatch.setattr(command, "get_settings", lambda: SimpleNamespace(database_url=url))
+    monkeypatch.setattr(command, "build_engine", build)
+    if preloaded:
+        command.main()
+        assert queries == [
+            "CREATE EXTENSION IF NOT EXISTS pg_stat_statements",
+            "ANALYZE import_source_rows",
+            "ANALYZE query_erp_codes",
+            "ANALYZE query_erp_descriptions",
+            "ANALYZE published_query_data",
+        ]
+        assert "Seguimiento de consultas habilitado" in capsys.readouterr().out
+    else:
+        with pytest.raises(RuntimeError, match="Compose actualizado"):
+            command.main()
+        assert queries == []
+    assert disposed == [True]
+
+
+@pytest.mark.parametrize("kind", ["api", "worker"])
+def test_office_service_runs_the_active_release_and_returns_its_exit_code(
+    load_cli, monkeypatch, tmp_path, kind
+):
+    command = load_cli("service_entry")
+    root = tmp_path / "office"
+    config = root / "shared/config"
+    config.mkdir(parents=True)
+    (root / "active.json").write_text('{"version": "1.2.0"}', encoding="utf-8")
+    (config / "network.json").write_text('{"api_port": 8081}', encoding="utf-8")
+    release = root / "releases/1.2.0"
+    (release / "application").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    for name in ("ALLIN_CONFIG_FILE", "ALLIN_WEB_ROOT", "ALLIN_VERSION"):
+        monkeypatch.setenv(name, "test")
+
+    commands, waits = [], []
+
+    def wait(*, timeout=None):
+        waits.append(timeout)
+        if kind == "worker" and timeout is None:
+            raise KeyboardInterrupt
+        return 13
+
+    child = SimpleNamespace(wait=wait, terminate=lambda: waits.append("terminate"))
+
+    def spawn(args):
+        commands.append(args)
+        return child
+
+    monkeypatch.setattr(command.subprocess, "Popen", spawn)
+    monkeypatch.setattr(sys, "argv", ["service_entry.py", kind, "--root", str(root)])
+    with pytest.raises(SystemExit) as result:
+        command.main()
+    assert result.value.code == 13
+    assert Path.cwd() == release / "application"
+    assert command.os.environ["ALLIN_VERSION"] == "1.2.0"
+    assert command.os.environ["ALLIN_CONFIG_FILE"] == str(config / "server.env")
+    assert command.os.environ["ALLIN_WEB_ROOT"] == str(release / "application/web")
+    assert commands[0][:2] == [str(release / "venv/Scripts/python.exe"), "-m"]
+    if kind == "api":
+        assert commands[0][2:] == [
+            "uvicorn",
+            "allin_api.main:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "8081",
+            "--no-access-log",
+            "--no-proxy-headers",
+        ]
+        assert waits == [None]
+    else:
+        assert commands[0][2:] == ["allin_worker.main", "work"]
+        assert waits == [None, "terminate", 180]
+
+
+@pytest.mark.parametrize(("declared_port", "matches"), [(443, True), (8443, False)])
+def test_office_candidate_resolves_default_https_port(
+    load_cli, monkeypatch, tmp_path, capsys, declared_port, matches
+):
+    command = load_cli("preflight_config")
+    package = tmp_path / "candidate"
+    module = package / "application/apps/api/src/allin_api/config.py"
+    module.parent.mkdir(parents=True)
+    shutil.copyfile("apps/api/src/allin_api/config.py", module)
+    root = tmp_path / "office"
+    config = root / "shared/config"
+    config.mkdir(parents=True)
+    secret = "sample-password-for-test"
+    (config / "server.env").write_text(
+        "APP_ENV=office\nALLIN_AUTH_ENABLED=true\nALLIN_COOKIE_SECURE=true\n"
+        "ALLIN_PUBLIC_ORIGIN=https://office.test\n"
+        f"DATABASE_URL=postgresql://test:{secret}@localhost/test\n",
+        encoding="utf-8",
+    )
+    (config / "network.json").write_text(
+        json.dumps({"origin": f"https://OFFICE.test:{declared_port}"}), encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["preflight_config.py", "--root", str(root), "--package", str(package)]
+    )
+    if matches:
+        command.main()
+        assert json.loads(capsys.readouterr().out) == {
+            "candidate_configuration": "pass",
+            "transport": "https",
+        }
+    else:
+        with pytest.raises(SystemExit, match="no es compatible") as error:
+            command.main()
+        assert secret not in str(error.value)
+        assert capsys.readouterr().out == ""
+
+
+def test_generated_dashboard_covers_each_time_scope_and_has_unique_visuals(load_cli):
+    cards = load_cli("generate_dashboard_cards").CARDS
+    assert len({card["id"] for card in cards}) == len(cards)
+    for domain, scope in (("outputs", "period"), ("fleet", "cutoff"), ("demand", "horizon")):
+        assert any(card["domain"] == domain and card["time"] == scope for card in cards)
+
+
+def test_health_benchmark_runs_without_a_published_fleet(load_cli, monkeypatch, tmp_path):
+    command = load_cli("benchmark_performance")
+    monkeypatch.chdir(tmp_path)
+    requests = []
+
+    def respond(request):
+        requests.append((request.method, request.url.path))
+        if request.url.path != "/health":
+            return httpx.Response(404, json={"detail": "No published fleet"})
+        return httpx.Response(200, json={"status": "ok"})
+
+    client = httpx.Client
+    monkeypatch.setattr(
+        command.httpx,
+        "Client",
+        lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs),
+    )
+    destination = tmp_path / "data/local/health.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "benchmark_performance.py",
+            "--read-only",
+            "--only",
+            "health",
+            "--samples",
+            "1",
+            "--output",
+            str(destination),
+        ],
+    )
+    command.main()
+    report = json.loads(destination.read_text(encoding="utf-8"))
+    assert report["batch_key"] is None
+    assert report["calculation_id"] is None
+    assert [item["label"] for item in report["operations"]] == ["health"]
+    assert len(report["operations"][0]["samples"]) == 1
+    assert requests == [("GET", "/health")] * 3
+
+
+def test_publication_benchmark_preserves_scope_percentiles_and_simulation(
+    load_cli, monkeypatch, tmp_path
+):
+    command = load_cli("benchmark_performance")
+    monkeypatch.chdir(tmp_path)
+    requests = []
+    policy = {
+        "component": "ACEITE MOTOR",
+        "system": "MOTOR",
+        "code": "A1",
+        "alternatives": ["A2"],
+        "exclusions": [],
+    }
+
+    def respond(request):
+        requests.append((request.method, request.url.path))
+        match request.url.path:
+            case "/ficha/padrones":
+                data = {"items": [{"padron": "805"}], "batch_key": "sample-batch"}
+            case "/proyeccion/preventiva/resumen":
+                data = {"calculation_id": "sample-calculation"}
+            case "/preventivos/componentes/compatibilidades/configuracion":
+                data = {"policies": [policy]}
+            case "/preventivos/componentes/compatibilidades/simular":
+                assert request.method == "POST"
+                assert json.loads(request.content) == policy
+                data = {"ok": True}
+            case _:
+                data = {"sample": True}
+        return httpx.Response(200, json=data, headers={"server-timing": "test;dur=1"})
+
+    client = httpx.Client
+    monkeypatch.setattr(
+        command.httpx,
+        "Client",
+        lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs),
+    )
+    destination = tmp_path / "data/local/benchmark.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "benchmark_performance.py",
+            "--only",
+            "component-detail",
+            "--only",
+            "preventive-vehicle",
+            "--samples",
+            "1",
+            "--critical-samples",
+            "100",
+            "--output",
+            str(destination),
+        ],
+    )
+    command.main()
+    report = json.loads(destination.read_text(encoding="utf-8"))
+    assert report["batch_key"] == "sample-batch"
+    assert report["calculation_id"] == "sample-calculation"
+    vehicle, component = report["operations"]
+    assert vehicle["path"] == "/preventivos/padrones/805"
+    assert len(vehicle["samples"]) == 1 and "p95_ms" not in vehicle
+    assert len(component["samples"]) == 100
+    assert component["p95_ms"] == sorted(sample["ms"] for sample in component["samples"])[94]
+    assert component["first_request"]["server_timing"] == "test;dur=1"
+    assert len(report["simulation"]["samples"]) == 1
+    assert len(report["simultaneous"]) == 1
+    assert requests.count(("GET", "/preventivos/componentes/agrupados/detalle")) == 103
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (["--only", "unknown"], "Unknown operation"),
+        (["--samples", "0"], "Samples must"),
+        (["--output", "outside/benchmark.json"], "Evidence must remain"),
+        (["--base", "https://office.test"], "Only localhost"),
+    ],
+)
+def test_benchmark_rejects_invalid_requests_before_connecting(
+    load_cli, monkeypatch, tmp_path, arguments, message
+):
+    command = load_cli("benchmark_performance")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["benchmark_performance.py", *arguments])
+    monkeypatch.setattr(command.httpx, "Client", lambda **_: pytest.fail("opened a connection"))
+    with pytest.raises(ValueError, match=message):
+        command.main()

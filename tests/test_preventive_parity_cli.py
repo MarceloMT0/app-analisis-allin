@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -248,3 +249,56 @@ def test_component_progress_parity_uses_preventive_cutoff_and_reads_odometer_onc
     assert report["vehicles"] == expected_vehicles
     assert report["rule_differences"] == 0
     assert len(reads) == 1
+
+
+@pytest.mark.parametrize(
+    ("codes", "flag", "condition", "resolution"),
+    [
+        ("A.R", "Reparado", "Reparado", "Codigo unico"),
+        ("A", "Nuevo", "Nuevo", "Codigo unico"),
+        ("A | B", "Doble salida, revisar", "Nuevo", "Multicodigo uniforme"),
+        ("A.U | B.R", "Doble salida, revisar", "Reparado", "Multicodigo uniforme"),
+        ("A | B.U", "Doble salida, revisar", "Reparado", "Multicodigo; prevalece reparado"),
+    ],
+)
+def test_progress_parity_accepts_only_the_approved_erp_condition_differences(
+    monkeypatch, codes, flag, condition, resolution
+):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import check_component_progress_parity as command
+
+    actual = list(range(15))
+    actual[3] = codes
+    actual[10], actual[13], actual[14] = flag, condition, resolution
+    frozen = actual.copy()
+    frozen[13] = "condición anterior"
+    assert command._compare_events([actual], [frozen]) == 1
+    assert command._compare_events([actual], [actual.copy()]) == 0
+
+    frozen[2] = "otro padrón"
+    with pytest.raises(AssertionError, match="approved condition fields"):
+        command._compare_events([actual], [frozen])
+
+
+def test_progress_parity_checks_published_distance_and_percentage(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import check_component_progress_parity as command
+
+    progress = {
+        "frequency_km": 1000,
+        "distance_km": 500.125,
+        "percent": 50.0,
+        "evidence": {"odometer_km": 250.0},
+        "over_plan": False,
+    }
+    totals = Counter()
+    command._check_progress({"progress": progress}, 1000, 750.125, totals)
+    assert totals == {"parts": 1, "calculable": 1, "over_plan": 0}
+
+    progress["percent"] = 49.9
+    with pytest.raises(AssertionError):
+        command._check_progress({"progress": progress}, 1000, 750.125, Counter())
+    progress.update(percent=None, frequency_km=None)
+    empty = Counter()
+    command._check_progress({"progress": progress}, 0, 0, empty)
+    assert empty == {"parts": 1, "not_calculable": 1, "over_plan": 0}
