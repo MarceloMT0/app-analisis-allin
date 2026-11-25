@@ -326,6 +326,9 @@ export const hasTopFilter = (id: Kind) =>
   );
 export const hasProjectionScope = (id: Kind) =>
   ['projection', 'demand', 'historical_demand', 'cross', 'cross_parts'].includes(sourceOf(id));
+const historicalProductUnits: Kind[] = ['doc_13_product', 'doc_13_associations'];
+export const hasBackingUnitFilter = (id: Kind) =>
+  id.startsWith('doc_13_') && !historicalProductUnits.includes(id);
 
 export const hasCaseFilters = (id: Kind) => ['repeated', 'cases', 'liquids'].includes(sourceOf(id));
 

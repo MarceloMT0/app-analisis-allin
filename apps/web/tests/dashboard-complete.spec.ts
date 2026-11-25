@@ -292,6 +292,26 @@ test('historical rates offer an explicit backing unit even when product options 
   expect(writes).toEqual([]);
 });
 
+test('projection filters preserve an exact blank unit omitted from the published options', async ({
+  page,
+}) => {
+  const id = 'doc_13_rate';
+  const { reads, writes } = await fixture(page, id);
+  const cardFilters = new URLSearchParams({ cardFilters: JSON.stringify({ [id]: { unit: '' } }) });
+  await page.goto(`${root}&${cardFilters}`, { waitUntil: 'domcontentloaded' });
+  await expect.poll(() => reads.at(-1)?.searchParams.get('unit')).toBe('');
+
+  const card = page.locator(`[data-widget=${id}]`);
+  await card.getByRole('button', { name: /Filtros de/ }).click();
+  const unit = page.getByRole('combobox', { name: 'Unidad del respaldo', exact: true });
+  await expect(unit.locator('option:checked')).toHaveText('Sin unidad');
+  await unit.selectOption('GLN');
+  await expect.poll(() => reads.at(-1)?.searchParams.get('unit')).toBe('GLN');
+  await unit.selectOption({ label: 'Todas las unidades' });
+  await expect.poll(() => reads.at(-1)?.searchParams.has('unit')).toBe(false);
+  expect(writes).toEqual([]);
+});
+
 // Count real scroll surfaces, not elements which only have overflow styling.
 const verticalScrollers = (element: HTMLElement) =>
   [...element.querySelectorAll<HTMLElement>('*')]

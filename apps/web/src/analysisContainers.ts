@@ -7,6 +7,7 @@ import {
   hasCodeSearch,
   hasWorkOrderSearch,
   hasTopFilter,
+  hasBackingUnitFilter,
   type CardFilter,
   type Kind,
 } from './analysisCardCatalog';
@@ -95,8 +96,6 @@ export function replaceContainer(
 }
 
 const caseSource = (id: Kind) => (sourceOf(id) === 'repeated' ? 'cases' : sourceOf(id));
-const backingUnit = (id: Kind) =>
-  id.startsWith('doc_13_') && !['doc_13_product', 'doc_13_associations'].includes(id);
 export const filterLabels: Record<keyof CardFilter, string> = {
   componentScope: 'Componente',
   system: 'Sistema',
@@ -128,7 +127,7 @@ export function transferFilters(from: Kind, to: Kind, input: CardFilter) {
         : ['caseId', 'caseTypes', 'severities'].includes(name)
           ? caseSource(from) !== caseSource(to)
           : name === 'unit'
-            ? backingUnit(from) !== backingUnit(to)
+            ? hasBackingUnitFilter(from) !== hasBackingUnitFilter(to)
             : name === 'top'
               ? !hasTopFilter(to)
               : name === 'code'

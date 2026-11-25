@@ -47,6 +47,9 @@ async function fixture(page: Page, extraComponents: { component: string; system:
             ],
             systems: ['', 'MOTOR'],
             conditions: ['NUEVO', 'REPARADO'],
+            part_states: ['Vigente'],
+            case_types: ['REPETICIÓN'],
+            severities: ['Alta'],
             components: [
               { component: 'ACEITE MOTOR', system: 'MOTOR' },
               { component: 'FILTRO', system: '' },
@@ -276,6 +279,65 @@ test('the panel component picker only scans options when a search changes', asyn
   // React Strict Mode calls the memo calculation twice in development.
   expect([extraComponents.length, extraComponents.length * 2]).toContain(searched);
   expect(navigated).toBe(searched);
+});
+
+test('categorical card filters use the values and field names of each reader', async ({ page }) => {
+  await fixture(page);
+  const tiles = ['preventive', 'parts', 'repeated', 'fleet'].map((id, index) => ({
+    id,
+    x: (index % 3) * 4,
+    y: index < 3 ? 0 : 4,
+    w: 4,
+    h: 4,
+  }));
+  await page.addInitScript(
+    ({ storage, tiles }) => {
+      localStorage.setItem(storage, JSON.stringify({ version: 1, widgets: tiles }));
+    },
+    { storage, tiles },
+  );
+  await page.goto(`${root}?analysisCalculation=${A}`, { waitUntil: 'domcontentloaded' });
+  const cardFilters = [
+    { id: 'preventive', label: 'Estado de MP', option: 'Próximo', patch: { states: ['proximo'] } },
+    {
+      id: 'parts',
+      label: 'Estado del componente',
+      option: 'Vigente',
+      patch: { states: ['Vigente'] },
+    },
+    {
+      id: 'repeated',
+      label: 'Tipo de caso',
+      option: 'REPETICIÓN',
+      patch: { caseTypes: ['REPETICIÓN'] },
+    },
+    { id: 'repeated', label: 'Severidad', option: 'Alta', patch: { severities: ['Alta'] } },
+  ];
+  for (const { id, label, option, patch } of cardFilters) {
+    const card = page.locator(`[data-widget=${id}]`);
+    await card.getByRole('button', { name: /Filtros de/ }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: label, exact: true }).click();
+    await dialog.getByRole('checkbox', { name: option, exact: true }).check();
+    await expect
+      .poll(() => {
+        const serialized = new URL(page.url()).searchParams.get('cardFilters');
+        return JSON.parse(serialized ?? '{}')[id];
+      })
+      .toMatchObject(patch);
+    await dialog.getByRole('searchbox', { name: `Buscar opciones de ${label}` }).press('Escape');
+    await dialog.getByRole('button', { name: 'Listo' }).click();
+  }
+  await page
+    .locator('[data-widget=fleet]')
+    .getByRole('button', { name: /Filtros de/ })
+    .click();
+  await expect(page.getByRole('dialog')).toContainText(
+    'Esta tarjeta usa únicamente los filtros globales de flota.',
+  );
+  await expect(
+    page.getByRole('button', { name: 'Componente controlado', exact: true }),
+  ).toHaveCount(0);
 });
 
 test('keyboard layout, guard, save, reload, cancel, empty layout and corruption recovery', async ({

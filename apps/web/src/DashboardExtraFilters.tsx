@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { appApi, date } from './api';
 import { InterventionPicker } from './InterventionPicker';
+import { DashboardUnitFilter } from './DashboardUnitFilter';
 import { ErrorBox } from './ui';
 import type { DashboardContext } from './AnalysisDashboardCard';
 import { searchHint } from './textSearch';
@@ -123,25 +124,11 @@ export function DashboardExtraFilters({
         </label>
       )}
       {hasUnit(id) && !['demand', 'cross', 'cross_parts', 'historical_demand'].includes(domain) && (
-        <label>
-          Unidad
-          <select
-            aria-label="Unidad"
-            value={filter.unit === undefined ? '__all' : filter.unit}
-            onChange={(e) =>
-              change({ unit: e.target.value === '__all' ? undefined : e.target.value })
-            }
-          >
-            <option value="__all">Todas las unidades</option>
-            {[...new Set([...(filter.unit !== undefined ? [filter.unit] : []), ...units])].map(
-              (u) => (
-                <option key={u} value={u}>
-                  {u || 'Sin unidad'}
-                </option>
-              ),
-            )}
-          </select>
-        </label>
+        <DashboardUnitFilter
+          value={filter.unit}
+          units={units}
+          onChange={(unit) => change({ unit })}
+        />
       )}
       <TextFilter
         label="Buscar en esta tarjeta"
