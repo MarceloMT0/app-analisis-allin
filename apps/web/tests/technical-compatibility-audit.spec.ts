@@ -207,9 +207,11 @@ test('the component rule waits for the latest preview before saving', async ({ p
   }
   await expect(save).toBeEnabled();
   await dialog.getByRole('button', { name: 'Otras características' }).click();
+  await page.clock.install();
   await dialog
     .getByRole('combobox', { name: 'Característica', exact: true })
     .selectOption('padron');
+  await page.clock.runFor(350);
   await expect(save).toBeDisabled();
   await dialog.getByRole('textbox', { name: 'Padrones' }).fill('QA-1, QA-2');
   await expect(save).toBeEnabled();
@@ -217,6 +219,10 @@ test('the component rule waits for the latest preview before saving', async ({ p
   await expect(dialog.getByRole('table')).toContainText(code);
   await save.click();
   await expect(dialog).toHaveCount(0);
+  expect(changedBodies).toEqual([
+    [[{ attribute: 'engine_make', values: ['fpt'] }]],
+    [[{ attribute: 'padron', values: ['QA-1', 'QA-2'] }]],
+  ]);
   expect(writes).toEqual([
     expect.objectContaining({
       action: 'compatibility',
