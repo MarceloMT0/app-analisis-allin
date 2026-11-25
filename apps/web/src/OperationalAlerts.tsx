@@ -1,4 +1,3 @@
-import { kilometers } from './distanceFormat';
 import { SiteLabels } from './SiteFilter';
 import './styles/alerts.css';
 import './styles/alerts-workspace.css';
@@ -8,7 +7,6 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowUpRight,
   Bell,
-  ChevronRight,
   Droplets,
   Gauge,
   Info,
@@ -26,6 +24,7 @@ import { PartsLink } from './FleetPartsNavigation';
 import { useDraft } from './NavigationGuard';
 import { requestNavigation } from './navigationBlocker';
 import { textSearch } from './textSearch';
+import { sameReadScope } from './queryFilters';
 import {
   alertsApi,
   alertKinds,
@@ -35,33 +34,21 @@ import {
   type SevereAlertDetail,
 } from './alertsApi';
 import { AlertConfiguration } from './AlertConfiguration';
+import { AlertAttentionBadge, OperationalAlertResults } from './OperationalAlertResults';
+import { alertDetailMetric } from './operationalAlertMetrics';
+import { operationalAlertRequest } from './operationalAlertRequest';
 
-function metric(value: unknown, distance = false) {
-  if (value === null || value === undefined || value === '' || !Number.isFinite(Number(value)))
-    return '—';
-  return distance ? kilometers(Number(value)) : number(Number(value));
-}
-function metricsText(item: SevereAlert) {
-  const m = item.metrics;
-  if (item.kind === 'overdue')
-    return `${metric(m.distance_km, true)} / ${metric(m.frequency_km, true)} km · ${metric(m.percent)}% · exceso ${metric(m.excess_km, true)} km`;
-  if (item.kind === 'liquid')
-    return `${metric(m.quantity_gallons)} GLN · ${metric(m.ratio)}× el promedio ${m.reference_scope === 'family' ? 'familiar' : 'de flota'} · +${metric(m.difference_percent)}%`;
-  if (item.kind === 'repeated')
-    return m.case_type === 'QUOTA_EXCEEDED'
-      ? `${metric(m.quantity)} ${m.unit} · cupo ${metric(m.quota)}`
-      : `${metric(m.km_between, true)} / ${metric(m.frequency_km, true)} km · ${metric(m.life_percent)}% de vida`;
-  return String(m.reason ?? 'No cumple la compatibilidad declarada');
-}
-function rowMetric(item: SevereAlert) {
-  const m = item.metrics;
-  if (item.kind === 'overdue') return `${metric(m.excess_km, true)} km de exceso`;
-  if (item.kind === 'liquid') return `${metric(m.ratio)}× el promedio comparable`;
-  if (item.kind === 'repeated')
-    return m.case_type === 'QUOTA_EXCEEDED'
-      ? `${metric(m.quantity)} ${m.unit || ''} · cupo ${metric(m.quota)}`
-      : `${metric(m.km_between, true)} km entre salidas`;
-  return metricsText(item);
+function AlertMetricDetails({ item }: { item: SevereAlert }) {
+  const metric = alertDetailMetric(item);
+  return (
+    <>
+      <div className="sa-detail-hero">
+        <span>{metric.label}</span>
+        <strong>{metric.observed}</strong>
+      </div>
+      {metric.reference && <p className="sa-detail-reference">{metric.reference}</p>}
+    </>
+  );
 }
 
 const kindIcons = {
@@ -120,29 +107,22 @@ export function OperationalAlerts() {
     const timer = setTimeout(() => setDebounced(search), 250);
     return () => clearTimeout(timer);
   }, [search]);
-  const params = new URLSearchParams({
-    calculation_id: pinned || '',
-    view:
-      view in alertLabels
-        ? ['resolved', 'dismissed'].includes(view)
-          ? 'attended'
-          : 'active'
-        : view,
-    offset: String(offset),
-    limit: '25',
+  const params = operationalAlertRequest({
+    calculation: pinned,
+    view,
+    kind,
+    subject,
+    search: debounced,
+    target,
+    offset,
   });
-  if (view in alertLabels) params.set('attention', view);
-  if (kind) params.set('kind', kind);
-  if (subject) params.set('subject_id', subject);
-  if (debounced) params.set('query', debounced);
-  if (target) params.set('target', target);
   const list = useQuery({
-    queryKey: ['operational-alerts', pinned, params.toString()],
+    queryKey: ['operational-alerts', pinned, params],
     queryFn: ({ signal }) =>
       alertsApi<{ items: SevereAlert[]; total: number }>(`?${params}`, { signal }),
     enabled: !!pinned && !!published?.available && !settings,
     placeholderData: (previous, previousQuery) =>
-      previousQuery?.queryKey[1] === pinned ? previous : undefined,
+      sameReadScope(previousQuery?.queryKey.at(-1), params) ? previous : undefined,
   });
   const changed =
     !!pinned && !!summary.data?.calculation_id && summary.data.calculation_id !== pinned;
@@ -352,83 +332,13 @@ export function OperationalAlerts() {
                 </button>
               </p>
             )}
-            {list.error ? (
-              <ErrorBox error={list.error} retry={() => void list.refetch()} />
-            ) : list.isPending ? (
-              <Empty title="Cargando casos…" />
-            ) : !list.data?.items.length ? (
-              <Empty title="Sin alertas con estos filtros" />
-            ) : (
-              <>
-                <div className="sa-list-header" aria-hidden="true">
-                  <span>Componente / bus</span>
-                  <span>Motivo</span>
-                  <span>Atención</span>
-                </div>
-                <div className="sa-list" aria-busy={list.isFetching}>
-                  {list.data.items.map((item) => (
-                    <button
-                      className="sa-row"
-                      id={`alert-${item.id}`}
-                      key={item.id}
-                      disabled={list.isPlaceholderData || search !== debounced}
-                      onClick={() => update({ alert_case: item.id })}
-                    >
-                      <div>
-                        <strong>{item.component}</strong>
-                        <span>Padrón {item.padron}</span>
-                        <small>{item.family}</small>
-                      </div>
-                      <div>
-                        <span className="sa-kind">{alertKinds[item.kind]}</span>
-                        <strong>{rowMetric(item)}</strong>
-                        <small>{date(item.event_date)}</small>
-                      </div>
-                      <div>
-                        <span
-                          className={`component-status ${item.status === 'pending' ? 'pending' : 'correct'}`}
-                        >
-                          {alertLabels[item.status]}
-                        </span>
-                        {item.persists && <small>La condición persiste</small>}
-                        {item.condition_state === 'indeterminate' && (
-                          <small>Sin datos para confirmar</small>
-                        )}
-                        {item.condition_state === 'not_detected' && (
-                          <small>Ya no cumple el criterio</small>
-                        )}
-                      </div>
-                      <ChevronRight size={18} aria-hidden="true" />
-                    </button>
-                  ))}
-                </div>
-              </>
-            )}
-            {!!list.data?.total && (
-              <div className="sa-pagination">
-                <span>
-                  {offset + 1}–{Math.min(offset + 25, list.data.total)} de {number(list.data.total)}
-                </span>
-                <div>
-                  <button
-                    className="button secondary"
-                    disabled={!offset || list.isFetching}
-                    onClick={() =>
-                      update({ offset: String(Math.max(offset - 25, 0)), alert_case: null })
-                    }
-                  >
-                    Anterior
-                  </button>
-                  <button
-                    className="button secondary"
-                    disabled={offset + 25 >= list.data.total || list.isFetching}
-                    onClick={() => update({ offset: String(offset + 25), alert_case: null })}
-                  >
-                    Siguiente
-                  </button>
-                </div>
-              </div>
-            )}
+            <OperationalAlertResults
+              query={list}
+              offset={offset}
+              searchPending={search !== debounced}
+              onOpen={(id) => update({ alert_case: id })}
+              onPage={(value) => update({ offset: String(value), alert_case: null })}
+            />
           </section>
           {selected && pinned && (
             <AlertDetail
@@ -568,47 +478,9 @@ function AlertDetail({
         <div className="sa-detail">
           <div className="sa-detail-state">
             <span className="sa-kind">{alertKinds[value.kind]}</span>
-            <span
-              className={`component-status ${value.status === 'pending' ? 'pending' : 'correct'}`}
-            >
-              {alertLabels[value.status]}
-            </span>
+            <AlertAttentionBadge status={value.status} />
           </div>
-          <div className="sa-detail-hero">
-            <span>
-              {value.kind === 'overdue'
-                ? 'Exceso de recorrido'
-                : value.kind === 'liquid'
-                  ? 'Consumo observado'
-                  : value.kind === 'repeated'
-                    ? value.metrics.case_type === 'QUOTA_EXCEEDED'
-                      ? 'Cantidad observada'
-                      : 'Recorrido entre salidas'
-                    : 'Motivo del caso'}
-            </span>
-            <strong>
-              {value.kind === 'overdue'
-                ? `${metric(value.metrics.excess_km, true)} km`
-                : value.kind === 'liquid'
-                  ? `${metric(value.metrics.quantity_gallons)} GLN`
-                  : value.kind === 'repeated'
-                    ? value.metrics.case_type === 'QUOTA_EXCEEDED'
-                      ? `${metric(value.metrics.quantity)} ${value.metrics.unit || ''}`
-                      : `${metric(value.metrics.km_between, true)} km`
-                    : String(value.metrics.reason || 'No cumple la compatibilidad declarada')}
-            </strong>
-          </div>
-          {value.kind !== 'incompatibility' && (
-            <p className="sa-detail-reference">
-              {value.kind === 'overdue'
-                ? `${metric(value.metrics.distance_km, true)} / ${metric(value.metrics.frequency_km, true)} km · ${metric(value.metrics.percent)}% de referencia`
-                : value.kind === 'liquid'
-                  ? `${metric(value.metrics.ratio)}× el promedio comparable · +${metric(value.metrics.difference_percent)}%`
-                  : value.metrics.case_type === 'QUOTA_EXCEEDED'
-                    ? `Cupo: ${metric(value.metrics.quota)} ${value.metrics.unit || ''}`
-                    : `Referencia: ${metric(value.metrics.frequency_km, true)} km · ${metric(value.metrics.life_percent)}% de vida`}
-            </p>
-          )}
+          <AlertMetricDetails item={value} />
           <div className="sa-detail-context">
             <div>
               <span>Familia</span>

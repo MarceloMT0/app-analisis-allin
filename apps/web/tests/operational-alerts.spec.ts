@@ -1,4 +1,5 @@
 import { expect, test } from './officeFixture';
+import { deferResponse } from './navigationHelpers';
 
 const kinds = { incompatibility: 0, overdue: 1, liquid: 0, repeated: 0 };
 const summary = {
@@ -376,6 +377,122 @@ test('draft attention survives outside close and an uncertain write blocks resub
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
+test('changing the alert kind hides rows from the previous filter while the list loads', async ({
+  page,
+}) => {
+  const started = deferResponse();
+  const data = deferResponse();
+  const liquid = {
+    ...item,
+    id: 'liquid-1',
+    kind: 'liquid',
+    component: 'ACEITE MOTOR',
+    metrics: { ratio: 3 },
+  };
+  await page.route('**/alertas/resumen**', (route) =>
+    route.fulfill({ json: { ...summary, counts: { ...kinds, liquid: 1 } } }),
+  );
+  await page.route('**/alertas?**', async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('kind') !== 'liquid')
+      return route.fulfill({ json: { items: [item], total: 1 } });
+    started.resolve();
+    await data.promise;
+    return route.fulfill({ json: { items: [liquid], total: 1 } });
+  });
+  await page.goto('/app/alertas/bandeja?alertsCalculation=run-1');
+  const oldRow = page.locator('.sa-row').filter({ hasText: 'RADIADOR' });
+  await expect(oldRow).toBeVisible();
+  await page.getByRole('button', { name: 'Consumo elevado 1', exact: true }).click();
+  await started.promise;
+  try {
+    await expect(oldRow).toHaveCount(0);
+    await expect(page.getByText('Cargando casos…', { exact: true })).toBeVisible();
+  } finally {
+    data.resolve();
+  }
+  await expect(page.locator('.sa-row').filter({ hasText: 'ACEITE MOTOR' })).toContainText(
+    '3× el promedio comparable',
+  );
+  expect(new URL(page.url()).searchParams.get('alertsCalculation')).toBe('run-1');
+});
+
+test('alert details display the published metric and reference for each kind', async ({ page }) => {
+  const cases = [
+    {
+      id: 'quota',
+      kind: 'repeated',
+      component: 'FILTRO CUPO',
+      metrics: { case_type: 'QUOTA_EXCEEDED', quantity: 2, unit: 'UN', quota: 1 },
+      observation: 'Cantidad observada',
+      reference: 'Cupo: 1 UN',
+    },
+    {
+      id: 'interval',
+      kind: 'repeated',
+      component: 'FILTRO INTERVALO',
+      metrics: { km_between: 20, frequency_km: 100, life_percent: 20 },
+      observation: 'Recorrido entre salidas',
+      reference: 'Referencia: 100 km · 20% de vida',
+    },
+    {
+      id: 'liquid',
+      kind: 'liquid',
+      component: 'ACEITE MOTOR',
+      metrics: {
+        ratio: 3,
+        quantity_gallons: 6,
+        difference_percent: 200,
+        reference_gallons: 2,
+        reference_count: 10,
+      },
+      observation: 'Consumo observado',
+      reference: '3× el promedio comparable · +200%',
+    },
+    {
+      id: 'incompatible',
+      kind: 'incompatibility',
+      component: 'BOMBA INCOMPATIBLE',
+      metrics: { reason: '' },
+      observation: 'Motivo del caso',
+      reference: '',
+    },
+  ];
+  const items = cases.map(({ observation, reference, ...value }) => ({ ...item, ...value }));
+  await page.route('**/alertas/resumen**', (route) =>
+    route.fulfill({
+      json: {
+        ...summary,
+        counts: { overdue: 0, repeated: 2, liquid: 1, incompatibility: 1 },
+        total: items.length,
+      },
+    }),
+  );
+  await page.route('**/alertas?**', (route) =>
+    route.fulfill({ json: { items, total: items.length } }),
+  );
+  await page.route('**/alertas/*?**', (route) => {
+    const id = new URL(route.request().url()).pathname.split('/').at(-1);
+    const value = items.find((candidate) => candidate.id === id);
+    if (!value) return route.fallback();
+    return route.fulfill({ json: { ...value, calculation_id: 'run-1', history: [] } });
+  });
+  await page.goto('/app/alertas/bandeja?alertsCalculation=run-1');
+  for (const value of cases) {
+    await page.locator('.sa-row').filter({ hasText: value.component }).click();
+    const dialog = page.getByRole('dialog', { name: value.component, exact: true });
+    await expect(dialog.getByText(value.observation, { exact: true })).toBeVisible();
+    if (value.reference)
+      await expect(dialog.getByText(value.reference, { exact: true })).toBeVisible();
+    else
+      await expect(
+        dialog.getByText('No cumple la compatibilidad declarada', { exact: true }),
+      ).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+  }
+});
+
 test('invalid publication has an explicit recovery and missing metrics are not zero', async ({
   page,
 }) => {
@@ -392,7 +509,7 @@ test('invalid publication has an explicit recovery and missing metrics are not z
           items: [
             {
               ...item,
-              metrics: { distance_km: null, frequency_km: 10000, percent: null, excess_km: null },
+              metrics: { distance_km: null, frequency_km: 10000, percent: null, excess_km: '  ' },
             },
           ],
           total: 1,
