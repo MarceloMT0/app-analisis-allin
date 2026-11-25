@@ -1,4 +1,4 @@
-import { openNavigation, openView } from './navigationHelpers';
+import { deferResponse, openNavigation, openView } from './navigationHelpers';
 import { expect, test, type Page } from './officeFixture';
 import { workspaceFixture } from './workspaceFixture';
 
@@ -488,6 +488,62 @@ async function selectComponent(page: Page, name: string) {
     .fill(name);
   await page.getByRole('option', { name, exact: true }).click();
 }
+
+test('oil proposals load on demand, recover from a failed read and open the exact catalog code', async ({
+  page,
+}) => {
+  const writes = await fixture(page);
+  let state: 'empty' | 'error' | 'records' = 'empty';
+  let reads = 0;
+  const releaseEmpty = deferResponse();
+  await page.route('**/preventivos/componentes/compatibilidades/propuestas', async (route) => {
+    reads++;
+    if (state === 'empty') {
+      await releaseEmpty.promise;
+      return route.fulfill({ json: { items: [] } });
+    }
+    if (state === 'error')
+      return route.fulfill({ status: 503, json: { detail: 'Propuestas no disponibles' } });
+    return route.fulfill({
+      json: {
+        items: [
+          { code: item.code, descriptions: ['ACEITE 15W40', 'REFERENCIA ERP'], grade: '15W40' },
+          { code: 'QA-OIL.N', descriptions: ['ACEITE SIN VISCOSIDAD'], grade: null },
+        ],
+      },
+    });
+  });
+  await page.goto(
+    '/app/catalogo/componentes/detalle?entity_component=ACEITE%20MOTOR&entity_system=SISTEMAS+GENERALES',
+  );
+  const menu = page.getByLabel('Opciones del componente', { exact: true });
+  const open = page.getByRole('button', { name: 'Propuestas de aceite', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Propuestas de aceite', exact: true });
+  await expect(menu).toBeVisible();
+  expect(reads).toBe(0);
+  await menu.click();
+  await open.click();
+  await expect(dialog.getByText('Consultando propuestas…', { exact: true })).toBeVisible();
+  releaseEmpty.resolve();
+  await expect(dialog.getByText('Sin propuestas pendientes', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  state = 'error';
+  await page.reload();
+  await menu.click();
+  await open.click();
+  await expect(dialog.getByRole('alert')).toContainText('Propuestas no disponibles');
+  state = 'records';
+  await dialog.getByRole('button', { name: 'Reintentar', exact: true }).click();
+  await expect(dialog.getByText('Revisar viscosidad', { exact: true })).toBeVisible();
+  const proposal = dialog.getByRole('article').filter({ hasText: item.code });
+  await expect(proposal).toContainText('ACEITE 15W40 · REFERENCIA ERP');
+  await proposal.getByRole('button', { name: 'Revisar código', exact: true }).click();
+  await expect(page).toHaveURL(/\/app\/catalogo\/componentes\/detalle\?.*edit_code=2801\.0011\.N/);
+  await expect(page.getByRole('button', { name: 'Guardar', exact: true })).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
 
 test('component tracking saves separately from code use, survives reload and restores imported value', async ({
   page,
