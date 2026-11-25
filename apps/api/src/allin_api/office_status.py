@@ -5,7 +5,7 @@ from allin_imports.capture_policy import automatic_sources, bridge_status
 from allin_persistence import AuditEvent, ExcelImportJob
 from allin_persistence.office_models import SourceCapture
 from fastapi import APIRouter, HTTPException, Request
-from sqlalchemy import select
+from sqlalchemy import literal, select, union_all
 
 from allin_api.config import get_settings
 from allin_api.database import get_session_factory
@@ -33,38 +33,55 @@ def version():
     }
 
 
-def _capture_summary(db, source, bridge):
-    by_date = (
-        select(SourceCapture)
-        .where(SourceCapture.source == source)
-        .order_by(SourceCapture.captured_at.desc(), SourceCapture.id)
-        .limit(1)
-    )
-    latest = db.scalar(by_date)
-    success = db.scalar(by_date.where(SourceCapture.status.in_(["published", "stored"])))
-    status = latest.status if latest else "pending"
+def _most_recent_capture(source, successful):
+    query = select(
+        SourceCapture.source,
+        literal(successful).label("successful"),
+        SourceCapture.status,
+        SourceCapture.target_day,
+        SourceCapture.captured_at,
+        SourceCapture.loaded_at,
+        SourceCapture.published_at,
+    ).where(SourceCapture.source == source)
+    if successful:
+        query = query.where(SourceCapture.status.in_(["published", "stored"]))
+    latest = query.order_by(SourceCapture.captured_at.desc(), SourceCapture.id).limit(1)
+    return select(latest.subquery())
+
+
+def _capture_summary(source, bridge, captures):
+    latest = captures.get((source, False), {})
+    success = captures.get((source, True), {})
+    status = latest.get("status", "pending")
     if bridge.get("status") == "pending":
         status = "source_pending"
     return {
         "source": source,
         "status": status,
-        "target_day": latest.target_day if latest else None,
-        "captured_at": latest.captured_at if latest else None,
-        "loaded_at": latest.loaded_at if latest else None,
-        "published_at": success.published_at if success else None,
-        "last_success_day": success.target_day if success else None,
+        "target_day": latest.get("target_day"),
+        "captured_at": latest.get("captured_at"),
+        "loaded_at": latest.get("loaded_at"),
+        "published_at": success.get("published_at"),
+        "last_success_day": success.get("target_day"),
     }
 
 
 @router.get("/sources")
 def sources():
     shared = get_settings().allin_shared_root
+    enabled = automatic_sources(shared)
+    if not enabled:
+        return []
     statuses = bridge_status(shared)
+    selections = [
+        _most_recent_capture(source, successful)
+        for source in enabled
+        for successful in (False, True)
+    ]
     with get_session_factory()() as db:
-        return [
-            _capture_summary(db, source, statuses.get(source, {}))
-            for source in automatic_sources(shared)
-        ]
+        rows = db.execute(union_all(*selections)).mappings()
+        captures = {(row["source"], row["successful"]): row for row in rows}
+    return [_capture_summary(source, statuses.get(source, {}), captures) for source in enabled]
 
 
 @router.get("/ingestions")
