@@ -555,12 +555,73 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   según el panel abierto. El cambio de Sede distingue las opciones provistas por
   el lector de las que requieren consultar el catálogo de sedes.
 
+- **Marcadores de Demanda y Líquidos.** Un marcador de Demanda con identidad
+  incompleta pasó de generar dos peticiones de desglose a cero en la prueba
+  de navegador. La publicación nueva de Líquidos se consulta una vez con el
+  filtro vigente. El tamaño comprimido del bloque de Demanda pasó de 3,05 a
+  3,42 kB al unificar los estados y la recuperación de páginas antiguas.
+
+- **Validación de destinos y frecuencias.** A partir de 18.000 filas de
+  Catálogo y 100 destinos de trabajos, la mediana de la validación pasó de
+  163,87 a 5,44 ms en siete pares de ensayos. En el adaptador operativo,
+  un índice por familia permitió contrastar 108.000 frecuencias efectivas
+  de 1.800 vehículos y 900 códigos en 61,39 ms frente a 531,88 ms.
+  Los ensayos compararon resultados y comprobaron el rechazo de discrepancias.
+
+- **Frecuencias operativas y Sede.** El lector de frecuencias pasó de tres
+  consultas a una si la configuración carece de variantes y a dos cuando
+  necesita comprobar una variante. Al preparar Sede para Histórico y
+  Repeticiones con el mismo origen se pasó de diez consultas a tres. Se
+  comprobaron ambos resultados en SQLite y PostgreSQL 17. El cambio de
+  preparación de Sede invalida una vez los bloques de Análisis cuya firma
+  incluye ese módulo.
+
+- **Costo de casos en el Panel.** Se leen movimientos de los padrones que
+  coinciden con el caso o filtro publicado. Antes se cargaban los movimientos
+  de todo el origen. La prueba conserva el costo de la evidencia y de la OT
+  aunque otro padrón tenga la misma orden. Las tarjetas que prescinden de
+  costos ya omiten la consulta de origen de movimientos.
+
+- **Catálogo, Stock e Histórico.** La búsqueda de alias en 3.200 filas de
+  Maestro y 900 alias pasó de 1.847,01 a 24,03 ms al indexar candidatos.
+  En Stock, 4.500 posiciones y 1.500 grupos pasaron de 142,23 a 118,77 ms
+  al compartir saldos. Calcular Vida histórica para 16.000 eventos pasó de
+  1.227,88 a 1.113,89 ms. Las matrices compararon resultados y orden.
+
+- **Lecturas preparadas y panel.** Preparar las dimensiones de Análisis
+  transfiere dos filas agrupadas en una muestra que antes transfería 40.
+  El filtro de Líquidos por Sede materializa cuatro filas en una muestra de
+  49 y conserva la clasificación de todas las sedes de la ventana admitida.
+  Los dos ensayos pasaron en SQLite y PostgreSQL 17. El Panel agrupó
+  40.000 hechos sintéticos en 101,28 ms frente a 217,54 ms en once pares.
+
+- **Firma de conciliación ERP.** Tres lecturas dentro de una ejecución
+  calculan la firma de reglas una vez y reutilizan el índice. El contraste
+  parcial y completo conservó las cancelaciones y sus unidades en PostgreSQL.
+
+- **Sugerencias de variantes.** En la prueba de Maestro y ERP se transfirió
+  una fila de política en lugar de nueve y dos variantes en lugar de tres.
+  Sin coincidencias se omiten las dos consultas. SQLite y PostgreSQL 17
+  conservaron la versión, la procedencia y los nombres de los solapamientos.
+
+- **Versiones operativas y configuración vigente.** Un flush que cambia cinco
+  dominios pasó de cinco escrituras a un UPSERT ordenado. SQLite y PostgreSQL 17
+  comprobaron la reversión y PostgreSQL conservó dos incrementos concurrentes.
+  La configuración vigente comparte una sola lectura del catálogo técnico entre
+  perfiles y declaraciones. El presupuesto de consulta pasó de tres a una.
+
 - **Escritura y lectura de compatibilidad.** Guardar una regla pasó de dos lecturas
   del catálogo técnico a una. Una variante con dos asignaciones pasó de cuatro a una.
   Consultar declaraciones solía hacer seis lecturas incluso si no había coincidencias.
   Un filtro explícitamente vacío ahora requiere cero, un código inexistente requiere
   una y un catálogo sin configuración requiere dos. Se verificaron las respuestas
   SQL y HTTP con 44 pruebas.
+
+- **Evidencia de compatibilidad.** El cálculo reúne en una sola llamada la
+  evidencia que corresponde a cada alternativa. En 24 rondas rotadas de
+  16.800 evaluaciones, la mediana de CPU pasó de 265,62 a 234,38 ms frente al
+  primer refactor. La versión previa a ese refactor midió 250,00 ms. Las
+  1.400 comparaciones conservaron el resultado y la evidencia completos.
 
 - **Demanda histórica por producto.** Al agrupar las necesidades se crea un acumulador
   la primera vez que aparece cada combinación de código y unidad. En seis pares de ensayos sobre 45.000
@@ -589,9 +650,6 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   una lectura conjunta que respete sus errores independientes. La firma de
   bloques de Análisis incluye el módulo completo de Sede. Medir qué
   publicaciones invalida un cambio que solo afecte a preparar evidencias de Sede.
-  Cuando Histórico y Repeticiones reutilizan el mismo origen, comprobar cuánto
-  se ahorra al resolver una sola vez la referencia de Análisis y el marcador
-  de disponibilidad de sedes para ese origen.
 
 - **Tablas Excel.** La importación reutiliza el índice del ZIP durante la
   búsqueda de una tabla. Al buscar en la última de 500 hojas sintéticas, la
@@ -728,6 +786,14 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   regulares en rutas verificadas y se retiraron los directorios una vez vacíos.
 
 ### Oportunidades pendientes
+
+- **Propuestas de aceite y asignación de variantes.** La revisión de propuestas
+  de aceite lee todas las políticas de compatibilidad aunque solo use las de
+  los códigos de aceite del catálogo activo. Medir cuántas filas se ahorrarían
+  al filtrar en SQL. Asignar un código a una variante bloquea la política y
+  luego llama a `save_policy`, que vuelve a consultarla con bloqueo. Medir
+  ambas consultas y comprobar concurrencia y versiones antes de compartir
+  la política ya bloqueada.
 
 - **Historial de Stock del formato anterior.** `public.published_query_data` ocupa
   62,91 GiB, incluidos 10,19 GiB de su clave primaria. Las diez publicaciones

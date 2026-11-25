@@ -124,6 +124,86 @@ Stock, la compatibilidad, las huellas canónicas y los kilometrajes.
   comprobó inyectando la excepción tras la consulta de adquisición. El caso
   se reproduce en ambas revisiones.
 
+## Corrección de los cuatro defectos
+
+| Defecto | Corrección comprobada | Commit |
+| --- | --- | --- |
+| Artefacto DEFLATE dañado | Los tres lectores reconocen el error y aplican la recuperación existente. La caché puede reconstruir el artefacto cuando hace falta. | `55103c2` |
+| Adquisición de bloqueo interrumpida | Se descarta la conexión cuya adquisición quedó sin confirmar. PostgreSQL 17 mostró que un segundo pool puede adquirir el bloqueo, que la exclusión se conserva y que el primero se recupera. | `2ca888f` |
+| Marcador de Demanda inválido | El lector valida código y unidad antes de pedir el desglose. Los enlaces válidos con campos en orden diferente restauran el mismo producto y conservan la página. | `48672d5` |
+| Respuesta tardía en Líquidos | Al llegar una publicación nueva se aplica a la selección que el usuario tiene en ese momento. Si la publicación ya no ofrece ese líquido, se usa la selección predeterminada y se valida la fecha. | `98dc2b8` |
+
+En el primer corte que contiene las cuatro correcciones, `98dc2b8`, pasaron
+898 pruebas Python y 337 de navegador instrumentadas. Mutator detectó los
+cinco cambios simulados en la recuperación del worker y los 16 de los dos
+lectores web corregidos. El contraste completo y parcial de Preventivos
+pasó en PostgreSQL 17 después de las correcciones del worker.
+
+### Verificación posterior
+
+| Corte | Pruebas Python | Playwright instrumentado | CRAP ≥10 | Pares de Dryer ≥0,80 |
+| --- | ---: | ---: | ---: | ---: |
+| `ca4c4f0` | 884 | 323 | 356 | 7 |
+| `98dc2b8` | 898 | 337 | 349 | 7 |
+| `a941580` | 911 | 340 | 328 | 7 |
+| `64a5102` | 926 | 346 | 314 | 7 |
+| `79fb642` | 946 | 348 de 350 | 289 | 7 |
+
+En `79fb642`, 347 casos de navegador pasaron en la ejecución inicial y uno
+más pasó al repetir los tres fallidos. Los dos restantes agotaron el tiempo
+de navegación en ambas ejecuciones instrumentadas. Esos tres casos pasaron
+en el build web de `e87787f`. En ese árbol web se ejecutaron los 351 casos
+en Vite y se aprobaron 340 en la primera pasada y 11 en un reintento serial
+tras tiempos de espera de navegación inicial. El build y el formato de
+ese mismo árbol pasaron.
+
+En `3206b95` pasaron las 953 pruebas Python de la suite. Para `d048af2` se
+consolidó esa cobertura con los resultados dirigidos de Compatibilidad,
+respaldo, Panel, worker y navegador, usando solo archivos de código fuente
+idénticos a los ejecutados. De 2.302 funciones, 263 marcaron CRAP 10 o más.
+Se distribuyen entre web (151), API (53), scripts y migraciones (34),
+worker (23) y persistencia (2). Todas las funciones del núcleo quedaron
+por debajo de 10 en la medición consolidada. Dryer conservó solo las siete
+coincidencias históricas documentadas.
+
+En `3dc0b2a`, el contrato OpenAPI conservó las 137 rutas y los esquemas
+respecto de `ac8fcd5`. Coincidieron las 144 respuestas de la matriz HTTP
+sintética. En Compatibilidad pasaron 26 pruebas y cuatro mutantes dirigidos
+se detectaron. En `1fe7051`, las siete pruebas de respaldo de oficina
+llevaron `backup`, `safe_extract` y `verify_bundle` por debajo de CRAP 10.
+Detectaron 26 de 27 mutaciones dirigidas del respaldo. La restante cambia
+la creación de carpetas padre, que ya existen en una oficina configurada
+con `shared/config`. El contraste usa datos sintéticos y cifrado local.
+El indicador de kilometraje del Panel pasó de CRAP 12,2 a 4,0 en
+`d048af2`. Las pruebas preservan la diferencia entre cero, ausencia y
+valores contradictorios y detectaron las cuatro mutaciones del indicador.
+
+Se registró cobertura por prueba de Python en `6fd1efe`. De 6.943 cambios
+inventariados en Python, 5.834 tenían al menos una prueba asociada a la línea.
+Se ejecutaron 312 cambios simulados de publicaciones, filtros, lectores HTTP
+y funciones de núcleo, contratos e importación. Las pruebas detectaron 178 y
+dejaron 134 supervivientes en ese corte. Reejecutar los casos de Ficha con las
+nuevas pruebas detectó cuatro supervivientes adicionales. Los comparadores de
+límite de las claves de Ficha se conservan porque el escritor solo genera
+identidades con un sufijo válido, dentro de los límites del prefijo.
+
+En el contraste de filtros del Panel, Mutator detectó 29 de 31 cambios.
+Los dos restantes conservan el orden para todas las filas admitidas. Uno
+cambia el número usado para todas las distancias ausentes. El otro cambia
+la primera prioridad numérica sin alterar su posición relativa.
+
+En `d048af2`, Mutator inventarió 16.109 cambios posibles. La cobertura
+registró ejecución en las líneas de 6.791 y dejó 9.318 sin ejecución
+registrada en el conjunto usado para medir. En el mismo corte, 193 funciones
+conservaban complejidad ciclomática de al menos 10.
+Estos resultados dejan abierta la verificación global de `$ub-mode`, tanto
+para el umbral por función como para la ejecución y clasificación exhaustiva
+de mutaciones.
+
+Los ensayos de rendimiento de los tramos posteriores se anotaron en
+DEC-068. Las métricas y trazas reproducibles del corte y de las ejecuciones
+dirigidas permanecen bajo `data/local/ub-mode`.
+
 ## Correcciones comprobadas
 
 | Superficie | Problema o cambio | Evidencia |
