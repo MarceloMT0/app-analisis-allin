@@ -489,6 +489,13 @@ def test_plan_checklist_is_loaded_from_family_and_saved_with_exceptions(session_
     ]
     assert plan.json()["part_groups"][0]["items"][0]["component"] == "Filtro controlado"
     assert [item["source_row"] for item in plan.json()["independent_tasks"]] == [13]
+    route = "/preventivos/padrones/500/plan-mantenimiento"
+    default_plan = asyncio.run(_request("GET", route))
+    assert default_plan.json()["maintenance_type"] == "MP2"
+    explicit = asyncio.run(_request("GET", route, params={"maintenance_type": "MP9"}))
+    assert explicit.status_code == 200, explicit.text
+    assert explicit.json()["maintenance_type"] == "MP9"
+    assert explicit.json()["items"] == []
 
     payload = {
         "padron": "500",

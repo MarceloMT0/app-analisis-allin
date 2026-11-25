@@ -345,6 +345,18 @@ def search_padrones(
     return [_vehicle_summary(vehicle, result) for vehicle, result in rows]
 
 
+def _selected_maintenance_type(requested, calculated, available):
+    if requested:
+        selected = normalize_maintenance_type(requested)
+        if selected:
+            return selected
+    if calculated is not None:
+        recommended = normalize_maintenance_type(calculated.next_maintenance_type)
+        if recommended and recommended in available:
+            return recommended
+    return next(iter(available), "")
+
+
 @router.get("/padrones/{padron}/plan-mantenimiento", response_model=MaintenancePlanRead)
 def get_maintenance_plan(
     padron: str,
@@ -374,12 +386,7 @@ def get_maintenance_plan(
         if run
         else None
     )
-    recommended = normalize_maintenance_type(calculated.next_maintenance_type if calculated else "")
-    selected_mp = normalize_maintenance_type(maintenance_type or "")
-    if not selected_mp:
-        selected_mp = recommended if recommended in available_mps else ""
-    if not selected_mp and available_mps:
-        selected_mp = available_mps[0]
+    selected_mp = _selected_maintenance_type(maintenance_type, calculated, available_mps)
     package = next_maintenance_package(
         vehicle.family or "",
         selected_mp,
