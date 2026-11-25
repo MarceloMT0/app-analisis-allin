@@ -10,6 +10,28 @@ function focusOrigin() {
   return loadingDialog ? (transientOrigins.get(loadingDialog) ?? active) : active;
 }
 
+function keepEscapeForPopover(event: KeyboardEvent) {
+  const active = document.activeElement;
+  const filter = active?.closest(
+    '.multi-filter, .component-picker, .intervention-picker, .history-picker',
+  );
+  if (
+    filter?.querySelector(
+      '.multi-options, .component-picker-popover, .intervention-picker-popover, .history-picker-popover',
+    )
+  )
+    event.preventDefault();
+  const chart = active?.closest('[role="dialog"]');
+  if (chart?.querySelector('.interactive-liquid-chart [role="tooltip"]')) event.preventDefault();
+}
+
+function restoreDialogFocus(event: Event, id: string | undefined, origin: HTMLElement | null) {
+  event.preventDefault();
+  const target = id ? document.getElementById(id) : null;
+  if (target) target.focus();
+  else if (origin?.isConnected) origin.focus();
+}
+
 export function DetailTabs({
   id,
   label,
@@ -87,6 +109,8 @@ export function Modal({
   returnFocusId?: string;
 }) {
   const returnFocus = useRef(focusOrigin());
+  const backdrop = useRef<HTMLDivElement>(null);
+  const dismissOnBackdrop = closeOnOutside && !busy;
   return (
     <Dialog.Root
       open={open}
@@ -96,8 +120,12 @@ export function Modal({
     >
       <Dialog.Portal>
         <Dialog.Overlay
+          ref={backdrop}
           className="overlay"
           style={layer ? { zIndex: 30 + layer * 2 } : undefined}
+          onClick={(event) => {
+            if (dismissOnBackdrop && event.button === 0 && !event.ctrlKey) onClose();
+          }}
         />
         <Dialog.Content
           ref={(node) => {
@@ -107,34 +135,19 @@ export function Modal({
           className={`dialog ${wide ? 'dialog-wide' : ''} ${className}`}
           style={layer ? { zIndex: 31 + layer * 2 } : undefined}
           onPointerDownOutside={(event) => {
-            if (!closeOnOutside || busy) event.preventDefault();
-          }}
-          onFocusOutside={(event) => event.preventDefault()}
-          onEscapeKeyDown={(event) => {
-            // Open selectors consume Escape before their containing dialog.
-            const filter = document.activeElement?.closest(
-              '.multi-filter, .component-picker, .intervention-picker, .history-picker',
-            );
+            // The backdrop handles its own clicks as soon as it mounts.
             if (
-              filter?.querySelector(
-                '.multi-options, .component-picker-popover, .intervention-picker-popover, .history-picker-popover',
-              )
+              !dismissOnBackdrop ||
+              !backdrop.current ||
+              event.detail.originalEvent.target === backdrop.current
             )
               event.preventDefault();
-            const chartTip = document.activeElement
-              ?.closest('[role="dialog"]')
-              ?.querySelector('.interactive-liquid-chart [role="tooltip"]');
-            if (chartTip) event.preventDefault();
           }}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            const target = returnFocusId ? document.getElementById(returnFocusId) : null;
-            if (target) {
-              target.focus();
-              return;
-            }
-            if (returnFocus.current?.isConnected) returnFocus.current.focus();
-          }}
+          onFocusOutside={(event) => event.preventDefault()}
+          onEscapeKeyDown={keepEscapeForPopover}
+          onCloseAutoFocus={(event) =>
+            restoreDialogFocus(event, returnFocusId, returnFocus.current)
+          }
         >
           <div className="dialog-heading">
             <div>

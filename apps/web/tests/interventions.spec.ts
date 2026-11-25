@@ -282,6 +282,40 @@ test('works retain page and detail on reload, support wildcard search and keyboa
   expect(writes).toEqual([]);
 });
 
+test('the work backdrop closes before the deferred outside listener registers', async ({
+  page,
+}) => {
+  await mockWorks(page);
+  await page.goto('/app/mantenimiento/trabajos?workOffset=25');
+  const trigger = page.getByRole('button', {
+    name: 'Abrir trabajo de ACEITE MOTOR del padrón 805',
+  });
+  await expect(trigger).toBeVisible();
+  const now = new Date();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(new Date(now.getTime() + 1_000));
+  await trigger.press('Enter');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  expect(
+    await page.evaluate(() => document.elementFromPoint(12, 200)?.classList.contains('overlay')),
+  ).toBe(true);
+  await page.mouse.click(12, 200, { button: 'right' });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.down('Control');
+  try {
+    await page.mouse.click(12, 200);
+    await expect(dialog).toBeVisible();
+  } finally {
+    await page.keyboard.up('Control');
+  }
+  await page.mouse.click(12, 200);
+  await expect(dialog).toHaveCount(0);
+  await page.clock.resume();
+  await expect(page).toHaveURL(/workOffset=25(?:&|$)/);
+  await expect(trigger).toBeFocused();
+});
+
 test('works share the register form, protect drafts and block resubmission after uncertain writes', async ({
   page,
 }) => {
@@ -290,6 +324,9 @@ test('works share the register form, protect drafts and block resubmission after
   await page.getByRole('button', { name: 'Registrar trabajo', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('Observación general', { exact: true }).fill('borrador');
+  await page.mouse.click(12, 200);
+  await expect(dialog.getByLabel('Observación general')).toHaveValue('borrador');
+  await expect(page.getByRole('heading', { name: 'Cambios sin guardar' })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('heading', { name: 'Cambios sin guardar' })).toBeVisible();
   await page.getByRole('button', { name: 'Seguir editando' }).click();
