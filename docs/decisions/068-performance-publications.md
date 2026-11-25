@@ -478,6 +478,28 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   mediana de ese tramo pasó de 218,2 a 60,8 ms. Una evidencia antigua sin
   cantidades conserva las estadísticas de kilometraje.
 
+- **Frecuencias y Análisis.** El adaptador de frecuencias agrupa los códigos por
+  componente una vez por ejecución. El detalle de Análisis usa el conteo de salidas
+  de sus propios indicadores para paginar. Las pruebas comprueban una segunda
+  aplicación sobre la misma configuración y el total del detalle publicado.
+
+- **Estado de fuentes de oficina.** Consultar las tres fuentes automáticas pasó
+  de seis viajes a la base a uno. Cada fuente conserva su captura más reciente
+  y su última captura exitosa. La respuesta consulta solo los campos visibles
+  y evita cargar los manifiestos y las rutas de los paquetes.
+
+- **Escritura y lectura de compatibilidad.** Guardar una regla pasó de dos lecturas
+  del catálogo técnico a una. Una variante con dos asignaciones pasó de cuatro a una.
+  Consultar declaraciones solía hacer seis lecturas incluso si no había coincidencias.
+  Un filtro explícitamente vacío ahora requiere cero, un código inexistente requiere
+  una y un catálogo sin configuración requiere dos. Se verificaron las respuestas
+  SQL y HTTP con 44 pruebas.
+
+- **Demanda histórica por producto.** Al agrupar las necesidades se crea un acumulador
+  la primera vez que aparece cada combinación de código y unidad. En seis pares de ensayos sobre 45.000
+  necesidades y 63 códigos, el tramo medido pasó de 198,72 a 123,02 ms.
+  Los 180 grupos dieron resultados equivalentes.
+
 - **Presentación web.** Al retirar exports y estilos sin lectores en la interfaz
   vigente, la compilación redujo el CSS de inicio de 135,69 a 132,71 kB y el de
   Catálogo de 38,73 a 37,71 kB. Quitar la rama clásica de Líquidos redujo su
@@ -487,6 +509,29 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   prepara un valor provisional para `events.setdefault` aunque exista el evento.
   Medir asignaciones y tiempo en una muestra con eventos repetidos para decidir
   si compensa especializar la inserción.
+
+- **Reutilización de resúmenes ERP.** En PostgreSQL, copiar 1.001 códigos
+  conservados pasó de cuatro inserciones a dos, una por tabla. El cálculo
+  completo y el parcial coincidieron para 1.002 códigos en resúmenes, conteos,
+  huellas y primera evidencia, con índice de revisión y sin él. SQLite conserva
+  lotes compatibles con su límite de parámetros. Queda por medir la doble
+  normalización de descripciones al preparar las huellas y los resúmenes.
+
+- **Recibos ERP y preparación de Sede por medir.** Cuando Salidas y Stock están
+  habilitados, el puente vuelve a leer los recibos ERP para cada fuente. Medir
+  una lectura conjunta que respete sus errores independientes. La firma de
+  bloques de Análisis incluye el módulo completo de Sede. Medir qué
+  publicaciones invalida un cambio que solo afecte a preparar evidencias de Sede.
+
+- **Tablas Excel.** La importación reutiliza el índice del ZIP durante la
+  búsqueda de una tabla. Al buscar en la última de 500 hojas sintéticas, la
+  mediana de ocho pares pasó de 14,58 a 7,14 ms. Con diez hojas rondó 0,5 ms.
+
+- **Análisis por componente.** El total de movimientos recientes usa el
+  conteo de salidas calculado por los indicadores de la misma selección. Se
+  conserva el límite de 40 movimientos en la lista. Los filtros normalizan
+  cada selección una vez. Análisis General y por componente comparten la
+  consulta de evolución y el ranking.
 
 - **Recorrido desde el último MP (2026-11-24).** La publicación preventiva
   registra el kilometraje aplicable al último MP también ante un extraordinario

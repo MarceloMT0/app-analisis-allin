@@ -15,21 +15,25 @@ versionados. El inventario inicial de Mutator identificó 17.275 lugares posible
 en 362 archivos. El inventario cuenta candidatos. Cada prueba de mutación
 efectivamente ejecutada se registra por separado.
 
-| Medida | Referencia | Primera verificación conjunta |
-| --- | ---: | ---: |
-| Funciones medidas por Crapper | 1.396 | 1.441 |
-| Funciones con complejidad ciclomática de 10 o más | 338 | 354 |
-| Funciones con CRAP de 10 o más | 442, provisional | 426 |
-| Pares señalados por Dryer desde 0,80 | 39 | 9 |
-| Pruebas Python en una copia estable | — | 749 aprobadas |
-| Pruebas de navegador con instrumentación de líneas | — | 290 aprobadas |
+| Medida | Referencia | Primer corte | Segundo corte, `7b552d0` |
+| --- | ---: | ---: | ---: |
+| Funciones medidas por Crapper | 1.396 | 1.441 | 1.580 |
+| Funciones con complejidad ciclomática de 10 o más | 338 | 354 | 336 |
+| Funciones con CRAP de 10 o más | 442, provisional | 426 | 410 |
+| Pares señalados por Dryer desde 0,80 | 39 | 9 | 9 |
+| Pruebas Python en una copia estable | — | 749 aprobadas | 784 aprobadas |
+| Pruebas Playwright con instrumentación de navegador habilitada | — | 290 aprobadas | 297 aprobadas |
 
 La cobertura Python procede de cinco grupos disjuntos y la de la web de cada
 página de cada prueba Playwright. La primera medición de CRAP usó una cobertura
 parcial recogida durante cambios. La resta entre columnas no mide por sí sola
 la mejora. Una extracción puede reducir la complejidad máxima y dejar varias
-funciones por encima del umbral. La tabla corresponde a una instantánea
-intermedia, anterior a las últimas correcciones de Catálogo, Preventivos y sondeo.
+funciones por encima del umbral. Ambos cortes son intermedios. El segundo se
+obtuvo de los archivos del commit, con los procesos de prueba aislados del
+árbol en edición. De 16.838 sitios de mutación, 6.489 coincidían con líneas
+marcadas como ejecutadas en LCOV. Este cruce no prueba que una prueba detecte
+un cambio de comportamiento. El LCOV de navegador registra las líneas de inicio
+de las instrucciones instrumentadas.
 
 ## Correcciones comprobadas
 
