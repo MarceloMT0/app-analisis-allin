@@ -426,38 +426,19 @@ def get_compatible_parts(
     return compatible_parts(session, calculation_id, padron, component, system)
 
 
-@router.get("/padrones/{padron}", response_model=PadronDetail)
-def get_padron_detail(
-    padron: str, session: DatabaseSession, calculation_id: UUID | None = None
-) -> PadronDetail:
-    normalized_padron = normalize_identifier(padron)
-    batch, calculation_run = vehicle_publication(session, calculation_id)
-    vehicle, calculated_status = vehicle_with_status(
-        session, batch, calculation_run, normalized_padron
-    )
-
-    odometer_total, last_odometer_date = session.execute(
-        select(
-            func.sum(ImportedOdometerReading.distance_km),
-            func.max(ImportedOdometerReading.reading_date),
-        ).where(
-            ImportedOdometerReading.batch_id == batch.id,
-            ImportedOdometerReading.padron == normalized_padron,
-        )
-    ).one()
-
+def _vehicle_maintenance_history(session, batch, padron):
     imported_history = session.scalars(
         select(ImportedMaintenance)
         .where(
             ImportedMaintenance.batch_id == batch.id,
-            ImportedMaintenance.padron == normalized_padron,
+            ImportedMaintenance.padron == padron,
         )
         .order_by(ImportedMaintenance.performed_on.desc(), ImportedMaintenance.id.desc())
     )
     operational_history = list(
         session.scalars(
             select(MaintenanceRecord)
-            .where(MaintenanceRecord.padron == normalized_padron)
+            .where(MaintenanceRecord.padron == padron)
             .order_by(MaintenanceRecord.performed_on.desc(), MaintenanceRecord.created_at.desc())
         )
     )
@@ -505,40 +486,72 @@ def get_padron_detail(
     )
     history.sort(key=lambda item: (item.performed_on, item.id), reverse=True)
 
-    package = calculated_status.next_maintenance_package if calculated_status else None
+    return history
+
+
+def _published_package_codes(package):
     package_items = [
-        item for group in ("changes", "pending", "tasks") for item in (package or {}).get(group, [])
+        item for group in ("changes", "pending", "tasks") for item in package.get(group, [])
     ]
     package_codes = {item["code"] for item in package_items if item.get("code")}
     for item in package_items:
         evidence = (item.get("progress") or {}).get("evidence") or {}
         package_codes.update(evidence.get("codes") or [])
+    return package_codes
+
+
+def _published_vehicle_package(session, batch, run, calculation):
+    if run is None or calculation is None or not calculation.next_maintenance_package:
+        return None
+    package = calculation.next_maintenance_package
+    package_codes = _published_package_codes(package)
     code_descriptions = (
         preferred_descriptions(session, batch.id, sorted(package_codes)) if package_codes else {}
     )
+
+    return MaintenancePackageRead.model_validate(
+        {
+            **package,
+            "code_descriptions": code_descriptions,
+            "batch_key": batch.batch_key,
+            "calculation_id": run.id,
+            "calculated_at": run.published_at or run.started_at,
+        }
+    )
+
+
+@router.get("/padrones/{padron}", response_model=PadronDetail)
+def get_padron_detail(
+    padron: str, session: DatabaseSession, calculation_id: UUID | None = None
+) -> PadronDetail:
+    normalized_padron = normalize_identifier(padron)
+    batch, calculation_run = vehicle_publication(session, calculation_id)
+    vehicle, calculated_status = vehicle_with_status(
+        session, batch, calculation_run, normalized_padron
+    )
+
+    odometer_total, last_odometer_date = session.execute(
+        select(
+            func.sum(ImportedOdometerReading.distance_km),
+            func.max(ImportedOdometerReading.reading_date),
+        ).where(
+            ImportedOdometerReading.batch_id == batch.id,
+            ImportedOdometerReading.padron == normalized_padron,
+        )
+    ).one()
 
     return PadronDetail(
         vehicle=_vehicle_summary(vehicle, calculated_status),
         current_odometer_km=_rounded_odometer(odometer_total),
         last_odometer_date=last_odometer_date,
-        maintenance_history=history,
+        maintenance_history=_vehicle_maintenance_history(session, batch, normalized_padron),
         preventive_status=(
             _preventive_status_read(calculation_run, calculated_status)
             if calculation_run and calculated_status
             else None
         ),
-        next_maintenance_package=(
-            MaintenancePackageRead.model_validate(
-                {
-                    **calculated_status.next_maintenance_package,
-                    "code_descriptions": code_descriptions,
-                    "batch_key": batch.batch_key,
-                    "calculation_id": calculation_run.id,
-                    "calculated_at": calculation_run.published_at or calculation_run.started_at,
-                }
-            )
-            if calculation_run and calculated_status and calculated_status.next_maintenance_package
-            else None
+        next_maintenance_package=_published_vehicle_package(
+            session, batch, calculation_run, calculated_status
         ),
     )
 
@@ -556,6 +569,62 @@ def _enqueue_preventive_recalculation(
     from allin_persistence.job_queue import enqueue_job
 
     enqueue_job(session, batch.id, actor.id, "preventive_status", "maintenance_record", record.id)
+
+
+def _new_maintenance_plan(session, batch, vehicle, maintenance_type):
+    catalog = _maintenance_catalog(session, batch.id)
+    available_mps = available_maintenance_types(vehicle.family or "", catalog)
+    package = next_maintenance_package(
+        vehicle.family or "",
+        maintenance_type,
+        bool(available_mps),
+        catalog,
+    )
+    return [*package.changes, *package.pending, *package.tasks]
+
+
+def _checked_maintenance_submissions(planned_items, submitted):
+    if submitted is None:
+        submitted_values = [(item.source_row, True, None) for item in planned_items]
+    else:
+        submitted_values = [
+            (item.source_row, item.completed, item.observation) for item in submitted
+        ]
+    try:
+        validate_maintenance_checklist(
+            (item.source_row for item in planned_items), submitted_values
+        )
+    except InvalidMaintenanceChecklist as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+
+    return {row: (completed, observation) for row, completed, observation in submitted_values}
+
+
+def _save_maintenance_execution(session, record, planned_items, submitted_by_row):
+    execution_items = []
+    for planned in planned_items:
+        completed, observation = submitted_by_row[planned.source_row]
+        execution = MaintenanceExecutionItem(
+            maintenance_record_id=record.id,
+            plan_source_row=planned.source_row,
+            item_kind=planned.kind,
+            code=planned.code,
+            description=planned.description,
+            component=planned.component,
+            system=planned.system,
+            activity=planned.activity,
+            activity_types=list(planned.activity_types),
+            quantity=(Decimal(str(planned.quantity)) if planned.quantity is not None else None),
+            unit=planned.unit,
+            completed=completed,
+            observation=None if completed else observation,
+        )
+        session.add(execution)
+        execution_items.append(execution)
+    session.flush()
+    return execution_items
 
 
 @router.post(
@@ -586,38 +655,8 @@ def create_maintenance(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Padron no encontrado.")
 
     maintenance_type = normalize_maintenance_type(request.maintenance_type)
-    catalog = _maintenance_catalog(session, batch.id)
-    available_mps = available_maintenance_types(vehicle.family or "", catalog)
-    package = next_maintenance_package(
-        vehicle.family or "",
-        maintenance_type,
-        bool(available_mps),
-        catalog,
-    )
-    planned_items = [*package.changes, *package.pending, *package.tasks]
-    submitted = request.execution_items
-    if submitted is None:
-        submitted = [
-            {"source_row": item.source_row, "completed": True, "observation": None}
-            for item in planned_items
-        ]
-        submitted_by_row = {item["source_row"]: item for item in submitted}
-        submitted_values = [
-            (item["source_row"], item["completed"], item["observation"]) for item in submitted
-        ]
-    else:
-        submitted_by_row = {item.source_row: item for item in submitted}
-        submitted_values = [
-            (item.source_row, item.completed, item.observation) for item in submitted
-        ]
-    try:
-        validate_maintenance_checklist(
-            (item.source_row for item in planned_items), submitted_values
-        )
-    except InvalidMaintenanceChecklist as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
-        ) from exc
+    planned_items = _new_maintenance_plan(session, batch, vehicle, maintenance_type)
+    submitted = _checked_maintenance_submissions(planned_items, request.execution_items)
 
     actor = _ensure_actor(session)
     record = MaintenanceRecord(
@@ -636,31 +675,7 @@ def create_maintenance(
     )
     session.add(record)
     session.flush()
-    execution_items = []
-    for planned in planned_items:
-        selection = submitted_by_row[planned.source_row]
-        completed = selection["completed"] if isinstance(selection, dict) else selection.completed
-        observation = (
-            selection["observation"] if isinstance(selection, dict) else selection.observation
-        )
-        execution = MaintenanceExecutionItem(
-            maintenance_record_id=record.id,
-            plan_source_row=planned.source_row,
-            item_kind=planned.kind,
-            code=planned.code,
-            description=planned.description,
-            component=planned.component,
-            system=planned.system,
-            activity=planned.activity,
-            activity_types=list(planned.activity_types),
-            quantity=(Decimal(str(planned.quantity)) if planned.quantity is not None else None),
-            unit=planned.unit,
-            completed=completed,
-            observation=None if completed else observation,
-        )
-        session.add(execution)
-        execution_items.append(execution)
-    session.flush()
+    execution_items = _save_maintenance_execution(session, record, planned_items, submitted)
     snapshot = _maintenance_snapshot(record)
     snapshot["execution_items"] = _execution_snapshot(execution_items)
     session.add(

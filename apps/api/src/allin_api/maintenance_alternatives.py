@@ -15,7 +15,50 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 
+def _published_compatible_rows(session, run, batch, padron, component, system):
+    return list(
+        session.scalars(
+            select(DerivedCompatibility)
+            .where(
+                DerivedCompatibility.calculation_run_id == run.id,
+                DerivedCompatibility.batch_id == batch.id,
+                DerivedCompatibility.padron == padron,
+                DerivedCompatibility.component == component,
+                DerivedCompatibility.system == system,
+                DerivedCompatibility.state == "compatible",
+            )
+            .order_by(DerivedCompatibility.code)
+        )
+    )
+
+
+def _current_compatible_codes(rows, catalog, inactive, component, system):
+    return [
+        row.code
+        for row in rows
+        if row.code not in inactive
+        and (item := catalog.get(row.code)) is not None
+        and (normalized(item.effective_component), normalized(item.effective_system))
+        == (component, system)
+    ]
+
+
+def _compatible_catalog_selection(session, batch, rows, component, system):
+    if not rows:
+        return {}, []
+    catalog = effective_catalog(session, batch.id)
+    codes = _current_compatible_codes(rows, catalog, inactive_codes(session), component, system)
+    return catalog, codes
+
+
+def _publication_matches_revision(session, run, revision):
+    snapshot = session.get(CalculationInputSnapshot, run.id)
+    captured = dict(snapshot.payload.get("revisions", [])) if snapshot else {}
+    return all(captured.get(domain) == value for domain, value in revision)
+
+
 def compatible_parts(session, calculation_id: UUID, padron: str, component: str, system: str):
+    padron, component, system = map(normalized, (padron, component, system))
     schedule = published_run(session, calculation_id, "preventive_status")
     if schedule is None:
         raise HTTPException(404, "La publicación solicitada no está disponible.")
@@ -23,7 +66,7 @@ def compatible_parts(session, calculation_id: UUID, padron: str, component: str,
     if not session.scalar(
         select(ImportedVehicle.id).where(
             ImportedVehicle.batch_id == batch.id,
-            ImportedVehicle.padron == normalized(padron),
+            ImportedVehicle.padron == padron,
         )
     ):
         raise HTTPException(404, "Padrón no encontrado en esta publicación.")
@@ -38,34 +81,10 @@ def compatible_parts(session, calculation_id: UUID, padron: str, component: str,
         return pending
     domains = ("classification", "compatibility", "technical")
     revision = revision_key(session, domains)
-    snapshot = session.get(CalculationInputSnapshot, run.id)
-    captured = dict(snapshot.payload.get("revisions", [])) if snapshot else {}
-    if any(captured.get(domain) != value for domain, value in revision):
+    if not _publication_matches_revision(session, run, revision):
         return pending
-    rows = list(
-        session.scalars(
-            select(DerivedCompatibility)
-            .where(
-                DerivedCompatibility.calculation_run_id == run.id,
-                DerivedCompatibility.batch_id == batch.id,
-                DerivedCompatibility.padron == normalized(padron),
-                DerivedCompatibility.component == normalized(component),
-                DerivedCompatibility.system == normalized(system),
-                DerivedCompatibility.state == "compatible",
-            )
-            .order_by(DerivedCompatibility.code)
-        )
-    )
-    catalog = effective_catalog(session, batch.id) if rows else {}
-    inactive = inactive_codes(session) if rows else set()
-    codes = [
-        row.code
-        for row in rows
-        if row.code not in inactive
-        and (item := catalog.get(row.code)) is not None
-        and (normalized(item.effective_component), normalized(item.effective_system))
-        == (normalized(component), normalized(system))
-    ]
+    rows = _published_compatible_rows(session, run, batch, padron, component, system)
+    catalog, codes = _compatible_catalog_selection(session, batch, rows, component, system)
     descriptions = preferred_descriptions(session, batch.id, codes) if codes else {}
     if revision_key(session, domains) != revision:
         raise HTTPException(409, "La configuración cambió. Reintenta la consulta.")

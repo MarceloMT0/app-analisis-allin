@@ -176,6 +176,81 @@ def _add_page_projections(session, projection_run_id, items):
     return [item.model_copy(update=by_padron.get(item.padron, {})) for item in items]
 
 
+def _panel_page(session, statement, order_by, projection_summary, projection_run_id, offset, limit):
+    total = (
+        session.scalar(
+            select(func.count()).select_from(
+                statement.with_only_columns(
+                    ImportedVehicle.id, maintain_column_froms=True
+                ).subquery()
+            )
+        )
+        or 0
+    )
+    rows = session.execute(
+        statement.options(
+            load_only(
+                ImportedVehicle.padron,
+                ImportedVehicle.plate,
+                ImportedVehicle.family,
+                ImportedVehicle.operational_status,
+                raiseload=True,
+            ),
+            load_only(
+                DerivedPreventiveStatus.display_state,
+                DerivedPreventiveStatus.next_maintenance_type,
+                DerivedPreventiveStatus.remaining_km,
+                DerivedPreventiveStatus.interval_km,
+                DerivedPreventiveStatus.current_odometer_km,
+                DerivedPreventiveStatus.last_maintenance_odometer_km,
+                raiseload=True,
+            ),
+        )
+        .order_by(*order_by)
+        .offset(offset)
+        .limit(limit)
+    )
+    items = [_vehicle_summary(vehicle, result) for vehicle, result in rows]
+    if projection_summary is not None and items:
+        items = _add_page_projections(session, projection_run_id, items)
+    return items, total
+
+
+def _panel_counts(session, batch_id, run_id, published_states):
+    return dict(
+        fleet_total=session.scalar(
+            select(func.count())
+            .select_from(ImportedVehicle)
+            .where(ImportedVehicle.batch_id == batch_id)
+        )
+        or 0,
+        alert_total=session.scalar(
+            select(func.count())
+            .select_from(DerivedAlertOccurrence)
+            .where(DerivedAlertOccurrence.calculation_run_id == run_id)
+        )
+        or 0,
+        attention_total=session.scalar(
+            select(func.count())
+            .select_from(DerivedPreventiveStatus)
+            .where(
+                DerivedPreventiveStatus.calculation_run_id == run_id,
+                DerivedPreventiveStatus.display_state.in_(
+                    matching_display_states(
+                        published_states,
+                        [
+                            PreventiveFilterState.OVERDUE,
+                            PreventiveFilterState.UPCOMING,
+                            PreventiveFilterState.REVIEW,
+                        ],
+                    )
+                ),
+            )
+        )
+        or 0,
+    )
+
+
 @router.get("/panel", response_model=PanelRead)
 def panel(
     session: DatabaseSession,
@@ -232,43 +307,10 @@ def panel(
     statement = _filter_panel_query(
         statement, query, family, state, states, next_mp, published_states
     )
-    total = (
-        session.scalar(
-            select(func.count()).select_from(
-                statement.with_only_columns(
-                    ImportedVehicle.id, maintain_column_froms=True
-                ).subquery()
-            )
-        )
-        or 0
-    )
     order_by = _panel_order(sort, published_states, projection_run_id)
-    rows = session.execute(
-        statement.options(
-            load_only(
-                ImportedVehicle.padron,
-                ImportedVehicle.plate,
-                ImportedVehicle.family,
-                ImportedVehicle.operational_status,
-                raiseload=True,
-            ),
-            load_only(
-                DerivedPreventiveStatus.display_state,
-                DerivedPreventiveStatus.next_maintenance_type,
-                DerivedPreventiveStatus.remaining_km,
-                DerivedPreventiveStatus.interval_km,
-                DerivedPreventiveStatus.current_odometer_km,
-                DerivedPreventiveStatus.last_maintenance_odometer_km,
-                raiseload=True,
-            ),
-        )
-        .order_by(*order_by)
-        .offset(offset)
-        .limit(limit)
+    items, total = _panel_page(
+        session, statement, order_by, projection_summary, projection_run_id, offset, limit
     )
-    items = [_vehicle_summary(vehicle, result) for vehicle, result in rows]
-    if projection_summary is not None and items:
-        items = _add_page_projections(session, projection_run_id, items)
     job_counts = dict(
         session.execute(
             select(RecalculationJob.status, func.count())
@@ -279,36 +321,7 @@ def panel(
     return PanelRead(
         items=items,
         total=total,
-        fleet_total=session.scalar(
-            select(func.count())
-            .select_from(ImportedVehicle)
-            .where(ImportedVehicle.batch_id == batch.id)
-        )
-        or 0,
-        alert_total=session.scalar(
-            select(func.count())
-            .select_from(DerivedAlertOccurrence)
-            .where(DerivedAlertOccurrence.calculation_run_id == run_id)
-        )
-        or 0,
-        attention_total=session.scalar(
-            select(func.count())
-            .select_from(DerivedPreventiveStatus)
-            .where(
-                DerivedPreventiveStatus.calculation_run_id == run_id,
-                DerivedPreventiveStatus.display_state.in_(
-                    matching_display_states(
-                        published_states,
-                        [
-                            PreventiveFilterState.OVERDUE,
-                            PreventiveFilterState.UPCOMING,
-                            PreventiveFilterState.REVIEW,
-                        ],
-                    )
-                ),
-            )
-        )
-        or 0,
+        **_panel_counts(session, batch.id, run_id, published_states),
         offset=offset,
         limit=limit,
         families=fleet_options(session, batch.id, ImportedVehicle.family),
