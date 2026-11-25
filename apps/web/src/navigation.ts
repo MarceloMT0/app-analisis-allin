@@ -1,4 +1,4 @@
-import { useMemo, useSyncExternalStore, type SetStateAction } from 'react';
+import { useLayoutEffect, useMemo, useRef, useSyncExternalStore, type SetStateAction } from 'react';
 import { featureLocation, reorganizedLocation } from './reorganization';
 import { hasDrafts, requestNavigation } from './navigationBlocker';
 export { areas } from './reorganization';
@@ -123,6 +123,18 @@ function subscribe(listener: () => void) {
 }
 export function useLocation() {
   return useSyncExternalStore(subscribe, snapshot);
+}
+
+/** Scope asynchronous navigation to the view instance that started it. */
+export function useViewActive() {
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  return active;
 }
 
 function commit(target: string, replace: boolean, state?: Record<string, unknown>) {

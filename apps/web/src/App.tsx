@@ -1,4 +1,3 @@
-import { AlertsReturn } from './AlertsNavigation';
 import { ModuleHome } from './ModuleHome';
 import { ModuleBoundary } from './ModuleBoundary';
 import { AutoSidebar } from './AutoSidebar';
@@ -14,21 +13,9 @@ import {
 } from './navigation';
 import { reorganizedLocation } from './reorganization';
 import { ReorganizedNavigation } from './ReorganizedNavigation';
-import {
-  FleetPartsReturn,
-  FleetVehicleReturn,
-  MaintenanceScheduleReturn,
-  MaintenanceWorkReturn,
-  MaintenanceCampaignReturn,
-  MaintenancePlanReturn,
-  DataOutputsReturn,
-  RepeatedOutputsReturn,
-  MileageReturn,
-  AnalysisDashboardReturn,
-} from './FleetPartsNavigation';
+import { ContextReturns } from './FleetPartsNavigation';
 import { CatalogObservationContext } from './CatalogObservationContext';
 import { DataFreshness } from './DataFreshness';
-import { StockReturn } from './StockNavigation';
 import './styles/stock.css';
 import { NavigationGuard } from './NavigationGuard';
 import { useQueryClient } from '@tanstack/react-query';
@@ -243,18 +230,7 @@ export function App() {
         </header>
         <main id="main" tabIndex={-1}>
           <CatalogObservationContext />
-          <FleetPartsReturn />
-          <FleetVehicleReturn />
-          <MaintenanceScheduleReturn />
-          <MaintenanceWorkReturn />
-          <MaintenanceCampaignReturn />
-          <MaintenancePlanReturn />
-          <DataOutputsReturn />
-          <RepeatedOutputsReturn />
-          <MileageReturn />
-          <AnalysisDashboardReturn />
-          <StockReturn />
-          <AlertsReturn />
+          <ContextReturns />
 
           <ModuleBoundary key={`${path}:${draftGeneration}`}>
             <Suspense fallback={<Empty title="Cargando módulo…" />}>

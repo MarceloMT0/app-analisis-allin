@@ -1,5 +1,13 @@
 import type { Page } from '@playwright/test';
 
+export function deferResponse() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((release) => {
+    resolve = release;
+  });
+  return { promise, resolve };
+}
+
 export async function openNavigation(page: Page) {
   const reveal = page.getByRole('button', { name: 'Abrir navegación', exact: true });
   if ((await reveal.isVisible()) && (await reveal.getAttribute('aria-expanded')) === 'false') {

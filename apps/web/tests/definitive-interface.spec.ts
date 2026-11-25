@@ -74,6 +74,20 @@ test('classic preference and URL cannot restore the retired interface', async ({
   expect(new URL(page.url()).searchParams.has('layout')).toBe(false);
 });
 
+test('return links enforce the route they promise and preserve a valid query', async ({ page }) => {
+  await fixture(page);
+  const link = page.getByRole('link', { name: 'Volver a Estado de piezas', exact: true });
+  const wrongRoute = '/app/flota/estado-piezas/../vehiculos?lista=1';
+  await page.goto('/app?' + new URLSearchParams({ partsReturn: wrongRoute }));
+  await expect(page.getByRole('heading', { name: 'Tu espacio de trabajo' })).toBeVisible();
+  await expect(link).toHaveCount(0);
+  const target = '/app/flota/estado-piezas/criticos?criticalScope=preventive_plan&family=QA';
+  await page.goto('/app?' + new URLSearchParams({ partsReturn: target }));
+  await expect(link).toHaveAttribute('href', target);
+  await link.click();
+  await expect(page).toHaveURL(target);
+});
+
 test('legacy preventive bookmarks retain all, exact state and independent page', async ({
   page,
 }) => {
