@@ -183,6 +183,49 @@ def test_viewer_every_existing_write_route_is_blocked(office):
     asyncio.run(check())
 
 
+def test_password_change_revokes_sessions_and_preserves_the_account(office):
+    app, factory, _ = office
+    origin = {"Origin": "https://office:8443"}
+
+    async def check():
+        options = {
+            "transport": httpx.ASGITransport(app=app),
+            "base_url": "https://office:8443",
+        }
+        async with httpx.AsyncClient(**options) as current, httpx.AsyncClient(**options) as other:
+            old = {"username": "reader", "password": "LongPassword1234"}
+            for client in (current, other):
+                response = await client.post("/auth/login", headers=origin, json=old)
+                assert response.status_code == 200, response.text
+            token = (await current.get("/auth/me")).json()["csrf_token"]
+            headers = {**origin, "X-Allin-CSRF": token}
+            change = {"current_password": "incorrecta", "new_password": "NewPassword12345"}
+            rejected = await current.post("/auth/password", headers=headers, json=change)
+            assert rejected.status_code == 400
+            assert (await current.get("/auth/me")).status_code == 200
+            change["current_password"] = old["password"]
+            applied = await current.post("/auth/password", headers=headers, json=change)
+            assert applied.json() == {"ok": True, "login_required": True}
+            for client in (current, other):
+                assert (await client.get("/auth/me")).status_code == 401
+            assert (await current.post("/auth/login", headers=origin, json=old)).status_code == 401
+            changed = {**old, "password": change["new_password"]}
+            assert (
+                await current.post("/auth/login", headers=origin, json=changed)
+            ).status_code == 200
+            assert (await current.get("/auth/me")).json()["role"] == "viewer"
+
+    asyncio.run(check())
+    with factory() as session:
+        assert session.scalar(select(AuditEvent).where(AuditEvent.action == "password_changed"))
+
+
+def test_same_origin_matches_the_default_port_of_the_request_scheme():
+    assert auth.same_origin("http://office:80", "http://office")
+    assert auth.same_origin("https://office:443", "https://office")
+    assert not auth.same_origin("http://office:443", "http://office")
+
+
 def test_existing_http_mode_keeps_login_csrf_and_viewer_permissions(office, monkeypatch):
     app, _, _ = office
     monkeypatch.setenv("APP_ENV", "office")

@@ -27,15 +27,21 @@ COOKIE = "allin_session"
 SAFE = {"GET", "HEAD", "OPTIONS"}
 
 
+def _origin_key(origin):
+    port = origin.port
+    default_port = {"http": 80, "https": 443}.get(origin.scheme)
+    return origin.scheme, origin.hostname, port if port is not None else default_port
+
+
 def same_origin(actual: str | None, expected: str) -> bool:
     if not actual:
         return False
     try:
         left, right = urlsplit(actual), urlsplit(expected)
         return (
-            (left.scheme.casefold(), left.hostname, left.port or 443)
-            == (right.scheme.casefold(), right.hostname, right.port or 443)
-            and not left.username
+            _origin_key(left) == _origin_key(right)
+            and left.username is None
+            and left.password is None
             and left.path in {"", "/"}
             and not left.query
             and not left.fragment
@@ -70,6 +76,23 @@ def identity(cookie: str | None) -> dict | None:
         }
 
 
+def _write_rejection(request, who, settings):
+    path = request.url.path
+    if not same_origin(request.headers.get("origin"), settings.allin_public_origin):
+        return JSONResponse({"detail": "Origen no autorizado."}, status_code=403)
+    if path == "/auth/login":
+        return None
+    if not who or not secrets.compare_digest(
+        request.headers.get("x-allin-csrf", ""), who["csrf_token"]
+    ):
+        return JSONResponse({"detail": "Sesion no valida."}, status_code=403)
+    if not path.startswith("/auth/") and who["role"] != "admin":
+        return JSONResponse({"detail": "Tu cuenta es de consulta."}, status_code=403)
+    if (settings.allin_shared_root / "maintenance.json").exists():
+        return JSONResponse({"detail": "Mantenimiento en curso."}, status_code=503)
+    return None
+
+
 class OfficeAccessMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         settings = get_settings()
@@ -84,17 +107,9 @@ class OfficeAccessMiddleware(BaseHTTPMiddleware):
         if not public and not web and who is None:
             return JSONResponse({"detail": "Inicia sesion para continuar."}, status_code=401)
         if request.method not in SAFE:
-            if not same_origin(request.headers.get("origin"), settings.allin_public_origin):
-                return JSONResponse({"detail": "Origen no autorizado."}, status_code=403)
-            if path != "/auth/login":
-                if not who or not secrets.compare_digest(
-                    request.headers.get("x-allin-csrf", ""), who["csrf_token"]
-                ):
-                    return JSONResponse({"detail": "Sesion no valida."}, status_code=403)
-                if not path.startswith("/auth/") and who["role"] != "admin":
-                    return JSONResponse({"detail": "Tu cuenta es de consulta."}, status_code=403)
-                if (settings.allin_shared_root / "maintenance.json").exists():
-                    return JSONResponse({"detail": "Mantenimiento en curso."}, status_code=503)
+            rejection = _write_rejection(request, who, settings)
+            if rejection is not None:
+                return rejection
         response = await call_next(request)
         if path.startswith(("/auth/", "/system/")) or not web:
             response.headers["Cache-Control"] = "no-store"
@@ -105,6 +120,28 @@ class OfficeAccessMiddleware(BaseHTTPMiddleware):
 class Credentials(BaseModel):
     username: str = Field(min_length=1, max_length=80)
     password: str = Field(min_length=1, max_length=200)
+
+
+def _verify_login(account, password, now):
+    try:
+        valid = hasher.verify(account.password_hash if account else _dummy, password)
+    except VerificationError:
+        return False
+    return bool(
+        account
+        and valid
+        and account.active
+        and (account.locked_until is None or utc(account.locked_until) <= now)
+    )
+
+
+def _record_failed_login(db, account, now):
+    if account is None:
+        return
+    account.failures += 1
+    if account.failures >= 5:
+        account.locked_until = now + timedelta(minutes=15)
+    db.commit()
 
 
 @router.post("/login")
@@ -119,22 +156,8 @@ def login(body: Credentials, response: Response):
             .where(LocalAccount.username == body.username.strip().casefold())
             .with_for_update()
         )
-        valid = False
-        try:
-            valid = hasher.verify(account.password_hash if account else _dummy, body.password)
-        except VerificationError:
-            pass
-        if (
-            not account
-            or not valid
-            or not account.active
-            or (account.locked_until and utc(account.locked_until) > now)
-        ):
-            if account:
-                account.failures += 1
-                if account.failures >= 5:
-                    account.locked_until = now + timedelta(minutes=15)
-                db.commit()
+        if not _verify_login(account, body.password, now):
+            _record_failed_login(db, account, now)
             raise HTTPException(401, "Usuario o contrasena no validos. Intenta mas tarde.")
         account.failures = 0
         account.locked_until = None
