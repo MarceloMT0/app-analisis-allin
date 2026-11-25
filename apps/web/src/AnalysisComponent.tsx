@@ -18,15 +18,9 @@ import {
   type AnalysisComponentRankingMetric,
 } from './api';
 import { Empty, ErrorBox } from './ui';
+import { costFormatter } from './analysisCost';
 
-const currency = (value: number | null) =>
-  value == null
-    ? '—'
-    : new Intl.NumberFormat('es-PE', {
-        style: 'currency',
-        currency: 'PEN',
-        maximumFractionDigits: 0,
-      }).format(value);
+const currency = costFormatter(0, '—');
 
 function ComponentEvolution({ points }: { points: AnalysisComponent['evolution'] }) {
   if (!points.length) return <Empty title="No hay salidas en este periodo" />;

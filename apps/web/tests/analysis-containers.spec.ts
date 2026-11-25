@@ -257,6 +257,20 @@ test('saving a replaced draft commits compatible filters together and supports s
   await expect(page.locator('[data-widget=buses]')).toBeVisible();
 });
 
+test('canceling customization restores filters of existing cards', async ({ page }) => {
+  await fixture(page, [initial[0]]);
+  const savedFilters = JSON.stringify({ outputs: { condition: 'NUEVO' } });
+  await page.goto(root + '&cardFilters=' + encodeURIComponent(savedFilters));
+  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  await page.getByRole('button', { name: 'Quitar todos los filtros locales' }).click();
+  await expect(page.getByText('Hay filtros en 1 tarjetas')).toHaveCount(0);
+  expect(new URL(page.url()).searchParams.get('cardFilters')).toBe(savedFilters);
+  await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
+  await page.getByRole('button', { name: 'Descartar y salir', exact: true }).click();
+  await page.getByRole('button', { name: 'Filtros de Movimientos', exact: true }).click();
+  await expect(page.getByRole('combobox', { name: 'Condición', exact: true })).toHaveValue('NUEVO');
+});
+
 test('adding a typed container only fetches selected content after applying it', async ({
   page,
 }) => {

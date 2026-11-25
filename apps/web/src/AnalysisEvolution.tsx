@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { number } from './api';
+import { costFormatter } from './analysisCost';
 export type Counts = {
   outputs: number;
   estimated_cost: number | null;
@@ -11,14 +12,7 @@ export type Summary = {
   evolution: (Counts & { month: string })[];
   details?: Record<string, number | string | null>;
 };
-export const money = (n: number | null) =>
-  n == null
-    ? 'Sin precios disponibles'
-    : new Intl.NumberFormat('es-PE', {
-        style: 'currency',
-        currency: 'PEN',
-        maximumFractionDigits: 2,
-      }).format(n);
+export const money = costFormatter(2, 'Sin precios disponibles');
 const monthLabel = (month: string, short = false) =>
   new Intl.DateTimeFormat('es-PE', {
     month: short ? 'short' : 'long',
