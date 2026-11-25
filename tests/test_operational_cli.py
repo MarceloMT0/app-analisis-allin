@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import importlib
 import json
@@ -917,3 +918,56 @@ def test_electric_oil_normalization_removes_only_the_original_exclusion_once(
             assert saved.version == (2 if args else 1)
             assert session.get(CompatibilitySubject, unrelated_id).exclusions == original
             assert len(list(session.scalars(select(RecalculationJob)))) == (1 if args else 0)
+
+
+def test_office_backup_key_can_be_recovered_in_a_fresh_installation(
+    load_cli, monkeypatch, tmp_path
+):
+    import allin_api.config
+
+    command = load_cli("office_data")
+    monkeypatch.setattr(allin_api.config, "get_settings", lambda: SimpleNamespace())
+    original = tmp_path / "office-original"
+    recovered = tmp_path / "office-recovered"
+    external = tmp_path / "backups"
+    recovery_key = tmp_path / "recovery-key.txt"
+    for root in (original, recovered):
+        (root / "shared/config").mkdir(parents=True)
+    (original / "shared/config/backup.json").write_text(
+        json.dumps({"onedrive_restricted_folder": str(external)}), encoding="utf-8"
+    )
+
+    def run(operation, root, *extra):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "office_data.py",
+                operation,
+                "--pg-bin",
+                str(tmp_path),
+                "--root",
+                str(root),
+                "--recovery-file",
+                str(recovery_key),
+                *extra,
+            ],
+        )
+        command.main()
+
+    run("key-init", original)
+    recovered_bytes = base64.urlsafe_b64decode(recovery_key.read_bytes())
+    assert len(recovered_bytes) == 32
+    run("key-import", recovered)
+    for root in (original, recovered):
+        protected = (root / "shared/config/backup-key.dpapi").read_bytes()
+        assert command.protect(protected, decrypt=True) == recovered_bytes
+
+    source = tmp_path / "synthetic-source"
+    source.write_bytes(b"synthetic backup contents")
+    encrypted = tmp_path / "synthetic.aibenc"
+    command.encrypt(source, encrypted, recovered_bytes)
+    run("decrypt", recovered, "--file", str(encrypted))
+    result = encrypted.with_suffix(".recovered.zip")
+    assert result.read_bytes() == source.read_bytes()
+    assert result.with_suffix(".zip.sha256").read_text() == command.digest(result)

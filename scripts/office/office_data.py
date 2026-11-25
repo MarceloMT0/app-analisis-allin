@@ -154,11 +154,131 @@ def verify_bundle(folder):
     return manifest
 
 
-def export_data(url, bin_dir, destination: Path, shared: Path | None = None):
+def _row_count(db, table):
+    return db.scalar(text('SELECT count(*) FROM "' + table.replace('"', '""') + '"'))
+
+
+def _prepare_export(db):
+    db.execute(text("SET TRANSACTION READ ONLY"))
+    # Same persistent worker lock used by every calculation/publication.
+    db.execute(text("SET LOCAL lock_timeout = '30s'"))
+    db.execute(text("SELECT pg_advisory_xact_lock(856710321)"))
+    busy = db.scalar(
+        text("SELECT count(*) FROM excel_import_jobs WHERE status IN ('validating','importing')")
+    )
+    busy += db.scalar(text("SELECT count(*) FROM recalculation_jobs WHERE status='running'"))
+    if busy:
+        raise ValueError("Hay trabajos activos. Espera y vuelve a intentar.")
+    snapshot = db.scalar(text("SELECT pg_export_snapshot()"))
+    tables = inspect(db).get_table_names()
+    counts = {name: _row_count(db, name) for name in tables}
+    schema = db.scalar(text("SELECT version_num FROM alembic_version"))
+    database_bytes = db.scalar(text("SELECT pg_database_size(current_database())"))
+    return snapshot, tables, {"schema": schema, "database_bytes": database_bytes, "counts": counts}
+
+
+def _copy_import_sources(db, folder):
     from allin_imports import load_and_verify_batch_manifest
     from allin_imports.upload import job_directory
     from allin_persistence import ExcelImportJob, ImportBatch
 
+    sources = []
+    for row in db.execute(select(ImportBatch.id, ImportBatch.batch_key, ImportBatch.source_path)):
+        batch = Path(row.source_path)
+        load_and_verify_batch_manifest(batch)
+        relative = "sources/" + row.batch_key
+        target = (folder / relative).resolve()
+        if target.parent != (folder / "sources").resolve():
+            raise ValueError("Identificador de lote no permitido.")
+        shutil.copytree(batch, target)
+        load_and_verify_batch_manifest(target)
+        sources.append({"id": str(row.id), "batch_key": row.batch_key, "path": relative})
+    from allin_api.config import get_settings
+
+    source_root = get_settings().allin_source_batch_root
+    pending_sources = []
+    for job_id in db.scalars(select(ExcelImportJob.id)):
+        pending = job_directory(source_root, job_id)
+        if pending.exists() and not (folder / "sources" / pending.name).exists():
+            shutil.copytree(pending, folder / "sources" / pending.name)
+            pending_sources.append(pending.name)
+    return sources, pending_sources
+
+
+def _copy_capture_packets(db, folder):
+    from allin_persistence.office_models import SourceCapture
+
+    for identity, packet_path, packet_manifest in db.execute(
+        select(
+            SourceCapture.identity,
+            SourceCapture.packet_path,
+            SourceCapture.manifest,
+        )
+    ):
+        from allin_imports.captures import CaptureManifest
+
+        validated = CaptureManifest.model_validate(packet_manifest)
+        if validated.identity != identity:
+            raise ValueError("Identidad de captura incoherente.")
+        original = Path(packet_path) / packet_manifest["file_name"]
+        if digest(original) != packet_manifest["sha256"]:
+            raise ValueError("Una captura referenciada fue alterada; respaldo detenido.")
+        packet_copy = folder / "shared/bridge/inbox" / identity
+        packet_copy.mkdir(parents=True)
+        shutil.copyfile(original, packet_copy / validated.file_name)
+        if digest(packet_copy / validated.file_name) != validated.sha256:
+            raise ValueError("La captura cambio al respaldarla.")
+        (packet_copy / "capture.json").write_text(validated.model_dump_json(indent=2), "utf-8")
+
+
+def _dump_snapshot(db, url, bin_dir, folder):
+    snapshot, tables, metadata = _prepare_export(db)
+    sources, pending = _copy_import_sources(db, folder)
+    if "source_captures" in tables:
+        _copy_capture_packets(db, folder)
+    pg_run(
+        bin_dir,
+        "pg_dump",
+        url,
+        "--format=custom",
+        "--no-owner",
+        "--no-acl",
+        "--snapshot",
+        snapshot,
+        "--file",
+        folder / "database.dump",
+    )
+    metadata.update(sources=sources, pending_sources=pending)
+    return metadata
+
+
+def _write_export(url, bin_dir, folder, destination, shared, metadata):
+    if shared:
+        for name in ("config", "bridge", "pki"):
+            if (shared / name).exists():
+                shutil.copytree(shared / name, folder / "shared" / name, dirs_exist_ok=True)
+    manifest = {
+        "format": 1,
+        "created_at": datetime.now(UTC).isoformat(),
+        **metadata,
+        "files": {
+            p.relative_to(folder).as_posix(): digest(p) for p in folder.rglob("*") if p.is_file()
+        },
+    }
+    (folder / "data-manifest.json").write_text(json.dumps(manifest, indent=2), "utf-8")
+    verify_bundle(folder)
+    pg_run(bin_dir, "pg_restore", url, "--list", folder / "database.dump")
+    with zipfile.ZipFile(
+        destination, "x", compression=zipfile.ZIP_STORED, allowZip64=True
+    ) as archive:
+        for path in folder.rglob("*"):
+            if path.is_file():
+                archive.write(path, path.relative_to(folder).as_posix())
+    destination.with_suffix(destination.suffix + ".sha256").write_text(digest(destination), "ascii")
+    return manifest
+
+
+def export_data(url, bin_dir, destination: Path, shared: Path | None = None):
     if destination.exists():
         raise ValueError("El paquete privado ya existe.")
     engine = create_engine(url)
@@ -166,126 +286,70 @@ def export_data(url, bin_dir, destination: Path, shared: Path | None = None):
         with tempfile.TemporaryDirectory(prefix="allin-data-", dir=destination.parent) as temporary:
             folder = Path(temporary)
             with engine.connect().execution_options(isolation_level="REPEATABLE READ") as db:
-                db.execute(text("SET TRANSACTION READ ONLY"))
-                # Same persistent worker lock used by every calculation/publication.
-                db.execute(text("SET LOCAL lock_timeout = '30s'"))
-                db.execute(text("SELECT pg_advisory_xact_lock(856710321)"))
-                busy = db.scalar(
-                    text(
-                        "SELECT count(*) FROM excel_import_jobs WHERE status IN "
-                        "('validating','importing')"
-                    )
-                )
-                busy += db.scalar(
-                    text("SELECT count(*) FROM recalculation_jobs WHERE status='running'")
-                )
-                if busy:
-                    raise ValueError("Hay trabajos activos. Espera y vuelve a intentar.")
-                snapshot = db.scalar(text("SELECT pg_export_snapshot()"))
-                tables = inspect(db).get_table_names()
-                counts = {
-                    name: db.scalar(text('SELECT count(*) FROM "' + name.replace('"', '""') + '"'))
-                    for name in tables
-                }
-                schema = db.scalar(text("SELECT version_num FROM alembic_version"))
-                database_bytes = db.scalar(text("SELECT pg_database_size(current_database())"))
-                sources = []
-                for row in db.execute(
-                    select(ImportBatch.id, ImportBatch.batch_key, ImportBatch.source_path)
-                ):
-                    batch = Path(row.source_path)
-                    load_and_verify_batch_manifest(batch)
-                    relative = "sources/" + row.batch_key
-                    target = (folder / relative).resolve()
-                    if target.parent != (folder / "sources").resolve():
-                        raise ValueError("Identificador de lote no permitido.")
-                    shutil.copytree(batch, target)
-                    load_and_verify_batch_manifest(target)
-                    sources.append(
-                        {"id": str(row.id), "batch_key": row.batch_key, "path": relative}
-                    )
-                from allin_api.config import get_settings
-
-                source_root = get_settings().allin_source_batch_root
-                pending_sources = []
-                for job_id in db.scalars(select(ExcelImportJob.id)):
-                    pending = job_directory(source_root, job_id)
-                    if pending.exists() and not (folder / "sources" / pending.name).exists():
-                        shutil.copytree(pending, folder / "sources" / pending.name)
-                        pending_sources.append(pending.name)
-                if "source_captures" in tables:
-                    from allin_persistence.office_models import SourceCapture
-
-                    for identity, packet_path, packet_manifest in db.execute(
-                        select(
-                            SourceCapture.identity,
-                            SourceCapture.packet_path,
-                            SourceCapture.manifest,
-                        )
-                    ):
-                        from allin_imports.captures import CaptureManifest
-
-                        validated = CaptureManifest.model_validate(packet_manifest)
-                        if validated.identity != identity:
-                            raise ValueError("Identidad de captura incoherente.")
-                        original = Path(packet_path) / packet_manifest["file_name"]
-                        if digest(original) != packet_manifest["sha256"]:
-                            raise ValueError(
-                                "Una captura referenciada fue alterada; respaldo detenido."
-                            )
-                        packet_copy = folder / "shared/bridge/inbox" / identity
-                        packet_copy.mkdir(parents=True)
-                        shutil.copyfile(original, packet_copy / validated.file_name)
-                        if digest(packet_copy / validated.file_name) != validated.sha256:
-                            raise ValueError("La captura cambio al respaldarla.")
-                        (packet_copy / "capture.json").write_text(
-                            validated.model_dump_json(indent=2), "utf-8"
-                        )
-                pg_run(
-                    bin_dir,
-                    "pg_dump",
-                    url,
-                    "--format=custom",
-                    "--no-owner",
-                    "--no-acl",
-                    "--snapshot",
-                    snapshot,
-                    "--file",
-                    folder / "database.dump",
-                )
-            if shared:
-                for name in ("config", "bridge", "pki"):
-                    if (shared / name).exists():
-                        shutil.copytree(shared / name, folder / "shared" / name, dirs_exist_ok=True)
-            manifest = {
-                "format": 1,
-                "created_at": datetime.now(UTC).isoformat(),
-                "schema": schema,
-                "database_bytes": database_bytes,
-                "counts": counts,
-                "sources": sources,
-                "pending_sources": pending_sources,
-                "files": {
-                    p.relative_to(folder).as_posix(): digest(p)
-                    for p in folder.rglob("*")
-                    if p.is_file()
-                },
-            }
-            (folder / "data-manifest.json").write_text(json.dumps(manifest, indent=2), "utf-8")
-            verify_bundle(folder)
-            pg_run(bin_dir, "pg_restore", url, "--list", folder / "database.dump")
-            with zipfile.ZipFile(
-                destination, "x", compression=zipfile.ZIP_STORED, allowZip64=True
-            ) as archive:
-                for path in folder.rglob("*"):
-                    if path.is_file():
-                        archive.write(path, path.relative_to(folder).as_posix())
-            destination.with_suffix(destination.suffix + ".sha256").write_text(
-                digest(destination), "ascii"
-            )
-            return manifest
+                metadata = _dump_snapshot(db, url, bin_dir, folder)
+            return _write_export(url, bin_dir, folder, destination, shared, metadata)
     finally:
         engine.dispose()
+
+
+def _validate_restored_counts(db, counts):
+    for name, count in counts.items():
+        if _row_count(db, name) != count:
+            raise ValueError("Conteos de restauracion distintos.")
+
+
+def _restore_import_sources(db, folder, manifest, source_root):
+    for source in manifest["sources"]:
+        target = (source_root / source["batch_key"]).resolve()
+        origin = (folder / source["path"]).resolve()
+        if target.parent != source_root.resolve() or not origin.is_relative_to(folder):
+            raise ValueError("Ruta de fuente no permitida.")
+        if target.exists():
+            raise ValueError("El destino de fuentes no esta vacio.")
+        shutil.copytree(origin, target)
+        db.execute(
+            text("UPDATE import_batches SET source_path=:path WHERE id=:id"),
+            {"path": str(target.resolve()), "id": source["id"]},
+        )
+    for name in manifest.get("pending_sources", []):
+        target = (source_root / name).resolve()
+        if target.parent != source_root.resolve() or target.exists():
+            raise ValueError("Carpeta de trabajo no permitida.")
+        shutil.copytree(folder / "sources" / name, target)
+
+
+def _restore_bridge(db, folder, work_root):
+    if not (folder / "shared/bridge").exists():
+        return
+    target_bridge = work_root / "bridge"
+    if any(path.is_file() for path in target_bridge.rglob("*")):
+        raise ValueError("La bandeja de recuperacion no esta vacia.")
+    shutil.copytree(folder / "shared/bridge", target_bridge, dirs_exist_ok=True)
+    from allin_persistence.office_models import SourceCapture
+
+    for capture_id, identity in db.execute(select(SourceCapture.id, SourceCapture.identity)):
+        packet = (target_bridge / "inbox" / identity).resolve()
+        if packet.parent != (target_bridge / "inbox").resolve():
+            raise ValueError("Identidad de captura no permitida.")
+        db.execute(
+            text("UPDATE source_captures SET packet_path=:path WHERE id=:id"),
+            {"path": str(packet), "id": capture_id},
+        )
+    bridge_config = target_bridge / "config.json"
+    if bridge_config.exists():
+        values = json.loads(bridge_config.read_text("utf-8-sig"))
+        values["shared_root"] = str(target_bridge.resolve())
+        bridge_config.write_text(json.dumps(values, indent=2), "utf-8")
+
+
+def _restore_private_folders(folder, work_root):
+    for name, destination_name in (("pki", "pki"), ("config", "recovery-config")):
+        origin = folder / "shared" / name
+        if origin.exists():
+            destination = work_root / destination_name
+            if any(path.is_file() for path in destination.rglob("*")):
+                raise ValueError("El destino privado de recuperacion no esta vacio.")
+            shutil.copytree(origin, destination, dirs_exist_ok=True)
 
 
 def restore_data(url, bin_dir, archive: Path, source_root: Path, work_root: Path):
@@ -312,58 +376,10 @@ def restore_data(url, bin_dir, archive: Path, source_root: Path, work_root: Path
             )
             source_root.mkdir(parents=True, exist_ok=True)
             with engine.begin() as db:
-                for name, count in manifest["counts"].items():
-                    if (
-                        db.scalar(text('SELECT count(*) FROM "' + name.replace('"', '""') + '"'))
-                        != count
-                    ):
-                        raise ValueError("Conteos de restauracion distintos.")
-                for source in manifest["sources"]:
-                    target = (source_root / source["batch_key"]).resolve()
-                    origin = (folder / source["path"]).resolve()
-                    if target.parent != source_root.resolve() or not origin.is_relative_to(folder):
-                        raise ValueError("Ruta de fuente no permitida.")
-                    if target.exists():
-                        raise ValueError("El destino de fuentes no esta vacio.")
-                    shutil.copytree(origin, target)
-                    db.execute(
-                        text("UPDATE import_batches SET source_path=:path WHERE id=:id"),
-                        {"path": str(target.resolve()), "id": source["id"]},
-                    )
-                for name in manifest.get("pending_sources", []):
-                    target = (source_root / name).resolve()
-                    if target.parent != source_root.resolve() or target.exists():
-                        raise ValueError("Carpeta de trabajo no permitida.")
-                    shutil.copytree(folder / "sources" / name, target)
-                if (folder / "shared/bridge").exists():
-                    target_bridge = work_root / "bridge"
-                    if any(path.is_file() for path in target_bridge.rglob("*")):
-                        raise ValueError("La bandeja de recuperacion no esta vacia.")
-                    shutil.copytree(folder / "shared/bridge", target_bridge, dirs_exist_ok=True)
-                    from allin_persistence.office_models import SourceCapture
-
-                    for capture_id, identity in db.execute(
-                        select(SourceCapture.id, SourceCapture.identity)
-                    ):
-                        packet = (target_bridge / "inbox" / identity).resolve()
-                        if packet.parent != (target_bridge / "inbox").resolve():
-                            raise ValueError("Identidad de captura no permitida.")
-                        db.execute(
-                            text("UPDATE source_captures SET packet_path=:path WHERE id=:id"),
-                            {"path": str(packet), "id": capture_id},
-                        )
-                    bridge_config = target_bridge / "config.json"
-                    if bridge_config.exists():
-                        values = json.loads(bridge_config.read_text("utf-8-sig"))
-                        values["shared_root"] = str(target_bridge.resolve())
-                        bridge_config.write_text(json.dumps(values, indent=2), "utf-8")
-                for name, destination_name in (("pki", "pki"), ("config", "recovery-config")):
-                    origin = folder / "shared" / name
-                    if origin.exists():
-                        destination = work_root / destination_name
-                        if any(path.is_file() for path in destination.rglob("*")):
-                            raise ValueError("El destino privado de recuperacion no esta vacio.")
-                        shutil.copytree(origin, destination, dirs_exist_ok=True)
+                _validate_restored_counts(db, manifest["counts"])
+                _restore_import_sources(db, folder, manifest, source_root)
+                _restore_bridge(db, folder, work_root)
+                _restore_private_folders(folder, work_root)
             return manifest
     finally:
         engine.dispose()
@@ -416,6 +432,46 @@ def backup(root: Path, bin_dir: Path, url: str, reason="daily"):
         plain.unlink(missing_ok=True)
 
 
+def _import_key(args):
+    key = base64.urlsafe_b64decode(args.recovery_file.read_bytes().strip())
+    if len(key) != 32:
+        raise ValueError("Clave de recuperacion invalida.")
+    target = args.root / "shared/config/backup-key.dpapi"
+    with target.open("xb") as stream:
+        stream.write(protect(key))
+
+
+def _initialize_key(args):
+    backup_config = json.loads((args.root / "shared/config/backup.json").read_text("utf-8-sig"))
+    external = Path(backup_config["onedrive_restricted_folder"]).resolve()
+    if not args.recovery_file or args.recovery_file.resolve().is_relative_to(args.root.resolve()):
+        raise ValueError("Guarda la clave de recuperacion fuera de la instalacion y de OneDrive.")
+    target = args.root / "shared/config/backup-key.dpapi"
+    if args.recovery_file.resolve().is_relative_to(external):
+        raise ValueError("La clave de recuperacion no puede estar junto al respaldo externo.")
+    if target.exists() or args.recovery_file.exists():
+        raise ValueError("La clave o el archivo de recuperacion ya existe.")
+    key = AESGCM.generate_key(bit_length=256)
+    with args.recovery_file.open("xb") as stream:
+        stream.write(base64.urlsafe_b64encode(key))
+    with target.open("xb") as stream:
+        stream.write(protect(key))
+
+
+def _recover_encrypted_file(args):
+    key = base64.urlsafe_b64decode(args.recovery_file.read_bytes().strip())
+    recovered = args.file.with_suffix(".recovered.zip")
+    decrypt(args.file, recovered, key)
+    recovered.with_suffix(recovered.suffix + ".sha256").write_text(digest(recovered), "ascii")
+
+
+KEY_COMMANDS = {
+    "key-init": _initialize_key,
+    "key-import": _import_key,
+    "decrypt": _recover_encrypted_file,
+}
+
+
 def main():
     from allin_api.config import get_settings
 
@@ -430,37 +486,9 @@ def main():
     parser.add_argument("--reason", choices=["daily", "preupdate"], default="daily")
     args = parser.parse_args()
     settings = get_settings()
-    if args.command == "key-import":
-        key = base64.urlsafe_b64decode(args.recovery_file.read_bytes().strip())
-        if len(key) != 32:
-            raise ValueError("Clave de recuperacion invalida.")
-        target = args.root / "shared/config/backup-key.dpapi"
-        with target.open("xb") as stream:
-            stream.write(protect(key))
-    elif args.command == "key-init":
-        backup_config = json.loads((args.root / "shared/config/backup.json").read_text("utf-8-sig"))
-        external = Path(backup_config["onedrive_restricted_folder"]).resolve()
-        if not args.recovery_file or args.recovery_file.resolve().is_relative_to(
-            args.root.resolve()
-        ):
-            raise ValueError(
-                "Guarda la clave de recuperacion fuera de la instalacion y de OneDrive."
-            )
-        target = args.root / "shared/config/backup-key.dpapi"
-        if args.recovery_file.resolve().is_relative_to(external):
-            raise ValueError("La clave de recuperacion no puede estar junto al respaldo externo.")
-        if target.exists() or args.recovery_file.exists():
-            raise ValueError("La clave o el archivo de recuperacion ya existe.")
-        key = AESGCM.generate_key(bit_length=256)
-        with args.recovery_file.open("xb") as stream:
-            stream.write(base64.urlsafe_b64encode(key))
-        with target.open("xb") as stream:
-            stream.write(protect(key))
-    elif args.command == "decrypt":
-        key = base64.urlsafe_b64decode(args.recovery_file.read_bytes().strip())
-        recovered = args.file.with_suffix(".recovered.zip")
-        decrypt(args.file, recovered, key)
-        recovered.with_suffix(recovered.suffix + ".sha256").write_text(digest(recovered), "ascii")
+    handler = KEY_COMMANDS.get(args.command)
+    if handler:
+        handler(args)
     elif args.command == "export":
         export_data(settings.database_url, args.pg_bin, args.file)
     elif args.command == "restore":
