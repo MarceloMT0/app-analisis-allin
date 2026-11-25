@@ -1,5 +1,5 @@
 import './styles/technical.css';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { appApi, date } from './api';
 import { DetailTabs, ErrorBox, Modal } from './ui';
@@ -65,6 +65,46 @@ function useTechnicalInvalidation() {
   };
 }
 
+const TECHNICAL_GROUPS = [
+  { title: 'Motor', keys: ['engine_make', 'engine_model', 'fuel'] },
+  { title: 'Caja y chasis', keys: ['gearbox_make', 'gearbox_model', 'chassis'] },
+  { title: 'Dirección', keys: ['steering_make', 'steering_model'] },
+  {
+    title: 'Diferencial y corona',
+    keys: ['differential_make', 'differential_model', 'crown_make', 'crown_model'],
+  },
+  { title: 'Identificación', keys: ['brand', 'family'] },
+];
+
+function TechnicalFieldGroup({
+  group,
+  fields,
+  padron,
+  catalog,
+}: {
+  group: (typeof TECHNICAL_GROUPS)[number];
+  fields: TechnicalProfile['fields'];
+  padron: string;
+  catalog: TechnicalCatalog;
+}) {
+  return (
+    <section className="technical-group" aria-label={group.title}>
+      <h3>{group.title}</h3>
+      {group.keys.map((key) => {
+        const field = fields[key];
+        return field ? (
+          <TechnicalFieldEditor
+            key={`${padron}:${key}:${field.correction?.version ?? 0}:${field.value_id}:${field.state}`}
+            field={field}
+            padron={padron}
+            catalog={catalog}
+          />
+        ) : null;
+      })}
+    </section>
+  );
+}
+
 export function VehicleTechnicalPanel({
   padron,
   showAdministration = true,
@@ -98,30 +138,14 @@ export function VehicleTechnicalPanel({
         <>
           <PublicationStatus value={profile.data.publication} compact />
           <div className="technical-group-grid">
-            {[
-              { title: 'Motor', keys: ['engine_make', 'engine_model', 'fuel'] },
-              { title: 'Caja y chasis', keys: ['gearbox_make', 'gearbox_model', 'chassis'] },
-              { title: 'Dirección', keys: ['steering_make', 'steering_model'] },
-              {
-                title: 'Diferencial y corona',
-                keys: ['differential_make', 'differential_model', 'crown_make', 'crown_model'],
-              },
-              { title: 'Identificación', keys: ['brand', 'family'] },
-            ].map((group) => (
-              <section className="technical-group" key={group.title} aria-label={group.title}>
-                <h3>{group.title}</h3>
-                {group.keys.map((key) => {
-                  const field = profile.data.fields[key];
-                  return field ? (
-                    <TechnicalFieldEditor
-                      key={`${padron}:${key}:${field.correction?.version ?? 0}:${field.value_id}:${field.state}`}
-                      field={field}
-                      padron={padron}
-                      catalog={catalog.data!}
-                    />
-                  ) : null;
-                })}
-              </section>
+            {TECHNICAL_GROUPS.map((group) => (
+              <TechnicalFieldGroup
+                key={group.title}
+                group={group}
+                fields={profile.data.fields}
+                padron={padron}
+                catalog={catalog.data}
+              />
             ))}
           </div>
           {showAdministration && (
@@ -138,15 +162,55 @@ export function VehicleTechnicalPanel({
   );
 }
 
-function TechnicalFieldEditor({
-  field,
-  padron,
-  catalog,
-}: {
-  field: TechnicalField;
-  padron: string;
-  catalog: TechnicalCatalog;
-}) {
+function fieldDraftChanged(
+  field: TechnicalField,
+  state: string,
+  value: string,
+  reason: string,
+  newValue: string,
+) {
+  return (
+    state !== field.state ||
+    value !== (field.value_id ?? '') ||
+    Boolean(reason.trim() || newValue.trim())
+  );
+}
+
+function saveTechnicalField(
+  padron: string,
+  field: TechnicalField,
+  draft: { state: string; value: string; reason: string },
+  restore: boolean,
+) {
+  const url = '/ficha/padrones/' + encodeURIComponent(padron) + '/datos-tecnicos';
+  const expectedVersion = field.correction?.version;
+  if (restore) {
+    return appApi<TechnicalProfile>(url + '/restaurar', {
+      method: 'POST',
+      body: JSON.stringify({
+        attribute: field.attribute,
+        expected_version: expectedVersion,
+        reason: draft.reason || 'Usar dato de Excel',
+      }),
+    });
+  }
+  return appApi<TechnicalProfile>(url, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      changes: [
+        {
+          attribute: field.attribute,
+          state: draft.state,
+          value_id: draft.state === 'known' ? draft.value : null,
+          expected_version: expectedVersion ?? null,
+          reason: draft.reason,
+        },
+      ],
+    }),
+  });
+}
+
+function useTechnicalFieldDraft(field: TechnicalField, padron: string) {
   const invalidate = useTechnicalInvalidation();
   const [editing, setEditing] = useState(false);
   const [state, setState] = useState(field.state);
@@ -154,13 +218,7 @@ function TechnicalFieldEditor({
   const [reason, setReason] = useState('');
   const [adding, setAdding] = useState(false);
   const [newValue, setNewValue] = useState('');
-  useDraft(
-    editing &&
-      (state !== field.state ||
-        value !== (field.value_id ?? '') ||
-        reason.trim() !== '' ||
-        newValue.trim() !== ''),
-  );
+  useDraft(editing && fieldDraftChanged(field, state, value, reason, newValue));
   const add = useMutation({
     mutationFn: () =>
       appApi<{ id: string; label: string }>('/ficha/catalogo-tecnico', {
@@ -176,178 +234,265 @@ function TechnicalFieldEditor({
   });
   const save = useMutation({
     mutationFn: (restore: boolean) =>
-      appApi<TechnicalProfile>(
-        `/ficha/padrones/${encodeURIComponent(padron)}/datos-tecnicos${restore ? '/restaurar' : ''}`,
-        {
-          method: restore ? 'POST' : 'PATCH',
-          body: JSON.stringify(
-            restore
-              ? {
-                  attribute: field.attribute,
-                  expected_version: field.correction?.version,
-                  reason: reason || 'Usar dato de Excel',
-                }
-              : {
-                  changes: [
-                    {
-                      attribute: field.attribute,
-                      state,
-                      value_id: state === 'known' ? value : null,
-                      expected_version: field.correction?.version ?? null,
-                      reason,
-                    },
-                  ],
-                },
-          ),
-        },
-      ),
+      saveTechnicalField(padron, field, { state, value, reason }, restore),
     onSuccess: () => {
       invalidate();
       setEditing(false);
     },
   });
+  function open() {
+    setState(field.state);
+    setValue(field.value_id ?? '');
+    save.reset();
+    setEditing(true);
+  }
+
+  function cancel() {
+    setEditing(false);
+    setAdding(false);
+    setReason('');
+  }
+
+  return {
+    editing,
+    open,
+    cancel,
+    state,
+    setState,
+    value,
+    setValue,
+    reason,
+    setReason,
+    adding,
+    setAdding,
+    newValue,
+    setNewValue,
+    add,
+    save,
+  };
+}
+
+type TechnicalFieldDraft = ReturnType<typeof useTechnicalFieldDraft>;
+
+function FieldLabel({ field }: { field: TechnicalField }) {
+  return (
+    <div>
+      <h4>{field.label}</h4>
+      <strong>
+        {field.state === 'not_applicable' ? 'No aplica' : field.value || 'Desconocido'}
+      </strong>
+      {field.corrected && (
+        <small className={field.differs_from_excel ? 'technical-warning' : ''}>
+          {field.differs_from_excel ? 'Difiere de Excel' : 'Corregido en la app'}
+        </small>
+      )}
+    </div>
+  );
+}
+
+function FieldProvenance({ field }: { field: TechnicalField }) {
+  return (
+    <details>
+      <summary>Origen y cambios de este dato</summary>
+      <small>Excel: {field.imported || 'Sin dato'}</small>
+      {field.correction && (
+        <small>
+          {field.correction.actor} · {date(field.correction.known_since)} ·{' '}
+          {field.correction.reason} · Versión {field.correction.version}
+        </small>
+      )}
+    </details>
+  );
+}
+
+function CatalogValueOptions({
+  catalog,
+  attribute,
+}: {
+  catalog: TechnicalCatalog;
+  attribute: string;
+}) {
+  return catalog.values
+    .filter((item) => item.attribute === attribute)
+    .map((item) => (
+      <option key={item.id} value={item.id}>
+        {item.label}
+      </option>
+    ));
+}
+
+function NewFieldValue({ label, draft }: { label: string; draft: TechnicalFieldDraft }) {
+  const { newValue, setNewValue, add, setAdding } = draft;
+  return (
+    <div className="technical-new-value">
+      <label>
+        Nuevo valor de {label}
+        <input
+          value={newValue}
+          maxLength={300}
+          onChange={(event) => setNewValue(event.target.value)}
+        />
+      </label>
+      <div className="technical-actions">
+        <button
+          className="button secondary"
+          disabled={!newValue.trim() || add.isPending}
+          onClick={() => add.mutate()}
+        >
+          Crear y seleccionar
+        </button>
+        <button className="text-button" disabled={add.isPending} onClick={() => setAdding(false)}>
+          Cancelar nuevo valor
+        </button>
+      </div>
+      <small>Se agrega al catálogo compartido; el padrón cambia al guardar el dato.</small>
+    </div>
+  );
+}
+
+function KnownFieldValue({
+  field,
+  catalog,
+  draft,
+}: {
+  field: TechnicalField;
+  catalog: TechnicalCatalog;
+  draft: TechnicalFieldDraft;
+}) {
+  const { value, setValue, add, adding, setAdding } = draft;
+  const pendingValue = add.data;
+  const showCreatedOption =
+    pendingValue && !catalog.values.some((item) => item.id === pendingValue.id);
+  return (
+    <>
+      <label>
+        Valor de {field.label}
+        <select value={value} onChange={(event) => setValue(event.target.value)}>
+          <option value="">Selecciona un valor</option>
+          {showCreatedOption && <option value={pendingValue.id}>{pendingValue.label}</option>}
+          <CatalogValueOptions catalog={catalog} attribute={field.attribute} />
+        </select>
+      </label>
+      {adding ? (
+        <NewFieldValue label={field.label} draft={draft} />
+      ) : (
+        <button className="text-button" onClick={() => setAdding(true)}>
+          ¿Falta un valor? Agregar
+        </button>
+      )}
+    </>
+  );
+}
+
+function FieldSaveActions({ field, draft }: { field: TechnicalField; draft: TechnicalFieldDraft }) {
+  const { save, add, state, adding, value, cancel } = draft;
+  return (
+    <div className="technical-actions">
+      <button
+        className="button primary"
+        disabled={save.isPending || add.isPending || (state === 'known' && (adding || !value))}
+        onClick={() => save.mutate(false)}
+      >
+        Guardar dato
+      </button>
+      {field.correction?.active && (
+        <button
+          className="button secondary"
+          disabled={save.isPending}
+          onClick={() => save.mutate(true)}
+        >
+          Usar dato de Excel
+        </button>
+      )}
+      <button className="text-button" disabled={save.isPending} onClick={cancel}>
+        Cancelar
+      </button>
+    </div>
+  );
+}
+
+function TechnicalFieldForm({
+  field,
+  catalog,
+  draft,
+}: {
+  field: TechnicalField;
+  catalog: TechnicalCatalog;
+  draft: TechnicalFieldDraft;
+}) {
+  return (
+    <div className="technical-edit">
+      <FieldProvenance field={field} />
+      <label>
+        Estado de {field.label}
+        <select value={draft.state} onChange={(event) => draft.setState(event.target.value)}>
+          <option value="known">Informado</option>
+          <option value="unknown">Desconocido</option>
+          <option value="not_applicable">No aplica</option>
+        </select>
+      </label>
+      {draft.state === 'known' && <KnownFieldValue field={field} catalog={catalog} draft={draft} />}
+      {draft.add.error && <ErrorBox error={draft.add.error} />}
+      <label>
+        Motivo de {field.label} (opcional)
+        <input
+          value={draft.reason}
+          maxLength={2000}
+          onChange={(event) => draft.setReason(event.target.value)}
+        />
+      </label>
+      <FieldSaveActions field={field} draft={draft} />
+    </div>
+  );
+}
+
+function TechnicalFieldEditor({
+  field,
+  padron,
+  catalog,
+}: {
+  field: TechnicalField;
+  padron: string;
+  catalog: TechnicalCatalog;
+}) {
+  const draft = useTechnicalFieldDraft(field, padron);
   return (
     <section className="technical-field">
       <div className="technical-field-line">
-        <div>
-          <h4>{field.label}</h4>
-          <strong>
-            {field.state === 'not_applicable' ? 'No aplica' : field.value || 'Desconocido'}
-          </strong>
-          {field.corrected && (
-            <small className={field.differs_from_excel ? 'technical-warning' : ''}>
-              {field.differs_from_excel ? 'Difiere de Excel' : 'Corregido en la app'}
-            </small>
-          )}
-        </div>
-        {!editing && (
-          <button
-            className="text-button"
-            onClick={() => {
-              setState(field.state);
-              setValue(field.value_id ?? '');
-              save.reset();
-              setEditing(true);
-            }}
-            aria-label={`Editar ${field.label}`}
-          >
+        <FieldLabel field={field} />
+        {!draft.editing && (
+          <button className="text-button" onClick={draft.open} aria-label={`Editar ${field.label}`}>
             Editar
           </button>
         )}
       </div>
-      {editing ? (
-        <div className="technical-edit">
-          <details>
-            <summary>Origen y cambios de este dato</summary>
-            <small>Excel: {field.imported || 'Sin dato'}</small>
-            {field.correction && (
-              <small>
-                {field.correction.actor} · {date(field.correction.known_since)} ·{' '}
-                {field.correction.reason} · Versión {field.correction.version}
-              </small>
-            )}
-          </details>
-          <label>
-            Estado de {field.label}
-            <select value={state} onChange={(e) => setState(e.target.value)}>
-              <option value="known">Informado</option>
-              <option value="unknown">Desconocido</option>
-              <option value="not_applicable">No aplica</option>
-            </select>
-          </label>
-          {state === 'known' && (
-            <label>
-              Valor de {field.label}
-              <select value={value} onChange={(e) => setValue(e.target.value)}>
-                <option value="">Selecciona un valor</option>
-                {add.data && !catalog.values.some((item) => item.id === add.data.id) && (
-                  <option value={add.data.id}>{add.data.label}</option>
-                )}
-                {catalog.values
-                  .filter((item) => item.attribute === field.attribute)
-                  .map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.label}
-                    </option>
-                  ))}
-              </select>
-            </label>
-          )}
-          {state === 'known' && !adding && (
-            <button className="text-button" onClick={() => setAdding(true)}>
-              ¿Falta un valor? Agregar
-            </button>
-          )}
-          {state === 'known' && adding && (
-            <div className="technical-new-value">
-              <label>
-                Nuevo valor de {field.label}
-                <input
-                  value={newValue}
-                  maxLength={300}
-                  onChange={(e) => setNewValue(e.target.value)}
-                />
-              </label>
-              <div className="technical-actions">
-                <button
-                  className="button secondary"
-                  disabled={!newValue.trim() || add.isPending}
-                  onClick={() => add.mutate()}
-                >
-                  Crear y seleccionar
-                </button>
-                <button
-                  className="text-button"
-                  disabled={add.isPending}
-                  onClick={() => setAdding(false)}
-                >
-                  Cancelar nuevo valor
-                </button>
-              </div>
-              <small>Se agrega al catálogo compartido; el padrón cambia al guardar el dato.</small>
-            </div>
-          )}
-          {add.error && <ErrorBox error={add.error} />}
-          <label>
-            Motivo de {field.label} (opcional)
-            <input value={reason} maxLength={2000} onChange={(e) => setReason(e.target.value)} />
-          </label>
-          <div className="technical-actions">
-            <button
-              className="button primary"
-              disabled={
-                save.isPending || add.isPending || (state === 'known' && (adding || !value))
-              }
-              onClick={() => save.mutate(false)}
-            >
-              Guardar dato
-            </button>
-            {field.correction?.active && (
-              <button
-                className="button secondary"
-                disabled={save.isPending}
-                onClick={() => save.mutate(true)}
-              >
-                Usar dato de Excel
-              </button>
-            )}
-            <button
-              className="text-button"
-              disabled={save.isPending}
-              onClick={() => {
-                setEditing(false);
-                setAdding(false);
-                setReason('');
-              }}
-            >
-              Cancelar
-            </button>
-          </div>
-        </div>
-      ) : null}
-      {save.error && <ErrorBox error={save.error} />}
+      {draft.editing && <TechnicalFieldForm field={field} catalog={catalog} draft={draft} />}
+      {draft.save.error && <ErrorBox error={draft.save.error} />}
     </section>
   );
+}
+
+function storeCatalogEntry(
+  catalog: TechnicalCatalog,
+  attribute: string,
+  label: string,
+  target: string,
+) {
+  const entry = { attribute, label };
+  if (!target) {
+    return appApi('/ficha/catalogo-tecnico', { method: 'POST', body: JSON.stringify(entry) });
+  }
+  const previous = catalog.aliases.find(
+    (alias) => alias.attribute === attribute && alias.label === label.trim().toUpperCase(),
+  );
+  return appApi('/ficha/catalogo-tecnico/alias', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...entry,
+      value_id: target,
+      expected_version: previous?.version ?? null,
+    }),
+  });
 }
 
 export function CatalogTools({ catalog }: { catalog: TechnicalCatalog }) {
@@ -357,19 +502,7 @@ export function CatalogTools({ catalog }: { catalog: TechnicalCatalog }) {
   const [target, setTarget] = useState('');
   const releaseDraft = useDraft(Boolean(label.trim()));
   const save = useMutation({
-    mutationFn: () => {
-      const existing = catalog.aliases.find(
-        (a) => a.attribute === attribute && a.label === label.trim().toUpperCase(),
-      );
-      return appApi(`/ficha/catalogo-tecnico${target ? '/alias' : ''}`, {
-        method: 'POST',
-        body: JSON.stringify({
-          attribute,
-          label,
-          ...(target ? { value_id: target, expected_version: existing?.version ?? null } : {}),
-        }),
-      });
-    },
+    mutationFn: () => storeCatalogEntry(catalog, attribute, label, target),
     onSuccess: () => {
       releaseDraft();
       invalidate();
@@ -407,13 +540,7 @@ export function CatalogTools({ catalog }: { catalog: TechnicalCatalog }) {
           Equivalente a
           <select value={target} onChange={(e) => setTarget(e.target.value)}>
             <option value="">Crear como valor independiente</option>
-            {catalog.values
-              .filter((v) => v.attribute === attribute)
-              .map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.label}
-                </option>
-              ))}
+            <CatalogValueOptions catalog={catalog} attribute={attribute} />
           </select>
         </label>
       </div>
@@ -450,6 +577,46 @@ export function useComponentCompatibility(component: string, enabled = true) {
   return { panel, catalog };
 }
 
+function PolicyWarning({ policy }: { policy?: CompatibilityPolicy }) {
+  if (!policy?.association_conflict) return null;
+  return <span className="technical-warning">Clasificación modificada: requiere revisión</span>;
+}
+
+function ActivePolicySummary({
+  policy,
+  catalog,
+}: {
+  policy: CompatibilityPolicy;
+  catalog: TechnicalCatalog;
+}) {
+  const names = useMemo(() => catalogLabels(catalog), [catalog]);
+  return (
+    <>
+      <span>{describeBranches(policy.alternatives, names)}</span>
+      {policy.exclusions.length > 0 && (
+        <small>No aplica cuando: {describeBranches(policy.exclusions, names)}</small>
+      )}
+      <PolicyWarning policy={policy} />
+    </>
+  );
+}
+
+function PolicySummary({
+  policy,
+  catalog,
+}: {
+  policy?: CompatibilityPolicy;
+  catalog?: TechnicalCatalog;
+}) {
+  if (policy?.active && catalog) return <ActivePolicySummary policy={policy} catalog={catalog} />;
+  return (
+    <>
+      <span>{policy ? 'Regla desactivada' : 'Sin regla definida'}</span>
+      <PolicyWarning policy={policy} />
+    </>
+  );
+}
+
 export function CodeCompatibilitySummary({
   policy,
   catalog,
@@ -469,38 +636,13 @@ export function CodeCompatibilitySummary({
       ) : loading ? (
         <span>Cargando regla…</span>
       ) : (
-        <>
-          <span>
-            {policy?.active && catalog
-              ? describeBranches(policy.alternatives, catalog)
-              : policy
-                ? 'Regla desactivada'
-                : 'Sin regla definida'}
-          </span>
-          {policy?.active && catalog && policy.exclusions.length > 0 && (
-            <small>No aplica cuando: {describeBranches(policy.exclusions, catalog)}</small>
-          )}
-          {policy?.association_conflict && (
-            <span className="technical-warning">Clasificación modificada: requiere revisión</span>
-          )}
-        </>
+        <PolicySummary policy={policy} catalog={catalog} />
       )}
     </div>
   );
 }
 
-export function CodeCompatibilityDialog({
-  component,
-  system,
-  codes,
-  code,
-  description,
-  onClose,
-  onSaved,
-  initialView = 'rule',
-  initialCodes,
-  layer = 1,
-}: {
+type CodeCompatibilityDialogProps = {
   component: string;
   system: string;
   codes: string[];
@@ -511,11 +653,63 @@ export function CodeCompatibilityDialog({
   initialView?: string;
   initialCodes?: string[];
   layer?: number;
+};
+
+function CodeRuleTab({
+  editor,
+  panel,
+  catalog,
+  visible,
+  onBusyChange,
+}: {
+  editor: CodeCompatibilityDialogProps;
+  panel: ReturnType<typeof useComponentCompatibility>['panel'];
+  catalog: ReturnType<typeof useComponentCompatibility>['catalog'];
+  visible: boolean;
+  onBusyChange: (busy: boolean) => void;
 }) {
+  const { component, system, code, codes, description, onClose, onSaved, initialCodes } = editor;
+  const policy = panel.data?.policies.find((p) => p.code === code);
+  return (
+    <>
+      {panel.error && <ErrorBox error={panel.error} retry={() => void panel.refetch()} />}
+      {catalog.error && <ErrorBox error={catalog.error} retry={() => void catalog.refetch()} />}
+      <div
+        role="tabpanel"
+        id="code-compatibility-rule-panel"
+        aria-labelledby="code-compatibility-rule"
+        hidden={!visible}
+      >
+        {panel.data && catalog.data ? (
+          <RuleEditor
+            key={code}
+            component={component}
+            system={system}
+            codes={codes}
+            code={code}
+            policy={policy}
+            policies={panel.data.policies}
+            catalog={catalog.data}
+            description={description}
+            onCancel={onClose}
+            onSaved={onSaved}
+            onBusyChange={onBusyChange}
+            initialCodes={initialCodes}
+            variants={panel.data.variants ?? []}
+          />
+        ) : (
+          !panel.error && !catalog.error && <p role="status">Cargando regla…</p>
+        )}
+      </div>
+    </>
+  );
+}
+
+export function CodeCompatibilityDialog(props: CodeCompatibilityDialogProps) {
+  const { component, code, onClose, initialCodes, initialView = 'rule', layer = 1 } = props;
   const { panel, catalog } = useComponentCompatibility(component);
   const [view, setView] = useState(initialView);
   const [busy, setBusy] = useState(false);
-  const policy = panel.data?.policies.find((p) => p.code === code);
   return (
     <Modal
       title="Compatibilidad del código"
@@ -537,35 +731,13 @@ export function CodeCompatibilityDialog({
             { value: 'vehicles', label: 'Ver vehículos' },
           ]}
         />
-        {panel.error && <ErrorBox error={panel.error} retry={() => void panel.refetch()} />}
-        {catalog.error && <ErrorBox error={catalog.error} retry={() => void catalog.refetch()} />}
-        <div
-          role="tabpanel"
-          id="code-compatibility-rule-panel"
-          aria-labelledby="code-compatibility-rule"
-          hidden={view !== 'rule'}
-        >
-          {panel.data && catalog.data ? (
-            <RuleEditor
-              key={code}
-              component={component}
-              system={system}
-              codes={codes}
-              code={code}
-              policy={policy}
-              policies={panel.data.policies}
-              catalog={catalog.data}
-              description={description}
-              onCancel={onClose}
-              onSaved={onSaved}
-              onBusyChange={setBusy}
-              initialCodes={initialCodes}
-              variants={panel.data.variants ?? []}
-            />
-          ) : (
-            !panel.error && !catalog.error && <p role="status">Cargando regla…</p>
-          )}
-        </div>
+        <CodeRuleTab
+          editor={props}
+          panel={panel}
+          catalog={catalog}
+          visible={view === 'rule'}
+          onBusyChange={setBusy}
+        />
         <div
           role="tabpanel"
           id="code-compatibility-vehicles-panel"
@@ -634,14 +806,28 @@ export function VariantCompatibilityDialog({
   );
 }
 
-function describeBranches(branches: TechnicalCondition[][], catalog: TechnicalCatalog) {
+function catalogLabels(catalog?: TechnicalCatalog) {
+  return {
+    values: new Map(catalog?.values.map((value) => [value.id, value.label])),
+    attributes: new Map(catalog?.attributes.map((attribute) => [attribute.key, attribute.label])),
+  };
+}
+
+type CatalogLabels = ReturnType<typeof catalogLabels>;
+
+function conditionLabel(attribute: string, names: CatalogLabels) {
+  return names.attributes.get(attribute) ?? (attribute === 'padron' ? 'Padrón' : attribute);
+}
+
+function describeBranches(branches: TechnicalCondition[][], names: CatalogLabels) {
   return branches
     .map((branch) =>
       branch
-        .map(
-          (condition) =>
-            `${catalog.attributes.find((a) => a.key === condition.attribute)?.label ?? (condition.attribute === 'padron' ? 'Padrón' : condition.attribute)}: ${condition.values.map((value) => catalog.values.find((v) => v.id === value)?.label ?? value).join(' o ')}`,
-        )
+        .map((condition) => {
+          const attribute = conditionLabel(condition.attribute, names);
+          const values = condition.values.map((value) => names.values.get(value) ?? value);
+          return attribute + ': ' + values.join(' o ');
+        })
         .join(' y '),
     )
     .join('; o bien ');
@@ -1368,6 +1554,102 @@ function Pager({
   );
 }
 
+function CompatibilityManagementLink({ item }: { item: CompatibilityItem }) {
+  if (!item.component) return null;
+  const code = encodeURIComponent(item.code);
+  const conflict = item.state === 'conflict';
+  const href = conflict
+    ? '/app/componentes/codigos?edit_code=' + code
+    : '/app/componentes/controlados?edit_component=' +
+      encodeURIComponent(item.component) +
+      '&compatibilityCode=' +
+      code;
+  return (
+    <>
+      <small>{item.component}</small>
+      <a className="text-button" href={href}>
+        {conflict ? 'Revisar clasificación' : 'Gestionar regla'}
+      </a>
+    </>
+  );
+}
+
+function compatibilityConditionText(
+  condition: CompatibilityItem['alternatives'][number]['conditions'][number],
+  catalog: CatalogLabels,
+) {
+  const attribute = catalog.attributes.get(condition.attribute) || condition.attribute;
+  const values = condition.values.map((value) => catalog.values.get(value) || value).join(' / ');
+  return attribute + ' = ' + values + '; observado: ' + (condition.actual || 'Sin dato');
+}
+
+function CompatibilityDetails({
+  item,
+  catalog,
+}: {
+  item: CompatibilityItem;
+  catalog: CatalogLabels;
+}) {
+  return (
+    <details>
+      <summary>Ver condiciones</summary>
+      {Object.values(item.attributes).map((field) => (
+        <p key={field.attribute}>
+          {field.label}: {field.value || 'Desconocido'}
+        </p>
+      ))}
+      {item.alternatives.map((branch, i) => (
+        <p key={i}>
+          Alternativa {i + 1}:{' '}
+          {branch.conditions
+            .map((condition) => compatibilityConditionText(condition, catalog))
+            .join(' · ')}
+        </p>
+      ))}
+      {item.policy_version && <small>Versión de declaración: {item.policy_version}</small>}
+    </details>
+  );
+}
+
+function CompatibilityRow({
+  item,
+  catalog,
+  showPadron,
+}: {
+  item: CompatibilityItem;
+  catalog: CatalogLabels;
+  showPadron: boolean;
+}) {
+  return (
+    <tr>
+      {showPadron && (
+        <td>
+          <a
+            href={
+              '/app/ficha/vehiculos/' +
+              encodeURIComponent(item.padron) +
+              '?vehicleSection=technical'
+            }
+          >
+            {item.padron}
+          </a>
+        </td>
+      )}
+      <td>
+        <strong>{item.code}</strong>
+        <CompatibilityManagementLink item={item} />
+      </td>
+      <td>
+        <span className={`compatibility-state state-${item.state}`}>{item.label}</span>
+      </td>
+      <td>
+        {item.reason}
+        <CompatibilityDetails item={item} catalog={catalog} />
+      </td>
+    </tr>
+  );
+}
+
 function CompatibilityTable({
   items,
   catalog,
@@ -1377,8 +1659,7 @@ function CompatibilityTable({
   catalog?: TechnicalCatalog;
   fixedPadron?: string;
 }) {
-  const names = new Map(catalog?.values.map((v) => [v.id, v.label]));
-  const attributes = new Map(catalog?.attributes.map((v) => [v.key, v.label]));
+  const names = useMemo(() => catalogLabels(catalog), [catalog]);
   return (
     <div className="technical-table-scroll">
       <table className="technical-results">
@@ -1393,68 +1674,114 @@ function CompatibilityTable({
         </thead>
         <tbody>
           {items.map((item) => (
-            <tr key={`${item.padron}:${item.code}`}>
-              {!fixedPadron && (
-                <td>
-                  <a
-                    href={`/app/ficha/vehiculos/${encodeURIComponent(item.padron)}?vehicleSection=technical`}
-                  >
-                    {item.padron}
-                  </a>
-                </td>
-              )}
-              <td>
-                <strong>{item.code}</strong>
-                {item.component && (
-                  <>
-                    <small>{item.component}</small>
-                    <a
-                      className="text-button"
-                      href={
-                        item.state === 'conflict'
-                          ? `/app/componentes/codigos?edit_code=${encodeURIComponent(item.code)}`
-                          : `/app/componentes/controlados?edit_component=${encodeURIComponent(item.component)}&compatibilityCode=${encodeURIComponent(item.code)}`
-                      }
-                    >
-                      {item.state === 'conflict' ? 'Revisar clasificación' : 'Gestionar regla'}
-                    </a>
-                  </>
-                )}
-              </td>
-              <td>
-                <span className={`compatibility-state state-${item.state}`}>{item.label}</span>
-              </td>
-              <td>
-                {item.reason}
-                <details>
-                  <summary>Ver condiciones</summary>
-                  {Object.values(item.attributes).map((field) => (
-                    <p key={field.attribute}>
-                      {field.label}: {field.value || 'Desconocido'}
-                    </p>
-                  ))}
-                  {item.alternatives.map((branch, i) => (
-                    <p key={i}>
-                      Alternativa {i + 1}:{' '}
-                      {branch.conditions
-                        .map(
-                          (c) =>
-                            `${attributes.get(c.attribute) || c.attribute} = ${c.values.map((v) => names.get(v) || v).join(' / ')}; observado: ${c.actual || 'Sin dato'}`,
-                        )
-                        .join(' · ')}
-                    </p>
-                  ))}
-                  {item.policy_version && (
-                    <small>Versión de declaración: {item.policy_version}</small>
-                  )}
-                </details>
-              </td>
-            </tr>
+            <CompatibilityRow
+              key={item.padron + ':' + item.code}
+              item={item}
+              catalog={names}
+              showPadron={!fixedPadron}
+            />
           ))}
         </tbody>
       </table>
       {!items.length && <p>No hay resultados para esta selección.</p>}
     </div>
+  );
+}
+
+type CompatibilityFilters = {
+  code: string;
+  state: string;
+  engine: string;
+  gearbox: string;
+  chassis: string;
+  offset: number;
+};
+type ChangeCompatibilityFilter = (
+  key: Exclude<keyof CompatibilityFilters, 'offset'>,
+  value: string,
+) => void;
+
+function CompatibilityFiltersBar({
+  data,
+  filters: { code, state },
+  fixedCode,
+  listId,
+  onChange,
+}: {
+  data: CompatibilityPanel;
+  filters: CompatibilityFilters;
+  fixedCode: boolean;
+  listId: string;
+  onChange: ChangeCompatibilityFilter;
+}) {
+  return (
+    <div className="technical-filters">
+      {!fixedCode && (
+        <label>
+          Filtrar código ERP
+          <input
+            value={code}
+            onChange={(event) => onChange('code', event.target.value.toUpperCase())}
+            list={listId}
+          />
+        </label>
+      )}
+      <datalist id={listId}>
+        {data.candidates.map((c) => (
+          <option key={c.code} value={c.code}>
+            {c.description}
+          </option>
+        ))}
+      </datalist>
+      <label>
+        Estado de compatibilidad
+        <select value={state} onChange={(event) => onChange('state', event.target.value)}>
+          <option value="">Todos</option>
+          {Object.entries(data.states).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+    </div>
+  );
+}
+
+const TECHNICAL_RESULT_FILTERS = [
+  ['engine_make', 'Motor', 'engine'],
+  ['gearbox_make', 'Caja', 'gearbox'],
+  ['chassis', 'Chasis', 'chassis'],
+] as const;
+
+function CompatibilityTechnicalFilters({
+  filters,
+  catalog,
+  onChange,
+}: {
+  filters: CompatibilityFilters;
+  catalog?: TechnicalCatalog;
+  onChange: ChangeCompatibilityFilter;
+}) {
+  const active = TECHNICAL_RESULT_FILTERS.some(([, , key]) => filters[key]);
+  return (
+    <details className="technical-extra-filters">
+      <summary>
+        Filtrar por motor, caja o chasis
+        {active ? ' · Filtros activos' : ''}
+      </summary>
+      <div className="technical-filters">
+        {TECHNICAL_RESULT_FILTERS.map(([attribute, label, key]) => (
+          <label key={attribute}>
+            Filtrar {label}
+            <select value={filters[key]} onChange={(event) => onChange(key, event.target.value)}>
+              <option value="">Todos</option>
+              {catalog && <CatalogValueOptions catalog={catalog} attribute={attribute} />}
+            </select>
+          </label>
+        ))}
+      </div>
+    </details>
   );
 }
 
@@ -1471,12 +1798,17 @@ export function CompatibilityResults({
   initialCode?: string;
   fixedCode?: boolean;
 }) {
-  const [code, setCode] = useState(initialCode);
-  const [state, setState] = useState('');
-  const [engine, setEngine] = useState('');
-  const [gearbox, setGearbox] = useState('');
-  const [chassis, setChassis] = useState('');
-  const [offset, setOffset] = useState(0);
+  const [filters, setFilters] = useState<CompatibilityFilters>({
+    code: initialCode,
+    state: '',
+    engine: '',
+    gearbox: '',
+    chassis: '',
+    offset: 0,
+  });
+  const change: ChangeCompatibilityFilter = (key, value) =>
+    setFilters((current) => ({ ...current, [key]: value, offset: 0 }));
+  const setOffset = (offset: number) => setFilters((current) => ({ ...current, offset }));
   const catalog = useQuery({
     queryKey: ['technical-catalog'],
     queryFn: ({ signal }) => technicalCatalog(signal),
@@ -1485,12 +1817,8 @@ export function CompatibilityResults({
     component,
     system,
     padron,
-    code,
-    state,
-    engine,
-    gearbox,
-    chassis,
-    offset: String(offset),
+    ...filters,
+    offset: String(filters.offset),
   });
   const panel = useQuery({
     queryKey: ['compatibility', 'results', params.toString()],
@@ -1508,81 +1836,19 @@ export function CompatibilityResults({
       {panel.data && (
         <>
           <PublicationStatus value={panel.data.publication} />
-          <div className="technical-filters">
-            {!fixedCode && (
-              <label>
-                Filtrar código ERP
-                <input
-                  value={code}
-                  onChange={(e) => {
-                    setCode(e.target.value.toUpperCase());
-                    setOffset(0);
-                  }}
-                  list={`compatibility-codes-${component || padron}`}
-                />
-              </label>
-            )}
-            <datalist id={`compatibility-codes-${component || padron}`}>
-              {panel.data.candidates.map((c) => (
-                <option key={c.code} value={c.code}>
-                  {c.description}
-                </option>
-              ))}
-            </datalist>
-            <label>
-              Estado de compatibilidad
-              <select
-                value={state}
-                onChange={(e) => {
-                  setState(e.target.value);
-                  setOffset(0);
-                }}
-              >
-                <option value="">Todos</option>
-                {Object.entries(panel.data.states).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
+          <CompatibilityFiltersBar
+            data={panel.data}
+            filters={filters}
+            fixedCode={fixedCode}
+            listId={`compatibility-codes-${component || padron}`}
+            onChange={change}
+          />
           {!padron && (
-            <details className="technical-extra-filters">
-              <summary>
-                Filtrar por motor, caja o chasis
-                {engine || gearbox || chassis ? ' · Filtros activos' : ''}
-              </summary>
-              <div className="technical-filters">
-                {(
-                  [
-                    ['engine_make', 'Motor', engine, setEngine],
-                    ['gearbox_make', 'Caja', gearbox, setGearbox],
-                    ['chassis', 'Chasis', chassis, setChassis],
-                  ] as const
-                ).map(([attribute, label, value, setter]) => (
-                  <label key={attribute}>
-                    Filtrar {label}
-                    <select
-                      value={value}
-                      onChange={(e) => {
-                        setter(e.target.value);
-                        setOffset(0);
-                      }}
-                    >
-                      <option value="">Todos</option>
-                      {catalog.data?.values
-                        .filter((v) => v.attribute === attribute)
-                        .map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.label}
-                          </option>
-                        ))}
-                    </select>
-                  </label>
-                ))}
-              </div>
-            </details>
+            <CompatibilityTechnicalFilters
+              filters={filters}
+              catalog={catalog.data}
+              onChange={change}
+            />
           )}
           <StateCounts counts={panel.data.counts} states={panel.data.states} />
           <CompatibilityTable
@@ -1590,7 +1856,7 @@ export function CompatibilityResults({
             catalog={catalog.data}
             fixedPadron={padron}
           />
-          <Pager offset={offset} total={panel.data.total} onChange={setOffset} />
+          <Pager offset={filters.offset} total={panel.data.total} onChange={setOffset} />
         </>
       )}
     </section>
