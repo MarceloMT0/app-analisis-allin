@@ -201,6 +201,14 @@ def adapt(session, report):
     return {"components_adapted": count, "equal_frequencies": comparisons}
 
 
+def _require_local_analysis_database(url):
+    if url.host not in {"localhost", "127.0.0.1"} or (url.port, url.database) != (
+        5434,
+        "allin_analisis",
+    ):
+        raise RuntimeError("Esta herramienta está limitada a la copia de análisis.")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--apply", action="store_true")
@@ -208,8 +216,7 @@ def main():
     engine = build_engine(get_settings().database_url)
     report = []
     try:
-        if engine.url.port != 5434 or engine.url.database != "allin_analisis":
-            raise RuntimeError("Esta herramienta está limitada a la copia de análisis.")
+        _require_local_analysis_database(engine.url)
         with build_session_factory(engine)() as session:
             result = adapt(session, report)
             output = Path(

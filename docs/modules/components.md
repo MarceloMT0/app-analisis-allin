@@ -635,8 +635,9 @@ código conservan su precedencia y control de versión.
 
 La adaptación histórica `scripts/adapt_component_frequencies.py` conserva ajustes
 editados y exige equivalencia antes de guardar; desde DEC-076 aborta si necesitara
-crear excepciones por familia. Está limitada a esta copia (5434/allin_analisis), no a
-oficina. No introducir datos privados en Alembic.
+crear excepciones por familia. Su ejecución desde la línea de comandos exige
+`localhost:5434/allin_analisis` o `127.0.0.1:5434/allin_analisis`.
+No introducir datos privados en Alembic.
 
 ## Revisión de códigos con configuración actual
 

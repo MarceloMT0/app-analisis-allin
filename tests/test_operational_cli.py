@@ -875,6 +875,52 @@ def test_frequency_adaptation_keeps_the_report_and_respects_preview(
     assert actions == ["commit" if apply else "rollback", "dispose"]
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql://localhost:5432/allin_analisis",
+        "postgresql://localhost:5434/office",
+        "postgresql://other-server.invalid:5434/allin_analisis",
+    ],
+)
+def test_frequency_adaptation_rejects_other_database_targets(load_cli, monkeypatch, tmp_path, url):
+    command = load_cli("adapt_component_frequencies")
+    monkeypatch.chdir(tmp_path)
+    actions = []
+    engine = SimpleNamespace(url=make_url(url), dispose=lambda: actions.append("dispose"))
+    monkeypatch.setattr(command, "get_settings", lambda: SimpleNamespace(database_url=url))
+    monkeypatch.setattr(command, "build_engine", lambda _: engine)
+    monkeypatch.setattr(
+        command, "build_session_factory", lambda _: pytest.fail("Se abrió otra base de datos")
+    )
+    monkeypatch.setattr(sys, "argv", ["adapt_component_frequencies.py", "--apply"])
+
+    with pytest.raises(RuntimeError, match="limitada a la copia de análisis"):
+        command.main()
+
+    assert actions == ["dispose"]
+    assert not (tmp_path / "data").exists()
+
+
+def test_initial_component_frequency_keeps_defaults_without_creating_family_exceptions(load_cli):
+    command = load_cli("adapt_component_frequencies")
+    policy = SimpleNamespace(default_frequency_km=8000)
+    legacy = {("A", "001", "FILTRO"): 5000, ("B", "001", "FILTRO"): 5000}
+
+    def read_frequency(family, code, component):
+        return legacy[family, code, component]
+
+    assert command._initial_frequency("FILTRO", ["001"], {""}, read_frequency, policy) == 8000
+    assert command._initial_frequency("FILTRO", ["001"], set(), read_frequency, None) is None
+    assert (
+        command._initial_frequency("FILTRO", ["001"], {"A", "B", ""}, read_frequency, policy)
+        == 5000
+    )
+    legacy["B", "001", "FILTRO"] = 6000
+    with pytest.raises(ValueError, match="excepciones por familia retiradas"):
+        command._initial_frequency("FILTRO", ["001"], {"A", "B"}, read_frequency, policy)
+
+
 def test_electric_oil_normalization_removes_only_the_original_exclusion_once(
     load_cli, monkeypatch, tmp_path, capsys, db
 ):
