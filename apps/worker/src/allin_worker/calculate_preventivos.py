@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections import defaultdict
 from dataclasses import asdict, replace
@@ -100,7 +101,7 @@ from allin_worker.compatibility import CompatibilityResult, calculate_compatibil
 from allin_worker.event_artifacts import EventArtifacts
 from allin_worker.event_context import build_scoped_context
 from allin_worker.order_reconciliation import OrderReconciliation
-from allin_worker.phase_cache import timed_phase
+from allin_worker.phase_cache import CachedPhases, canonical, timed_phase
 from allin_worker.preventive_inputs import (
     freeze_operational_inputs,
     frozen_subject_values,
@@ -762,6 +763,152 @@ def _prepare_published_queries(phases, fleet, sheets, analysis_net_signature, hi
         prepare_historical_demand(session, run.id, historical_demand)
 
 
+def _state_payload(vehicles, km_signatures, maintenance_events, plan, cutoff, readings, rules, old):
+    index = {}
+    conserved = 0
+    for vehicle in vehicles:
+        padron = vehicle.padron
+        maintenance = maintenance_events.get(padron, [])
+        key = hashlib.sha256(
+            canonical(
+                (
+                    rules,
+                    km_signatures[padron],
+                    maintenance,
+                    vehicle.family,
+                    vehicle.operational_status,
+                )
+            )
+        ).hexdigest()
+        previous = old.get(padron)
+        if previous and previous[0] == key:
+            result = previous[1]
+            conserved += 1
+        else:
+            result = calculate_preventive_status(
+                padron=padron,
+                family=vehicle.family or "",
+                operational_status=vehicle.operational_status or "",
+                readings=readings()[padron],
+                maintenance_events=maintenance,
+                plan=plan,
+                cutoff_date=cutoff,
+            )
+        index[padron] = key, result
+    return [result for _, result in index.values()], index, conserved
+
+
+def _prepare_states(phases, vehicles, km_signatures, maintenance_events, plan, cutoff, readings):
+    counts = {}
+
+    def build_states():
+        previous = phases.previous_payload("state", entry=1) or {}
+        rules = hashlib.sha256(
+            canonical((phases.rules("state", build_states, _state_payload), plan, cutoff))
+        ).hexdigest()
+        results, index, kept = _state_payload(
+            vehicles, km_signatures, maintenance_events, plan, cutoff, readings, rules, previous
+        )
+        counts.update(conserved=kept, rebuilt=len(index) - kept)
+        return results, index
+
+    results, _ = phases.call(
+        "state",
+        (
+            km_signatures,
+            plan,
+            maintenance_events,
+            cutoff,
+            [(v.padron, v.family, v.operational_status) for v in vehicles],
+        ),
+        build_states,
+        rule_functions=(_state_payload,),
+    )
+    phases.metrics["state"].update(counts)
+    if counts.get("conserved"):
+        phases.metrics["state"].update(status="partial", reason="matching vehicle inputs")
+    return results
+
+
+def _effective_frequency_signatures(frequencies):
+    globals_by_code = {}
+    by_vehicle = defaultdict(dict)
+    for key, value in frequencies.items():
+        if isinstance(key, str):
+            globals_by_code[key] = value
+        elif isinstance(key, tuple):
+            padron, code = key
+            by_vehicle[padron][code] = value
+    shared = hashlib.sha256(canonical(globals_by_code)).hexdigest()
+    specific = {
+        padron: hashlib.sha256(canonical(globals_by_code | overrides)).hexdigest()
+        for padron, overrides in by_vehicle.items()
+    }
+    return shared, specific
+
+
+def _prepare_component_views(
+    phases, results, sequence, context, threshold, sources, master_rows, build_package, build_sheet
+):
+    counts = {}
+    rules = (build_package, build_sheet, _effective_frequency_signatures)
+
+    def build_component_views():
+        previous = phases.previous_payload("component_views")
+        previous_keys = previous[2] if previous and len(previous) == 3 else {}
+        packages, sheets, keys = {}, {}, {}
+        shared, specific = _effective_frequency_signatures(context.operational_frequencies)
+        families = {family for family, _ in sequence}
+        common = hashlib.sha256(
+            canonical(
+                (
+                    phases.rules("component_views", build_component_views, *rules),
+                    phases.metrics["events"]["signature"],
+                    sequence,
+                    context.interventions,
+                    threshold,
+                )
+            )
+        ).hexdigest()
+        conserved = 0
+        for result in results:
+            padron = result.padron
+            key = hashlib.sha256(
+                canonical((common, result, specific.get(padron, shared)))
+            ).hexdigest()
+            keys[padron] = key
+            if previous_keys.get(padron) == key:
+                packages[padron] = {**previous[0][padron], "sources": sources}
+                sheets[padron] = previous[1][padron]
+                conserved += 1
+                continue
+            packages[padron] = build_package(result, families)
+            sheets[padron] = build_sheet(result, master_rows)
+        counts.update(conserved=conserved, rebuilt=len(results) - conserved)
+        return packages, sheets, keys
+
+    packages, sheets, _ = phases.call(
+        "component_views",
+        (
+            phases.metrics["events"]["signature"],
+            results,
+            sequence,
+            context.operational_frequencies,
+            context.interventions,
+            threshold,
+            sources,
+        ),
+        build_component_views,
+        rule_functions=rules,
+    )
+    phases.metrics["component_views"].update(counts)
+    if counts.get("conserved"):
+        phases.metrics["component_views"].update(
+            status="partial", reason="matching effective vehicle frequencies"
+        )
+    return packages, sheets
+
+
 def calculate_preventivos(
     database_url: str,
     batch_id: UUID | None = None,
@@ -788,12 +935,8 @@ def calculate_preventivos(
         session.commit()
 
         try:
-            import hashlib
-
             from allin_persistence.compatibility import json_safe
             from allin_persistence.performance_models import CalculationInputSnapshot
-
-            from allin_worker.phase_cache import CachedPhases, canonical
 
             operations_cutoff_at, input_data = freeze_operational_inputs(
                 session, run, postgres=engine.dialect.name == "postgresql"
@@ -881,61 +1024,9 @@ def calculate_preventivos(
                 requested_cutoff, output_date_counts, odometer_date_counts
             )
 
-            state_index = {}
-            state_counts = {}
-
-            def build_states():
-                previous = phases.previous_payload("state", entry=1) or {}
-                rules_hash = hashlib.sha256(
-                    canonical((phases.rules("state", build_states), plan, cutoff))
-                ).hexdigest()
-                kept = 0
-                for vehicle in vehicles:
-                    identity = vehicle.padron
-                    maintenance = maintenance_events.get(identity, [])
-                    key = hashlib.sha256(
-                        canonical(
-                            (
-                                rules_hash,
-                                km_signatures[identity],
-                                maintenance,
-                                vehicle.family,
-                                vehicle.operational_status,
-                            )
-                        )
-                    ).hexdigest()
-                    old = previous.get(identity)
-                    if old and old[0] == key:
-                        result = old[1]
-                        kept += 1
-                    else:
-                        result = calculate_preventive_status(
-                            padron=identity,
-                            family=vehicle.family or "",
-                            operational_status=vehicle.operational_status or "",
-                            readings=get_readings()[identity],
-                            maintenance_events=maintenance,
-                            plan=plan,
-                            cutoff_date=cutoff,
-                        )
-                    state_index[identity] = key, result
-                state_counts.update(conserved=kept, rebuilt=len(state_index) - kept)
-                return [result for _, result in state_index.values()], state_index
-
-            results, _ = phases.call(
-                "state",
-                (
-                    km_signatures,
-                    plan,
-                    maintenance_events,
-                    cutoff,
-                    [(v.padron, v.family, v.operational_status) for v in vehicles],
-                ),
-                build_states,
+            results = _prepare_states(
+                phases, vehicles, km_signatures, maintenance_events, plan, cutoff, get_readings
             )
-            phases.metrics["state"].update(state_counts)
-            if state_counts.get("conserved"):
-                phases.metrics["state"].update(status="partial", reason="matching vehicle inputs")
             plan_rows = _package_rows(session, batch.id, "PlanComponentes")
             master_rows = _package_rows(session, batch.id, "Maestro")
             component_classifications = [
@@ -1356,85 +1447,39 @@ def calculate_preventivos(
                 VehicleComponentSheetRead.model_validate(sheet)
                 return sheet
 
-            view_counts = {}
-
-            def build_component_views():
-                previous = phases.previous_payload("component_views")
-                previous_keys = previous[2] if previous and len(previous) == 3 else {}
-                packages, sheets, keys = {}, {}, {}
-                globals_by_code = {
-                    key: value for key, value in current_frequencies.items() if isinstance(key, str)
-                }
-                by_vehicle = defaultdict(dict)
-                for key, value in current_frequencies.items():
-                    if isinstance(key, tuple):
-                        by_vehicle[key[0]][key[1]] = value
-                plan_families = {family for family, _ in plan.sequence}
-                common = hashlib.sha256(
-                    canonical(
-                        (
-                            phases.rules("component_views", build_component_views, build_sheet),
-                            phases.metrics["events"]["signature"],
-                            plan.sequence,
-                            interventions,
-                            sheet_threshold,
-                        )
-                    )
-                ).hexdigest()
-                conserved = 0
-                for result in results:
-                    padron = result.padron
-                    effective = {**globals_by_code, **by_vehicle[padron]}
-                    key = hashlib.sha256(canonical((common, result, effective))).hexdigest()
-                    keys[padron] = key
-                    if previous_keys.get(padron) == key:
-                        packages[padron] = {**previous[0][padron], "sources": package_sources}
-                        sheets[padron] = previous[1][padron]
-                        conserved += 1
-                        continue
-                    package = next_maintenance_package(
-                        result.family,
-                        result.next_maintenance_type,
-                        normalize_family(result.family) in plan_families,
-                        catalog,
-                    )
-                    enriched = enrich_package(
-                        {**asdict(package), "sources": package_sources},
-                        padron,
-                        component_context,
-                    )
-                    MaintenancePackageRead.model_validate(
-                        {
-                            **enriched,
-                            "batch_key": batch.batch_key,
-                            "calculation_id": run.id,
-                            "calculated_at": operations_cutoff_at,
-                        }
-                    )
-                    packages[padron] = enriched
-                    sheets[padron] = build_sheet(result, change_master_rows)
-                view_counts.update(conserved=conserved, rebuilt=len(results) - conserved)
-                return packages, sheets, keys
-
-            packages, vehicle_sheets, _ = phases.call(
-                "component_views",
-                (
-                    phases.metrics["events"]["signature"],
-                    results,
-                    plan.sequence,
-                    current_frequencies,
-                    interventions,
-                    sheet_threshold,
-                    package_sources,
-                ),
-                build_component_views,
-                rule_functions=(build_sheet,),
-            )
-            phases.metrics["component_views"].update(view_counts)
-            if view_counts.get("conserved"):
-                phases.metrics["component_views"].update(
-                    status="partial", reason="matching effective vehicle frequencies"
+            def build_package(result, plan_families):
+                package = next_maintenance_package(
+                    result.family,
+                    result.next_maintenance_type,
+                    normalize_family(result.family) in plan_families,
+                    catalog,
                 )
+                enriched = enrich_package(
+                    {**asdict(package), "sources": package_sources},
+                    result.padron,
+                    component_context,
+                )
+                MaintenancePackageRead.model_validate(
+                    {
+                        **enriched,
+                        "batch_key": batch.batch_key,
+                        "calculation_id": run.id,
+                        "calculated_at": operations_cutoff_at,
+                    }
+                )
+                return enriched
+
+            packages, vehicle_sheets = _prepare_component_views(
+                phases,
+                results,
+                plan.sequence,
+                component_context,
+                sheet_threshold,
+                package_sources,
+                change_master_rows,
+                build_package,
+                build_sheet,
+            )
             sheet_scopes = {
                 p: sorted((item["component"], item["system"]) for item in sheet["components"])
                 for p, sheet in vehicle_sheets.items()

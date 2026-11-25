@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from allin_core import OdometerReading
+from allin_core import OdometerReading, PreventiveStatus
 from allin_core.maintenance_package import PlanSourceRow
 from allin_core.source_fingerprints import VERSION
 from allin_imports import build_batch_manifest
@@ -60,7 +60,7 @@ def test_source_fingerprints_prepare_first_and_verify_full_sources_independently
     assert full.metrics["verify_source_content"]["matches_import"] is (changed is None)
 
 
-def test_worker_freezes_inputs_and_signs_analysis_once(tmp_path, monkeypatch):
+def test_worker_freezes_inputs_and_reuses_signatures(tmp_path, monkeypatch):
     source = tmp_path / "sources"
     source.mkdir()
     _create_source_workbooks(source)
@@ -91,9 +91,10 @@ def test_worker_freezes_inputs_and_signs_analysis_once(tmp_path, monkeypatch):
         )
         session.commit()
 
-    writes, net_rules, profile_calls = [], [], []
+    writes, net_rules, profile_calls, oversized_view_keys = [], [], [], []
     original_rules = phase_cache.phase_rules
     original_profiles = compatibility_store.profiles
+    original_canonical = phase_cache.canonical
 
     def capture_write(conn, cursor, statement, params, context, many):
         verb = statement.split()[0].upper()
@@ -109,10 +110,21 @@ def test_worker_freezes_inputs_and_signs_analysis_once(tmp_path, monkeypatch):
         profile_calls.append(batch_id)
         return original_profiles(session, batch_id)
 
+    def capture_view_signatures(value):
+        if (
+            isinstance(value, tuple)
+            and len(value) == 3
+            and isinstance(value[1], PreventiveStatus)
+            and isinstance(value[2], dict)
+        ):
+            oversized_view_keys.append(value[1].padron)
+        return original_canonical(value)
+
     event.listen(engine, "before_cursor_execute", capture_write)
     monkeypatch.setattr(worker, "build_engine", lambda _: engine)
     monkeypatch.setattr(phase_cache, "phase_rules", capture_rules)
     monkeypatch.setattr(compatibility_store, "profiles", capture_profiles)
+    monkeypatch.setattr(worker, "canonical", capture_view_signatures)
     result = worker.calculate_preventivos(url, batch)
     with Session(engine) as session:
         snapshot = session.get(CalculationInputSnapshot, result.calculation_run_id)
@@ -128,3 +140,22 @@ def test_worker_freezes_inputs_and_signs_analysis_once(tmp_path, monkeypatch):
             for row in snapshot.payload["operational_frequencies"]
         )
     assert (writes, net_rules, profile_calls) == (["INSERT"], ["analysis_net"], [batch])
+    assert not oversized_view_keys
+
+
+def test_frequency_view_signatures_change_only_with_effective_values():
+    frequencies = {
+        "QA.N": (22000, "Frecuencia del código"),
+        ("500", "QA.N"): (23000, "Excepción técnica del componente"),
+    }
+    shared, specific = worker._effective_frequency_signatures(frequencies)
+    changed, still_specific = worker._effective_frequency_signatures(
+        frequencies | {"QA.N": (21000, "Frecuencia del código")}
+    )
+    assert specific == still_specific
+    assert shared != changed
+    assert specific["500"] != shared
+    _, change_reason = worker._effective_frequency_signatures(
+        frequencies | {("500", "QA.N"): (23000, "Excepción técnica de la variante")}
+    )
+    assert specific["500"] != change_reason["500"]
