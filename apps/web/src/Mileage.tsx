@@ -1,12 +1,13 @@
 import { kilometers } from './distanceFormat';
 import { useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { ArrowUpRight, ChevronRight, Gauge, RefreshCw, Search } from 'lucide-react';
 import { appApi, date, number } from './api';
 import { PartsLink } from './FleetPartsNavigation';
 import { MultiSelectFilter } from './MultiSelectFilter';
 import { navigate, useLocation, useViewActive } from './navigation';
 import { usePublicationState } from './publicationState';
+import { queryParams } from './queryFilters';
 import { searchHint } from './textSearch';
 import { Empty, ErrorBox, Modal } from './ui';
 import './styles/data-outputs.css';
@@ -269,66 +270,91 @@ function History({
   );
 }
 
-export default function Mileage() {
-  const active = useViewActive();
-  const location = useLocation();
-  const url = new URL(location, window.location.origin);
-  const params = url.searchParams;
-  const query = params.get('query') || '';
-  const family = params.getAll('family');
-  const observation = params.get('observation') || '';
-  const from = params.get('dateFrom') || '';
-  const to = params.get('dateTo') || '';
-  const calculation = params.get('mileageCalculation') || '';
-  const padron = params.get('mileagePadron') || '';
-  const offset = pageOffset(params.get('offset'), pageSize);
-  const historyOffset = pageOffset(params.get('mileageHistoryOffset'), historySize);
-  const [search, setSearch] = useState(query);
-  const [refreshing, setRefreshing] = useState(false);
-  const [refreshError, setRefreshError] = useState<Error | null>(null);
-  const publication = usePublicationState();
+function readMileageFilters(params: URLSearchParams) {
+  const text = (key: string) => params.get(key) || '';
+  return {
+    query: text('query'),
+    family: params.getAll('family'),
+    observation: text('observation'),
+    from: text('dateFrom'),
+    to: text('dateTo'),
+    calculation: text('mileageCalculation'),
+    padron: text('mileagePadron'),
+    offset: pageOffset(params.get('offset'), pageSize),
+    historyOffset: pageOffset(params.get('mileageHistoryOffset'), historySize),
+  };
+}
 
+type MileageFilters = ReturnType<typeof readMileageFilters>;
+type ChangeMileageFilters = (changes: Record<string, string | string[]>, replace?: boolean) => void;
+
+const mileageResultReset = { offset: '', mileagePadron: '', mileageHistoryOffset: '' };
+
+function updateMileageLocation(changes: Record<string, string | string[]>, replace = false) {
+  const { pathname, search } = window.location;
+  const next = new URLSearchParams(search);
+  for (const [key, value] of Object.entries(changes)) {
+    next.delete(key);
+    if (Array.isArray(value)) value.forEach((entry) => next.append(key, entry));
+    else if (value) next.set(key, value);
+  }
+  navigate(pathname + (next.size ? `?${next}` : ''), false, replace);
+}
+
+function filterMileage(changes: Record<string, string | string[]>, replace = false) {
+  updateMileageLocation({ ...mileageResultReset, ...changes }, replace);
+}
+
+function mileageListRequest(filters: MileageFilters, search: string) {
+  const { offset, observation, from, to, calculation, family } = filters;
+  const reader = queryParams({
+    offset: String(offset),
+    limit: String(pageSize),
+    query: search,
+    observation,
+    date_from: from,
+    date_to: to,
+    calculation_id: calculation,
+  });
+  family.forEach((value) => reader.append('family', value));
+  return reader.toString();
+}
+
+function mileageQueryError(filters: MileageFilters, invalidCalculation: boolean) {
+  const { from, to } = filters;
+  if (invalidCalculation) return 'La versión indicada no es válida. Actualiza los datos.';
+  if (from && to && from > to) return 'La fecha inicial no puede ser posterior a la fecha final.';
+  return null;
+}
+
+function useMileageList(filters: MileageFilters, enabled: boolean) {
+  const { query, calculation } = filters;
+  const [search, setSearch] = useState(query);
   useEffect(() => {
     const timer = setTimeout(() => setSearch(query), 250);
     return () => clearTimeout(timer);
   }, [query]);
-
-  function update(changes: Record<string, string | string[]>, replace = false) {
-    const next = new URLSearchParams(window.location.search);
-    for (const [key, value] of Object.entries(changes)) {
-      next.delete(key);
-      if (Array.isArray(value)) value.forEach((entry) => next.append(key, entry));
-      else if (value) next.set(key, value);
-    }
-    navigate(url.pathname + (next.size ? `?${next}` : ''), false, replace);
-  }
-
-  function filter(changes: Record<string, string | string[]>, replace = false) {
-    update({ offset: '', mileagePadron: '', mileageHistoryOffset: '', ...changes }, replace);
-  }
-
-  const reader = new URLSearchParams({ offset: String(offset), limit: String(pageSize) });
-  if (search) reader.set('query', search);
-  if (observation) reader.set('observation', observation);
-  if (from) reader.set('date_from', from);
-  if (to) reader.set('date_to', to);
-  if (calculation) reader.set('calculation_id', calculation);
-  family.forEach((value) => reader.append('family', value));
-  const invalidCalculation = Boolean(calculation && !uuid.test(calculation));
-  const invalidDates = Boolean(from && to && from > to);
+  const reader = mileageListRequest(filters, search);
   const list = useQuery({
-    queryKey: ['mileage', reader.toString()],
+    queryKey: ['mileage', reader],
     queryFn: ({ signal }) => appApi<MileagePage>(`${endpoint}?${reader}`, { signal }),
-    enabled: !invalidCalculation && !invalidDates,
+    enabled,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
   });
-  const data = list.data;
-  const resolved = calculation || data?.calculation_id;
+  const calculated = list.data?.calculation_id;
   useEffect(() => {
-    if (!calculation && data?.calculation_id)
-      update({ mileageCalculation: data.calculation_id }, true);
-  }, [calculation, data?.calculation_id]);
+    if (!calculation && calculated) updateMileageLocation({ mileageCalculation: calculated }, true);
+  }, [calculation, calculated]);
+  return { list, resolved: calculation || calculated, searchPending: search !== query };
+}
+
+function useMileagePublication() {
+  const active = useViewActive();
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState<Error | null>(null);
+  const publication = usePublicationState();
+  const latest = publication.data?.publications?.preventive_status?.calculation_id;
 
   async function refresh() {
     setRefreshing(true);
@@ -336,7 +362,7 @@ export default function Mileage() {
     try {
       const latest = await appApi<MileagePage>(`${endpoint}?limit=1`);
       if (!active.current) return;
-      filter({ mileageCalculation: latest.calculation_id });
+      filterMileage({ mileageCalculation: latest.calculation_id });
       void publication.refetch();
     } catch (error) {
       setRefreshError(error as Error);
@@ -344,13 +370,244 @@ export default function Mileage() {
       setRefreshing(false);
     }
   }
+  return { latest, refreshing, refreshError, refresh };
+}
 
-  const busy = refreshing || list.isFetching || search !== query;
-  const latest = publication.data?.publications?.preventive_status?.calculation_id;
-  function openHistory(value: string) {
-    if (!busy) update({ mileagePadron: value, mileageHistoryOffset: '' });
-  }
+function MileageFilterFields({
+  values,
+  families = [],
+  filter,
+}: {
+  values: MileageFilters;
+  families?: string[];
+  filter: ChangeMileageFilters;
+}) {
+  const { query, family, observation, from, to } = values;
+  return (
+    <section className="data-output-panel mileage-filters" aria-label="Filtros de kilometraje">
+      <label className="data-output-search">
+        Buscar padrón
+        <span>
+          <Search size={17} />
+          <input
+            value={query}
+            maxLength={100}
+            onChange={(event) => filter({ query: event.target.value }, true)}
+            placeholder="Ej. 805"
+            title={searchHint}
+          />
+        </span>
+      </label>
+      <MultiSelectFilter
+        label="Familia"
+        emptyLabel="Todas"
+        selected={family}
+        options={families.map((value) => ({ value, label: value }))}
+        onChange={(values) => filter({ family: values })}
+      />
+      <label>
+        Lecturas
+        <select
+          value={observation}
+          onChange={(event) => filter({ observation: event.target.value })}
+        >
+          <option value="">Todas</option>
+          {Object.entries(observations).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Última lectura desde
+        <input
+          type="date"
+          value={from}
+          onChange={(event) => filter({ dateFrom: event.target.value })}
+        />
+      </label>
+      <label>
+        Última lectura hasta
+        <input
+          type="date"
+          value={to}
+          onChange={(event) => filter({ dateTo: event.target.value })}
+        />
+      </label>
+      <button
+        className="text-button"
+        onClick={() => filter({ query: '', family: [], observation: '', dateFrom: '', dateTo: '' })}
+      >
+        Limpiar
+      </button>
+    </section>
+  );
+}
 
+function MileageRow({
+  item,
+  busy,
+  selected,
+  open,
+}: {
+  item: MileageVehicle;
+  busy: boolean;
+  selected: boolean;
+  open: () => void;
+}) {
+  return (
+    <tr className={selected ? 'selected' : undefined} onClick={open}>
+      <td>
+        <button
+          id={`mileage-${item.padron}`}
+          className="data-output-row-trigger"
+          disabled={busy}
+          onClick={(event) => {
+            event.stopPropagation();
+            open();
+          }}
+        >
+          <strong>Padrón {item.padron}</strong>
+        </button>
+        {item.family && <small>{item.family}</small>}
+      </td>
+      <td>
+        <strong>
+          {item.accumulated_km == null ? '—' : `${kilometers(item.accumulated_km)} km`}
+        </strong>
+      </td>
+      <td>{date(item.reading_date)}</td>
+      <td>
+        <Distance value={item.distance_km} />
+      </td>
+      <td>
+        <span className={`mileage-observation ${item.observation}`}>
+          {observations[item.observation]}
+        </span>
+      </td>
+      <td>
+        <ChevronRight size={17} aria-hidden="true" />
+      </td>
+    </tr>
+  );
+}
+
+function MileageReadings({
+  data,
+  busy,
+  padron,
+  openHistory,
+  onPage,
+}: {
+  data: MileagePage;
+  busy: boolean;
+  padron: string;
+  openHistory: (padron: string) => void;
+  onPage: (offset: number) => void;
+}) {
+  return (
+    <section className="data-output-panel" aria-label="Lecturas por padrón" aria-busy={busy}>
+      <p className="data-output-count">
+        <span>
+          {number(data.total)} {data.total === 1 ? 'bus' : 'buses'}
+        </span>
+        {data.latest_reading_date && (
+          <small>Última fecha importada · {date(data.latest_reading_date)}</small>
+        )}
+      </p>
+      {data.items.length ? (
+        <div className="table-scroll">
+          <table className="data-output-table mileage-table">
+            <thead>
+              <tr>
+                <th scope="col">Bus</th>
+                <th scope="col">Km acumulados</th>
+                <th scope="col">Última lectura</th>
+                <th scope="col">Recorrido del día</th>
+                <th scope="col">Observación</th>
+                <th scope="col" aria-label="Detalle" />
+              </tr>
+            </thead>
+            <tbody>
+              {data.items.map((item) => (
+                <MileageRow
+                  key={item.padron}
+                  item={item}
+                  busy={busy}
+                  selected={padron === item.padron}
+                  open={() => {
+                    if (!busy) openHistory(item.padron);
+                  }}
+                />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <Empty
+          title={data.total ? 'Esta página no tiene buses' : 'No hay buses con estos filtros'}
+        />
+      )}
+      <Pages {...data} label="Páginas de buses" onChange={onPage} />
+    </section>
+  );
+}
+
+function MileageListState({
+  list,
+  queryError,
+  busy,
+  padron,
+}: {
+  list: UseQueryResult<MileagePage>;
+  queryError: string | null;
+  busy: boolean;
+  padron: string;
+}) {
+  const { data, error, refetch } = list;
+  if (queryError) return <ErrorBox error={new Error(queryError)} />;
+  if (error) return <ErrorBox error={error} retry={() => void refetch()} />;
+  if (!data) return <Empty title="Consultando kilometraje…" />;
+  return (
+    <MileageReadings
+      data={data}
+      busy={busy}
+      padron={padron}
+      openHistory={(value) =>
+        updateMileageLocation({ mileagePadron: value, mileageHistoryOffset: '' })
+      }
+      onPage={(offset) => filterMileage({ offset: String(offset) })}
+    />
+  );
+}
+
+function MileagePublicationNotice({
+  calculation,
+  latest,
+  invalidCalculation,
+}: {
+  calculation: string;
+  latest?: string | null;
+  invalidCalculation: boolean;
+}) {
+  if (!latest || !calculation || latest === calculation || invalidCalculation) return null;
+  return (
+    <p className="data-output-new-version" role="status">
+      Hay una versión más reciente.
+    </p>
+  );
+}
+
+export default function Mileage() {
+  const location = useLocation();
+  const filters = readMileageFilters(new URL(location, window.location.origin).searchParams);
+  const { calculation, padron, historyOffset } = filters;
+  const invalidCalculation = Boolean(calculation && !uuid.test(calculation));
+  const queryError = mileageQueryError(filters, invalidCalculation);
+  const { list, resolved, searchPending } = useMileageList(filters, !queryError);
+  const { latest, refreshing, refreshError, refresh } = useMileagePublication();
+  const busy = refreshing || list.isFetching || searchPending;
   return (
     <section className="data-outputs mileage-view" aria-label="Kilometraje">
       <header className="page-heading">
@@ -367,174 +624,22 @@ export default function Mileage() {
           <RefreshCw size={17} /> Actualizar datos
         </button>
       </header>
-      {latest && calculation && latest !== calculation && !invalidCalculation && (
-        <p className="data-output-new-version" role="status">
-          Hay una versión más reciente.
-        </p>
-      )}
+      <MileagePublicationNotice
+        calculation={calculation}
+        latest={latest}
+        invalidCalculation={invalidCalculation}
+      />
       {refreshError && <ErrorBox error={refreshError} retry={() => void refresh()} />}
-      <section className="data-output-panel mileage-filters" aria-label="Filtros de kilometraje">
-        <label className="data-output-search">
-          Buscar padrón
-          <span>
-            <Search size={17} />
-            <input
-              value={query}
-              maxLength={100}
-              onChange={(event) => filter({ query: event.target.value }, true)}
-              placeholder="Ej. 805"
-              title={searchHint}
-            />
-          </span>
-        </label>
-        <MultiSelectFilter
-          label="Familia"
-          emptyLabel="Todas"
-          selected={family}
-          options={(data?.families ?? []).map((value) => ({ value, label: value }))}
-          onChange={(values) => filter({ family: values })}
-        />
-        <label>
-          Lecturas
-          <select
-            value={observation}
-            onChange={(event) => filter({ observation: event.target.value })}
-          >
-            <option value="">Todas</option>
-            {Object.entries(observations).map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Última lectura desde
-          <input
-            type="date"
-            value={from}
-            onChange={(event) => filter({ dateFrom: event.target.value })}
-          />
-        </label>
-        <label>
-          Última lectura hasta
-          <input
-            type="date"
-            value={to}
-            onChange={(event) => filter({ dateTo: event.target.value })}
-          />
-        </label>
-        <button
-          className="text-button"
-          onClick={() =>
-            filter({ query: '', family: [], observation: '', dateFrom: '', dateTo: '' })
-          }
-        >
-          Limpiar
-        </button>
-      </section>
-      {invalidCalculation || invalidDates ? (
-        <ErrorBox
-          error={
-            new Error(
-              invalidCalculation
-                ? 'La versión indicada no es válida. Actualiza los datos.'
-                : 'La fecha inicial no puede ser posterior a la fecha final.',
-            )
-          }
-        />
-      ) : list.error ? (
-        <ErrorBox error={list.error} retry={() => void list.refetch()} />
-      ) : !data ? (
-        <Empty title="Consultando kilometraje…" />
-      ) : (
-        <section className="data-output-panel" aria-label="Lecturas por padrón" aria-busy={busy}>
-          <p className="data-output-count">
-            <span>
-              {number(data.total)} {data.total === 1 ? 'bus' : 'buses'}
-            </span>
-            {data.latest_reading_date && (
-              <small>Última fecha importada · {date(data.latest_reading_date)}</small>
-            )}
-          </p>
-          {data.items.length ? (
-            <div className="table-scroll">
-              <table className="data-output-table mileage-table">
-                <thead>
-                  <tr>
-                    <th scope="col">Bus</th>
-                    <th scope="col">Km acumulados</th>
-                    <th scope="col">Última lectura</th>
-                    <th scope="col">Recorrido del día</th>
-                    <th scope="col">Observación</th>
-                    <th scope="col" aria-label="Detalle" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.items.map((item) => (
-                    <tr
-                      key={item.padron}
-                      className={padron === item.padron ? 'selected' : undefined}
-                      onClick={() => openHistory(item.padron)}
-                    >
-                      <td>
-                        <button
-                          id={`mileage-${item.padron}`}
-                          className="data-output-row-trigger"
-                          disabled={busy}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            openHistory(item.padron);
-                          }}
-                        >
-                          <strong>Padrón {item.padron}</strong>
-                        </button>
-                        {item.family && <small>{item.family}</small>}
-                      </td>
-                      <td>
-                        <strong>
-                          {item.accumulated_km == null
-                            ? '—'
-                            : `${kilometers(item.accumulated_km)} km`}
-                        </strong>
-                      </td>
-                      <td>{date(item.reading_date)}</td>
-                      <td>
-                        <Distance value={item.distance_km} />
-                      </td>
-                      <td>
-                        <span className={`mileage-observation ${item.observation}`}>
-                          {observations[item.observation]}
-                        </span>
-                      </td>
-                      <td>
-                        <ChevronRight size={17} aria-hidden="true" />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <Empty
-              title={data.total ? 'Esta página no tiene buses' : 'No hay buses con estos filtros'}
-            />
-          )}
-          <Pages
-            {...data}
-            label="Páginas de buses"
-            onChange={(value) => filter({ offset: String(value) })}
-          />
-        </section>
-      )}
+      <MileageFilterFields values={filters} families={list.data?.families} filter={filterMileage} />
+      <MileageListState list={list} queryError={queryError} busy={busy} padron={padron} />
       {padron && resolved && !invalidCalculation && (
         <History
           key={`${resolved}:${padron}`}
           padron={padron}
           calculation={resolved}
           offset={historyOffset}
-          close={() => update({ mileagePadron: '', mileageHistoryOffset: '' })}
-          paginate={(value) => update({ mileageHistoryOffset: String(value) })}
+          close={() => updateMileageLocation({ mileagePadron: '', mileageHistoryOffset: '' })}
+          paginate={(value) => updateMileageLocation({ mileageHistoryOffset: String(value) })}
         />
       )}
     </section>

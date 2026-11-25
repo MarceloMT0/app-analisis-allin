@@ -166,3 +166,33 @@ test('history distinguishes an empty import from an out-of-range page', async ({
   await expect(dialog.getByText('BD_Kilometraje_Allin.xlsx', { exact: true })).toBeVisible();
   await expect(dialog.getByRole('list')).toHaveCount(0);
 });
+
+test('a malformed publication and a reversed date range leave kilometraje disabled until corrected', async ({
+  page,
+}) => {
+  await mileageFixture(page);
+  const reads: URL[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === '/analisis/kilometraje') reads.push(url);
+  });
+  await page.goto(`${root}?mileageCalculation=removed`);
+  await expect(
+    page.getByText('La versión indicada no es válida. Actualiza los datos.'),
+  ).toBeVisible();
+  expect(reads).toHaveLength(0);
+  await page.getByRole('button', { name: 'Actualizar datos', exact: true }).click();
+  await expect(page.getByRole('table')).toContainText('Padrón 805');
+  await expect(page).toHaveURL(new RegExp(`mileageCalculation=${first}`));
+
+  reads.length = 0;
+  await page.goto(`${root}?mileageCalculation=${first}&dateFrom=2026-10-28&dateTo=2026-10-01`);
+  await expect(
+    page.getByText('La fecha inicial no puede ser posterior a la fecha final.'),
+  ).toBeVisible();
+  expect(reads).toHaveLength(0);
+  await page.getByLabel('Última lectura hasta', { exact: true }).fill('2026-10-28');
+  await expect(page.getByRole('table')).toContainText('Padrón 805');
+  expect(reads.at(-1)?.searchParams.get('date_from')).toBe('2026-10-28');
+  expect(reads.at(-1)?.searchParams.get('date_to')).toBe('2026-10-28');
+});
