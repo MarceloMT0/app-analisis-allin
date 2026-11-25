@@ -12,9 +12,10 @@ from statistics import median
 from allin_core.analysis import AnalysisMovement
 from allin_core.erp_events import resolve_historical_event_condition
 from allin_core.identifiers import normalize_identifier
+from allin_core.liquid_consumption import gallon_factor
 from allin_core.preventive_status import normalize_family
 
-REPEATED_OUTPUTS_RULES_VERSION = "repeated-outputs-v4"
+REPEATED_OUTPUTS_RULES_VERSION = "repeated-outputs-v5"
 REPEATED_OUTPUT_SEVERITY_ORDER = ("critical", "high", "medium", "review")
 NORMAL_WINDOW_DAYS = 20
 MIN_MEDIAN_EVENTS = 10
@@ -33,6 +34,7 @@ class OutputQuotaPolicy:
     tolerance_percent: float = 0.0
     minimum_samples: int = MIN_MEDIAN_EVENTS
     version: int | None = None
+    convert_volume_units: bool = False
 
     @property
     def effective_limit(self) -> float | None:
@@ -380,9 +382,9 @@ def _fixed_quota_cases(
 
 
 class _LiquidWindows:
-    def __init__(self, events, unit, window_km):
+    def __init__(self, events, quantities, window_km):
         self.events = events
-        self.unit = unit
+        self.quantities = quantities
         self.window_km = window_km
         points = sorted(
             (event.odometer_km, ordinal)
@@ -405,7 +407,7 @@ class _LiquidWindows:
         for ordinal in sorted(self.ordinals[start:end]):
             item = self.events[ordinal]
             if (item.movement_date, item.work_order) <= cutoff:
-                if item.unit == self.unit and item.quantity is not None:
+                if id(item) in self.quantities:
                     valid.append(item)
                 else:
                     invalid.append(item)
@@ -413,10 +415,23 @@ class _LiquidWindows:
 
 
 class _LiquidFleet:
-    def __init__(self, fleet_events, unit, window_km):
+    def __init__(self, fleet_events, unit, window_km, convert_volume_units):
         self.timeline = sorted(
             fleet_events, key=lambda item: (item.movement_date, item.work_order, item.padron)
         )
+        target_factor = gallon_factor(unit) if convert_volume_units else None
+        factors = {unit: 1.0}
+        if target_factor is not None:
+            for source_unit in {event.unit for event in fleet_events} - {unit}:
+                source_factor = gallon_factor(source_unit)
+                if source_factor is not None:
+                    factors[source_unit] = float(source_factor / target_factor)
+        # Keep source events intact for evidence and convert each volume only once.
+        self.quantities = {
+            id(event): event.quantity * factors[event.unit]
+            for event in fleet_events
+            if event.quantity is not None and event.unit in factors
+        }
         by_vehicle = defaultdict(list)
         for event in fleet_events:
             by_vehicle[event.padron].append(event)
@@ -424,18 +439,17 @@ class _LiquidFleet:
         self.totals = {}
         for padron, events in by_vehicle.items():
             events.sort(key=lambda item: (item.movement_date, item.work_order))
-            windows = _LiquidWindows(events, unit, window_km)
+            windows = _LiquidWindows(events, self.quantities, window_km)
             self.windows[padron] = windows
             for event in events:
                 if (
                     event.odometer_km is None
                     or event.odometer_km <= 0
-                    or event.quantity is None
-                    or event.unit != unit
+                    or id(event) not in self.quantities
                 ):
                     continue
                 valid, _ = windows.at(event)
-                self.totals[event.key] = sum(item.quantity or 0 for item in valid)
+                self.totals[event.key] = sum(self.quantities[id(item)] for item in valid)
 
 
 def _liquid_cases(
@@ -484,7 +498,7 @@ def _liquid_cases(
     for (padron, _), vehicle_events in by_vehicle.items():
         windows = fleet.windows[padron]
         if windows.events != vehicle_events:
-            windows = _LiquidWindows(vehicle_events, unit, policy.window_km)
+            windows = _LiquidWindows(vehicle_events, fleet.quantities, policy.window_km)
         for current in vehicle_events:
             if current.odometer_km is None or current.odometer_km <= 0:
                 cases.append(
@@ -496,7 +510,7 @@ def _liquid_cases(
                     )
                 )
                 continue
-            if current.quantity is None or current.unit != unit:
+            if id(current) not in fleet.quantities:
                 cases.append(
                     _quality_case(
                         current,
@@ -524,6 +538,7 @@ def _liquid_cases(
                 review.events = valid
                 review.event_count = len(valid)
                 review.quantity_total = total
+                review.unit = unit
                 review.window_km = policy.window_km
                 review.tolerance_percent = policy.tolerance_percent
                 review.median_scope = scope
@@ -586,6 +601,7 @@ def _liquid_cases(
                     review.events = valid + invalid
                     review.event_count = len(review.events)
                     review.quantity_total = total
+                    review.unit = unit
                     review.median_quantity = usual
                     review.median_scope = scope
                     review.median_sample_count = sample_count
@@ -632,7 +648,7 @@ def build_repeated_output_cases(
         policy = policies[key]
         if policy.policy_type == "liquid":
             unit = _normalized(policy.unit)
-            fleet_key = key[1], unit, policy.window_km
+            fleet_key = key[1], unit, policy.window_km, policy.convert_volume_units
             if fleet_key not in liquid_fleets:
                 fleet_events = [
                     event
@@ -640,9 +656,12 @@ def build_repeated_output_cases(
                     if policies[other_key].policy_type == "liquid"
                     and other_key[1] == key[1]
                     and _normalized(policies[other_key].unit) == unit
+                    and policies[other_key].convert_volume_units == policy.convert_volume_units
                     for event in other_events
                 ]
-                liquid_fleets[fleet_key] = _LiquidFleet(fleet_events, unit, policy.window_km)
+                liquid_fleets[fleet_key] = _LiquidFleet(
+                    fleet_events, unit, policy.window_km, policy.convert_volume_units
+                )
             cases.extend(_liquid_cases(selected, policy, liquid_fleets[fleet_key]))
         else:
             cases.extend(_fixed_quota_cases(selected, policy))

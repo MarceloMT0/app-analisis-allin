@@ -1,5 +1,7 @@
+from dataclasses import replace
 from datetime import date, timedelta
 
+import pytest
 from allin_core import AnalysisMovement, OutputQuotaPolicy, build_repeated_output_cases
 
 
@@ -190,6 +192,34 @@ def test_liquid_falls_back_to_fleet_and_excludes_current_bus() -> None:
     )
     assert alert.median_scope == "fleet"
     assert alert.median_sample_count == 10
+
+
+def test_general_liquid_policy_converts_volume_and_preserves_original_evidence() -> None:
+    common = {"component": "ACEITE MOTOR", "odometer": 100_000}
+    rows = [
+        movement(-3, padron="B1", unit="LTR", quantity=3.785411784, **common),
+        movement(-2, padron="B2", unit="GLN", quantity=1, **common),
+        movement(-1, padron="B3", unit="L", quantity=3.785411784, **common),
+        movement(0, unit="LTR", quantity=7.570823568, **common),
+        movement(1, unit="UND", quantity=2, **common),
+    ]
+    legacy = replace(policy("liquid"), unit="GLN", minimum_samples=3)
+    current = replace(legacy, convert_volume_units=True)
+
+    cases = [case for case in build_repeated_output_cases(rows, [current]) if case.padron == "564"]
+    alert = next(case for case in cases if case.case_type == "LIQUID_OVERUSE")
+    assert alert.unit == "GLN"
+    assert alert.quantity_total == pytest.approx(2)
+    assert alert.median_quantity == pytest.approx(1)
+    assert alert.median_sample_count == 3
+    assert alert.events[0].unit == "LTR"
+    assert alert.events[0].quantity == 7.570823568
+    assert any(
+        case.reason_code == "LIQUID_UNIT_NOT_COMPARABLE" and case.unit == "UND" for case in cases
+    )
+    assert not any(
+        case.case_type == "LIQUID_OVERUSE" for case in build_repeated_output_cases(rows, [legacy])
+    )
 
 
 def test_liquid_requires_distinct_other_buses_and_strict_km_window() -> None:

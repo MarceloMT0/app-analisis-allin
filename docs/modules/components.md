@@ -244,6 +244,11 @@ instalado. Esta seleccion es explicita: el calculo no decide que algo es liquido
 palabras como aceite.
 La inicializacion controlada de los componentes liquidos ya confirmados se puede previsualizar y
 aplicar con `scripts/seed_liquid_analysis_policies.py`; nunca modifica Excel y audita cada alta.
+El control general de **Líquidos** se aplica a todas las familias, incluidas las que se
+incorporen después, y desplaza las configuraciones anteriores por familia. Salidas
+repetidas convierte litros y galones reconocidos a la unidad configurada para calcular
+los acumulados y conserva la cantidad y unidad ERP en la evidencia. La inicialización
+histórica omite los componentes que ya tienen un control general.
 
 Para ayudar a clasificar, el detalle consulta la columna `Descripcion` de las Salidas ERP
 del lote publicado para el codigo seleccionado. Muestra cada variante distinta, la cantidad
@@ -595,11 +600,12 @@ consumo. Las publicaciones anteriores conservan sus mínimos originales.
 ## Frecuencias y excepciones técnicas (DEC-071)
 
 Productos y uso concentra nombre/sistema, variantes, códigos y compatibilidad.
-Frecuencias replica el HTML v12: general arriba, variantes apiladas y «Añadir excepción»
-dentro de cada variante. Se eligen características, valores y kilometraje, sin crear
-subvariantes. El orden es excepción técnica coincidente > variante > general > respaldo
-anterior. Usar general conserva las excepciones. Datos desconocidos relevantes quedan
-pendientes; reglas superpuestas se rechazan. Hay simulación opcional por vehículo y
+Frecuencias muestra la general arriba y las variantes debajo. «Añadir excepción» está
+disponible en ambos niveles. Se eligen características, valores y kilometraje. Primero
+se evalúan las excepciones técnicas de variante, luego los valores explícitos de código
+o variante y después la excepción general, la frecuencia general y el respaldo.
+Usar general conserva las excepciones. Los datos desconocidos relevantes quedan
+pendientes y las reglas superpuestas se rechazan. Hay simulación opcional por vehículo y
 paginación usando el evaluador del worker, sin conceder compatibilidad.
 
 Los ajustes antiguos por código se conservan en un apartado secundario restaurable;
@@ -607,6 +613,14 @@ el editor no crea más. Guardar conserva versión/auditoría y publica mediante 
 El progreso v5 y la proyección consumen frecuencia por padrón/código; las publicaciones
 históricas anteriores permanecen inmutables. No se cargan los valores ficticios del HTML.
 Ver DEC-071 y API. Esta estructura sustituye la edición por código de DEC-067.
+
+## Plan preventivo en la ficha (DEC-091)
+
+Seleccionar familia y MP muestra las actividades, los códigos y las cantidades de ese
+alcance. «Quitar del plan» y «Volver a incluir» conservan el detalle de las actividades.
+«Asociar actividad» permite usar una actividad existente de esa familia o crear una nueva.
+Seleccionar el código, la cantidad cuando sea un cambio y uno o varios MP. Al guardar
+se actualiza el plan consultable y se programa la publicación de los cálculos derivados.
 
 
 ## Frecuencias integradas (DEC-073)

@@ -116,7 +116,7 @@ build_vehicle_component_sheet = timed_phase("vehicle_sheets")(build_vehicle_comp
 
 
 CALCULATION_TYPE = "preventive_status"
-RULES_VERSION = "preventive-status-v3"
+RULES_VERSION = "preventive-status-v4"
 INSERT_CHUNK_SIZE = 500
 LOCAL_ACTOR_ID = UUID("00000000-0000-0000-0000-000000000001")
 
@@ -869,6 +869,27 @@ def calculate_preventivos(
                 master_rows,
                 component_classifications,
             )
+            from allin_core.component_plan import (
+                ComponentPlanSetting,
+                apply_component_plan_settings,
+            )
+
+            plan_rows = apply_component_plan_settings(
+                plan_rows,
+                master_rows,
+                component_classifications,
+                (
+                    ComponentPlanSetting(
+                        row["id"],
+                        *operation_subjects[str(row["subject_id"])],
+                        row["family"],
+                        row["maintenance_type"],
+                        row["mode"],
+                        row["items"],
+                    )
+                    for row in frozen_operations.get("operation_component_plan_settings", [])
+                ),
+            )
             component_frequencies = [
                 CoreComponentFrequency(
                     component=row.component,
@@ -958,6 +979,15 @@ def calculate_preventivos(
             }
             change_master_rows = apply_component_minimums(master_rows, configured_minimums)
             catalog = build_package_catalog(plan_rows, change_master_rows)
+            consumption_defaults = workspace_consumption(session, operations_cutoff_at)
+            family_quota_rows = select(RepeatedOutputQuotaPolicy).where(
+                RepeatedOutputQuotaPolicy.is_active.is_(True),
+                RepeatedOutputQuotaPolicy.updated_at <= operations_cutoff_at,
+            )
+            if consumption_defaults:
+                family_quota_rows = family_quota_rows.where(
+                    RepeatedOutputQuotaPolicy.component.not_in(list(consumption_defaults))
+                )
             output_quota_policies = [
                 CoreOutputQuotaPolicy(
                     component=row.component,
@@ -972,16 +1002,7 @@ def calculate_preventivos(
                     minimum_samples=row.minimum_samples,
                     version=row.version,
                 )
-                for row in session.scalars(
-                    select(RepeatedOutputQuotaPolicy).where(
-                        RepeatedOutputQuotaPolicy.is_active.is_(True),
-                        RepeatedOutputQuotaPolicy.updated_at <= operations_cutoff_at,
-                    )
-                )
-            ]
-            consumption_defaults = workspace_consumption(session, operations_cutoff_at)
-            output_quota_policies = [
-                p for p in output_quota_policies if p.component not in consumption_defaults
+                for row in session.scalars(family_quota_rows)
             ]
             for component, policy in consumption_defaults.items():
                 if policy["policy_type"] == "pieces":
@@ -991,6 +1012,7 @@ def calculate_preventivos(
                         CoreOutputQuotaPolicy(
                             component=component,
                             family=family,
+                            convert_volume_units=policy["policy_type"] == "liquid",
                             **{
                                 key: value
                                 for key, value in policy.items()
@@ -1478,7 +1500,6 @@ def calculate_preventivos(
                     component_context,
                     master_rows,
                     fleet_identity,
-                    vehicle_sheets,
                     output_quota_policies,
                     get_sales(),
                 )
@@ -1503,23 +1524,12 @@ def calculate_preventivos(
                         for p in output_quota_policies
                     ),
                     fleet_identity,
-                    {
-                        p: [
-                            (c, s)
-                            for c, s in scopes
-                            if (
-                                normalize_identifier(c).upper(),
-                                normalize_family(fleet_identity[p][3]),
-                            )
-                            in liquid_families
-                        ]
-                        for p, scopes in sheet_scopes.items()
-                    },
                     cutoff,
                 ),
                 calculate_liquid_consumption,
                 product="liquid_consumption",
                 reuse_value={},
+                rule_functions=(prepare_facts,),
             )
             # Progress is used in Ficha. Projection uses the plan fields and warnings,
             # including any warning that changed when the recognized change changed.
@@ -1925,6 +1935,7 @@ def _run_next_job(database_url: str) -> PreventiveCalculationResult | Compatibil
         job_id = job.id
         batch_id = job.effective_batch_id
         job_type = job.job_type
+        trigger = job.trigger_entity_type
 
     try:
         if job_type == "component_compatibility":
@@ -1934,7 +1945,9 @@ def _run_next_job(database_url: str) -> PreventiveCalculationResult | Compatibil
         elif job_type == "operational_alerts":
             from allin_worker.operational_alerts import calculate_alerts
 
-            result = calculate_alerts(database_url, batch_id)
+            result = calculate_alerts(
+                database_url, batch_id, reuse=trigger in ("source_request", "publication")
+            )
         elif job_type == "stock_coverage":
             from allin_worker.stock import calculate_stock
 

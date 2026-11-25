@@ -118,6 +118,13 @@ de consumo tambien cubren familias de flota incorporadas despues. La compatibili
 actual (`component-compatibility-v3`) puede heredarse del componente sin crear politicas
 propias artificiales por cada codigo.
 
+DEC-091 guarda la edición de actividades en `operation_component_plan_settings`, con
+identidad por componente, sistema, familia y MP. El núcleo aplica el ajuste a las filas
+efectivas del plan para el catálogo, las listas de ejecución y el worker. Los códigos,
+las cantidades y el orden de los demás MP se conservan. El worker congela los ajustes
+antes de construir paquetes y proyección. La misma decisión añade excepciones técnicas
+a la frecuencia general mediante el diccionario versionado del workspace.
+
 
 ## Consultas y rendimiento (DEC-068)
 

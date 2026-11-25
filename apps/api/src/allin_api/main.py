@@ -17,6 +17,7 @@ from allin_api.routes.alerts import router as alerts_router
 from allin_api.routes.analysis import router as analysis_router
 from allin_api.routes.compatibility import router as compatibility_router
 from allin_api.routes.compatibility import technical_router
+from allin_api.routes.component_plan import router as component_plan_router
 from allin_api.routes.component_workspace import router as workspace_router
 from allin_api.routes.components import router as components_router
 from allin_api.routes.excel_imports import router as excel_import_router
@@ -47,6 +48,7 @@ app.include_router(excel_import_router)
 app.include_router(compatibility_router)
 app.include_router(technical_router)
 app.include_router(workspace_router)
+app.include_router(component_plan_router)
 app.include_router(components_router)
 app.include_router(ficha_router)
 app.include_router(interventions_router)

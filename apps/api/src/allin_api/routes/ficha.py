@@ -28,6 +28,7 @@ from allin_core import (
     normalize_identifier,
 )
 from allin_core.component_code_usage import empty_code_usage
+from allin_core.preventive_status import overdue_special_progress
 from allin_core.text_search import text_search
 from allin_persistence import (
     CalculationRun,
@@ -160,6 +161,7 @@ def _vehicle_read(
         preventive_state=result.display_state if result else None,
         next_maintenance_type=result.next_maintenance_type if result else None,
         remaining_km=_rounded_optional(result.remaining_km) if result else None,
+        overdue_special=overdue_special_progress(result) if result else None,
         component_attention_count=(
             _attention_count(result.vehicle_component_sheet) if result else 0
         ),

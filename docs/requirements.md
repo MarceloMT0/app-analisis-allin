@@ -249,7 +249,7 @@ son explicitas y versionadas; no conceden equivalencia, sustitucion ni frecuenci
 
 ## Analisis: salidas repetidas
 
-- `repeated-outputs-v4` conserva la deteccion de v3 y aplica la condicion de DEC-058 al
+- `repeated-outputs-v5` conserva la detección y aplica la condición de DEC-058 al
   consolidar fecha, OT, padron, componente y sistema. Una politica explicita
   de liquido o unidades instaladas reemplaza la regla ordinaria para esa familia y componente.
 - En piezas ordinarias, se compara cada par de eventos consecutivos. Se marca cada codigo instalado
@@ -266,15 +266,15 @@ son explicitas y versionadas; no conceden equivalencia, sustitucion ni frecuenci
   del calculo. Consumo permite guardar un control general por componente, aplicable tambien a
   futuras familias; hasta hacerlo se conservan las politicas anteriores por familia y se
   consultan sus diferencias. Todos los codigos asociados cuentan juntos.
-- Para cada salida de liquido se acumula la misma unidad del padron en los 15.000 km anteriores.
-  El borde exacto queda fuera. Para cada OT se usa una mediana de por lo menos 10 *otros buses*
-  validos de la familia, con un valor por bus. Si faltan, se usa la flota con el mismo minimo,
-  excluyendo siempre el bus evaluado. Se usa el ultimo acumulado valido de cada bus hasta la OT.
-  Al alcanzar el 120 % de esa referencia se publica un caso por OT alertada. Preventivo,
-  correctivo y relleno cuentan igual; la alerta expresa revision, no un error confirmado.
+- Para cada salida de líquido se acumula el volumen del padrón en el recorrido configurado.
+  El borde exacto queda fuera. Para cada OT se usa la mediana del último acumulado válido
+  de otros buses de la familia. Si faltan, se usa la flota con el mismo mínimo, excluyendo
+  siempre al padrón evaluado. Al alcanzar la referencia más su tolerancia se publica un caso
+  de revisión por OT. Preventivo, correctivo y relleno cuentan igual.
 - Los valores provisionales de capacidad instalada siguen pendientes de validacion fisica.
-- No se convierten unidades ni se inventan kilometrajes, cantidades o referencias insuficientes.
-  Esos casos se publican como Revisar.
+- El control general de líquidos convierte litros y galones reconocidos a su unidad de
+  evaluación y conserva la evidencia original. Las unidades incompatibles y los datos
+  insuficientes se muestran en Revisar.
 
 ## Preventivos: MP extraordinarios
 
@@ -284,6 +284,9 @@ son explicitas y versionadas; no conceden equivalencia, sustitucion ni frecuenci
   el MP de numero mayor.
 - Un MP extraordinario confirmado establece un punto de control y evita volver a proponer
   hitos anteriores. El ciclo ordinario continua desde el ultimo MP ordinario registrado.
+- En Programación y en la ficha del bus, un extraordinario vencido muestra el recorrido
+  desde el último MP registrado. El hito del plan determina qué MP está pendiente.
+  Sin kilometraje aplicable al último MP, el recorrido se presenta sin dato.
 
 ## Preventivos: engrase ERP (pendiente de implementar)
 
@@ -297,15 +300,22 @@ son explicitas y versionadas; no conceden equivalencia, sustitucion ni frecuenci
 - Fuentes visibles: `Incluido en MP` o `Probable por salida ERP`.
 - Una salida ERP es evidencia probable, no confirmacion fisica del trabajo.
 
-## Proyeccion preventiva: primer corte
+## Proyección preventiva
 
-- El worker publica junto al estado preventivo un snapshot `preventive-projection-v1` para 90 dias. API y web lo consultan sin recalcular.
+- El worker publica junto al estado preventivo `preventive-projection-v2` para 90 días.
+  API y web consultan la publicación del cálculo.
 - Proyecta solo el siguiente MP de cada bus operativo con ancla y kilometraje validos. Usa el promedio diario de hasta 90 dias de lecturas continuas, con al menos 60 dias y ultima lectura no mayor a 7 dias. Un MP vencido se situa en la fecha de corte.
-- Suma las cantidades del paquete del siguiente MP por codigo y unidad. El codigo reparado `.R` se convierte a `.N` solo si existe una coincidencia no ambigua en el maestro. Si no se resuelve, mantiene la cantidad bajo el codigo original con observacion y sin costo.
+- Selecciona un código nuevo, activo y compatible a partir de salidas netas previas del
+  padrón y luego de la flota, según componente y sistema exactos. La cantidad procede del
+  paquete del siguiente MP. Conserva las necesidades que requieren resolver código o unidad.
 - El costo usa el precio referencial disponible del codigo nuevo; las cantidades sin precio permanecen visibles y el costo conocido se presenta como parcial. No descuenta stock ni compras en transito.
-- La demanda historica de salidas ERP y las reglas de seleccion de codigo observadas abajo siguen pendientes en este corte.
+- La demanda histórica adicional complementa el MP y conserva las exclusiones y la evidencia
+  del respaldo. Ver [contrato vigente de Proyección](modules/proyeccion.md).
 
-## Proyeccion: causas raiz y demanda historica pendientes
+## Proyección: criterios de diagnóstico del diseño inicial
+
+La selección y el adicional vigentes se describen en el
+[contrato de Proyección](modules/proyeccion.md).
 
 - Un codigo del paquete MP puede proyectarse aunque `Activo en Ficha = NO`.
 - Separar `FAMILIA_SIN_SECUENCIA_MP`, `BUS_SIN_ULTIMO_MP` y `KM_ANCLA_ULTIMO_MP_INVALIDO`.
@@ -405,12 +415,20 @@ mínimos actuales sobre históricos.
 ## Frecuencias por características técnicas (DEC-071)
 
 Productos y uso es la autoridad de nombres, variantes, códigos y compatibilidad.
-Frecuencias presenta general, por variante y excepciones técnicas de cada variante,
-sin subvariantes ni nuevos ajustes por código. Coincidencia de excepción prevalece
-sobre variante y general; los ajustes anteriores se conservan durante la transición.
+Frecuencias presenta la general y la de variante, con excepciones técnicas en ambos
+niveles. La excepción de variante conserva su prioridad. La excepción general se aplica
+cuando se hereda la frecuencia general, respetando valores explícitos de variante o código.
 Usar general conserva excepciones; los datos desconocidos relevantes no se suponen.
 Reglas superpuestas se rechazan; cada cambio mantiene versión, auditoría y publicación
 atómica. No se cargan frecuencias ficticias ni se modifican publicaciones históricas.
+
+## Plan del componente por familia y MP (DEC-091)
+
+Plan preventivo en la ficha permite quitar o volver a incluir un componente para la
+familia y el MP elegidos. También permite asociar una actividad de la familia o registrar
+una nueva, indicar el código, la cantidad para un cambio y los MP en que aplica. Allin
+guarda y audita el ajuste y solicita el recálculo. Excel y la clasificación conservan
+sus propios contratos.
 # Servidor de oficina y operacion diaria (DEC-072)
 
 Oficina aloja BD, API, worker y web en Windows x64 dentro de la LAN; desarrollo usa
@@ -451,9 +469,13 @@ insuficientes. Incluye cambios y rellenos ERP;
 no incorpora confirmaciones MP. Litros y sus abreviaturas reconocidas se convierten
 a galones US (1 GLN = 3,785411784 L) antes de comparar. Los originales se conservan;
 unidades desconocidas no se interpretan como volumen. Familia y flota se comparan
-mediante promedios de otros buses con ventana completa, incluyendo ceros válidos
-y respetando el mínimo de muestra configurado. Datos inciertos no producen tasas
+mediante promedios de otros buses con ventana completa, incluyendo ceros válidos.
+Familia requiere 4 buses comparables en total y Flota usa su mínimo de muestra
+configurado. Datos inciertos no producen tasas
 ni posiciones ficticias. La evidencia conserva OT, código, descripción y origen.
+En esta evaluación, un día sin registro aporta 0 km. Se evalúan los padrones de
+las familias cubiertas por el control de líquidos vigente. En una ventana válida,
+la ausencia de salidas netas atribuibles aporta 0 GLN.
 Los hechos diarios y sus referencias pertenecen a una publicación atómica del
 worker; la API no reconstruye fuentes. Consultar el contrato de Ficha para calidad,
 precedencia de publicación y diferencias con la tasa histórica entre salidas.

@@ -1,5 +1,10 @@
 import { expect, test, type Page } from './officeFixture';
 
+const components = [
+  { component: 'ALTERNADOR', system: 'ELÉCTRICO' },
+  { component: 'ABRAZADERA QA', system: '' },
+];
+
 async function fixture(page: Page, outputInterval = false) {
   const writes: string[] = [];
   await page.route('**/analisis/vida-historica**', async (route) => {
@@ -9,6 +14,21 @@ async function fixture(page: Page, outputInterval = false) {
       return route.fulfill({ status: 405 });
     }
     const url = new URL(route.request().url());
+    const component = url.searchParams.get('component');
+    const system = url.searchParams.get('system');
+    const selected = components.find(
+      (item) => item.component === component && item.system === system,
+    );
+    if (component && system === null)
+      return route.fulfill({
+        status: 422,
+        json: { detail: 'Selecciona componente y sistema juntos.' },
+      });
+    if (component && !selected)
+      return route.fulfill({
+        status: 404,
+        json: { detail: 'No hay historial publicado para ese componente y sistema.' },
+      });
     const summary = (condition = 'GLOBAL') => ({
       family: url.searchParams.get('family') || '',
       code: url.searchParams.get('code') || '',
@@ -84,14 +104,13 @@ async function fixture(page: Page, outputInterval = false) {
         },
       });
     }
-    const selected = url.searchParams.has('component');
     const condition = url.searchParams.get('condition') || 'GLOBAL';
     return route.fulfill({
       json: {
         rules_version: 'historical-life-v5',
         selection_required: !selected,
-        component: selected ? 'ALTERNADOR' : '',
-        system: selected ? 'ELÉCTRICO' : '',
+        component: selected?.component ?? '',
+        system: selected?.system ?? '',
         summary: summary(condition),
         comparisons: ['GLOBAL', 'NUEVO', 'REPARADO'].map((c) => summary(c)),
         items: selected
@@ -110,7 +129,7 @@ async function fixture(page: Page, outputInterval = false) {
         offset: 0,
         limit: 30,
         minimum_intervals: 4,
-        component_options: [{ component: 'ALTERNADOR', system: 'ELÉCTRICO' }],
+        component_options: components,
         families: ['FAMILIA QA'],
         codes: ['ALT.N', 'ALT.R'],
         condition,
@@ -125,6 +144,35 @@ async function fixture(page: Page, outputInterval = false) {
   return writes;
 }
 
+test('selects a component without a system and opens its interval evidence', async ({ page }) => {
+  await fixture(page);
+  await page.goto('/app/flota/estado-piezas/historico');
+  const picker = page.getByRole('button', { name: 'Componente controlado', exact: true });
+  await picker.click();
+  await page.getByRole('option', { name: 'ABRAZADERA QA' }).click();
+  await expect(picker).toContainText('ABRAZADERA QA');
+  await expect(page.getByRole('heading', { name: 'Por familia', exact: true })).toBeVisible();
+  expect(new URL(page.url()).searchParams.get('system')).toBe('');
+  await page.getByRole('button', { name: 'Ver todos los intervalos', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Intervalos · ABRAZADERA QA' })).toContainText(
+    'OT-INICIO',
+  );
+});
+
+test('an invalid history link still lets the user choose a different component', async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.goto('/app/flota/estado-piezas/historico?component=OBSOLETO&system=OTRO');
+  const error = page.getByText('No hay historial publicado para ese componente y sistema.');
+  await expect(error).toHaveCount(1);
+  const picker = page.getByRole('button', { name: 'Componente controlado', exact: true });
+  await picker.click();
+  await page.getByRole('option', { name: /ALTERNADOR/ }).click();
+  await expect(page.getByRole('heading', { name: 'Por familia', exact: true })).toBeVisible();
+  await expect(error).toHaveCount(0);
+});
+
 test('canonical history preserves filters and opens excluded evidence with keyboard', async ({
   page,
 }) => {
@@ -137,7 +185,7 @@ test('canonical history preserves filters and opens excluded evidence with keybo
   await page.goto('/app/analisis/vida-historica');
   await expect(page).toHaveURL(/\/app\/flota\/estado-piezas\/historico/);
   await expect(
-    page.getByRole('heading', { name: 'Histórico por intervalos', level: 1 }),
+    page.getByRole('heading', { name: 'Vida histórica de componentes', level: 1 }),
   ).toBeVisible();
   await expect(page.getByText('Elige un componente para comenzar')).toBeVisible();
   expect(reads.filter((url) => url.searchParams.has('calculation_id'))).toHaveLength(0);
@@ -180,7 +228,7 @@ test('canonical history and nested interval evidence fit narrow screens', async 
   for (const width of [1440, 1024, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(
-      page.getByRole('heading', { name: 'Histórico por intervalos', level: 1 }),
+      page.getByRole('heading', { name: 'Vida histórica de componentes', level: 1 }),
     ).toBeVisible();
     await page.getByRole('button', { name: 'Ver todos los intervalos', exact: true }).click();
     const list = page.getByRole('dialog', { name: 'Intervalos · ALTERNADOR', exact: true });

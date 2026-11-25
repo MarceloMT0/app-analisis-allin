@@ -25,9 +25,8 @@ El worker elige la última fecha común que tenga al menos 20 registros de Salid
 20 de Kilometraje. El corte configurado en `FECHA_CORTE` actúa como límite superior:
 si indica una fecha anterior, se respeta. Si no existe una fecha común con ese mínimo,
 el cálculo falla sin sustituir ni publicar resultados incompletos. Así el corte no
-avanza más allá de la cobertura real de las fuentes. En el lote vigente, la fecha es
-el 28 oct. 2026: 263 registros de Salidas y 309 lecturas de Kilometraje asociadas a
-padrones de la flota.
+avanza más allá de la cobertura real de las fuentes. El corte vigente se consulta
+en el resumen de Proyección y la cobertura por fuente en Estado de publicaciones.
 
 Los resultados y entradas congeladas pertenecen a la publicación preventiva; las
 lecturas no combinan versiones. Cambios efectivos en historial, Catálogo, actividad,

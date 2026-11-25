@@ -482,6 +482,7 @@ class ComponentHistoryRead(BaseModel):
         "variant_keywords",
         "component_workspace",
         "minimum_quantity",
+        "component_plan",
     ]
     entity_id: str
     action: str

@@ -191,7 +191,7 @@ test('campaign wildcard searches reset only their pages; work detail returns to 
   expect(writes).toHaveLength(0);
 });
 
-test('campaign reuses protected shared form and refreshes after intercepted execution', async ({
+test('campaign registers a preselected bus with the template in the compact form', async ({
   page,
 }) => {
   const { reads, writes } = await mockCampaigns(page);
@@ -202,17 +202,21 @@ test('campaign reuses protected shared form and refreshes after intercepted exec
     .click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('combobox', { name: 'Padrón', exact: true })).toContainText('805');
+  await expect(dialog.getByLabel('Kilometraje al intervenir')).toHaveValue('10000');
+  await expect(dialog.getByText('Se aplicarán los 2 trabajos de la campaña.')).toBeVisible();
   await expect(
     dialog.getByRole('combobox', { name: 'Componente controlado', exact: true }),
-  ).toHaveCount(2);
+  ).toHaveCount(0);
+  expect(reads.some((entry) => entry.includes('/frecuencias?'))).toBe(false);
   const before = reads.length;
-  await dialog.getByRole('button', { name: 'Registrar campaña', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Registrar padrón', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   expect(writes).toHaveLength(1);
   expect(writes[0].body).toMatchObject({
     campaign_id: id,
     campaign_version: 1,
-    vehicles: [{ padron: '805' }],
+    vehicles: [{ padron: '805', odometer_km: 10000 }],
+    items: campaign.items,
   });
   await expect.poll(() => reads.length).toBeGreaterThan(before);
   await expect(page.locator('.campaign-bus.is-open')).toBeVisible();

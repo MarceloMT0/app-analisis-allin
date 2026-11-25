@@ -56,10 +56,15 @@ class WorkspaceChange(BaseModel):
             return self
         if not self.system.strip():
             raise ValueError("Selecciona el sistema del componente.")
-        if self.action == "frequency_exceptions" and (
-            self.scope != "variant" or not self.variant_id or not self.variant_expected_version
-        ):
-            raise ValueError("Selecciona la variante y su versión vigente.")
+        if self.action == "frequency_exceptions":
+            if self.scope == "variant" and (
+                not self.variant_id or not self.variant_expected_version
+            ):
+                raise ValueError("Selecciona la variante y su versión vigente.")
+            if self.scope == "code" or (
+                self.scope == "component" and (self.variant_id or self.variant_expected_version)
+            ):
+                raise ValueError("Selecciona la frecuencia general o una variante.")
         if len({r.id for r in self.frequency_exceptions}) != len(self.frequency_exceptions):
             raise ValueError("Las excepciones necesitan identificadores distintos.")
         Declaration(
@@ -73,7 +78,7 @@ class WorkspaceChange(BaseModel):
 
 class FrequencyPreview(WorkspaceChange):
     action: Literal["frequency_exceptions"] = "frequency_exceptions"
-    scope: Literal["variant"] = "variant"
+    scope: Literal["component", "variant"] = "variant"
     code: str = Field(min_length=1, max_length=200)
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=25, ge=1, le=100)

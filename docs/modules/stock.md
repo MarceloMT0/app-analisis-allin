@@ -33,7 +33,8 @@ Los costos son referenciales conocidos y solo usan una base de precio verificabl
 Se preparan productos por horizonte y alcance Todos/depósito/depósito-sector,
 posiciones originales, necesidades e incidencias, y compatibilidad por bus de las
 alternativas. Índices por código y caché de evaluación evitan recorridos repetidos.
-`stock-coverage-v2` reconoce la escritura compacta del ERP (ocho dígitos y letra)
+`stock-coverage-v3-sites` conserva la lectura de la escritura compacta del ERP
+(ocho dígitos y letra)
 como el mismo identificador con puntos, conservando letra y original: `26040034N`
 se consulta como `2604.0034.N`. No rellena ceros ni cambia un reparado por nuevo;
 identificadores numéricos y otros formatos se conservan. Las publicaciones previas

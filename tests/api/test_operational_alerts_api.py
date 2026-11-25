@@ -188,6 +188,72 @@ def test_evidence_pagination_and_required_resolution_reason(alert_db):
     )
 
 
+def test_pending_live_and_pinned_alert_jobs_reuse_the_same_publication(alert_db, monkeypatch):
+    from allin_persistence.models import RecalculationJob
+    from allin_persistence.operational_alerts import enqueue_alerts, latest_run
+    from allin_persistence.performance_models import RecalculationTrigger
+    from allin_worker import operational_alerts
+    from allin_worker.calculate_preventivos import run_next_job
+
+    factory, url, batch, _ = alert_db
+    with factory() as session:
+        published_id = latest_run(session, "operational_alerts").id
+        source_id = latest_run(session, "preventive_status", batch).id
+        live = enqueue_alerts(session, batch, None, "source_request", uuid4())
+        live.not_before = datetime.now(UTC)
+        pinned = enqueue_alerts(session, batch, None, "publication", source_id, pinned=True)
+        job_ids = {live.id, pinned.id}
+        session.commit()
+
+    def unexpected_capture(*args, **kwargs):
+        pytest.fail("Una solicitud equivalente no debe volver a leer las observaciones.")
+
+    monkeypatch.setattr(operational_alerts, "capture", unexpected_capture)
+    for _ in job_ids:
+        result = run_next_job(url)
+        assert result.status == "reused"
+        assert result.calculation_run_id == published_id
+
+    with factory() as session:
+        jobs = list(
+            session.scalars(select(RecalculationJob).where(RecalculationJob.id.in_(job_ids)))
+        )
+        triggers = list(
+            session.scalars(
+                select(RecalculationTrigger).where(RecalculationTrigger.job_id.in_(job_ids))
+            )
+        )
+        assert {job.target_mode for job in jobs} == {"live", "pinned"}
+        assert all(
+            job.status == "completed" and job.calculation_run_id == published_id for job in jobs
+        )
+        assert {trigger.entity_type for trigger in triggers} == {"source_request", "publication"}
+        assert session.scalars(
+            select(CalculationRun.id).where(CalculationRun.calculation_type == "operational_alerts")
+        ).all() == [published_id]
+
+
+def test_automatic_alert_job_republishes_when_severity_rule_changes(alert_db):
+    from allin_persistence.operational_alerts import enqueue_alerts, latest_run
+    from allin_worker.calculate_preventivos import run_next_job
+
+    factory, url, batch, _ = alert_db
+    with factory() as session:
+        previous_id = latest_run(session, "operational_alerts").id
+        settings = session.get(OperationalAlertSettings, "global")
+        settings.thresholds = {**settings.thresholds, "overdue_percent": 200}
+        source_id = latest_run(session, "preventive_status", batch).id
+        enqueue_alerts(session, batch, None, "publication", source_id, pinned=True)
+        session.commit()
+
+    result = run_next_job(url)
+    assert result.status == "published"
+    assert result.calculation_run_id != previous_id
+    current = request("GET", "/alertas/resumen").json()
+    assert current["calculation_id"] == str(result.calculation_run_id)
+    assert current["counts"]["overdue"] == 0
+
+
 def test_failed_publication_rolls_back_episodes_and_keeps_previous(alert_db, monkeypatch):
     import allin_worker.operational_alerts as worker
 

@@ -11,13 +11,19 @@ from allin_contracts.liquid_consumption import (
     LiquidHistoryRead,
     LiquidOptionsRead,
     LiquidRankingRead,
+    LiquidRecentRankingRead,
+    LiquidRecentRead,
+    LiquidRecentVehicle,
 )
 from allin_core.liquid_consumption import (
     gallons,
     month_periods,
+    period_start,
+    rank_recent_activity,
 )
 from allin_core.text_search import text_search
 from allin_persistence import CalculationRun
+from allin_persistence.liquid_consumption import read_recent_outputs, read_recent_ranking
 from allin_persistence.liquid_models import LiquidOutputEvidence as Evidence
 from allin_persistence.products import product_run_id
 from allin_persistence.published_queries import get_payload
@@ -97,6 +103,7 @@ def ranking(
     unit: str = "GLN",
     family: Annotated[list[str] | None, Query()] = None,
     view: Literal["comparable", "review"] = "comparable",
+    sort: Literal["desc", "asc"] = "desc",
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
     query: Annotated[str, Query(max_length=100)] = "",
@@ -104,6 +111,7 @@ def ranking(
     source, metadata, liquid = selected(session, calculation_id, liquid_id, unit)
     validate_period(date_to, date_to, metadata)
     all_rows = window_rows(session, source, metadata, liquid, unit, date_to)
+    activity_from, all_rows = rank_recent_activity(all_rows, date_to)
     all_rows = select_liquid_windows(session, calculation_id, source, liquid_id, all_rows, site)
     start = min((r["window_start"] for r in all_rows if r["window_start"]), default=date_to)
     search = text_search(query)
@@ -116,10 +124,13 @@ def ranking(
     comparable = sum(r["status"] == "comparable" for r in filtered)
     review = len(filtered) - comparable
     rows = [r for r in filtered if r["status"] == view]
+    if sort == "asc" and view == "comparable":
+        rows.sort(key=lambda r: (r["rate_per_15000_km"], r["padron"]))
     return {
         "calculation_id": calculation_id,
         "date_from": start,
         "date_to": date_to,
+        "activity_from": activity_from,
         "items": rows[offset : offset + limit],
         "total": len(rows),
         "offset": offset,
@@ -147,6 +158,7 @@ def history(
     if not any(v["padron"] == padron for v in liquid["vehicles"]):
         raise HTTPException(404, "Padrón no relacionado con este líquido y unidad.")
     items = []
+    coverage_start = date.fromisoformat(metadata["coverage_start"])
     import calendar
 
     for start, end in month_periods(date_to, months):
@@ -154,15 +166,75 @@ def history(
         rows = select_liquid_windows(session, calculation_id, source, liquid_id, rows, site)
         if not rows:
             continue
+        row = rows[0]
         items.append(
             {
                 "date_from": start,
                 "date_to": end,
                 "partial": end.day < calendar.monthrange(end.year, end.month)[1],
-                "consumption": next(r for r in rows if r["padron"] == padron),
+                "no_distance_in_month": start >= coverage_start and row["no_distance_in_month"],
+                "consumption": row,
             }
         )
     return {"calculation_id": calculation_id, "padron": padron, "items": items}
+
+
+@router.get("/recientes/padrones", response_model=list[LiquidRecentVehicle])
+def recent_vehicles(session: DatabaseSession, calculation_id: UUID, liquid_id: str):
+    _, _, liquid = selected(session, calculation_id, liquid_id, "GLN")
+    return sorted(liquid["vehicles"], key=lambda v: v["padron"])
+
+
+def _recent_period(metadata, days):
+    end = date.fromisoformat(metadata["coverage_end"])
+    return max(date.fromisoformat(metadata["coverage_start"]), period_start(end, int(days))), end
+
+
+@router.get("/recientes/ranking", response_model=LiquidRecentRankingRead)
+def recent_ranking(
+    session: DatabaseSession,
+    calculation_id: UUID,
+    liquid_id: str,
+    days: Literal["7", "14"] = "14",
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    query: Annotated[str, Query(max_length=100)] = "",
+):
+    source, metadata, liquid = selected(session, calculation_id, liquid_id, "GLN")
+    start, end = _recent_period(metadata, days)
+    search = text_search(query)
+    rows = [
+        row
+        for row in read_recent_ranking(session, source, liquid, start, end)
+        if search.matches(row["padron"])
+    ]
+    return {
+        "calculation_id": calculation_id,
+        "date_from": start,
+        "date_to": end,
+        "items": rows[offset : offset + limit],
+        "total": len(rows),
+        "offset": offset,
+        "limit": limit,
+    }
+
+
+@router.get("/recientes/padrones/{padron}", response_model=LiquidRecentRead)
+def recent_outputs(
+    padron: str,
+    session: DatabaseSession,
+    calculation_id: UUID,
+    liquid_id: str,
+    days: Literal["7", "14"] = "14",
+):
+    source, metadata, liquid = selected(session, calculation_id, liquid_id, "GLN")
+    if not any(v["padron"] == padron for v in liquid["vehicles"]):
+        raise HTTPException(404, "Padrón no relacionado con este líquido y unidad.")
+    start, end = _recent_period(metadata, days)
+    return {
+        "calculation_id": calculation_id,
+        **read_recent_outputs(session, source, liquid, padron, start, end),
+    }
 
 
 @router.get("/padrones/{padron}/salidas", response_model=LiquidEvidenceRead)

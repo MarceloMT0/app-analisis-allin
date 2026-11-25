@@ -72,7 +72,7 @@ Ver [datos tecnicos, reglas e inicializacion de aceites](docs/modules/technical-
 Desde la raiz:
 
 ```powershell
-uv run pytest -q
+.\scripts\test_local.ps1
 uv run ruff check .
 uv run alembic check
 ```
@@ -88,6 +88,9 @@ npm run format:check
 ```
 
 Las pruebas Playwright usan respuestas simuladas. Los smoke tests de consulta real requieren la app encendida y mantienen capturas privadas fuera de Git.
+
+La [política de retención local](docs/retencion-local.md) cubre temporales de pruebas,
+copias de benchmarks y entregas.
 
 ## Mapa documental
 

@@ -23,6 +23,7 @@ from allin_persistence import (
     build_engine,
     build_session_factory,
 )
+from allin_persistence.component_workspace import workspace_consumption
 from sqlalchemy import func, select
 
 LIQUID_COMPONENTS = {
@@ -78,6 +79,7 @@ def run(*, apply: bool) -> dict:
                 (row.component, row.family)
                 for row in session.scalars(select(RepeatedOutputQuotaPolicy))
             }
+            general_controls = workspace_consumption(session)
             proposals = [
                 {
                     "component": component,
@@ -86,7 +88,7 @@ def run(*, apply: bool) -> dict:
                     "evidence_count": sum(value[1] for value in values),
                 }
                 for (component, family), values in sorted(candidates.items())
-                if (component, family) not in existing
+                if component not in general_controls and (component, family) not in existing
             ]
             summary = {
                 "mode": "apply" if apply else "preview",

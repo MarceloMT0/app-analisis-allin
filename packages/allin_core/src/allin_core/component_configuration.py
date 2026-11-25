@@ -9,6 +9,7 @@ from allin_core.component_management import (
     resolve_independent_component_frequency,
 )
 from allin_core.component_workspace import (
+    frequency_exception_levels,
     resolve_frequency,
     resolve_vehicle_frequency,
     uniform_frequency,
@@ -65,7 +66,10 @@ def current_component_configuration(item, settings, policy, fleet, labels, indep
         != (item.effective_component, item.effective_system)
     )
     variant = policy.get("variant_id") if policy and not stale else None
-    frequency_rules = settings.get("frequency_exceptions", {}).get(str(variant), [])
+    base, origin = resolve_frequency(settings, code, variant, item.frequency_km)
+    frequency_rules = [
+        rule for _, rules in frequency_exception_levels(settings, variant, origin) for rule in rules
+    ]
     changes = defaultdict(list)
     for usage in item.plan_usages:
         if "CAMBIO" in usage.activity_types:
@@ -75,7 +79,6 @@ def current_component_configuration(item, settings, policy, fleet, labels, indep
     required = bool(
         independent or resolve_frequency(settings, code, variant)[0] is not None or frequency_rules
     )
-    base, origin = resolve_frequency(settings, code, variant, item.frequency_km)
     if origin in {"existing", "undefined"} and independent and not changes:
         base, origin = resolve_independent_component_frequency(independent, code=code, family="")
         origin = "independent"

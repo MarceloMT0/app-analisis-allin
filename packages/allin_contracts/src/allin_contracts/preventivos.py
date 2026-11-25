@@ -20,6 +20,10 @@ class ImportBatchRead(BaseModel):
     published_at: datetime | None
 
 
+class OverdueSpecialRead(BaseModel):
+    distance_since_last_mp_km: int | None
+
+
 class VehicleSummary(BaseModel):
     padron: str
     plate: str | None
@@ -28,6 +32,7 @@ class VehicleSummary(BaseModel):
     preventive_state: str | None = None
     next_maintenance_type: str | None = None
     remaining_km: int | None = None
+    overdue_special: OverdueSpecialRead | None = None
     projected_date: date | None = None
     projection_issues: list[str] = Field(default_factory=list)
 

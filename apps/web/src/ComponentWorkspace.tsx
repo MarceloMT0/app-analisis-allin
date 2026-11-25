@@ -3,7 +3,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { AlertCircle, Check, GripVertical, LoaderCircle, Plus, Search } from 'lucide-react';
 import { api, date, type ControlledComponentDetail, type ControlledComponentPanel } from './api';
 import { DetailTabs, Empty, ErrorBox } from './ui';
-import { WorkspaceEditor, type Change, type Editor } from './ComponentLegacyEditor';
+import { WorkspaceEditor, type Change, type Editor } from './WorkspaceComponentEditor';
 import {
   CodeCompatibilityDialog,
   CodeCompatibilitySummary,
@@ -14,6 +14,7 @@ import {
 import { WorkspaceMenu } from './WorkspaceMenu';
 import { OilProposals } from './OilProposals';
 import { WorkspaceFrequencies } from './WorkspaceFrequencies';
+import { WorkspacePlan } from './WorkspacePlan';
 import { WorkspaceConsumption } from './WorkspaceConsumption';
 import { WorkspaceTracking } from './WorkspaceTracking';
 import { WorkspaceDialogs, type WorkspaceDialog } from './WorkspaceDialogs';
@@ -73,7 +74,9 @@ export function ComponentWorkspace({
         ? 'consumption'
         : section === 'configuracion'
           ? 'configuration'
-          : 'products'
+          : section === 'plan-preventivo'
+            ? 'plan'
+            : 'products'
     : localTab;
   function setTab(value: string, code?: string) {
     if (!page) {
@@ -89,7 +92,9 @@ export function ComponentWorkspace({
           ? 'control-salidas'
           : value === 'configuration'
             ? 'configuracion'
-            : 'productos',
+            : value === 'plan'
+              ? 'plan-preventivo'
+              : 'productos',
     );
     url.searchParams.delete('frequencyCode');
     url.searchParams.delete('frequencyFamily');
@@ -203,6 +208,7 @@ export function ComponentWorkspace({
         'components-history',
         'component-recent-outputs',
         'component-minimum-quantities',
+        'component-family-plans',
       ].map((key) => client.invalidateQueries({ queryKey: [key] })),
     );
     if (message) onSaved(message);
@@ -722,6 +728,7 @@ export function ComponentWorkspace({
               options={[
                 { value: 'products', label: 'Productos y uso' },
                 { value: 'frequencies', label: 'Frecuencias' },
+                { value: 'plan', label: 'Plan preventivo' },
                 { value: 'consumption', label: page ? 'Control de salidas' : 'Consumo' },
                 { value: 'configuration', label: 'Configuración' },
               ]}
@@ -745,7 +752,7 @@ export function ComponentWorkspace({
               </button>
             )}
             {!system && tab === 'products' && (
-              <button className="button secondary" onClick={() => setEditor({ type: 'name' })}>
+              <button className="button secondary" onClick={() => setEditor('name')}>
                 Definir sistema del componente
               </button>
             )}
@@ -772,20 +779,20 @@ export function ComponentWorkspace({
                 <button
                   className="button primary"
                   disabled={busy || !system}
-                  onClick={() => setEditor({ type: 'add' })}
+                  onClick={() => setEditor('add')}
                 >
                   <Plus size={16} />
                   Código
                 </button>
                 <WorkspaceMenu label="Opciones del componente">
-                  <button onClick={() => setEditor({ type: 'name' })}>Editar componente</button>
+                  <button onClick={() => setEditor('name')}>Editar componente</button>
                   <button onClick={() => setDialog({ type: 'keywords' })}>Palabras clave</button>
                   <button onClick={() => setDialog({ type: 'history' })}>Historial</button>
                   {component === 'ACEITE MOTOR' && (
                     <button onClick={() => setProposalsOpen(true)}>Propuestas de aceite</button>
                   )}
                   {data.independent_policy?.restrict_codes_by_family && (
-                    <button onClick={() => setEditor({ type: 'families' })}>
+                    <button onClick={() => setEditor('families')}>
                       Revisar restricciones anteriores
                     </button>
                   )}
@@ -919,6 +926,7 @@ export function ComponentWorkspace({
                 <WorkspaceFrequencies
                   key={frequencyCode || component}
                   data={data}
+                  system={system}
                   active={tab === 'frequencies'}
                   workspace={configuration}
                   catalog={compatibility.catalog.data}
@@ -932,6 +940,24 @@ export function ComponentWorkspace({
                 />
               ) : (
                 <Empty title="Cargando frecuencias…" />
+              )}
+            </section>
+            <section
+              role="tabpanel"
+              id="component-workspace-plan-panel"
+              aria-labelledby="component-workspace-plan"
+              hidden={tab !== 'plan'}
+            >
+              {tab === 'plan' && system && (
+                <WorkspacePlan
+                  key={JSON.stringify([component, system])}
+                  component={component}
+                  system={system}
+                  codes={data.codes
+                    .filter(({ item }) => item.effective_system === system)
+                    .map(({ item }) => ({ code: item.code, description: item.erp_name }))}
+                  onSaved={refresh}
+                />
               )}
             </section>
             <section
@@ -976,7 +1002,7 @@ export function ComponentWorkspace({
         )}
         {data && editor && (
           <WorkspaceEditor
-            key={`${editor.type}:${editor.code ?? ''}`}
+            key={editor}
             editor={editor}
             data={data}
             systems={panel?.systems ?? data.group.systems}

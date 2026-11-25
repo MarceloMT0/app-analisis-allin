@@ -312,6 +312,7 @@ def test_ficha_lists_identity_and_published_component_sheet(session_factory) -> 
         "preventive_state": "Sin plan de mantenimiento",
         "next_maintenance_type": "Sin plan de mantenimiento",
         "remaining_km": None,
+        "overdue_special": None,
         "component_attention_count": 1,
     }
     detail = asyncio.run(_request("GET", "/ficha/padrones/500"))

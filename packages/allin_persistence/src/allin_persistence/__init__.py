@@ -92,6 +92,7 @@ __all__ = [
 
 # Register additive query tables and transactional revision listeners.
 from allin_persistence import alert_models as _alert_models  # noqa: E402, F401
+from allin_persistence import component_plan as _component_plan  # noqa: E402, F401
 from allin_persistence import interventions as _interventions  # noqa: E402, F401
 from allin_persistence import liquid_models as _liquid_models  # noqa: E402, F401
 from allin_persistence import office_models as _office_models  # noqa: E402, F401

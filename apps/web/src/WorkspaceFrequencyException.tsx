@@ -22,6 +22,21 @@ export function frequencyConditions(conditions: TechnicalCondition[], catalog?: 
     .join(' · ');
 }
 
+function frequencyExceptionId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20),
+  ].join('-');
+}
+
 export function WorkspaceFrequencyException({
   component,
   system,
@@ -38,7 +53,7 @@ export function WorkspaceFrequencyException({
 }: {
   component: string;
   system: string;
-  variant: ComponentVariant;
+  variant: ComponentVariant | null;
   item: FrequencyException | null;
   rules: FrequencyException[];
   workspace: WorkspaceData;
@@ -49,12 +64,12 @@ export function WorkspaceFrequencyException({
   onClose: () => void;
   onSave: (rules: FrequencyException[]) => Promise<unknown>;
 }) {
-  const [id] = useState(() => item?.id ?? crypto.randomUUID());
+  const [id] = useState(() => item?.id ?? frequencyExceptionId());
   const [conditions, setConditions] = useState<TechnicalCondition[]>(
     item?.conditions ?? [{ attribute: 'gearbox_make', values: [] }],
   );
   const [km, setKm] = useState(
-    String(item?.frequency_km ?? workspace.frequency_results[variant.id]?.km ?? ''),
+    String(item?.frequency_km ?? workspace.frequency_results[variant?.id ?? 'component']?.km ?? ''),
   );
   const [offset, setOffset] = useState(0);
   const draft: FrequencyException = { id, conditions, frequency_km: Number(km) };
@@ -64,7 +79,7 @@ export function WorkspaceFrequencyException({
     Number(km) > 0 &&
     Number(km) <= 10000000 &&
     conditions.every((c) => c.values.length);
-  const signature = JSON.stringify([next, workspace.settings.version, variant.version]);
+  const signature = JSON.stringify([next, workspace.settings.version, variant?.version]);
   const preview = useMutation({
     mutationFn: ({ pageOffset }: { pageOffset: number; signature: string }) =>
       workspaceApi<{
@@ -77,10 +92,10 @@ export function WorkspaceFrequencyException({
           component,
           system,
           action: 'frequency_exceptions',
-          scope: 'variant',
+          scope: variant ? 'variant' : 'component',
           code,
-          variant_id: variant.id,
-          variant_expected_version: variant.version,
+          variant_id: variant?.id,
+          variant_expected_version: variant?.version,
           expected_version: workspace.settings.version,
           frequency_exceptions: next,
           offset: pageOffset,
@@ -96,7 +111,7 @@ export function WorkspaceFrequencyException({
   return (
     <Modal
       title={item ? 'Editar excepción' : 'Nueva excepción'}
-      description={variant.name}
+      description={variant?.name ?? 'Frecuencia general'}
       open
       onClose={onClose}
       busy={busy}

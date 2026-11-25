@@ -1,4 +1,6 @@
 /** Presentation adapters only. Readers, operations and identities keep their contracts. */
+export const historicalLifeTitle = 'Vida histórica de componentes';
+
 export const areas = [
   { id: 'inicio', label: 'Inicio', href: '/app', views: [] },
   {
@@ -18,7 +20,7 @@ export const areas = [
       ['Vehículos', '/app/flota/vehiculos?lista=1'],
       ['Estado de piezas', '/app/flota/estado-piezas'],
       ['Comparar críticos', '/app/flota/estado-piezas/criticos'],
-      ['Histórico por intervalos', '/app/flota/estado-piezas/historico'],
+      [historicalLifeTitle, '/app/flota/estado-piezas/historico'],
       ['Consumo de líquidos', '/app/flota/consumo-liquidos'],
     ],
   },

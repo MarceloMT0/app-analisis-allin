@@ -1,4 +1,6 @@
+from copy import deepcopy
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -10,7 +12,7 @@ from allin_persistence.liquid_models import (
     LiquidOutputEvidence,
 )
 from allin_persistence.performance_models import CalculationProductReference, PublishedQueryData
-from sqlalchemy import event, update
+from sqlalchemy import delete, event, select, update
 from test_compatibility_api import db as db
 from test_compatibility_api import request
 
@@ -154,6 +156,109 @@ def test_period_queries_references_pagination_and_provenance(db):
         event.remove(engine, "before_cursor_execute", record)
 
 
+def test_month_without_distance_marks_history_without_overwriting_window(db):
+    factory, _, batch = db
+    run = setup(factory, batch)
+    with factory.begin() as session:
+        session.add_all(
+            [
+                LiquidDailyDistance(
+                    calculation_run_id=run,
+                    padron="1",
+                    day=day,
+                    distance_km=km,
+                    invalid_count=invalid,
+                )
+                for day, km, invalid in [
+                    (date(2026, 7, 26), 15000, 0),
+                    (date(2026, 8, 15), 0, 0),
+                    (date(2026, 9, 2), 0, 1),
+                ]
+            ]
+        )
+        session.add(
+            LiquidDailyQuantity(
+                calculation_run_id=run,
+                liquid_id=liquid_id(KEY),
+                padron="1",
+                day=date(2026, 7, 27),
+                unit="GLN",
+                quantity=5,
+                issue="",
+            )
+        )
+    params = {"calculation_id": str(run), "liquid_id": liquid_id(KEY), "date_to": "2026-10-28"}
+    response = request("GET", PREFIX + "/padrones/1", params=params)
+    assert response.status_code == 200, response.text
+    months = {item["date_from"]: item for item in response.json()["items"]}
+    assert months["2026-06-01"]["no_distance_in_month"]
+    assert not months["2026-07-01"]["no_distance_in_month"]
+    august = months["2026-08-01"]
+    assert august["no_distance_in_month"]
+    assert august["consumption"]["rate_per_15000_km"] == 5
+    september = months["2026-09-01"]
+    assert not september["no_distance_in_month"]
+    assert september["consumption"]["rate_per_15000_km"] is None
+    assert not months["2026-10-01"]["no_distance_in_month"]
+
+
+def test_ranking_requires_positive_distance_in_current_or_previous_month(db):
+    factory, _, batch = db
+    run = setup(factory, batch)
+    with factory.begin() as session:
+        session.execute(
+            delete(LiquidDailyDistance).where(
+                LiquidDailyDistance.calculation_run_id == run,
+                LiquidDailyDistance.padron.in_(["1", "2"]),
+            )
+        )
+        session.add_all(
+            [
+                LiquidDailyDistance(
+                    calculation_run_id=run,
+                    padron=padron,
+                    day=day,
+                    distance_km=15000,
+                    invalid_count=0,
+                )
+                for padron, day in [("1", date(2026, 8, 31)), ("2", date(2026, 9, 1))]
+            ]
+        )
+        session.execute(
+            update(LiquidDailyQuantity)
+            .where(LiquidDailyQuantity.calculation_run_id == run, LiquidDailyQuantity.padron == "1")
+            .values(day=date(2026, 8, 31))
+        )
+        session.execute(
+            update(LiquidDailyDistance)
+            .where(
+                LiquidDailyDistance.calculation_run_id == run,
+                LiquidDailyDistance.padron == "4",
+                LiquidDailyDistance.day == date(2026, 10, 28),
+            )
+            .values(distance_km=0, invalid_count=1)
+        )
+
+    params = {"calculation_id": str(run), "liquid_id": liquid_id(KEY), "date_to": "2026-10-28"}
+    response = request("GET", PREFIX + "/ranking", params=params)
+    assert response.status_code == 200, response.text
+    ranking = response.json()
+    assert ranking["activity_from"] == "2026-09-01"
+    assert (ranking["comparable_count"], ranking["review_count"], ranking["total"]) == (2, 1, 2)
+    assert [(row["padron"], row["rank"]) for row in ranking["items"]] == [("2", 1), ("3", 2)]
+    assert ranking["items"][0]["fleet_rate"]["value"] == 3.5
+    assert request("GET", PREFIX + "/ranking", params={**params, "query": "1"}).json()["total"] == 0
+    review = request("GET", PREFIX + "/ranking", params={**params, "view": "review"}).json()
+    assert [row["padron"] for row in review["items"]] == ["4"]
+
+    historical = request(
+        "GET", PREFIX + "/ranking", params={**params, "date_to": "2026-09-01"}
+    ).json()
+    assert historical["activity_from"] == "2026-08-01"
+    assert historical["items"][0]["padron"] == "1"
+    assert historical["items"][0]["rate_per_15000_km"] == 7
+
+
 def test_search_filters_before_counts_and_pages_without_changing_peer_values(db):
     factory, _, batch = db
     run = setup(factory, batch)
@@ -184,6 +289,126 @@ def test_search_filters_before_counts_and_pages_without_changing_peer_values(db)
         request("GET", PREFIX + "/ranking", params={**params, "query": "x" * 101}).status_code
         == 422
     )
+
+
+def test_recent_calendar_outputs_keep_zeros_and_exclude_uncertain_peers(db):
+    factory, _, batch = db
+    run = setup(factory, batch)
+    liquid = liquid_id(KEY)
+    last = date(2026, 10, 28)
+    with factory.begin() as session:
+        metadata = session.scalar(
+            select(PublishedQueryData).where(PublishedQueryData.calculation_run_id == run)
+        )
+        payload = deepcopy(metadata.payload)
+        vehicles = payload["liquids"][0]["vehicles"]
+        for vehicle in vehicles:
+            vehicle["family"] = "A"
+        vehicles.append({"padron": "5", "family": "B", "units": ["GLN"], "minimum_peers": 2})
+        metadata.payload = payload
+        session.add_all(
+            LiquidDailyQuantity(
+                calculation_run_id=run,
+                liquid_id=liquid,
+                padron=bus,
+                day=day,
+                unit=unit,
+                quantity=amount,
+                issue=issue,
+            )
+            for bus, day, unit, amount, issue in (
+                ("2", last, "LTR", Decimal("3.785412"), ""),
+                ("3", last, "GLN", 2, ""),
+                ("4", last - timedelta(days=1), "UN", 3, "Unidad no convertible"),
+            )
+        )
+    params = {"calculation_id": str(run), "liquid_id": liquid}
+    path = PREFIX + "/recientes/padrones"
+    assert request("GET", path, params=params).json()[-1] == {"padron": "5", "family": "B"}
+    response = request("GET", path + "/1", params=params)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["date_from"] == "2026-10-15"
+    assert len(body["items"]) == 14
+    assert body["items"][0]["quantity"] == body["items"][0]["distance_km"] == 0
+    previous, current = body["items"][-2:]
+    assert current["day"] == "2026-10-28"
+    assert current["quantity"] == 7
+    assert current["distance_km"] == 2500
+    assert current["family_quantity"]["sample_count"] == 3
+    assert current["family_quantity"]["value"] == pytest.approx(1)
+    assert current["fleet_quantity"]["value"] == pytest.approx(0.75)
+    assert previous["family_quantity"]["value"] is None
+    assert body["total"]["quantity"] == 7
+    assert body["total"]["family_quantity"]["value"] is None
+    assert body["total"]["fleet_quantity"]["value"] == pytest.approx(1)
+    seven = request("GET", path + "/1", params={**params, "days": "7"}).json()
+    assert seven["items"] == body["items"][-7:]
+    assert request("GET", path + "/1", params={**params, "days": "30"}).status_code == 422
+    assert request("GET", path + "/999", params=params).status_code == 404
+    ranking_path = PREFIX + "/recientes/ranking"
+    ranking = request("GET", ranking_path, params={**params, "limit": 3}).json()
+    assert ranking["date_from"] == body["date_from"] and ranking["date_to"] == body["date_to"]
+    assert ranking["total"] == 5
+    assert [row["padron"] for row in ranking["items"]] == ["1", "3", "2"]
+    assert ranking["items"][0]["quantity"] == body["total"]["quantity"]
+    rest = request("GET", ranking_path, params={**params, "offset": 3}).json()["items"]
+    assert [(r["padron"], r["quantity"], r["rank"]) for r in rest] == [
+        ("5", 0, 4),
+        ("4", None, None),
+    ]
+    filtered = request(
+        "GET", ranking_path, params={**params, "query": "*2", "limit": 1, "days": "7"}
+    ).json()
+    assert filtered["date_from"] == seven["date_from"]
+    assert filtered["total"] == 1
+    assert filtered["items"] == ranking["items"][2:]
+
+
+def test_lowest_consumption_is_sorted_before_pagination_without_changing_references(db):
+    factory, _, batch = db
+    run = setup(factory, batch)
+    params = {
+        "calculation_id": str(run),
+        "liquid_id": liquid_id(KEY),
+        "date_to": "2026-10-28",
+    }
+    default = request("GET", PREFIX + "/ranking", params=params).json()
+    low = request("GET", PREFIX + "/ranking", params={**params, "sort": "asc", "limit": 2}).json()
+    high = request(
+        "GET", PREFIX + "/ranking", params={**params, "sort": "asc", "offset": 2, "limit": 2}
+    ).json()
+    assert [row["padron"] for row in low["items"]] == ["2", "3"]
+    assert [row["padron"] for row in high["items"]] == ["4", "1"]
+    assert low["items"] + high["items"] == default["items"][1:] + default["items"][:1]
+
+
+def test_ranking_and_history_count_missing_day_as_zero_without_losing_outputs(db):
+    factory, _, batch = db
+    run = setup(factory, batch)
+    with factory.begin() as session:
+        session.execute(
+            delete(LiquidDailyDistance).where(
+                LiquidDailyDistance.calculation_run_id == run,
+                LiquidDailyDistance.padron == "1",
+                LiquidDailyDistance.day == date(2026, 10, 28),
+            )
+        )
+    params = {"calculation_id": str(run), "liquid_id": liquid_id(KEY), "date_to": "2026-10-28"}
+    ranking = request("GET", PREFIX + "/ranking", params=params)
+    history = request("GET", PREFIX + "/padrones/1", params=params)
+    options = request("GET", PREFIX + "/opciones")
+    assert all(response.status_code == 200 for response in (ranking, history, options))
+    assert {response.json()["window_version"] for response in (ranking, history, options)} == {
+        "liquid-last-15000-km-mean-v3"
+    }
+    row = next(item for item in ranking.json()["items"] if item["padron"] == "1")
+    assert row == history.json()["items"][-1]["consumption"]
+    assert row["window_start"] == "2026-10-22"
+    assert row["window_end"] == "2026-10-28"
+    assert row["distance_km"] == 15000
+    assert row["rate_per_15000_km"] == 7
+    assert row["issues"] == []
 
 
 def test_options_support_fixed_publication_and_reject_invalid_pins(db):

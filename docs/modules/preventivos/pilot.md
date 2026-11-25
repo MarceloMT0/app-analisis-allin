@@ -44,6 +44,11 @@ el mas reciente; si coinciden, prima el MP de numero mayor. Registrar un extraor
 un punto de control que cubre hitos anteriores. El ciclo ordinario no se reinicia: continua
 desde el ultimo MP1-MP4 registrado. Ver DEC-043.
 
+Desde `preventive-status-v4`, el indicador de un MP extraordinario vencido en
+Programación y Ficha muestra los km recorridos desde el último MP registrado.
+Usa la misma regla de kilometraje del último MP que el ciclo ordinario. El detalle
+identifica el hito del plan y la consulta conserva la fecha en que se alcanzó.
+
 Un cambio de repuesto realizado solo afecta el recorrido por componente cuando el MP esta confirmado y existe lectura importada en la fecha del mantenimiento. Confirmarlo no inventa kilometraje: si esa lectura falta, el registro espera una importacion posterior.
 
 Los datos importados y los MP registrados por la app permanecen separados. Para calcular Preventivos se construye una vista efectiva con el historico importado mas los MP confirmados de la app.

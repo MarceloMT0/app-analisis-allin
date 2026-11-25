@@ -233,6 +233,9 @@
 .intervention-editor.dialog-wide {
   width: min(1120px, calc(100vw - 32px));
 }
+.intervention-editor-quick.dialog {
+  width: min(560px, calc(100vw - 16px));
+}
 .intervention-editor .dialog-heading {
   padding: 22px 28px;
 }
@@ -264,6 +267,44 @@
   display: flex;
   flex-direction: column;
   gap: 22px;
+}
+.intervention-editor-quick .intervention-editor-layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+.intervention-editor-quick .intervention-editor-buses {
+  gap: 14px;
+  background: var(--panel);
+  border: 0;
+}
+.intervention-editor-quick .intervention-bus-card {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 11rem);
+  align-items: start;
+  gap: 16px;
+}
+.intervention-editor-quick .intervention-odometer {
+  grid-column: 1 / -1;
+}
+.intervention-editor-quick .intervention-bus-card > .text-button {
+  justify-self: start;
+}
+.intervention-quick-template {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  border-top: 1px solid var(--border);
+  padding: 14px 26px;
+}
+.intervention-quick-template p {
+  margin: 0;
+  font-size: 13px;
+}
+.intervention-quick-template p:not(.notice) {
+  color: var(--muted);
+}
+.intervention-quick-template .text-button {
+  padding-inline: 0;
 }
 .intervention-editor-work > h3,
 .intervention-editor-buses > h3 {
@@ -419,48 +460,38 @@
   min-width: 0;
   border: 1px solid var(--border);
   border-radius: 8px;
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
 }
-.intervention-optional > summary {
+.intervention-required::after {
+  content: '*';
+  color: #b42318;
+  font-weight: 700;
+  margin-inline-start: 0.25em;
+}
+.intervention-optional-heading {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 13px 16px;
   font-weight: 600;
   font-size: 14px;
-  cursor: pointer;
-  list-style: none;
+  color: var(--ink);
 }
-.intervention-optional > summary::-webkit-details-marker {
-  display: none;
-}
-.intervention-optional > summary > span {
+.intervention-optional-heading > span {
   display: inline-flex;
   align-items: center;
   gap: 8px;
 }
-.intervention-optional > summary > small {
+.intervention-optional-heading > small {
   margin-left: auto;
   font-weight: 400;
   color: var(--muted);
   font-size: 12px;
 }
-.intervention-optional > summary::after {
-  content: '';
-  width: 7px;
-  height: 7px;
-  flex: 0 0 auto;
-  border-bottom: 1.5px solid currentColor;
-  border-right: 1.5px solid currentColor;
-  transform: rotate(45deg);
-  margin-left: 4px;
-}
-.intervention-optional[open] > summary::after {
-  transform: rotate(225deg);
-}
 .intervention-optional-body {
   display: grid;
   gap: 18px;
-  padding: 4px 16px 16px;
   min-width: 0;
 }
 .intervention-general-notes {
@@ -515,12 +546,11 @@
   .intervention-editor .intervention-type label {
     font-size: 13px;
   }
-  .intervention-optional > summary {
+  .intervention-optional {
     padding-inline: 12px;
-    font-size: 13px;
   }
-  .intervention-optional > summary small {
-    display: none;
+  .intervention-optional-heading {
+    font-size: 13px;
   }
   .intervention-editor .intervention-editor-footer {
     padding: 14px 16px;
@@ -528,5 +558,13 @@
   }
   .intervention-life-strip .intervention-life strong {
     font-size: 19px;
+  }
+  .intervention-quick-template {
+    padding-inline: 16px;
+  }
+}
+@media (max-width: 420px) {
+  .intervention-editor-quick .intervention-bus-card {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

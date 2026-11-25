@@ -25,21 +25,48 @@ manteniendo publicación, otros filtros y paginación. Ver
   opcional (máximo 100 caracteres) busca padrón/familia con DEC-075 antes de los
   conteos y la página. Conserva posición y referencias calculadas sobre todos
   los pares; no recalcula promedios sobre la selección visual.
+  `activity_from` devuelve el inicio del mes anterior a `date_to`. Ranking y
+  Por revisar incluyen padrones con recorrido positivo válido entre esas
+  fechas. Los puestos del ranking se asignan antes de los filtros visuales.
+  `sort=asc` ordena los buses comparables por menor consumo antes de paginar.
+  El orden predeterminado es `desc` y las referencias se conservan en ambos.
 - `GET /ficha/consumo-liquidos/padrones/{padron}`: misma publicación/identidad/unidad,
-  `date_to` y `months=3|6|12` (6 inicial).
+  `date_to` y `months=3|6|12` (6 inicial). Cada corte incluye
+  `no_distance_in_month` cuando el padrón tiene 0 km en el tramo del mes cubierto
+  hasta el corte, sin lecturas inválidas en ese tramo. `consumption` conserva
+  la ventana de 15.000 km y sus referencias.
+- `GET /ficha/consumo-liquidos/recientes/padrones`: `calculation_id`, `liquid_id`.
+  Devuelve padrón y familia de los buses publicados para el líquido.
+- `GET /ficha/consumo-liquidos/recientes/ranking`: `calculation_id`, `liquid_id`,
+  `days=7|14` (14 inicial), `query` para buscar padrón con DEC-075, y `offset` y
+  `limit` (25 inicial, 100 máximo). Ordena por galones netos descendentes y deja
+  las cantidades por revisar al final. El puesto es global dentro del período.
+- `GET /ficha/consumo-liquidos/recientes/padrones/{padron}`: mismos identificadores,
+  `days=7|14` (14 inicial). Devuelve cobertura real y una comparación por día y
+  por período en GLN, con referencias de familia y flota y kilómetros del padrón.
+  Para las órdenes de un punto, usar la fecha del día como ambos límites de `salidas`.
 - `GET /ficha/consumo-liquidos/padrones/{padron}/salidas`: misma publicación/identidad/
   unidad, `date_from`, `date_to`, `offset`, `limit` (máximo 100).
 
 Contratos: `allin_contracts.liquid_consumption`. La tasa usa cantidades y kilómetros
 de la ventana completa de 15.000 km, sin extrapolar ventanas parciales. Las respuestas
 incluyen `comparison_basis=last_15000_km`, `reference_statistic=mean` y
-`window_version=liquid-last-15000-km-mean-v1`. Cada fila conserva `window_start` y
+`window_version=liquid-last-15000-km-mean-v3`. Los días sin registro cuentan como
+0 km para las comparaciones. Los registros inválidos y las ventanas con menos de
+15.000 km siguen Por revisar. Cada fila conserva `window_start` y
 `window_end`; el histórico evalúa ventanas al cierre mensual. La evidencia admite
 ventanas mayores a 365 días. `unit` es opcional, admite solo GLN.
 Las lecturas incluyen `conversion_version=liquid-volume-us-gallon-v1` y convierten
 litros reconocidos a galones US antes de agregar buses y construir referencias.
+En los hechos `liquid-consumption-v5-zero-without-outputs`, el alcance se obtiene
+de la flota y de los controles de líquidos. Un padrón cubierto por el control y
+con ventana completa obtiene 0 GLN cuando falta una salida neta atribuible en
+esa ventana. El mínimo se usa para reconocer cambios de mantenimiento.
 La evidencia devuelve `original_quantity`, `original_unit` y `quantity` en GLN;
 una unidad no convertible produce quantity nula y motivo, sin volumen supuesto.
+La referencia familiar exige 4 buses comparables en total. `family_rate.minimum_samples`
+indica la cantidad mínima de otros buses para ese padrón y corte, 3 si el padrón es
+comparable y 4 si está Por revisar. Flota conserva su mínimo de otros buses configurado.
 No se alteran los hechos originales ni otras vistas de Análisis. Los promedios excluyen
 el propio bus y se calculan antes de filtrar/paginar. 404: publicación/padrón no
 encontrado; 422: identidad, unidad o fechas inválidas; 503: producto pendiente.
@@ -274,6 +301,8 @@ crean un `recalculation_job`; ninguna modifica `import_source_rows` ni los Excel
 
 - `GET /analisis/vida-historica`: selector de componente + sistema y estadísticas
   publicadas por familia/código/condición.
+  Omite ambos parámetros para listar opciones. Envía `system=` de forma explícita
+  para consultar la identidad de un componente publicado sin sistema.
   Admite `calculation_id` UUID opcional para fijar la publicación preventiva: debe
   estar publicada y ser de tipo `preventive_status` (404 en otro caso; UUID inválido,
   422). Sin el parámetro conserva la última publicación del lote actual. Tanto el
@@ -298,6 +327,7 @@ crean un `recalculation_job`; ninguna modifica `import_source_rows` ni los Excel
   conservan su campo original por 1.000 km en persistencia; requieren recalculo para
   publicar `rate_per_15000_km`, cuyo valor por defecto es nulo.
 - `GET /analisis/vida-historica/intervalos`: requiere `calculation_id`, `component` y `system`.
+  El sistema puede ser una cadena vacía si esa es la identidad publicada.
   Admite familia, codigo, condicion, `valid` y paginacion (1–100, inicialmente 20).
   Devuelve evidencia de ambos eventos, km del intervalo y motivo de exclusion. Un calculo
   no publicado devuelve 404; un calculo anterior publicado sigue siendo consultable para
@@ -508,16 +538,18 @@ mantiene sus propios límites. Se conserva la ausencia de reintentos de escritur
 
 Las operaciones se auditan como component_minimum_quantity y encolan solo preventive_status.
 
-### Excepciones técnicas de frecuencia (DEC-071)
+### Excepciones técnicas de frecuencia (DEC-071 y DEC-091)
 
-GET /preventivos/componentes/mesa/configuracion añade settings.frequency_exceptions:
-un diccionario por ID de variante con reglas {id, conditions, frequency_km}.
+GET /preventivos/componentes/mesa/configuracion incluye `settings.frequency_exceptions`,
+un diccionario con reglas `{id, conditions, frequency_km}` agrupadas bajo `component`
+para la frecuencia general o bajo el ID de cada variante.
 conditions usa los atributos/IDs del catálogo técnico de compatibilidad.
 
 PATCH /preventivos/componentes/mesa/configuracion acepta action=frequency_exceptions,
-scope=variant, componente/sistema, expected_version, variant_id,
-variant_expected_version y frequency_exceptions (lista completa de esa variante;
-vacía para retirarlas). Cada regla exige UUID, 1–15 condiciones con atributos distintos,
+scope=component o variant, componente/sistema, expected_version y frequency_exceptions.
+Enviar la lista completa del alcance elegido o una lista vacía para retirarlas. El
+alcance de variante exige variant_id y variant_expected_version. Cada regla exige UUID,
+1–15 condiciones técnicas con atributos distintos,
 kilometraje positivo hasta 10.000.000; máximo 100 reglas. Valida pertenencia, catálogo y
 solapamientos, audita y encola en una transacción. 409 por versión obsoleta; 422 por
 configuración inválida. No modifica las frecuencias de otros niveles.
@@ -527,6 +559,21 @@ code, offset y limit (25, máximo 100). Devuelve items con padrón, km/origen/mo
 total, paginación, lote y versión, sin guardar. Exige asociación vigente del código.
 La configuración sin perfil describe la base; simulación/publicación v5 resuelven
 la excepción por vehículo.
+
+### Plan del componente por familia y MP (DEC-091)
+
+GET `/preventivos/componentes/mesa/plan` requiere `component` y `system`. Los parámetros
+`family` y `maintenance_type` permiten consultar otro alcance. La respuesta incluye los
+MP y sus versiones de la familia, las actividades disponibles y las filas del MP
+seleccionado con su origen y estado de inclusión.
+
+PUT en la misma ruta pide `component`, `system`, `family`, `maintenance_type`, `included`,
+`expected_batch_key` y `expected_version`. Sin `items`, cambia la inclusión de ese MP.
+Para asociar actividades, `items` contiene `activity`, `activity_type`, `activity_source`
+(`existing` o `new`), `code`, `quantity` para cambios y `unit` opcional. Se pueden enviar
+MP adicionales de la misma familia en `additional_mp_versions`. Un conflicto de lote o
+versión devuelve 409 y deja toda la operación pendiente de revisión. El guardado audita
+cada MP y encola el recálculo una vez.
 # Acceso en oficina (DEC-072)
 
 Con ALLIN_AUTH_ENABLED=true, las consultas requieren sesion. POST `/auth/login`,

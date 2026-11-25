@@ -168,6 +168,8 @@ def profiles(session, batch_id, *, initialize=False):
 
 
 def effective_catalog(session, batch_id):
+    from allin_persistence.component_plan import effective_plan_rows
+
     rows = {}
     for alias in ("Maestro", "PlanComponentes"):
         rows[alias] = [
@@ -195,7 +197,7 @@ def effective_catalog(session, batch_id):
     return {
         item.code: item
         for item in build_component_catalog(
-            rows["PlanComponentes"],
+            effective_plan_rows(session, rows["PlanComponentes"], rows["Maestro"], corrections),
             rows["Maestro"],
             corrections,
             observed_codes=observed_erp_codes(session, batch_id),

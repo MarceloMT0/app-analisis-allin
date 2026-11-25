@@ -26,6 +26,26 @@
   margin: 5px 0 0;
   color: var(--muted);
 }
+.fleet-liquid-view-tabs {
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--border);
+}
+.fleet-liquid-view-tabs button,
+.fleet-liquid-view-tabs button[aria-pressed='true'] {
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  cursor: pointer;
+}
+.fleet-liquid-view-tabs button[aria-pressed='true'] {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+.fleet-liquid-view-tabs button:hover {
+  color: var(--accent);
+}
 .fleet-liquid-controls,
 .fleet-liquid-summary,
 .fleet-liquid-results {
@@ -111,8 +131,122 @@
   overflow: hidden;
   scroll-margin-top: 20px;
 }
+.fleet-liquid-activity {
+  margin: 0 24px 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.fleet-liquid-recent-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 200px);
+  align-items: start;
+  gap: 16px;
+}
+.fleet-liquid-recent-filters label,
+.fleet-liquid-recent-period label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.fleet-liquid-recent-filters select {
+  width: 100%;
+  min-width: 0;
+}
+.fleet-liquid-recent-filters input {
+  min-width: 0;
+  width: 100%;
+}
+.fleet-liquid-recent-back {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  margin-bottom: 16px;
+}
+@media (min-width: 701px) {
+  .fleet-liquid-recent-filters.recent-detail-filters {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 200px);
+  }
+}
+.fleet-liquid-recent-period {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+}
+.fleet-liquid-recent-period p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.fleet-liquid-recent h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.fleet-liquid-recent-summary i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
+}
+.fleet-liquid-recent-summary strong.fleet-liquid-recent-unavailable {
+  font-size: 16px;
+}
+.fleet-liquid-recent-panel {
+  padding: 20px 24px;
+}
+.fleet-liquid-recent-values {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+.fleet-liquid-recent-values dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.fleet-liquid-recent-values dd {
+  margin: 4px 0 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.fleet-liquid-recent-evidence {
+  margin-top: 12px;
+}
+@media (max-width: 700px) {
+  .fleet-liquid-recent-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .fleet-liquid-recent-panel {
+    padding: 16px;
+  }
+  .fleet-liquid-recent-values {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .fleet-liquid-result-bar {
   padding: 18px 24px;
+}
+.fleet-liquid-result-actions,
+.fleet-liquid-result-order {
+  display: flex;
+  align-items: center;
+}
+.fleet-liquid-result-actions {
+  gap: 16px;
+}
+.fleet-liquid-result-order {
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.fleet-liquid-result-actions > small {
+  margin-left: auto;
+  white-space: nowrap;
 }
 .fleet-liquid-result-bar .liquid-tabs {
   display: flex;
@@ -416,6 +550,12 @@
     padding: 16px;
     flex-wrap: wrap;
   }
+  .fleet-liquid-activity {
+    margin-inline: 16px;
+  }
+  .fleet-liquid-result-actions {
+    width: 100%;
+  }
   .fleet-liquid-result-bar .liquid-tabs button {
     padding: 10px;
   }
@@ -425,5 +565,30 @@
   }
   .fleet-liquid-detail-dialog {
     width: calc(100vw - 20px);
+  }
+}
+.fleet-liquid-card.fleet-liquid-recent-card {
+  grid-template-columns: 44px minmax(0, 1.5fr) minmax(0, 1fr) 18px;
+}
+.fleet-liquid-recent-card .fleet-liquid-quantity {
+  text-align: right;
+}
+.fleet-liquid-recent-card > svg {
+  grid-column: -2;
+}
+@media (max-width: 640px) {
+  .fleet-liquid-card.fleet-liquid-recent-card {
+    grid-template-columns: minmax(0, 1fr) 18px;
+  }
+  .fleet-liquid-recent-card .fleet-liquid-bus,
+  .fleet-liquid-recent-card .fleet-liquid-quantity {
+    grid-column: 1;
+  }
+  .fleet-liquid-recent-card .fleet-liquid-quantity {
+    padding-left: 50px;
+    text-align: left;
+  }
+  .fleet-liquid-recent-card .fleet-liquid-quantity strong {
+    font-size: 22px;
   }
 }

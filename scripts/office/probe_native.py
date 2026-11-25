@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import ssl
 import subprocess
@@ -24,11 +25,22 @@ WORK = PRIVATE / "native-probe"
 PG = PRIVATE / "native-postgres/pgsql/bin"
 
 
+def require_probe_space(directory: Path):
+    # Allow 16 GiB for a disposable restore and its artifacts, above the capture reserve.
+    minimum = 32 * 1024**3
+    free = shutil.disk_usage(directory).free
+    if free < minimum:
+        raise SystemExit(
+            f"La prueba de oficina requiere 32 GiB libres. Hay {free / 1024**3:.1f} GiB."
+        )
+
+
 def run(*args, **kwargs):
     subprocess.run(list(map(str, args)), check=True, **kwargs)
 
 
 def main():
+    require_probe_space(PRIVATE)
     for port in (55434, 18002, 18443):
         with socket.socket() as sock:
             if sock.connect_ex(("127.0.0.1", port)) == 0:

@@ -32,7 +32,7 @@ router = APIRouter(prefix="/analisis/vida-historica", tags=["analisis"])
 def historical_life(
     session: DatabaseSession,
     component: Annotated[str, Query(max_length=300)] = "",
-    system: Annotated[str, Query(max_length=300)] = "",
+    system: Annotated[str | None, Query(max_length=300)] = None,
     family: Annotated[str, Query(max_length=200)] = "",
     code: Annotated[str, Query(max_length=200)] = "",
     condition: HistoricalCondition = "GLOBAL",
@@ -67,6 +67,7 @@ def historical_life(
     )
     if marker is None:
         raise HTTPException(503, "La vida histórica está pendiente de cálculo.")
+    system_selected = system is not None
     component, system = (
         normalize_identifier(component).upper(),
         normalize_identifier(system).upper(),
@@ -85,7 +86,7 @@ def historical_life(
         .order_by(DerivedHistoricalLifeSnapshot.component, DerivedHistoricalLifeSnapshot.system)
     ).all()
     snapshot = None
-    if component and system:
+    if component and system_selected:
         snapshot = session.scalar(
             select(DerivedHistoricalLifeSnapshot).where(
                 DerivedHistoricalLifeSnapshot.calculation_run_id
@@ -215,7 +216,7 @@ def historical_intervals(
     session: DatabaseSession,
     calculation_id: UUID,
     component: Annotated[str, Query(min_length=1, max_length=300)],
-    system: Annotated[str, Query(min_length=1, max_length=300)],
+    system: Annotated[str, Query(max_length=300)],
     site: Annotated[list[str] | None, Query()] = None,
     family: Annotated[str, Query(max_length=200)] = "",
     code: Annotated[str, Query(max_length=200)] = "",

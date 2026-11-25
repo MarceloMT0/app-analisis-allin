@@ -111,6 +111,10 @@ repetidas y su procedencia.
   de kilometraje reducen búsquedas dentro de cada ventana y los acumulados se
   comparten solo cuando coinciden sus entradas. Las ventanas de Demanda por bus
   también se comparten entre componentes que usan las mismas lecturas y límites.
+  El control general de líquidos en Repeticiones convierte cada volumen una vez al
+  construir la referencia de flota. Las ventanas reutilizan la cantidad convertida
+  y conservan los eventos originales como evidencia. La firma incluye si el control
+  convierte unidades, porque esa decisión puede cambiar los pares y sus acumulados.
 - **Compatibilidad y repuesto proyectado.** Un cambio de perfil, regla o prioridad
   puede cambiar quién cumple una excepción o qué opción queda primera. Reutilizar
   una evaluación requiere mantener la identidad del perfil y las reglas congeladas.
@@ -394,8 +398,150 @@ Actualiza la entrada existente cuando cambie su estado o la evidencia. Mantén l
 datos reales y las trazas en el almacenamiento privado y usa cifras agregadas en
 la memoria.
 
+El cambio de criterio de [Consumo de líquidos](092-liquid-missing-km.md) conserva
+el índice disperso y los hechos publicados. Sumar cero a una fecha ausente es
+equivalente a omitirla en el acumulado. Versionar el lector separa el resultado
+sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura.
+
+- **Recorrido desde el último MP (2026-11-24).** La publicación preventiva
+  registra el kilometraje aplicable al último MP también ante un extraordinario
+  vencido. El núcleo reutiliza la búsqueda binaria sobre el historial diario que
+  ya tiene preparado; Programación y Ficha leen las columnas vigentes sin una
+  consulta adicional por padrón. El hito y la diferencia al objetivo siguen
+  disponibles para ordenar por atraso y evaluar Alertas y Proyección.
+  En la copia 8002/5434 los 309 buses conservaron el estado, el tipo de MP y la
+  diferencia al hito de la publicación anterior. Se obtuvo el recorrido para
+  219 de los 222 extraordinarios vencidos. La fase de estado tomó 4,25 s, dentro
+  de una publicación de unos 10 minutos. Eventos base (73,51 s), Eventos (84,34 s)
+  y Sedes (70,62 s) volvieron a prepararse. Queda por contrastar las firmas y
+  orígenes de ambas publicaciones para identificar qué trabajo podría reutilizarse
+  en cambios que solo amplían los datos del estado preventivo.
+
+- **Salidas recientes (2026-11-23).** Para comparar pocos días de calendario se
+  leen cantidades preparadas por publicación, líquido y rango con el índice
+  existente, y se consulta el kilometraje del padrón por separado. Los ceros se
+  completan en memoria. Esto evita recorrer ventanas de 15.000 km por cada día
+  o publicar copias de los hechos. La vista carga el padrón y su serie al entrar
+  y consulta la evidencia paginada solo al abrir las salidas del día. Las claves
+  de consulta conservan publicación, líquido, padrón y período. En una comprobación
+  HTTP de cada plazo con la copia 8002/5434 y 309 buses, la serie de aceite de
+  motor tardó 39 ms para 7 días y 32 ms para 14 días. Los totales diarios y
+  acumulados del padrón contrastado coincidieron con la evidencia ERP paginada.
+  El ranking suma los mismos galones netos por padrón que el comparativo, a
+  partir de los días con salidas. La entrada pagina los totales y omite el kilometraje,
+  series diarias de comparación y órdenes ERP hasta abrir el detalle pertinente.
+  Con los mismos 309 buses, la primera página de 25 puestos de aceite de motor
+  para 14 días respondió con 1.943 bytes JSON. La mediana de cinco lecturas HTTP
+  locales fue 61 ms. Los tres primeros totales coincidieron con sus comparativos
+  y la búsqueda conservó el puesto y el total a 7 y 14 días.
+
+- **Registro en campañas (2026-11-23).** El formulario corto usa los trabajos ya
+  definidos en la plantilla. Carga el kilometraje del padrón y deja la vista
+  previa de frecuencias por componente para «Ajustar trabajos». El guardado sigue
+  usando el mismo resolutor y valida la plantilla y la versión en el servidor.
+  La prueba del registro corto verifica el mismo contenido de los trabajos y
+  ninguna consulta de vista previa antes de guardar. En la copia 8002 se
+  comprobó una campaña de dos trabajos: cero consultas de frecuencia en la
+  vista corta y dos al abrir el editor de trabajos.
+
+- **Aplicada el 2026-11-23.** Repeticiones convierte una vez cada volumen a la
+  unidad del control general. El mismo valor alimenta la ventana y la referencia.
+  Una prueba compara litros y galones en la misma familia y conserva las cantidades
+  y unidades originales de la evidencia. Los cinco cambios de configuración se
+  agruparon en un solo recálculo preventivo con sus cinco disparadores. Al verificar
+  la publicación con 309 buses, coincidieron el volumen, el kilometraje, las fechas
+  y el estado de las 1.518 filas individuales ya comparables, y se incorporó una fila
+  de Aceite motor. Un caso publicado de Repeticiones combinó cantidades originales
+  en litros y mostró el acumulado en galones.
+- **Aplicada el 2026-11-23.** El worker filtra en PostgreSQL las cuotas por familia
+  desplazadas por un control general, con el mismo corte de vigencia. En la copia
+  de 309 buses carga 1 de las 81 filas que antes leía. El conjunto efectivo
+  coincide con el del filtro anterior en Python. Catálogo retira cinco variantes de
+  formulario sin entradas en navegación y prepara las opciones de familia una vez
+  cuando se abre el editor que las necesita.
+- **Aplicada el 2026-11-23.** Alertas reutiliza la publicación del mismo lote si
+  coincide la firma de sus fuentes, revisiones, umbrales, fechas de vigencia,
+  versiones de reglas y día de Lima. Comprueba además la instantánea técnica
+  vigente. La solicitud para el lote actual y la publicación con lote fijo
+  conservan sus disparadores y su identidad en la cola. La comprobación temprana
+  evita leer observaciones, volver a calcular casos o insertar otra publicación.
+  En la copia 8002/5434 con 309 buses, el trabajo duplicado pasó de 13,3 s en la
+  ejecución de referencia a 0,039 s. El trabajo inicial duró 19,045 s. Ambos
+  apuntaron a un solo cálculo y coincidieron las 2.829 alertas y 3.097 filas de
+  evidencia con la publicación anterior. Las pruebas verifican que un cambio de
+  severidad publica resultados nuevos.
+- **Aplicada el 2026-11-23.** Consumo incorpora padrones a partir de los rellenos
+  ERP con clasificación inequívoca en la misma pasada que ya prepara las salidas
+  netas por unidad. El mínimo de cambio sigue en el reconocimiento de
+  mantenimiento. Se versionó solo el producto de hechos de Consumo. En la copia
+  con 309 buses, su preparación y guardado duraron 21,62 s. En una familia, la
+  muestra de Refrigerante pasó de 6 a 17 padrones comparables y volvió a tener
+  promedio familiar. Se comprobó una salida neta que cuenta como consumo y sigue
+  por debajo del mínimo de cambio. Ver [DEC-092](092-liquid-missing-km.md).
+- **Aplicada el 2026-11-23.** Consumo forma el conjunto de padrones a partir
+  de la flota y los controles de líquidos. La firma del producto prescinde de la
+  ficha como entrada. El lector obtiene el cero de una ventana sin salidas
+  atribuibles usando los hechos dispersos, sin generar movimientos sintéticos.
+  En la copia local, los cinco líquidos pasaron a tener 309 padrones comparables
+  y los cinco casos antes omitidos mostraron 0 GLN sin filas de evidencia. La
+  preparación y el guardado del producto tardaron 17,07 s. Ver
+  [DEC-092](092-liquid-missing-km.md#padrones-sin-salidas-del-líquido).
+- **Aplicada el 2026-11-23.** El orden de menor consumo se aplica a las filas
+  comparables ya preparadas, después de los filtros y antes de paginar. El
+  orden pertenece a la consulta del ranking y conserva la misma ventana,
+  referencias y publicación. Así la interfaz puede mostrar los ceros válidos
+  sin descargar todas las páginas ni volver a calcular el producto.
+- **Aplicada el 2026-11-23.** Consumo y Alertas comparten la referencia
+  familiar desde cuatro buses comparables en total. El promedio excluye
+  el padrón consultado y Flota conserva el tamaño de muestra configurado.
+  La versión nueva de la ventana separa la caché anterior y reutiliza
+  los hechos diarios. Se verificaron los cinco líquidos en familias de
+  cuatro y cinco buses y el rechazo de una familia de dos.
+- **Aplicada el 2026-11-24.** El histórico de Líquidos distingue los meses sin
+  recorrido usando la misma pasada que delimita los últimos 15.000 km. Si el
+  corte alcanza la distancia dentro del mes, hay recorrido. Si la pasada cruza
+  todo el mes sin distancia positiva ni lecturas inválidas, el mes puede
+  mostrarse con 0. La marca viaja en la consulta existente y evita otra lectura
+  de kilómetros por mes o por padrón. La cantidad y los promedios de la
+  ventana publicada conservan sus valores.
+- **Aplicada el 2026-11-24.** El ranking de 15.000 km usa el último día
+  con recorrido positivo válido detectado en esa misma pasada. Aplica el
+  filtro de actividad antes de los puestos, conteos y páginas y conserva
+  la muestra original para los promedios publicados. No consulta otra
+  serie de kilómetros ni ejecuta lecturas por bus.
+
+### Capacidad y retención de pruebas (2026-11-20)
+
+- **Aplicada.** Se retiró el esquema aislado del benchmark de 309 buses. Los
+  informes y las fuentes de referencia siguen disponibles. La base pasó de 95,17
+  a 82,29 GiB sin reconstruir tablas y conservó los conteos de publicaciones de
+  `public`. La política verifica procedencia, dependencias y conexiones antes de
+  retirar cada copia. Los probes reservan espacio antes de restaurar y mantienen
+  los archivos de exportación de prueba en una carpeta temporal. El comando local
+  de pytest mantiene sus temporales separados de los de otros proyectos. Ver
+  [retención local](../retencion-local.md).
+- **Aplicada el 2026-11-22.** Se retiraron seis copias de prueba detenidas y las
+  carpetas expandidas de Oficina 1.0.0, 1.1.1 y 1.2.0. Los archivos de los paquetes
+  coincidían por SHA-256 con sus ZIP y los XLSX de prueba con las fuentes conservadas.
+  Se guardaron los informes y logs de los probes. C: pasó de 52,32 a 64,18 GiB libres
+  entre el inicio de la eliminación y su verificación. Se trabajó sobre archivos
+  regulares en rutas verificadas y se retiraron los directorios una vez vacíos.
+
 ### Oportunidades pendientes
 
+- **Historial de Stock del formato anterior.** `public.published_query_data` ocupa
+  62,91 GiB, incluidos 10,19 GiB de su clave primaria. Las diez publicaciones
+  antiguas registran 48.944.873 filas en conjunto. En una muestra física del 0,10%,
+  representaron el 81,6% del tamaño de las tuplas muestreadas, equivalente a unos
+  43 GiB del heap por extrapolación. Es una estimación del espacio ocupado, no del
+  ahorro. En una publicación antigua coincidieron 1.536 de 1.536 filas en tres
+  tramos de posiciones del horizonte de 30 días entre dos ámbitos.
+  Las dos publicaciones recientes ya separan `stock-review-global` y registran
+  335.948 filas cada una, frente a 6.334.616 en las dos anteriores más grandes.
+  La intervención pendiente es compactar el historial, conservando los IDs y
+  referencias del lector. Validar todas las filas por publicación, horizonte y
+  ámbito, incluidos orden y paginación, antes de sustituir o archivar datos.
+  Medir por separado el espacio reutilizable de PostgreSQL y el devuelto al host.
 - **Publicación de Vida histórica.** La escritura tomó entre 35,36 y 41,18 s
   tras ordenar solo las claves, una reducción entre 4,9 % y 5,4 % en ensayos pareados.
   Para ahorrar la copia de 250.586 de 267.999 intervalos por referencia,
@@ -762,6 +908,12 @@ de prueba en el esquema aislado. Evidencia privada en
 `profile-historical-demand-calculation-309.py`.
 
 ### Huellas de Vida histórica
+
+Las publicaciones previas al índice por cadena pueden conservar un artefacto
+`historical` con un marcador JSON nulo. Cuando cambia la firma y se requiere
+un recálculo, ese marcador deja la caché de cadenas vacía y el worker la
+reconstruye a partir de las entradas fijadas. Así se pueden actualizar lotes
+ya publicados con ese formato y abrir sus publicaciones anteriores.
 
 Se reprodujo la generación de la huella de fase con un prefijo común y de las
 huellas de las 67.925 cadenas sobre los mismos 335.924 eventos de los 309

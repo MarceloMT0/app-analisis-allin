@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+WINDOW_VERSION = "liquid-last-15000-km-mean-v3"
+
 
 class LiquidReference(BaseModel):
     value: float | None
@@ -43,7 +45,7 @@ class LiquidOption(BaseModel):
 
 
 class LiquidOptionsRead(BaseModel):
-    window_version: str = "liquid-last-15000-km-mean-v1"
+    window_version: str = WINDOW_VERSION
     comparison_basis: str = "last_15000_km"
     reference_statistic: str = "mean"
     conversion_version: str = "liquid-volume-us-gallon-v1"
@@ -56,13 +58,14 @@ class LiquidOptionsRead(BaseModel):
 
 
 class LiquidRankingRead(BaseModel):
-    window_version: str = "liquid-last-15000-km-mean-v1"
+    window_version: str = WINDOW_VERSION
     comparison_basis: str = "last_15000_km"
     reference_statistic: str = "mean"
     conversion_version: str = "liquid-volume-us-gallon-v1"
     calculation_id: UUID
     date_from: date
     date_to: date
+    activity_from: date
     items: list[LiquidRankingRow]
     total: int
     comparable_count: int
@@ -75,17 +78,57 @@ class LiquidMonth(BaseModel):
     date_from: date
     date_to: date
     partial: bool
+    no_distance_in_month: bool
     consumption: LiquidRankingRow
 
 
 class LiquidHistoryRead(BaseModel):
-    window_version: str = "liquid-last-15000-km-mean-v1"
+    window_version: str = WINDOW_VERSION
     comparison_basis: str = "last_15000_km"
     reference_statistic: str = "mean"
     conversion_version: str = "liquid-volume-us-gallon-v1"
     calculation_id: UUID
     padron: str
     items: list[LiquidMonth]
+
+
+class LiquidRecentVehicle(BaseModel):
+    padron: str
+    family: str
+
+
+class LiquidRecentRank(LiquidRecentVehicle):
+    quantity: float | None
+    rank: int | None
+
+
+class LiquidRecentRankingRead(BaseModel):
+    calculation_id: UUID
+    date_from: date
+    date_to: date
+    items: list[LiquidRecentRank]
+    total: int
+    offset: int
+    limit: int
+
+
+class LiquidRecentTotals(BaseModel):
+    quantity: float | None
+    family_quantity: LiquidReference
+    fleet_quantity: LiquidReference
+    distance_km: float | None
+
+
+class LiquidRecentDay(LiquidRecentTotals):
+    day: date
+
+
+class LiquidRecentRead(LiquidRecentVehicle):
+    calculation_id: UUID
+    date_from: date
+    date_to: date
+    total: LiquidRecentTotals
+    items: list[LiquidRecentDay]
 
 
 class LiquidEvidence(BaseModel):

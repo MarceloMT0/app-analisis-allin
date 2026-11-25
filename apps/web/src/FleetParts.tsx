@@ -20,6 +20,7 @@ import {
   type FichaComponentVehicle,
 } from './api';
 import { useLocation, navigate } from './navigation';
+import { historicalLifeTitle } from './reorganization';
 import { queryParams } from './queryFilters';
 import { FilterToolbar } from './FilterToolbar';
 import { MultiSelectFilter } from './MultiSelectFilter';
@@ -316,7 +317,7 @@ export default function FleetParts() {
                 historyCalculation: calculation,
               })}
             >
-              Histórico por intervalos
+              {historicalLifeTitle}
               <ArrowUpRight size={15} />
             </PartsLink>
           )}

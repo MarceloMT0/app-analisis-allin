@@ -1,8 +1,8 @@
 """Calendar-period liquid output rates; independent from replacement intervals.
 
-Inputs are immutable daily facts from a published calculation. Missing days are
-never interpreted as stopped vehicles. Raw facts retain ERP units; the comparison
-adapter combines recognized gallons and liters as US liquid gallons.
+Inputs are immutable daily facts from a published calculation. Missing days add
+zero distance to consumption comparisons. Raw facts retain ERP units; the
+comparison adapter combines recognized gallons and liters as US liquid gallons.
 """
 
 from __future__ import annotations
@@ -18,14 +18,16 @@ from datetime import date, timedelta
 from decimal import Decimal
 from statistics import fmean, median
 
+from allin_contracts.liquid_consumption import WINDOW_VERSION as WINDOW_VERSION
+
 from allin_core import erp_events as erp
 from allin_core.component_tracking import historical_master_rows
 from allin_core.sites import site_key
 
-VERSION = "liquid-consumption-v3-modal-unit"
+VERSION = "liquid-consumption-v5-zero-without-outputs"
 RATE_DISTANCE_KM = 15000
+FAMILY_MINIMUM_COMPARABLE = 4
 VOLUME_VERSION = "liquid-volume-us-gallon-v1"
-WINDOW_VERSION = "liquid-last-15000-km-mean-v1"
 LITERS_PER_GALLON = Decimal("3.785411784")
 
 
@@ -160,6 +162,85 @@ def _difference(value: float | None, reference: dict) -> float | None:
     return (value / usual - 1) * 100 if value is not None and usual and usual > 0 else None
 
 
+def _recent_volumes(vehicles, quantities):
+    unavailable = {v["padron"] for v in vehicles if not any(gallon_factor(u) for u in v["units"])}
+    amounts = defaultdict(list)
+    uncertain = set()
+    for bus, day, unit, quantity, issue in quantities:
+        amount = gallons(quantity, unit)
+        if issue or amount is None:
+            uncertain.add((bus, day))
+        else:
+            amounts[bus, day].append(amount)
+    daily = defaultdict(dict)
+    for (bus, day), parts in amounts.items():
+        daily[bus][day] = math.fsum(parts)
+    for bus, day in uncertain:
+        daily[bus][day] = None
+    totals = {}
+    for vehicle in vehicles:
+        bus = vehicle["padron"]
+        values = daily[bus].values()
+        totals[bus] = None if bus in unavailable or None in values else math.fsum(values)
+    return daily, totals, unavailable
+
+
+def rank_recent_outputs(vehicles, quantities):
+    _, totals, _ = _recent_volumes(vehicles, quantities)
+    ordered = sorted(
+        vehicles,
+        key=lambda v: (totals[v["padron"]] is None, -(totals[v["padron"]] or 0), v["padron"]),
+    )
+    return [
+        {
+            "padron": v["padron"],
+            "family": v["family"],
+            "quantity": totals[v["padron"]],
+            "rank": position if totals[v["padron"]] is not None else None,
+        }
+        for position, v in enumerate(ordered, start=1)
+    ]
+
+
+def evaluate_recent_outputs(vehicles, padron, quantities, distances, start, end):
+    """Compare calendar volumes from daily facts, including days with zero outputs."""
+    vehicle = next(v for v in vehicles if v["padron"] == padron)
+    peers = [v["padron"] for v in vehicles if v["padron"] != padron]
+    family = {v["padron"] for v in vehicles if v["family"] == vehicle["family"]}
+    amounts, totals, unavailable = _recent_volumes(vehicles, quantities)
+
+    def compare(values, distance):
+        value = values[padron]
+        eligible = [p for p in peers if values[p] is not None]
+        return {
+            "quantity": value,
+            "family_quantity": _reference(
+                [values[p] for p in eligible if p in family],
+                FAMILY_MINIMUM_COMPARABLE - int(value is not None),
+                "mean",
+            ),
+            "fleet_quantity": _reference(
+                [values[p] for p in eligible], max(1, vehicle["minimum_peers"]), "mean"
+            ),
+            "distance_km": distance,
+        }
+
+    daily = []
+    for offset in range((end - start).days + 1):
+        day = start + timedelta(days=offset)
+        values = {p: None if p in unavailable else amounts[p].get(day, 0.0) for p in totals}
+        daily.append({"day": day, **compare(values, distances.get(day, 0.0))})
+    daily_km = [item["distance_km"] for item in daily]
+    return {
+        "padron": padron,
+        "family": vehicle["family"],
+        "date_from": start,
+        "date_to": end,
+        "total": compare(totals, None if None in daily_km else math.fsum(daily_km)),
+        "items": daily,
+    }
+
+
 def evaluate_period(
     vehicles: list[LiquidVehicle],
     distances: list[DailyDistance],
@@ -174,7 +255,7 @@ def evaluate_period(
     """Evaluate all eligible buses before any display filtering or pagination.
 
     Multiple legitimate distance rows in a day are additive, like the existing
-    odometer calculation. An explicitly recorded zero day counts as coverage.
+    odometer calculation. A missing day contributes zero to the period distance.
     Unknown units contaminate every unit comparison for that bus/period; a
     different *known* unit simply belongs to a different comparison.
     """
@@ -199,8 +280,6 @@ def evaluate_period(
         outputs = by_bus_qty[vehicle.padron]
         if start < coverage_start or end > coverage_end:
             issues.add("Fuera de cobertura de las fuentes")
-        if len({r.day for r in readings}) != days:
-            issues.add("Kilometraje diario incompleto")
         valid_km = [r.distance_km for r in readings if math.isfinite(r.distance_km)]
         if len(valid_km) != len(readings) or any(value < 0 for value in valid_km):
             issues.add("Kilometraje inválido")
@@ -243,8 +322,6 @@ def evaluate_totals(vehicles, totals, *, start, end, coverage_start, coverage_en
         issues = []
         if start < coverage_start or end > coverage_end:
             issues.append("Fuera de cobertura de las fuentes")
-        if total.get("days", 0) != days:
-            issues.append("Kilometraje diario incompleto")
         if total.get("invalid", 0):
             issues.append("Kilometraje inválido")
         distance = total.get("distance_km", 0)
@@ -269,15 +346,18 @@ def evaluate_totals(vehicles, totals, *, start, end, coverage_start, coverage_en
     return compare_rows(result)
 
 
-def compare_rows(result, statistic="median"):
+def compare_rows(result, statistic="median", *, minimum_family_size=None):
     comparable = [r for r in result if r["status"] == "comparable"]
     for row in result:
         peers = [p for p in comparable if p["padron"] != row["padron"]]
         for scope in ("family", "fleet"):
             selected = [p for p in peers if scope == "fleet" or p["family"] == row["family"]]
+            minimum = row["minimum_peers"]
+            if scope == "family" and minimum_family_size is not None:
+                minimum = minimum_family_size - int(row["status"] == "comparable")
             for metric, field in (("rate", "rate_per_15000_km"), ("quantity", "quantity")):
                 row[f"{scope}_{metric}"] = _reference(
-                    [p[field] for p in selected], row["minimum_peers"], statistic
+                    [p[field] for p in selected], minimum, statistic
                 )
             row[f"{scope}_difference_percent"] = _difference(
                 row["rate_per_15000_km"], row[f"{scope}_rate"]
@@ -305,7 +385,7 @@ def distance_windows(vehicles, distances, end, coverage_start):
 
     Walk backwards until 15,000 km are covered. Outputs on a day whose closing
     distance is strictly within the window count in full; do not prorate an OT.
-    Missing days/invalid km never constitute a complete comparable window.
+    Missing days add zero km. Invalid readings prevent a comparable window.
     """
     grouped = defaultdict(list)
     for row in distances:
@@ -326,26 +406,36 @@ def distance_windows(vehicles, distances, end, coverage_start):
 
 def _distance_window(records, end):
     """Shared evaluator preserves summation order and exact daily-border semantics."""
-    covered, count, oldest = 0.0, 0, None
+    covered, oldest = 0.0, None
+    latest_distance_or_issue = None
+    last_distance_ordinal = 0
     issues = []
     for ordinal, distance, invalid in records:
         if covered >= RATE_DISTANCE_KM:
             break
         oldest = ordinal
-        count += 1
         if invalid or not math.isfinite(distance) or distance < 0:
+            latest_distance_or_issue = latest_distance_or_issue or ordinal
             issues.append("Kilometraje inválido")
         else:
             covered += distance
+            if not last_distance_ordinal and distance > 0:
+                last_distance_ordinal = ordinal
+                latest_distance_or_issue = latest_distance_or_issue or ordinal
     if covered < RATE_DISTANCE_KM:
         issues.append("Historial inferior a 15.000 km")
-    if not count or count != end.toordinal() - oldest + 1:
-        issues.append("Kilometraje diario incompleto")
     return {
         "window_start": date.fromordinal(oldest) if oldest else None,
         "window_end": end,
         "distance_km": min(covered, RATE_DISTANCE_KM),
         "observed_distance_km": covered,
+        "last_distance_ordinal": last_distance_ordinal,
+        # With no movement or invalid reading in the month, the backwards
+        # scan cannot reach the distance threshold before visiting every day.
+        "no_distance_in_month": (
+            latest_distance_or_issue is None
+            or latest_distance_or_issue < end.toordinal() - end.day + 1
+        ),
         "issues": sorted(set(issues)),
     }
 
@@ -354,8 +444,8 @@ class DailyDistanceIndex:
     """Compact immutable-fact index; calendar cuts share rows without sorting again.
 
     Intervals added by the adapter must be disjoint and ordered ascending. Coverage
-    bounds describe fetched ranges, including dates without a reading; the evaluator
-    still checks actual daily completeness. Storage uses 16 bytes per source day.
+    bounds describe fetched ranges, including dates without a reading. Skipping
+    missing days is equivalent to adding zero. Storage uses 16 bytes per source day.
     """
 
     def __init__(self):
@@ -420,44 +510,63 @@ def evaluate_distance_windows(vehicles, windows, totals):
                 "rate_per_15000_km": values["quantity"] if not issues else None,
                 "window_start": window["window_start"],
                 "window_end": window["window_end"],
+                "last_distance_ordinal": window["last_distance_ordinal"],
+                "no_distance_in_month": window["no_distance_in_month"],
                 "minimum_peers": max(1, vehicle["minimum_peers"]),
                 "issues": sorted(set(issues)),
                 "status": "review" if issues else "comparable",
             }
         )
-    return compare_rows(result, statistic="mean")
+    return compare_rows(result, statistic="mean", minimum_family_size=FAMILY_MINIMUM_COMPARABLE)
 
 
-def prepare_facts(context, master_rows, fleet, sheets, policies, sales_rows):
-    """Reuse the context's unit-aware reconciliation, never replacement thresholds."""
+def rank_recent_activity(rows, end):
+    """Keep the published references and rank buses with recent valid travel."""
+    month_start = end.replace(day=1)
+    preceding_day = month_start - timedelta(days=1) if month_start > date.min else date.min
+    start = preceding_day.replace(day=1)
+    start_ordinal = start.toordinal()
+    active = (row for row in rows if row["last_distance_ordinal"] >= start_ordinal)
+    return start, [
+        {**row, "rank": rank if row["status"] == "comparable" else None}
+        for rank, row in enumerate(active, start=1)
+    ]
+
+
+def prepare_facts(context, master_rows, fleet, policies, sales_rows):
+    """Compare the configured fleet, including vehicles without net outputs."""
     policy_by_family = {
         (erp.upper_key(p.component), erp.normalized_family_key(p.family)): p
         for p in policies
         if p.policy_type == "liquid"
     }
     targets = defaultdict(set)
+    systems_by_component = defaultdict(set)
     for row in historical_master_rows(source.values for source in master_rows):
-        targets[erp.upper_key(row.get("Codigo Producto"))].add(
-            (erp.upper_key(row.get("Componente Controlado")), erp.upper_key(row.get("Sistema")))
-        )
+        component = erp.upper_key(row.get("Componente Controlado"))
+        system = erp.upper_key(row.get("Sistema"))
+        targets[erp.upper_key(row.get("Codigo Producto"))].add((component, system))
+        systems_by_component[component].add(system)
+    vehicles_by_family = defaultdict(list)
+    for padron, bus in fleet.items():
+        vehicles_by_family[erp.normalized_family_key(bus[3])].append(padron)
     liquids = {}
-    for padron, sheet in sheets.items():
-        family = erp.normalized_family_key(fleet[padron][3])
-        for item in sheet.get("components", []):
-            component, system = erp.upper_key(item["component"]), erp.upper_key(item["system"])
-            policy = policy_by_family.get((component, family))
-            if not policy:
-                continue
+    for (component, family), policy in policy_by_family.items():
+        padrones = vehicles_by_family.get(family)
+        if not padrones:
+            continue
+        for system in sorted(systems_by_component.get(component, ())):
             key = component + "\0" + system
             liquid = liquids.setdefault(
                 key, {"component": component, "system": system, "vehicles": {}}
             )
-            liquid["vehicles"][padron] = {
-                "padron": padron,
-                "family": fleet[padron][3],
-                "minimum_peers": policy.minimum_samples,
-                "units": [normalized_unit(policy.unit)] if policy.unit else [],
-            }
+            for padron in padrones:
+                liquid["vehicles"][padron] = {
+                    "padron": padron,
+                    "family": fleet[padron][3],
+                    "minimum_peers": policy.minimum_samples,
+                    "units": [normalized_unit(policy.unit)] if policy.unit else [],
+                }
     # Historical intervals can share an unchanged context across site-only revisions.
     site_by_row = {source.row_number: source.values.get("Sede", "") for source in sales_rows}
     output_rows = []
@@ -465,16 +574,18 @@ def prepare_facts(context, master_rows, fleet, sheets, policies, sales_rows):
     volume_units = {}
     for row in context.liquid_net_rows:
         padron = row["_padron"]
+        pairs = targets.get(row["_code"], ())
         unit = normalized_unit(row.get("Unidad") or "") or normalized_unit(
             row.get("Unidad Medida") or ""
         )
-        for component, system in targets[row["_code"]]:
+        ambiguous = len(pairs) > 1
+        for component, system in pairs:
             liquid_key = component + "\0" + system
             liquid = liquids.get(liquid_key)
             if not liquid or padron not in liquid["vehicles"]:
                 continue
             issue = row.get("_quantity_issue", "")
-            if len(targets[row["_code"]]) > 1:
+            if ambiguous:
                 issue = "Código con clasificación ambigua"
             output_rows.append((liquid_key, row, unit, issue))
             if unit and not issue:

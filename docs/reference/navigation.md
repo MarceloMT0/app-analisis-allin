@@ -246,7 +246,7 @@ la entrada canónica nueva mantiene Por atender y prioridad.
 | Flota | Vehículos, estado de piezas, críticos, histórico y líquidos. |
 | Mantenimiento | Programación (Buses/Demanda), Trabajos, Campañas y Planes preventivos con vistas propias. |
 | Catálogo | Componentes, códigos ERP, Por clasificar, revisión, historial y Catálogos técnicos. |
-| Datos | Salidas ERP (Movimientos, Resumen y Por componente), Repeticiones, Kilometraje e Importaciones. |
+| Datos | Panel de análisis, Stock y cobertura, Salidas ERP (Movimientos, Resumen y Por componente), Repeticiones, Kilometraje e Importaciones. |
 
 Las rutas previas siguen disponibles y, al activar la preferencia, se adaptan a
 sus destinos. Preventivos → Alertas mantiene `kind=overdue&target=mp`. Con observaciones incluye únicamente códigos clasificados con advertencias vigentes; **Por clasificar**
@@ -322,7 +322,7 @@ mantenimiento, también tras recargar, y no se recuerda como filtro de menú.
 El retorno a Estado de piezas conserva `partsReturn`. Volver a la lista o elegir
 otro bus desde ella elimina los parámetros propios del detalle anterior.
 
-## Histórico por intervalos de Flota
+## Vida histórica de componentes en Flota
 
 `/app/flota/estado-piezas/historico` conserva `component`/`system` exactos,
 `family`, `code`, `condition`, `groupBy` y `offset`. `historyCalculation` fija la
@@ -343,7 +343,8 @@ de Análisis y sus parámetros anteriores siguen disponibles.
 ## Consumo de líquidos de Flota
 
 `/app/flota/consumo-liquidos` conserva `liquid`, `until`, `family` repetido,
-`query`, `view=comparable|review` y `offset`. `liquidCalculation` fija la publicación
+`query`, `view=comparable|review`, `sort=asc` y `offset`. El orden de menor consumo
+se conserva al recargar y se aplica al ranking. `liquidCalculation` fija la publicación
 y permite recargar sin adoptar automáticamente otra. Actualizar datos consulta la
 última publicación; los cambios de filtro reinician página y detalle.
 
@@ -433,7 +434,7 @@ Ver [contrato](../modules/stock.md) y [DEC-087](../decisions/087-stock-coverage.
 ## Sede de las salidas
 
 `site` repetida conserva el filtro histórico en Panel, Salidas, Repeticiones,
-Histórico por intervalos y Líquidos. Se transmite al profundizar y al regresar;
+Vida histórica de componentes y Líquidos. Se transmite al profundizar y al regresar;
 abrir un detalle conserva la página, cambiar el filtro reinicia su lista. En la
 ficha del bus se aplica solo al historial ERP, no a su estado ni programación.
 Stock utiliza una sola `site`, subordinando Depósito/Sector y manteniendo visible

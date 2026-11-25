@@ -1,6 +1,6 @@
 import { kilometers } from './distanceFormat';
 import { SiteLabels } from './SiteFilter';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useState } from 'react';
 import { appApi, date } from './api';
@@ -10,6 +10,7 @@ import type {
   LiquidReference,
   LiquidRow,
 } from './liquidConsumptionApi';
+import { sameReadScope } from './queryFilters';
 import { Empty, ErrorBox, Modal } from './ui';
 import { ConsumptionChart } from './LiquidConsumptionChart';
 import './styles/liquid-consumption.css';
@@ -21,7 +22,7 @@ function params(values: Record<string, string | number>) {
 }
 function Peer({ reference, excess }: { reference: LiquidReference; excess: number | null }) {
   return (
-    <span title={`${reference.sample_count} buses · mínimo ${reference.minimum_samples}`}>
+    <span title={`${reference.sample_count} otros buses · mínimo ${reference.minimum_samples}`}>
       {reference.value == null ? (
         <small>Referencia insuficiente</small>
       ) : (
@@ -90,11 +91,12 @@ export function LiquidDetail({
   start,
   onClose,
   modern = false,
-  row,
+  row: rankedRow,
   component,
   state,
   onStateChange,
   returnFocusId,
+  onRecent,
 }: {
   padron: string;
   sites?: string[];
@@ -107,6 +109,7 @@ export function LiquidDetail({
   state?: LiquidDetailState;
   onStateChange?: (patch: Partial<LiquidDetailState>) => void;
   returnFocusId?: string;
+  onRecent?: () => void;
 }) {
   const [localMonths, setLocalMonths] = useState(6);
   const metric = 'rate';
@@ -116,9 +119,6 @@ export function LiquidDetail({
   const months = state?.months ?? localMonths,
     outputs = state?.outputs ?? localOutputs,
     offset = state?.offset ?? localOffset;
-  const evidencePeriod = state
-    ? { start: state.from || start, end: state.to || base.date_to }
-    : localPeriod;
   const setMonths = (value: number) =>
     onStateChange
       ? onStateChange({ months: value, outputs: false, offset: 0, from: '', to: '' })
@@ -144,24 +144,12 @@ export function LiquidDetail({
         { signal },
       ),
   });
-  const evidenceQuery = params({
-    ...base,
-    date_from: evidencePeriod.start,
-    date_to: evidencePeriod.end,
-    offset,
-    limit: 25,
-  });
-  const evidence = useQuery({
-    staleTime: Infinity,
-    queryKey: ['liquid-evidence', padron, evidenceQuery.toString()],
-    enabled: outputs,
-    queryFn: ({ signal }) =>
-      appApi<LiquidOutputs>(
-        `/ficha/consumo-liquidos/padrones/${encodeURIComponent(padron)}/salidas?${evidenceQuery}`,
-        { signal },
-      ),
-    placeholderData: keepPreviousData,
-  });
+  const latest = history.data?.items.at(-1);
+  const row = rankedRow ?? (latest?.date_to === base.date_to ? latest.consumption : undefined);
+  const windowStart = row?.window_start || start;
+  const evidencePeriod = state
+    ? { start: state.from || windowStart, end: state.to || base.date_to }
+    : localPeriod;
   return (
     <Modal
       wide
@@ -229,6 +217,11 @@ export function LiquidDetail({
               ))}
             </select>
           </label>
+          {onRecent && (
+            <button type="button" className="button secondary" onClick={onRecent}>
+              Ver salidas recientes
+            </button>
+          )}
         </div>
         {history.error && <ErrorBox error={history.error} retry={() => void history.refetch()} />}
         {history.isPending && <p role="status">Cargando histórico…</p>}
@@ -254,6 +247,9 @@ export function LiquidDetail({
                 <tbody>
                   {history.data.items.map((month) => {
                     const row = month.consumption;
+                    const noDistance = month.no_distance_in_month;
+                    const from = noDistance ? month.date_from : row.window_start || month.date_from;
+                    const to = noDistance ? month.date_to : row.window_end || month.date_to;
                     return (
                       <tr
                         key={month.date_from}
@@ -264,10 +260,7 @@ export function LiquidDetail({
                                 event.currentTarget
                                   .querySelector<HTMLButtonElement>('button')
                                   ?.focus();
-                                showOutputs(
-                                  row.window_start || month.date_from,
-                                  row.window_end || month.date_to,
-                                );
+                                showOutputs(from, to);
                               }
                             : undefined
                         }
@@ -276,9 +269,12 @@ export function LiquidDetail({
                           {month.date_from.slice(0, 7)}
                           {month.partial && <small>Parcial</small>}
                         </td>
-                        <td>{date(row.window_start || null)}</td>
-                        <td>{kilometers(row.distance_km)}</td>
-                        <td title={row.issues.join('; ')}>{kilometers(row.rate_per_15000_km)}</td>
+                        <td>{date(noDistance ? null : row.window_start || null)}</td>
+                        <td>{kilometers(noDistance ? null : row.distance_km)}</td>
+                        <td title={noDistance ? undefined : row.issues.join('; ')}>
+                          {num(noDistance ? 0 : row.rate_per_15000_km)}
+                          {noDistance && <small>Sin recorrido en el mes</small>}
+                        </td>
                         <td>{num(row.family_rate.value)}</td>
                         <td>{num(row.fleet_rate.value)}</td>
                         <td>
@@ -286,13 +282,10 @@ export function LiquidDetail({
                             type="button"
                             onClick={(event) => {
                               if (modern) event.stopPropagation();
-                              showOutputs(
-                                row.window_start || month.date_from,
-                                row.window_end || month.date_to,
-                              );
+                              showOutputs(from, to);
                             }}
                           >
-                            Ver salidas
+                            {noDistance ? 'Ver salidas del mes' : 'Ver salidas de la ventana'}
                           </button>
                         </td>
                       </tr>
@@ -310,11 +303,7 @@ export function LiquidDetail({
             if (outputs) {
               if (onStateChange) onStateChange({ outputs: false, offset: 0, from: '', to: '' });
               else setLocalOutputs(false);
-            } else
-              showOutputs(
-                modern ? start : history.data?.items.at(-1)?.consumption.window_start || start,
-                base.date_to,
-              );
+            } else showOutputs(windowStart, base.date_to);
           }}
         >
           {outputs ? 'Ocultar salidas' : 'Salidas de los últimos 15.000 km'}
@@ -324,70 +313,128 @@ export function LiquidDetail({
             <h3>
               Salidas · {date(evidencePeriod.start)} – {date(evidencePeriod.end)}
             </h3>
-            {evidence.error && (
-              <ErrorBox error={evidence.error} retry={() => void evidence.refetch()} />
-            )}
-            {evidence.isPending && <p role="status">Cargando salidas…</p>}
-            {evidence.data && (
-              <>
-                <div className="liquid-table-scroll">
-                  <table className="liquid-table" aria-label="Salidas del líquido">
-                    <thead>
-                      <tr>
-                        <th>Fecha / OT</th>
-                        <th>{modern ? 'Producto registrado' : 'Código / descripción ERP'}</th>
-                        <th>Cantidad</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {evidence.data.items.map((row) => (
-                        <tr key={row.source_row}>
-                          <td>
-                            {date(row.day)}
-                            <small>{row.work_order || 'Sin OT'}</small>
-                            <SiteLabels sites={row.site ? [row.site] : undefined} />
-                          </td>
-                          <td>
-                            {modern ? (
-                              <>
-                                <strong>{row.description || 'Sin descripción registrada'}</strong>
-                                <small>Código ERP · {row.code}</small>
-                              </>
-                            ) : (
-                              <>
-                                {row.code}
-                                <small>{row.description}</small>
-                              </>
-                            )}
-                            {row.issue && <small className="liquid-excess">{row.issue}</small>}
-                          </td>
-                          <td
-                            title={
-                              row.original_quantity == null
-                                ? undefined
-                                : `Original ERP: ${num(row.original_quantity)} ${row.original_unit || 'Sin unidad'}`
-                            }
-                          >
-                            {num(row.quantity)} {row.unit || 'Sin unidad'}
-                            {row.assumed_unit && <small>Unidad asumida · {row.assumed_unit}</small>}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                {!evidence.data.total && <Empty title="Sin salidas en este periodo" />}
-                <Pager
-                  offset={offset}
-                  total={evidence.data.total}
-                  change={setOffset}
-                  disabled={evidence.isPlaceholderData}
-                />
-              </>
-            )}
+            <LiquidOutputRows
+              padron={padron}
+              calculation={base.calculation_id}
+              liquid={base.liquid_id}
+              unit={base.unit}
+              from={evidencePeriod.start}
+              to={evidencePeriod.end}
+              offset={offset}
+              onPage={setOffset}
+              modern={modern}
+            />
           </section>
         )}
       </div>
     </Modal>
+  );
+}
+
+export function LiquidOutputRows({
+  padron,
+  calculation,
+  liquid,
+  unit = 'GLN',
+  from,
+  to,
+  offset,
+  onPage,
+  modern = true,
+}: {
+  padron: string;
+  calculation: string;
+  liquid: string;
+  unit?: string;
+  from: string;
+  to: string;
+  offset: number;
+  onPage: (offset: number) => void;
+  modern?: boolean;
+}) {
+  const evidenceQuery = params({
+    calculation_id: calculation,
+    liquid_id: liquid,
+    unit,
+    date_from: from,
+    date_to: to,
+    offset,
+    limit: 25,
+  });
+  const evidence = useQuery({
+    staleTime: Infinity,
+    queryKey: ['liquid-evidence', padron, evidenceQuery.toString()],
+    queryFn: ({ signal }) =>
+      appApi<LiquidOutputs>(
+        `/ficha/consumo-liquidos/padrones/${encodeURIComponent(padron)}/salidas?${evidenceQuery}`,
+        { signal },
+      ),
+    placeholderData: (previous, previousQuery) =>
+      sameReadScope(previousQuery?.queryKey.at(-1), evidenceQuery.toString())
+        ? previous
+        : undefined,
+  });
+  return (
+    <>
+      {evidence.error && <ErrorBox error={evidence.error} retry={() => void evidence.refetch()} />}
+      {evidence.isPending && <p role="status">Cargando salidas…</p>}
+      {evidence.data && (
+        <>
+          <div className="liquid-table-scroll">
+            <table className="liquid-table" aria-label="Salidas del líquido">
+              <thead>
+                <tr>
+                  <th>Fecha / OT</th>
+                  <th>{modern ? 'Producto registrado' : 'Código / descripción ERP'}</th>
+                  <th>Cantidad</th>
+                </tr>
+              </thead>
+              <tbody>
+                {evidence.data.items.map((row) => (
+                  <tr key={row.source_row}>
+                    <td>
+                      {date(row.day)}
+                      <small>{row.work_order || 'Sin OT'}</small>
+                      <SiteLabels sites={row.site ? [row.site] : undefined} />
+                    </td>
+                    <td>
+                      {modern ? (
+                        <>
+                          <strong>{row.description || 'Sin descripción registrada'}</strong>
+                          <small>Código ERP · {row.code}</small>
+                        </>
+                      ) : (
+                        <>
+                          {row.code}
+                          <small>{row.description}</small>
+                        </>
+                      )}
+                      {row.issue && <small className="liquid-excess">{row.issue}</small>}
+                    </td>
+                    <td
+                      title={
+                        row.original_quantity == null
+                          ? undefined
+                          : `Original ERP: ${num(row.original_quantity)} ${row.original_unit || 'Sin unidad'}`
+                      }
+                    >
+                      {num(row.quantity)} {row.unit || 'Sin unidad'}
+                      {row.assumed_unit && <small>Unidad asumida · {row.assumed_unit}</small>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {!evidence.data.total && <Empty title="Sin salidas en este periodo" />}
+          <Pager
+            offset={offset}
+            total={evidence.data.total}
+            change={onPage}
+            disabled={evidence.isPlaceholderData}
+          />
+        </>
+      )}
+    </>
   );
 }

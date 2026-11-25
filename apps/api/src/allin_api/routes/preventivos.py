@@ -47,6 +47,7 @@ from allin_core.maintenance_package import (
     build_package_catalog,
     next_maintenance_package,
 )
+from allin_core.preventive_status import overdue_special_progress
 from allin_persistence import (
     Actor,
     AlertAction,
@@ -127,6 +128,7 @@ def _vehicle_summary(
         preventive_state=result.display_state if result else None,
         next_maintenance_type=result.next_maintenance_type if result else None,
         remaining_km=_rounded_optional(result.remaining_km) if result else None,
+        overdue_special=overdue_special_progress(result) if result else None,
     )
 
 
@@ -260,6 +262,8 @@ def _maintenance_catalog(session: Session, batch_id: UUID):
 
 
 def _build_maintenance_catalog(session: Session, batch_id: UUID):
+    from allin_persistence.component_plan import effective_plan_rows
+
     classifications = [
         CoreComponentClassification(
             code=row.code,
@@ -285,11 +289,12 @@ def _build_maintenance_catalog(session: Session, batch_id: UUID):
             select(ComponentFrequencyOverride).where(ComponentFrequencyOverride.is_active.is_(True))
         )
     ]
+    master_rows = _plan_rows(session, batch_id, "Maestro")
+    plan_rows = effective_plan_rows(
+        session, _plan_rows(session, batch_id, "PlanComponentes"), master_rows, classifications
+    )
     plan_rows, master_rows = apply_component_overrides(
-        _plan_rows(session, batch_id, "PlanComponentes"),
-        _plan_rows(session, batch_id, "Maestro"),
-        classifications,
-        frequencies,
+        plan_rows, master_rows, classifications, frequencies
     )
     return build_package_catalog(
         plan_rows,

@@ -30,6 +30,9 @@ def calculate_incremental_history(phases, inputs, *, previous_run_id=None, publi
         origin, previous = phases.previous_payload(
             "historical", source_run_id=previous_run_id, timings=timings, with_source=True
         ) or (None, {})
+        if not isinstance(previous, dict):
+            # Older publications stored a null marker without a chain index.
+            origin, previous = None, {}
         compatible = previous.get("chain_format") == CHAIN_FORMAT
         old_chains = previous.get("chains", {}) if compatible else {}
         old_empty = previous.get("empty_chains", set()) if compatible else set()

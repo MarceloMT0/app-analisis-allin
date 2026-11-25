@@ -5,7 +5,8 @@ from functools import cache
 from hashlib import sha256
 from itertools import batched
 
-from sqlalchemy import insert
+from allin_core.liquid_consumption import evaluate_recent_outputs, rank_recent_outputs
+from sqlalchemy import insert, select
 
 from allin_persistence.bulk_publication import copy_table_rows
 from allin_persistence.liquid_models import (
@@ -14,6 +15,41 @@ from allin_persistence.liquid_models import (
     LiquidOutputEvidence,
 )
 from allin_persistence.performance_models import PublishedQueryData
+
+
+def _recent_quantities(session, source, liquid_id, start, end):
+    quantity = LiquidDailyQuantity
+    return session.execute(
+        select(
+            quantity.padron, quantity.day, quantity.unit, quantity.quantity, quantity.issue
+        ).where(
+            quantity.calculation_run_id == source,
+            quantity.liquid_id == liquid_id,
+            quantity.day.between(start, end),
+        )
+    ).all()
+
+
+def read_recent_ranking(session, source, liquid, start, end):
+    return rank_recent_outputs(
+        liquid["vehicles"], _recent_quantities(session, source, liquid["id"], start, end)
+    )
+
+
+def read_recent_outputs(session, source, liquid, padron, start, end):
+    quantities = _recent_quantities(session, source, liquid["id"], start, end)
+    distance = LiquidDailyDistance
+    distances = {
+        day: None if invalid else float(km)
+        for day, km, invalid in session.execute(
+            select(distance.day, distance.distance_km, distance.invalid_count).where(
+                distance.calculation_run_id == source,
+                distance.padron == padron,
+                distance.day.between(start, end),
+            )
+        )
+    }
+    return evaluate_recent_outputs(liquid["vehicles"], padron, quantities, distances, start, end)
 
 
 def liquid_id(key):

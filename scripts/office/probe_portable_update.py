@@ -5,12 +5,14 @@ import json
 import os
 import secrets
 import subprocess
+import tempfile
 import time
 from datetime import date
 from pathlib import Path
 
 import httpx
 from office_data import decrypt, digest, encrypt, export_data, pg_run, restore_data
+from probe_native import require_probe_space
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
 
@@ -31,6 +33,7 @@ def main():
         build_session_factory,
     )
 
+    require_probe_space(PRIVATE)
     settings = Settings(_env_file=NATIVE / "server.env")
     url = settings.database_url
     os.environ["ALLIN_CONFIG_FILE"] = str(NATIVE / "server.env")
@@ -162,21 +165,23 @@ def main():
         report["version_switch_record_preserved"] = "pass"
         report["failed_start_code_recovery_record_preserved"] = "pass"
         print("Verificando respaldo cifrado y restauracion de la copia con capturas...", flush=True)
-        archive = PRIVATE / "private/portable-recovery.zip"
-        manifest = export_data(url, PG, archive, NATIVE)
-        sealed, recovered = archive.with_suffix(".aibenc"), archive.with_suffix(".recovered.zip")
-        key = secrets.token_bytes(32)
-        encrypt(archive, sealed, key)
-        decrypt(sealed, recovered, key)
-        assert digest(archive) == digest(recovered)
-        with create_engine(
-            url.rsplit("/", 1)[0] + "/postgres", isolation_level="AUTOCOMMIT"
-        ).connect() as db:
-            db.execute(text("CREATE DATABASE appallin_recovery_probe"))
-        recovered_url = url.rsplit("/", 1)[0] + "/appallin_recovery_probe"
-        recovery_root = PRIVATE / "recovery-probe"
-        recovery_root.mkdir()
-        restore_data(recovered_url, PG, recovered, recovery_root / "sources", recovery_root)
+        with tempfile.TemporaryDirectory(prefix="recovery-archives-", dir=PRIVATE) as temporary:
+            archive = Path(temporary) / "portable-recovery.zip"
+            manifest = export_data(url, PG, archive, NATIVE)
+            sealed = archive.with_suffix(".aibenc")
+            recovered = archive.with_suffix(".recovered.zip")
+            key = secrets.token_bytes(32)
+            encrypt(archive, sealed, key)
+            decrypt(sealed, recovered, key)
+            assert digest(archive) == digest(recovered)
+            with create_engine(
+                url.rsplit("/", 1)[0] + "/postgres", isolation_level="AUTOCOMMIT"
+            ).connect() as db:
+                db.execute(text("CREATE DATABASE appallin_recovery_probe"))
+            recovered_url = url.rsplit("/", 1)[0] + "/appallin_recovery_probe"
+            recovery_root = PRIVATE / "recovery-probe"
+            recovery_root.mkdir()
+            restore_data(recovered_url, PG, recovered, recovery_root / "sources", recovery_root)
         report["encrypted_backup_restore"] = {
             "status": "pass",
             "tables": len(manifest["counts"]),

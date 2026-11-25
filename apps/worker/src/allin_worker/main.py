@@ -54,7 +54,10 @@ def work(database_url: str, interval: float = 3.0, source_root: Path | None = No
                     reconciled_stock = True
                 result = run_next_job(database_url)
                 if result:
-                    logging.info("Recalculo publicado: %s", result.calculation_run_id)
+                    if result.status == "reused":
+                        logging.info("Publicacion reutilizada: %s", result.calculation_run_id)
+                    else:
+                        logging.info("Recalculo publicado: %s", result.calculation_run_id)
                     continue
                 if process_next_excel_import(
                     database_url, source_root or get_worker_settings().allin_source_batch_root

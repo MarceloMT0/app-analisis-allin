@@ -25,7 +25,12 @@ def test_window_matches_original_with_missing_units_resets_duplicates_and_bounda
         for _ in range(200)
     ]
     events.extend(events[:10])
-    windows = _LiquidWindows(events, "GLN", policy.window_km)
+    quantities = {
+        id(event): event.quantity
+        for event in events
+        if event.unit == "GLN" and event.quantity is not None
+    }
+    windows = _LiquidWindows(events, quantities, policy.window_km)
     for current in events:
         window = [
             item

@@ -19,6 +19,9 @@ y por identidad estable componente/sistema, sin excepciones por código o varian
 Consumo usa el mismo lector preparado y evaluador de Ficha: 15.000 km completos,
 galones US, promedio familiar con muestra suficiente o flota como respaldo,
 exclusión del propio padrón y ceros válidos. No usa la mediana de Salidas repetidas.
+El promedio familiar requiere 4 buses comparables en total y la media de cada
+padrón comparable usa la muestra de los otros buses.
+Un día sin registro diario aporta 0 km según [DEC-092](../decisions/092-liquid-missing-km.md).
 Una referencia cero o cantidad/kilometraje inciertos no genera un caso severo.
 
 Salidas reutiliza los casos publicados, concilia anulaciones y agrupa códigos del
@@ -64,6 +67,13 @@ existentes. Congela revisiones, reglas y referencias a productos preparados. Esp
 dependencias vigentes y publica transaccionalmente; un fallo conserva el resultado
 anterior. Las simulaciones son trabajos asíncronos aislados, sin crear incidentes ni
 modificar publicaciones. Guardar exige una simulación del mismo borrador y versiones.
+
+Una solicitud automática por dependencias o por publicación puede reutilizar el
+último resultado del mismo lote. Antes de leer observaciones, el worker compara
+las publicaciones de origen, las revisiones, los umbrales, las fechas de activación,
+las versiones de cálculo y el día de Lima. La instantánea técnica debe seguir siendo
+la que acompaña a esa publicación. Cada trabajo conserva su disparador de auditoría
+y apunta al mismo cálculo cuando coinciden las entradas.
 
 La revisión classification distingue cambios técnicos de clasificación de la revisión
 catalog, que también contiene disponibilidad. Palabras clave y disponibilidad por sí

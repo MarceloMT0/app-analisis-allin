@@ -77,6 +77,10 @@ al kilometraje de cierre del día, sin prorratear OT ni inventar horas. Ventanas
 incompletas o con datos inválidos quedan Por revisar; una ventana puede abarcar más
 de un año. El histórico muestra ventanas al cierre mensual, no la suma del mes.
 
+DEC-092 aplica `liquid-last-15000-km-mean-v2` a las lecturas sobre esos mismos
+hechos diarios. Los días sin registro aportan 0 km. Las ventanas siguen exigiendo
+15.000 km de recorrido disponible y los registros inválidos siguen Por revisar.
+
 Validación real: Aceite motor tiene 260 buses comparables y 48 por revisar. Se
 contrastaron todos los promedios de pares, la suma de evidencia y el borde de km.
 Medianas calientes de 20 consultas: ranking 27,5 ms; histórico 62,1 ms. Primera

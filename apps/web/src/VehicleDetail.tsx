@@ -177,6 +177,8 @@ export function VehicleDetail({
   const data = detail.data;
   const status = data?.preventive_status;
   const remaining = status?.remaining_km;
+  const special = data?.vehicle.overdue_special;
+  const distance = special ? special.distance_since_last_mp_km : remaining;
   const tabs: { id: Tab; label: string; icon: typeof Wrench }[] = [
     { id: 'package', label: 'Próximo MP', icon: Wrench },
     { id: 'history', label: 'Historial', icon: History },
@@ -207,17 +209,21 @@ export function VehicleDetail({
               <div className="vehicle-mp-primary">
                 <div>
                   <h2>
-                    {remaining != null && remaining < 0
-                      ? 'Exceso de recorrido'
-                      : 'Recorrido hasta el próximo MP'}
+                    {special
+                      ? 'Recorrido desde el último MP'
+                      : remaining != null && remaining < 0
+                        ? 'Exceso de recorrido'
+                        : 'Recorrido hasta el próximo MP'}
                   </h2>
                   <p className={remaining != null && remaining < 0 ? 'is-overdue' : ''}>
-                    {remaining == null
-                      ? 'Sin dato'
-                      : remaining === 0
+                    {distance == null
+                      ? special
+                        ? 'Sin kilometraje del último MP'
+                        : 'Sin dato'
+                      : distance === 0 && !special
                         ? 'Corresponde ahora'
-                        : kilometers(Math.abs(remaining))}
-                    {remaining != null && remaining !== 0 && <small> km</small>}
+                        : kilometers(Math.abs(distance))}
+                    {distance != null && (special || distance !== 0) && <small> km</small>}
                   </p>
                   {status && (
                     <span className="vehicle-mp-type">Próximo {status.next_maintenance_type}</span>
@@ -233,7 +239,7 @@ export function VehicleDetail({
                   <strong>{status ? `${kilometers(status.current_odometer_km)} km` : '—'}</strong>
                 </div>
                 <div>
-                  <span>Objetivo del MP</span>
+                  <span>{special ? 'Hito del MP' : 'Objetivo del MP'}</span>
                   <strong>
                     {status?.target_odometer_km == null
                       ? '—'

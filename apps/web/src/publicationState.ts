@@ -55,7 +55,9 @@ export function usePublicationObserver() {
     const changed = (name: string) =>
       batchChanged || before.revisions[name] !== next.revisions[name];
     if (changed('plan'))
-      ['component-family-plans', 'controlled-component-detail'].forEach((k) => affected.add(k));
+      ['component-family-plans', 'controlled-component-detail', 'component-plan'].forEach((k) =>
+        affected.add(k),
+      );
     if (changed('maintenance')) ['vehicle', 'ficha', 'panel'].forEach((k) => affected.add(k));
     if (changed('alerts'))
       [
@@ -88,6 +90,7 @@ export function usePublicationObserver() {
         'component-family-plans',
       ].forEach((k) => affected.add(k));
     }
+    if (changed('catalog')) affected.add('component-plan');
     if (changed('catalog') || changed('keywords') || changed('compatibility'))
       affected.add('component-workspace');
     if (changed('catalog') || changed('compatibility'))

@@ -233,6 +233,7 @@ def _active_sequence_overrides(session: Session) -> tuple[CoreSequenceOverride, 
 
 
 def _catalog(session: Session, batch: ImportBatch):
+    from allin_persistence.component_plan import effective_plan_rows
     from allin_persistence.revisions import revision_key
 
     from allin_api.component_configuration import DOMAINS, current_configurations
@@ -240,9 +241,13 @@ def _catalog(session: Session, batch: ImportBatch):
     revision = revision_key(session, DOMAINS)
     classifications, frequencies, records = _active_rules(session)
     try:
+        master_rows = _rows(session, batch.id, "Maestro")
+        plan_rows = effective_plan_rows(
+            session, _rows(session, batch.id, "PlanComponentes"), master_rows, classifications
+        )
         items = build_component_catalog(
-            _rows(session, batch.id, "PlanComponentes"),
-            _rows(session, batch.id, "Maestro"),
+            plan_rows,
+            master_rows,
             classifications,
             frequencies,
             require_current_frequencies=True,
@@ -729,6 +734,7 @@ def component_history(
                     "variant_keywords",
                     "component_workspace",
                     "component_minimum_quantity",
+                    "component_plan",
                 }
             )
         )
@@ -751,6 +757,7 @@ def component_history(
                 "variant_keywords": "variant_keywords",
                 "component_workspace": "component_workspace",
                 "component_minimum_quantity": "minimum_quantity",
+                "component_plan": "component_plan",
             }[event.entity_type],
             entity_id=event.entity_id,
             action=event.action,
@@ -1520,6 +1527,7 @@ def _enqueue(
         "component_minimum_quantity",
         "plan_sequence_interval",
         "component_tracking",
+        "component_plan",
     }:
         _enqueue_compatibility(session, batch, actor, entity_type, entity_id)
     from allin_persistence.job_queue import enqueue_job

@@ -223,6 +223,9 @@ def panel(
                 DerivedPreventiveStatus.display_state,
                 DerivedPreventiveStatus.next_maintenance_type,
                 DerivedPreventiveStatus.remaining_km,
+                DerivedPreventiveStatus.interval_km,
+                DerivedPreventiveStatus.current_odometer_km,
+                DerivedPreventiveStatus.last_maintenance_odometer_km,
                 raiseload=True,
             ),
         )

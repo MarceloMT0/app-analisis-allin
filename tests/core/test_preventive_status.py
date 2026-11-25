@@ -10,6 +10,7 @@ from allin_core import (
     latest_reliable_source_date,
     resolve_special_maintenance,
 )
+from allin_core.preventive_status import overdue_special_progress
 
 
 @pytest.mark.parametrize(
@@ -294,6 +295,51 @@ def test_special_execution_clears_older_milestones_and_ordinary_cycle_continues(
     assert result.next_maintenance_type == "MP2"
     assert result.last_maintenance_type == "MP1"
     assert result.base_state == "Al dia"
+
+
+@pytest.mark.parametrize(
+    ("last_mp", "reference"),
+    [(date(2026, 1, 2), 10_000), (date(2026, 1, 12), None)],
+)
+def test_overdue_special_shows_travel_since_last_mp(last_mp, reference) -> None:
+    plan = build_preventive_plan(
+        [
+            {
+                "FAMILIA": "Familia A",
+                "MP_ACTUAL": "MP1",
+                "MP_SIGUIENTE_BASE": "MP1",
+                "INTERVALO_KM": 15_000,
+                "ACTIVO": "SI",
+            }
+        ],
+        [
+            {
+                "FAMILIA": "Familia A",
+                "MP_BASE": "MP1",
+                "MP_ESPECIAL": "MP5",
+                "KM_HITO_ESPECIAL": 100_000,
+                "ACTIVO": "SI",
+            }
+        ],
+    )
+    status = calculate_preventive_status(
+        padron="500",
+        family="Familia A",
+        operational_status="OPERATIVO",
+        readings=[
+            OdometerReading(date(2026, 1, 1), 100_000, 1),
+            OdometerReading(date(2026, 1, 2), 50_000, 2),
+            OdometerReading(date(2026, 1, 20), 10_000, 3),
+        ],
+        maintenance_events=[MaintenanceEvent(last_mp, "MP1", "OT-1", "excel", 1)],
+        plan=plan,
+        cutoff_date=date(2026, 1, 20),
+    )
+    assert status.display_state == "Vencido MP5"
+    assert status.target_odometer_km == 100_000
+    assert status.remaining_km == -60_000
+    assert status.crossing_date == date(2026, 1, 1)
+    assert overdue_special_progress(status) == {"distance_since_last_mp_km": reference}
 
 
 def test_missing_family_plan_is_explicit() -> None:

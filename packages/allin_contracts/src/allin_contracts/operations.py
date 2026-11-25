@@ -21,9 +21,17 @@ class AlertStatus(StrEnum):
 
 
 class MaintenanceExecutionSelection(BaseModel):
-    source_row: int = Field(ge=1)
+    source_row: int
     completed: bool = True
     observation: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("source_row")
+    @classmethod
+    def plan_row_has_identity(cls, value: int) -> int:
+        # Imported rows are positive and activities created in Allin have stable negative IDs.
+        if value == 0:
+            raise ValueError("Selecciona una actividad del plan.")
+        return value
 
     @field_validator("observation", mode="after")
     @classmethod

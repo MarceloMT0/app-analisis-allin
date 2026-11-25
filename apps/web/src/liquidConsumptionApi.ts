@@ -37,6 +37,7 @@ export interface LiquidRanking {
   calculation_id: string;
   date_from: string;
   date_to: string;
+  activity_from: string;
   items: LiquidRow[];
   total: number;
   comparable_count: number;
@@ -48,7 +49,39 @@ export interface LiquidHistory {
   conversion_version?: string;
   calculation_id: string;
   padron: string;
-  items: { date_from: string; date_to: string; partial: boolean; consumption: LiquidRow }[];
+  items: {
+    date_from: string;
+    date_to: string;
+    partial: boolean;
+    no_distance_in_month: boolean;
+    consumption: LiquidRow;
+  }[];
+}
+export interface LiquidRecentVehicle {
+  padron: string;
+  family: string;
+}
+export interface LiquidRecentRanking {
+  calculation_id: string;
+  date_from: string;
+  date_to: string;
+  items: (LiquidRecentVehicle & { quantity: number | null; rank: number | null })[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+export interface LiquidRecentTotals {
+  quantity: number | null;
+  family_quantity: LiquidReference;
+  fleet_quantity: LiquidReference;
+  distance_km: number | null;
+}
+export interface LiquidRecent extends LiquidRecentVehicle {
+  calculation_id: string;
+  date_from: string;
+  date_to: string;
+  total: LiquidRecentTotals;
+  items: (LiquidRecentTotals & { day: string })[];
 }
 export interface LiquidOutputs {
   conversion_version?: string;

@@ -211,12 +211,12 @@ registros publicados de Salidas y Kilometraje. Escape, salida del cursor/foco
 o un toque exterior cierran el mensaje. Conserva acceso en móvil.
 
 La consulta se realiza al abrirlo y respeta la publicación fijada en Estado de
-piezas, ficha del vehículo, comparación de críticos e histórico por intervalos. No añade consultas al
-sondeo periódico. Si faltan fechas muestra «Sin fecha disponible»; si falla la
+piezas, ficha del vehículo, comparación de críticos y Vida histórica de componentes.
+No añade consultas al sondeo periódico. Si faltan fechas muestra «Sin fecha disponible»; si falla la
 consulta muestra «Fechas no disponibles». La fecha representa el registro más
 reciente de cada fuente publicada, no una garantía de cobertura por vehículo.
 
-## Histórico por intervalos
+## Vida histórica de componentes
 
 Flota conserva los tokens, paneles blancos y acento naranja de Estado de piezas.
 El selector de componente/sistema permanece plegado e incorpora búsqueda `*` y

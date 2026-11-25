@@ -5,7 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from allin_contracts.maintenance_package import ComponentProgressRead
-from allin_contracts.preventivos import PreventiveStatusRead
+from allin_contracts.preventivos import OverdueSpecialRead, PreventiveStatusRead
 
 
 class InsufficientOutputRead(BaseModel):
@@ -109,6 +109,7 @@ class FichaVehicleRead(BaseModel):
     preventive_state: str | None = None
     next_maintenance_type: str | None = None
     remaining_km: int | None = None
+    overdue_special: OverdueSpecialRead | None = None
     component_attention_count: int = 0
 
 

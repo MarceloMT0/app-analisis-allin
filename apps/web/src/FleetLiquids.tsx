@@ -20,6 +20,7 @@ import { SiteFilter } from './SiteFilter';
 import { MultiSelectFilter } from './MultiSelectFilter';
 import { Empty, ErrorBox } from './ui';
 import { LiquidDetail, type LiquidDetailState } from './LiquidConsumption';
+import { LiquidRecentOutputs } from './LiquidRecentOutputs';
 import type { LiquidOptions, LiquidRanking, LiquidReference } from './liquidConsumptionApi';
 import { searchHint } from './textSearch';
 import './styles/fleet-liquids.css';
@@ -58,7 +59,8 @@ function Reference({
             {num(difference)} % ·{' '}
           </span>
         )}
-        {value.sample_count} buses{value.value == null ? ` · mínimo ${value.minimum_samples}` : ''}
+        {value.sample_count} otros buses
+        {value.value == null ? ` · mínimo ${value.minimum_samples}` : ''}
       </small>
     </span>
   );
@@ -69,9 +71,11 @@ export default function FleetLiquids() {
     params = new URL(location, window.location.origin).searchParams;
   const calculation = params.get('liquidCalculation') || '',
     liquidId = params.get('liquid') || '',
+    recent = params.get('liquidView') === 'recent',
     until = params.get('until') || '',
     families = params.getAll('family').filter(Boolean),
     view = params.get('view') === 'review' ? 'review' : 'comparable',
+    sort = params.get('sort') === 'asc' ? 'asc' : 'desc',
     offset = offsetOf(params.get('offset')),
     query = params.get('query') || '',
     padron = params.get('vehicle') || '';
@@ -143,13 +147,14 @@ export default function FleetLiquids() {
     site: params.getAll('site'),
     family: families,
     view,
+    sort: view === 'comparable' && sort === 'asc' ? sort : '',
     query,
     offset: String(offset),
     limit: '25',
   }).toString();
   const ranking = useQuery<LiquidRanking>({
     queryKey: ['liquid-ranking', 'fleet', request],
-    enabled: ready,
+    enabled: ready && !recent,
     staleTime: Infinity,
     retry: false,
     placeholderData: (previous, previousQuery) =>
@@ -171,8 +176,11 @@ export default function FleetLiquids() {
       if (next.calculation_id)
         client.setQueryData(['liquid-options', 'fleet', next.calculation_id], next);
       if (next.calculation_id === calculation) {
-        if (ready) await ranking.refetch();
-        update({ offset: null });
+        if (recent) await client.invalidateQueries({ queryKey: ['liquid-recent', calculation] });
+        else {
+          if (ready) await ranking.refetch();
+          update({ offset: null });
+        }
       } else
         update({
           liquidCalculation: next.calculation_id,
@@ -182,6 +190,7 @@ export default function FleetLiquids() {
             next.liquids[0]?.id ||
             null,
           until: until && next.coverage_end && until > next.coverage_end ? null : until || null,
+          recentOffset: null,
         });
     } catch (error) {
       setRefreshError(error as Error);
@@ -226,7 +235,11 @@ export default function FleetLiquids() {
           </span>
           <div>
             <h1>Consumo de líquidos</h1>
-            <p>Compara las salidas de cada bus en sus últimos 15.000 km.</p>
+            <p>
+              {recent
+                ? 'Consulta los padrones con más salidas y compara su evolución diaria.'
+                : 'Compara las salidas de cada bus en sus últimos 15.000 km.'}
+            </p>
           </div>
         </div>
         <button
@@ -248,6 +261,65 @@ export default function FleetLiquids() {
       {options.isPending && <Empty title="Consultando líquidos…" />}
       {metadata && !metadata.available && <Empty title="Pendiente de cálculo" />}
       {metadata?.available && (
+        <div
+          className="liquid-tabs fleet-liquid-view-tabs"
+          role="group"
+          aria-label="Período de comparación"
+        >
+          <button
+            type="button"
+            aria-pressed={!recent}
+            onClick={() => update({ liquidView: null }, false, true)}
+          >
+            Últimos 15.000 km
+          </button>
+          <button
+            type="button"
+            id="liquid-recent-view"
+            aria-pressed={recent}
+            onClick={() =>
+              update({ liquidView: 'recent', recentVehicle: null, recentDay: null }, false, true)
+            }
+          >
+            Salidas recientes
+          </button>
+        </div>
+      )}
+      {metadata?.available && recent && (
+        <LiquidRecentOutputs
+          metadata={metadata}
+          liquidId={liquid?.id || ''}
+          padron={params.get('recentVehicle') || ''}
+          days={params.get('recentDays') === '7' ? '7' : '14'}
+          selectedDate={params.get('recentDay') || ''}
+          filter={params.get('recentQuery') || ''}
+          offset={offsetOf(params.get('recentOffset'))}
+          onLiquid={(value) =>
+            update(
+              {
+                liquid: value,
+                recentDay: null,
+                recentOffset: null,
+                ...Object.fromEntries(detailKeys.map((key) => [key, null])),
+              },
+              false,
+            )
+          }
+          onPadron={(value) =>
+            update({ recentVehicle: value || null, recentDay: null }, false, true)
+          }
+          onDays={(value) =>
+            update(
+              { recentDays: value === '14' ? null : value, recentDay: null, recentOffset: null },
+              false,
+            )
+          }
+          onDay={(value) => update({ recentDay: value }, false)}
+          onFilter={(value) => update({ recentQuery: value || null, recentOffset: null }, false)}
+          onPage={(value) => update({ recentOffset: value ? String(value) : null }, false)}
+        />
+      )}
+      {metadata?.available && !recent && (
         <>
           <div className="fleet-liquid-controls">
             {!!params.getAll('site').length && (
@@ -412,10 +484,31 @@ export default function FleetLiquids() {
                       </button>
                     ))}
                   </div>
-                  <small role="status">
-                    {ranking.isFetching ? 'Consultando…' : `${num(data?.total ?? 0)} buses`}
-                  </small>
+                  <div className="fleet-liquid-result-actions">
+                    {view === 'comparable' && (
+                      <label className="fleet-liquid-result-order">
+                        Orden
+                        <select
+                          value={sort}
+                          onChange={(event) =>
+                            update({ sort: event.target.value === 'asc' ? 'asc' : null })
+                          }
+                        >
+                          <option value="desc">Mayor consumo</option>
+                          <option value="asc">Menor consumo</option>
+                        </select>
+                      </label>
+                    )}
+                    <small role="status">
+                      {ranking.isFetching ? 'Consultando…' : `${num(data?.total ?? 0)} buses`}
+                    </small>
+                  </div>
                 </div>
+                {data?.activity_from && (
+                  <p className="fleet-liquid-activity">
+                    Solo buses con recorrido del {date(data.activity_from)} al {date(data.date_to)}.
+                  </p>
+                )}
                 {ranking.error && (
                   <ErrorBox error={ranking.error} retry={() => void ranking.refetch()} />
                 )}
@@ -542,13 +635,13 @@ export default function FleetLiquids() {
               </details>
             </>
           )}
-          {selected && ready && !blocked && (
+          {padron && ready && !blocked && (
             <LiquidDetail
               key={`${metadata.calculation_id}-${liquid?.id}-${padron}-${end}`}
               padron={padron}
               sites={params.getAll('site')}
               base={base}
-              start={selected.window_start || end}
+              start={selected?.window_start || end}
               onClose={() =>
                 update(Object.fromEntries(detailKeys.map((key) => [key, null])), false)
               }
@@ -557,7 +650,22 @@ export default function FleetLiquids() {
               component={liquid?.component}
               state={detailState}
               onStateChange={detailChange}
-              returnFocusId={'liquid-bus-' + encodeURIComponent(padron)}
+              returnFocusId={selected ? 'liquid-bus-' + encodeURIComponent(padron) : undefined}
+              onRecent={() => {
+                update(
+                  {
+                    liquidView: 'recent',
+                    recentVehicle: padron,
+                    recentDay: null,
+                    ...Object.fromEntries(detailKeys.map((key) => [key, null])),
+                  },
+                  false,
+                  true,
+                );
+                window.requestAnimationFrame(() =>
+                  document.getElementById('liquid-recent-view')?.focus(),
+                );
+              }}
             />
           )}
         </>

@@ -37,29 +37,35 @@ def validate_frequency_exceptions(rules, alternatives=()):
             raise ValueError("Dos excepciones coinciden. Diferencia sus condiciones.")
 
 
+def frequency_exception_levels(settings, variant_id, origin):
+    exceptions = settings.get("frequency_exceptions", {})
+    if variant_id and (rules := exceptions.get(str(variant_id))):
+        yield "de la variante", rules
+    if origin not in {"code", "variant"} and (rules := exceptions.get("component")):
+        yield "del componente", rules
+
+
 def resolve_vehicle_frequency(settings, code, variant_id, profile, fallback=None):
-    """A technical exception wins; unknown data must not silently use the base value."""
-    rules = settings.get("frequency_exceptions", {}).get(str(variant_id), [])
-    evaluated = [
-        {**rule, "result": branches_result([rule["conditions"]], profile)[0]} for rule in rules
-    ]
-    matches = [r for r in evaluated if r["result"] == "true"]
-    if len(matches) > 1 or any(r["result"] == "conflict" for r in evaluated):
-        return {"km": None, "origin": "conflict", "reason": "Revisar excepciones técnicas."}
-    if any(r["result"] == "unknown" for r in evaluated):
-        return {
-            "km": None,
-            "origin": "missing_data",
-            "reason": "Faltan datos para evaluar una excepción de frecuencia.",
-        }
-    if matches:
-        return {
-            "km": matches[0]["frequency_km"],
-            "origin": "exception",
-            "reason": "Excepción técnica de la variante",
-            "exception_id": matches[0]["id"],
-        }
+    """Resolve variant rules, then general rules where the frequency is inherited."""
     km, origin = resolve_frequency(settings, code, variant_id, fallback)
+    for scope, rules in frequency_exception_levels(settings, variant_id, origin):
+        evaluated = [(rule, branches_result([rule["conditions"]], profile)[0]) for rule in rules]
+        matches = [rule for rule, result in evaluated if result == "true"]
+        if len(matches) > 1 or any(result == "conflict" for _, result in evaluated):
+            return {"km": None, "origin": "conflict", "reason": "Revisar excepciones técnicas."}
+        if any(result == "unknown" for _, result in evaluated):
+            return {
+                "km": None,
+                "origin": "missing_data",
+                "reason": "Faltan datos para evaluar una excepción de frecuencia.",
+            }
+        if matches:
+            return {
+                "km": matches[0]["frequency_km"],
+                "origin": "exception",
+                "reason": f"Excepción técnica {scope}",
+                "exception_id": matches[0]["id"],
+            }
     return {"km": km, "origin": origin, "reason": ""}
 
 

@@ -7,6 +7,8 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from allin_contracts.alerts import OperationalAlertResult
+from allin_contracts.liquid_consumption import WINDOW_VERSION
+from allin_core.liquid_consumption import VOLUME_VERSION
 from allin_core.operational_alerts import (
     VERSION,
     advance_timeline,
@@ -57,6 +59,59 @@ from sqlalchemy import and_, or_, select
 
 class AlertDependenciesPending(Exception):
     pass
+
+
+def _technical_snapshot_query():
+    return (
+        select(AlertTechnicalSnapshot)
+        .order_by(AlertTechnicalSnapshot.captured_at.desc(), AlertTechnicalSnapshot.id.desc())
+        .limit(1)
+    )
+
+
+def _execution_signature(preventive_id, compatibility_id, revisions, general, config, day):
+    return identity(
+        VERSION,
+        WINDOW_VERSION,
+        VOLUME_VERSION,
+        preventive_id,
+        compatibility_id,
+        revisions,
+        config,
+        general.activated_at,
+        general.compatibility_from,
+        general.repeated_from,
+        day,
+    )
+
+
+def _reusable_publication(session, batch_id):
+    previous = latest_run(session, "operational_alerts")
+    if previous is None or previous.batch_id != batch_id:
+        return None
+    snapshot = session.get(CalculationInputSnapshot, previous.id)
+    signature = snapshot.payload.get("execution_signature") if snapshot else None
+    if not signature:
+        return None
+    general, config = configuration(session)
+    if not general or not general.activated_at:
+        return None
+    preventive = latest_run(session, "preventive_status", batch_id)
+    compatibility = latest_run(session, "component_compatibility", batch_id)
+    if not preventive or not compatibility:
+        return None
+    day = datetime.now(ZoneInfo("America/Lima")).date()
+    if signature != _execution_signature(
+        preventive.id, compatibility.id, source_revisions(session), general, config, day
+    ):
+        return None
+    ready = get_payload(session, previous.id, "operational-alerts-ready") or {}
+    technical_id = session.scalar(
+        _technical_snapshot_query().with_only_columns(AlertTechnicalSnapshot.id)
+    )
+    if technical_id and ready.get("technical_snapshot_id") == str(technical_id):
+        return previous
+    return None
 
 
 def row_dict(row):
@@ -211,19 +266,15 @@ def capture(session, batch_id, config_override=None, *, enqueue_dependencies=Tru
         }
         for p in policies
     ]
-    previous_snapshot = session.scalar(
-        select(AlertTechnicalSnapshot)
-        .order_by(AlertTechnicalSnapshot.captured_at.desc(), AlertTechnicalSnapshot.id.desc())
-        .limit(1)
-    )
-    now = datetime.now(UTC)
+    previous_snapshot = session.scalar(_technical_snapshot_query())
+    day = datetime.now(ZoneInfo("America/Lima")).date()
     timeline = advance_timeline(
         previous_snapshot.payload if previous_snapshot else None,
         profiles,
         policies,
         general.compatibility_from,
         cutoff,
-        now.astimezone(ZoneInfo("America/Lima")).date(),
+        day,
     )
     special = build_preventive_plan(
         [],
@@ -321,7 +372,11 @@ def capture(session, batch_id, config_override=None, *, enqueue_dependencies=Tru
         "settings": config,
         "cutoff": str(cutoff),
         "liquid_coverage_end": str(liquid_end) if liquid_end else None,
+        "liquid_window_version": WINDOW_VERSION,
         "rules_version": VERSION,
+        "execution_signature": _execution_signature(
+            preventive.id, compatibility.id, revisions, general, config, day
+        ),
     }
     observations = group_observations(observations)
     enrich_search(session, batch_id, list(observations.values()))
@@ -500,10 +555,22 @@ def publish(session, run, observations, manifest, timeline):
     run.row_count = len(produced)
 
 
-def calculate_alerts(database_url, batch_id):
+def calculate_alerts(database_url, batch_id, *, reuse=False):
     from allin_worker.calculate_preventivos import worker_resources
 
     engine, factory = worker_resources(database_url)
+    if reuse:
+        with factory() as session:
+            if engine.dialect.name == "postgresql":
+                session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            previous = _reusable_publication(session, batch_id)
+            if previous is not None:
+                return OperationalAlertResult(
+                    calculation_run_id=previous.id,
+                    batch_id=batch_id,
+                    status="reused",
+                    row_count=previous.row_count,
+                )
     with factory() as session:
         # Newly imported/classified components also need a persistent identity.
         # This is worker preparation, never a side effect of an HTTP read.

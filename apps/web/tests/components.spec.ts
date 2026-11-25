@@ -1703,7 +1703,8 @@ test('frequency hierarchy keeps product structure separate and saves technical e
       writes.push(body);
       settings.version++;
       if (body.action === 'frequency_exceptions')
-        settings.frequency_exceptions.v10 = body.frequency_exceptions;
+        settings.frequency_exceptions[body.scope === 'component' ? 'component' : 'v10'] =
+          body.frequency_exceptions;
       if (body.action === 'frequency' && body.frequency_km === null)
         delete settings.variant_frequencies.v10;
       return route.fulfill({ json: settings });
@@ -1770,6 +1771,97 @@ test('frequency hierarchy keeps product structure separate and saves technical e
     .getByRole('button', { name: 'Eliminar excepción', exact: true })
     .click();
   await expect(workspace.getByText('Caja de cambios: MERITOR', { exact: true })).toHaveCount(0);
+  await workspace.getByRole('button', { name: 'Añadir excepción a Frecuencia general' }).click();
+  await editor.getByRole('button', { name: 'Valores 1', exact: true }).click();
+  await editor.getByRole('checkbox', { name: 'MERITOR', exact: true }).check();
+  await editor.getByRole('button', { name: 'Valores 1', exact: true }).click();
+  await editor.getByRole('spinbutton', { name: 'Frecuencia de la excepción' }).fill('12000');
+  await editor.getByRole('button', { name: 'Guardar excepción' }).click();
+  await expect(workspace.getByText('12,000 km', { exact: true })).toBeVisible();
+  expect(writes.at(-1)).toMatchObject({ action: 'frequency_exceptions', scope: 'component' });
+  expect(writes.at(-1)).not.toHaveProperty('variant_id');
+});
+
+test('component plan associates existing and new activities, then toggles one MP', async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const writes: Record<string, unknown>[] = [];
+  const planned = { activity: 'Cambiar aceite', activity_type: 'CAMBIO' };
+  const slots = new Map<string, { included: boolean; version: number | null; items: unknown[] }>([
+    ['MP1', { included: false, version: null, items: [] }],
+    ['MP2', { included: false, version: null, items: [] }],
+  ]);
+  const slot = (mp: string) => {
+    const state = slots.get(mp)!;
+    return {
+      batch_key: 'QA',
+      families: { 'FAMILIA A': ['MP1', 'MP2'] },
+      family: 'FAMILIA A',
+      maintenance_type: mp,
+      ...state,
+      excluded: !!state.items.length && !state.included,
+      activities: [planned],
+      mp_versions: Object.fromEntries([...slots].map(([key, value]) => [key, value.version])),
+    };
+  };
+  await page.route('**/preventivos/componentes/mesa/plan?**', (route) => {
+    const mp = new URL(route.request().url()).searchParams.get('maintenance_type') || 'MP1';
+    return route.fulfill({ json: slot(mp) });
+  });
+  await page.route('**/preventivos/componentes/mesa/plan', (route) => {
+    const body = route.request().postDataJSON();
+    writes.push(body);
+    for (const mp of [body.maintenance_type, ...Object.keys(body.additional_mp_versions)]) {
+      const state = slots.get(mp)!;
+      state.included = body.included;
+      state.version = (state.version ?? 0) + 1;
+      for (const item of body.items) {
+        state.items.push({
+          ...item,
+          activity_types: [item.activity_type],
+          source: 'manual',
+          source_row: -(state.items.length + 1),
+        });
+      }
+    }
+    return route.fulfill({ json: slot(body.maintenance_type) });
+  });
+  await page.goto('/app/componentes/controlados?edit_component=ACEITE%20MOTOR');
+  await page.getByRole('tab', { name: 'Plan preventivo', exact: true }).click();
+  const panel = page.getByRole('tabpanel', { name: 'Plan preventivo' });
+  await panel.getByRole('button', { name: 'Asociar actividad' }).click();
+  await panel
+    .getByRole('combobox', { name: 'Actividad existente' })
+    .selectOption({ label: 'Cambiar aceite · CAMBIO' });
+  await panel.getByRole('combobox', { name: 'Código de producto' }).selectOption('2801.0011.N');
+  await panel.getByRole('spinbutton', { name: 'Cantidad' }).fill('3');
+  await panel.getByRole('checkbox', { name: 'MP2', exact: true }).check();
+  expect(await panel.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  await panel.getByRole('button', { name: 'Guardar e incluir' }).click();
+  await expect(panel.getByRole('heading', { name: 'Incluido en este MP' })).toBeVisible();
+  expect(writes[0]).toMatchObject({
+    maintenance_type: 'MP1',
+    additional_mp_versions: { MP2: null },
+    items: [{ activity_source: 'existing', activity: 'Cambiar aceite', quantity: 3 }],
+  });
+  await panel.getByRole('combobox', { name: 'MP', exact: true }).selectOption('MP2');
+  await panel.getByRole('button', { name: 'Quitar del plan' }).click();
+  await expect(panel.getByRole('heading', { name: 'Quitado de este MP' })).toBeVisible();
+  await panel.getByRole('button', { name: 'Volver a incluir' }).click();
+  await expect(panel.getByRole('heading', { name: 'Incluido en este MP' })).toBeVisible();
+  await panel.getByRole('button', { name: 'Asociar actividad' }).click();
+  await panel.getByRole('combobox', { name: 'Origen de la actividad' }).selectOption('new');
+  await panel.getByRole('textbox', { name: 'Actividad', exact: true }).fill('Revisar junta');
+  await panel.getByRole('combobox', { name: 'Tipo de actividad' }).fill('INSPECCIÓN');
+  await panel.getByRole('combobox', { name: 'Código de producto' }).selectOption('2801.0011.N');
+  await panel.getByRole('button', { name: 'Guardar e incluir' }).click();
+  await expect(panel.getByText('Revisar junta', { exact: true })).toBeVisible();
+  expect(writes.at(-1)).toMatchObject({
+    maintenance_type: 'MP2',
+    items: [{ activity_source: 'new', activity: 'Revisar junta', quantity: null }],
+  });
 });
 
 test('component catalog remains usable on a narrow screen', async ({ page }) => {

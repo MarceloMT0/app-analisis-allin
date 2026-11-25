@@ -29,9 +29,16 @@ a Taller y Stock ERP. Leer tambien [recovery.md](recovery.md) antes de operar se
 API/web 8002, Vite 5174, PostgreSQL 5434 y Compose `appallin-analisis`.
 Los datos de trabajo son una copia actual independiente; el codigo es historico.
 
+Para pruebas de oficina, copias de benchmarks y entregas, seguir la
+[política de retención local](retencion-local.md).
+
 appAllin migra gradualmente Ficha, Analisis, Preventivos y Proyeccion a una sola aplicacion web. Componentes es una seccion transversal de esa misma aplicacion. El sistema XLSM vigente sigue operando en paralelo y es la referencia de equivalencia por contrato.
 
 ## Punto de partida
+
+La [revisión de reglas vigentes del 23 de noviembre](reviews/reglas-vigentes-2026-11-23.md)
+registra las capas heredadas comprobadas, la lógica de cada apartado y el estado de las
+publicaciones locales.
 
 Activo en Ficha y Cantidad mínima aprovechan recálculo parcial. El primero reutiliza
 fichas base y actualiza el seguimiento publicado. El segundo reconoce nuevamente
@@ -52,6 +59,10 @@ tipadas en su carpeta privada y confirma esas filas después de verificar las hu
 publica una asociación ligera para coberturas equivalentes. La primera ejecución con firmas v2
 prepara los artefactos de referencia. Para contrastar, usar
 `uv run allin-worker calculate-preventivos --full`. Ver [DEC-068](decisions/068-performance-publications.md).
+
+Plan preventivo en la ficha edita alcance de familia y MP sobre las filas importadas,
+con actividades existentes o nuevas. Frecuencias admite excepciones técnicas de la
+general para los códigos que la heredan. Ver [DEC-091](decisions/091-component-plan-and-general-frequency.md).
 
 Control de salidas ofrece un mínimo editable por componente/sistema exactos. Si el
 Maestro tiene varios mínimos positivos se toma el mayor. La comparación usa la
@@ -232,7 +243,7 @@ La etapa 5 conserva sus otros recorridos pendientes.
 Comparar críticos de Flota ya tiene selector desplegable/paginado, tabla compacta de
 buses y desglose con producto, evidencia compartida y retorno. Conserva el ranking
 existente y fija su publicación. Ver [entrega de críticos](reviews/fleet-critical-2026-11-05.md).
-Histórico por intervalos de Flota ya tiene selector con buscador, comparación y
+Vida histórica de componentes en Flota tiene selector con buscador, comparación y
 grupos/intervalos paginados, evidencia de ambas salidas y publicación fija. Conserva
 el cálculo histórico y la distribución anterior de Análisis. Ver
 [entrega del histórico](reviews/fleet-historical-2026-11-05.md).

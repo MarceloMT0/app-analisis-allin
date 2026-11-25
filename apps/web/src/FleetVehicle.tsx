@@ -445,9 +445,13 @@ export default function FleetVehicle({ padron, onBack }: { padron: string; onBac
               </span>
               <strong>{data.vehicle.next_maintenance_type || '—'}</strong>
               <small>
-                {data.vehicle.remaining_km == null
-                  ? 'Sin kilometraje de referencia'
-                  : `${km(data.vehicle.remaining_km)} restantes`}
+                {data.vehicle.overdue_special
+                  ? data.vehicle.overdue_special.distance_since_last_mp_km == null
+                    ? 'Sin kilometraje del último MP'
+                    : `${km(data.vehicle.overdue_special.distance_since_last_mp_km)} desde el último MP`
+                  : data.vehicle.remaining_km == null
+                    ? 'Sin kilometraje de referencia'
+                    : `${km(data.vehicle.remaining_km)} restantes`}
               </small>
             </div>
             <div>

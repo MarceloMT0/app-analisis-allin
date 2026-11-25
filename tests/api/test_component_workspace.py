@@ -78,6 +78,44 @@ def test_current_frequency_hierarchy_restore_concurrency_and_worker_input(db):
         assert operational_frequencies(session, batch)["OIL10"][0] == 15000
 
 
+def test_general_frequency_exception_previews_and_publishes_only_for_inherited_codes(db):
+    factory, _, batch = db
+    base = change(action="frequency", frequency_km=15000)
+    rule = {
+        "id": "09bf68e6-ffae-46f1-9bee-d10491873cf2",
+        "conditions": [{"attribute": "padron", "values": ["1"]}],
+        "frequency_km": 12000,
+    }
+    preview = request(
+        "POST",
+        BASE + "/frecuencias/simular",
+        json={
+            **SCOPE,
+            "scope": "component",
+            "code": "OIL10",
+            "expected_version": base["version"],
+            "frequency_exceptions": [rule],
+        },
+    )
+    assert preview.status_code == 200, preview.text
+    assert [(row["padron"], row["km"], row["origin"]) for row in preview.json()["items"][:2]] == [
+        ("1", 12000, "exception"),
+        ("2", 15000, "component"),
+    ]
+    assert change(action="frequency_exceptions", scope="component", frequency_exceptions=[rule])[
+        "frequency_exceptions"
+    ] == {"component": [rule]}
+    change(action="frequency", scope="code", code="OIL15", frequency_km=20000)
+    with factory() as session:
+        values = operational_frequencies(session, batch)
+        assert values[("1", "OIL10")][0] == 12000
+        assert ("2", "OIL10") not in values
+        assert values["OIL15"][0] == 20000 and ("1", "OIL15") not in values
+    change(action="frequency_exceptions", scope="component", frequency_exceptions=[])
+    with factory() as session:
+        assert ("1", "OIL10") not in operational_frequencies(session, batch)
+
+
 def test_keywords_discard_and_inactive_suggestions_remain_visible(db):
     factory, _, batch = db
     with factory() as session:

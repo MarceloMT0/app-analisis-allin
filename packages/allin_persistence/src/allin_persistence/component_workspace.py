@@ -2,7 +2,11 @@
 
 from copy import deepcopy
 
-from allin_core.component_workspace import resolve_frequency, resolve_vehicle_frequency
+from allin_core.component_workspace import (
+    frequency_exception_levels,
+    resolve_frequency,
+    resolve_vehicle_frequency,
+)
 from sqlalchemy import select
 
 from allin_persistence import CompatibilityPolicy, CompatibilitySubject, ComponentWorkspaceSettings
@@ -83,7 +87,7 @@ def operational_frequencies(session, batch_id, cutoff=None, catalog=None, techni
                     "code": "Frecuencia del código",
                 }[origin],
             )
-        if config["frequency_exceptions"].get(str(variant)):
+        if fleet and any(frequency_exception_levels(config, variant, origin)):
             for padron, profile in fleet.items():
                 resolved = resolve_vehicle_frequency(config, code, variant, profile["fields"])
                 if resolved["origin"] in {

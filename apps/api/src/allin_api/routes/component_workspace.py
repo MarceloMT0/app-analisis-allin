@@ -64,7 +64,7 @@ from allin_api.routes.components import (
 router = APIRouter(prefix="/preventivos/componentes/mesa", tags=["componentes"])
 
 
-def _minimum_scope(session, batch, component, system):
+def _component_scope(session, batch, component, system):
     groups, items = _cached_component_snapshot(session, batch)
     group = next((g for g in groups if g.component == normalized(component)), None)
     if group is None:
@@ -115,7 +115,7 @@ def _minimum_read(session, batch, component, system):
 
     from allin_api.routes.preventivos import _latest_calculation_run
 
-    codes = _minimum_scope(session, batch, component, system)
+    codes = _component_scope(session, batch, component, system)
     component = normalized(component)
     system = (
         normalized(system)
@@ -172,7 +172,7 @@ def save_minimum_quantity(payload: MinimumChangeWrite, session: DatabaseSession)
     actor, batch = _writer(session), _latest_batch(session)
     if payload.expected_batch_key != batch.batch_key:
         raise HTTPException(409, "El lote cambió. Actualiza antes de guardar.")
-    _minimum_scope(session, batch, payload.component, payload.system)
+    _component_scope(session, batch, payload.component, payload.system)
     if payload.quantity is None and _subject(session, payload.component, payload.system) is None:
         try:
             check_version(None, payload.expected_version)
@@ -561,46 +561,52 @@ def _validated_exceptions(session, payload, variant):
     rules = [r.model_dump(mode="json") for r in payload.frequency_exceptions]
     for rule in rules:
         validate_conditions(session, [rule["conditions"]])
-    validate_frequency_exceptions(rules, variant.alternatives)
+    validate_frequency_exceptions(rules, variant.alternatives if variant else ())
     return rules
+
+
+def _exception_variant(session, subject, payload, *, unavailable_status=422):
+    if payload.scope == "component":
+        return None
+    variant = session.get(ComponentVariant, payload.variant_id)
+    if not subject or not variant or variant.subject_id != subject.id or not variant.is_active:
+        raise HTTPException(unavailable_status, "La variante cambió. Actualiza el componente.")
+    check_version(variant, payload.variant_expected_version)
+    return variant
 
 
 @router.post("/frecuencias/simular")
 def preview_frequency(payload: FrequencyPreview, session: DatabaseSession):
     batch = _latest_batch(session)
     subject = _subject(session, payload.component, payload.system)
-    variant = session.get(ComponentVariant, payload.variant_id)
-    if not subject or not variant or variant.subject_id != subject.id or not variant.is_active:
-        raise HTTPException(409, "La variante cambió. Actualiza el componente.")
     try:
-        check_version(variant, payload.variant_expected_version)
-        config = session.get(ComponentWorkspaceSettings, subject.id)
+        variant = _exception_variant(session, subject, payload, unavailable_status=409)
+        config = session.get(ComponentWorkspaceSettings, subject.id) if subject else None
         check_version(config, payload.expected_version)
-        policy = session.scalar(
-            select(CompatibilityPolicy).where(CompatibilityPolicy.code == normalized(payload.code))
+        code = normalized(payload.code)
+        policy = session.scalar(select(CompatibilityPolicy).where(CompatibilityPolicy.code == code))
+        catalog = _component_scope(session, batch, payload.component, payload.system)
+        if code not in catalog:
+            raise ValueError("El código ya no pertenece al componente.")
+        assigned = (
+            policy.variant_id if policy and subject and policy.subject_id == subject.id else None
         )
-        catalog = _minimum_scope(session, batch, payload.component, payload.system)
-        if (
-            not policy
-            or policy.subject_id != subject.id
-            or policy.variant_id != variant.id
-            or normalized(payload.code) not in catalog
-        ):
+        if variant and assigned != variant.id:
             raise ValueError("El código ya no pertenece a la variante.")
         workspace = _workspace_read(
             payload.component, session, payload.system, offset=0, limit=25, section="configuration"
         )
         settings = workspace["settings"]
-        fallback = workspace["legacy_code_frequencies"].get(
-            normalized(payload.code), workspace["legacy_frequency_km"]
-        )
+        fallback = workspace["legacy_code_frequencies"].get(code, workspace["legacy_frequency_km"])
+        scope = str(variant.id) if variant else "component"
         settings["frequency_exceptions"] = {
-            str(variant.id): _validated_exceptions(session, payload, variant)
+            **settings["frequency_exceptions"],
+            scope: _validated_exceptions(session, payload, variant),
         }
         rows = []
         for padron, profile in sorted(profiles(session, batch.id).items()):
             result = resolve_vehicle_frequency(
-                settings, normalized(payload.code), variant.id, profile["fields"], fallback
+                settings, code, assigned, profile["fields"], fallback
             )
             rows.append({"padron": padron, **result})
         return {
@@ -662,16 +668,14 @@ def configure(payload: WorkspaceChange, session: DatabaseSession):
             enqueue(session, batch.id, actor.id, "component_workspace", subject.id)
             _enqueue_preventive_projection(session, batch, actor, "component_workspace", subject.id)
         elif payload.action == "frequency_exceptions":
-            variant = session.get(ComponentVariant, payload.variant_id)
-            if not variant or variant.subject_id != subject.id or not variant.is_active:
-                raise ValueError("La variante no pertenece al componente.")
-            check_version(variant, payload.variant_expected_version)
+            variant = _exception_variant(session, subject, payload)
             rules = _validated_exceptions(session, payload, variant)
+            scope = str(variant.id) if variant else "component"
             values = dict(row.frequency_exceptions)
             if rules:
-                values[str(variant.id)] = rules
+                values[scope] = rules
             else:
-                values.pop(str(variant.id), None)
+                values.pop(scope, None)
             row.frequency_exceptions = values
             _enqueue(session, batch, actor, str(subject.id), "component_frequency")
         elif payload.action == "frequency":

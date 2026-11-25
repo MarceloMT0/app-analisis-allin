@@ -8,7 +8,7 @@
 .liquid-chart-plot {
   position: relative;
 }
-.liquid-chart-plot.many-months {
+.liquid-chart-plot.many-points {
   min-width: 600px;
 }
 .liquid-chart-guide {
@@ -114,6 +114,9 @@
   line-height: 1.5;
   margin: 10px 0 0;
 }
+.liquid-chart-swipe {
+  display: none;
+}
 @media (max-width: 640px) {
   .liquid-chart-tip {
     position: relative;
@@ -130,5 +133,8 @@
   }
   .liquid-chart-target > span {
     font-size: 10px;
+  }
+  .liquid-chart-swipe {
+    display: inline;
   }
 }

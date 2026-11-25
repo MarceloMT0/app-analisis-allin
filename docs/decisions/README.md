@@ -277,3 +277,7 @@ fijadas, consolidación conservadora y alternativas compatibles sin asignación.
 
 DEC-089 separa [seguimiento del componente y uso del código](089-component-tracking-and-output-history.md):
 todas las salidas netas consultables y cambios históricos sin el filtro heredado por fila.
+
+DEC-091 incorpora [edición del plan desde la ficha y excepciones de frecuencia general](091-component-plan-and-general-frequency.md).
+
+DEC-092 [trata los días sin kilometraje como 0 km para el cálculo de Consumo de líquidos](092-liquid-missing-km.md).

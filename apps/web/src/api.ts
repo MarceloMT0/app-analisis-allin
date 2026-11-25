@@ -2,6 +2,9 @@ import { canWrite, sessionHeaders } from './session';
 
 export type MPStatus = 'draft' | 'confirmed' | 'voided';
 export type AlertStatus = 'pending' | 'reviewed' | 'in_progress' | 'resolved' | 'dismissed';
+interface OverdueSpecial {
+  distance_since_last_mp_km: number | null;
+}
 export interface Vehicle {
   padron: string;
   plate: string | null;
@@ -10,6 +13,7 @@ export interface Vehicle {
   preventive_state: string | null;
   next_maintenance_type: string | null;
   remaining_km: number | null;
+  overdue_special?: OverdueSpecial | null;
   projected_date?: string | null;
   projection_issues?: string[];
 }
@@ -100,6 +104,7 @@ export interface FichaVehicle {
   preventive_state: string | null;
   next_maintenance_type: string | null;
   remaining_km: number | null;
+  overdue_special?: OverdueSpecial | null;
   component_attention_count: number;
 }
 export interface FichaPanel {
@@ -853,7 +858,8 @@ export interface ComponentHistory {
     | 'code_state'
     | 'variant_keywords'
     | 'component_workspace'
-    | 'minimum_quantity';
+    | 'minimum_quantity'
+    | 'component_plan';
   entity_id: string;
   action: string;
   actor: string;

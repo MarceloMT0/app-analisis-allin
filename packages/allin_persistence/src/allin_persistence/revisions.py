@@ -25,6 +25,7 @@ DOMAINS = {
     "operation_independent_component_policies": ("frequency",),
     "operation_plan_sequence_intervals": ("plan",),
     "operation_plan_code_substitutions": ("plan",),
+    "operation_component_plan_settings": ("catalog", "plan"),
     "operation_maintenance_records": ("maintenance",),
     "operation_maintenance_execution_items": ("maintenance",),
     "operation_alert_actions": ("alerts",),

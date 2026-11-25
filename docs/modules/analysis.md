@@ -1,7 +1,7 @@
 # Analisis
 
 La única navegación abre Panel de análisis en Datos y conserva Movimientos y Por
-componente dentro de Salidas ERP. Histórico por intervalos pertenece a Flota y
+componente dentro de Salidas ERP. Vida histórica de componentes pertenece a Flota y
 Repeticiones a Datos. General y Por componente se conservan como contratos HTTP.
 Los enlaces al resumen anterior se adaptan según DEC-083, sin montar la interfaz retirada.
 Ver [rutas y regreso con filtros](../reference/navigation.md).
@@ -283,6 +283,9 @@ permite familia, codigo, condicion, `valid` y paginacion de hasta 100 filas. El 
 el calculo original aun si se publica otro mientras esta abierto. La pantalla ofrece mediana,
 frecuencia vigente/rango, muestra, comparacion por condicion y dialogo con OT/fechas/km de
 ambas salidas; los filtros permanecen en la URL. Todas las consultas son de solo lectura.
+Los componentes publicados sin sistema se consultan con el sistema vacío explícito.
+Si la selección de un enlace falla, el selector recupera las opciones de la misma
+publicación para permitir otro componente.
 
 La propuesta de imagen usa datos ilustrativos. La implementacion consulta datos publicados.
 La mediana historica no confirma vida fisica ni modifica automaticamente la frecuencia.
@@ -300,10 +303,10 @@ verifica conteos publicados contra el detalle y captura la pantalla a 1440, 900 
 Es una consulta de solo lectura que necesita datos privados; las capturas quedan en
 `apps/web/test-results/`, excluido de Git.
 
-## Histórico por intervalos en Flota
+## Vida histórica de componentes en Flota
 
-La consulta reorganizada de Vida histórica se encuentra en Flota → Histórico por
-intervalos (`/app/flota/estado-piezas/historico`). Reutiliza estos mismos lectores
+La consulta se encuentra en Flota → Vida histórica de componentes
+(`/app/flota/estado-piezas/historico`). Reutiliza estos mismos lectores
 y el cálculo publicado. El acceso anterior de Análisis se adapta a la misma vista.
 La publicación se fija mediante `historyCalculation`; solo Actualizar datos adopta
 una más reciente. Selector de componente/sistema con búsqueda `*`, filtros exactos,
@@ -318,14 +321,17 @@ ventana actual de Consumo de líquidos. Ver [entrega](../reviews/fleet-historica
 
 ## Salidas Repetidas
 
-`repeated-outputs-v4` conserva la deteccion de v3 y aplica la condicion de DEC-058.
+`repeated-outputs-v5` conserva la condición de DEC-058 y admite conversión de
+volumen con un control general de líquidos.
 Consolida primero las lineas con igual fecha, OT, padron, componente y
 sistema. Aplica exactamente uno de tres tratamientos:
 
-1. **Liquidos.** Una politica `liquid` acumula todos los codigos asociados del padron en los
-   15.000 km anteriores. Compara cada OT con la mediana de los ultimos acumulados de por lo menos
-   10 otros buses validos de la familia, o de la flota si falta muestra familiar. Cada bus aporta
-   un valor y se excluye el evaluado. Al llegar al 120 % se publica un caso por OT alertada.
+1. **Líquidos.** Una política `liquid` acumula todos los códigos asociados del padrón en
+   el recorrido configurado. Compara cada OT con la mediana de los últimos acumulados
+   de otros buses válidos de la familia, o de la flota si falta muestra familiar.
+   Cada bus aporta un valor y se excluye el evaluado. Al alcanzar el límite con
+   tolerancia se publica un caso por OT. Los valores vigentes de los cinco controles
+   generales son 15.000 km, 10 otros buses y 20 % de tolerancia.
 2. **Varias unidades instaladas.** Una politica `installed_units` define unidad y capacidad por
    familia. La ventana usa la frecuencia vigente del evento y la ventana configurada como
    respaldo. Un total estrictamente mayor a la capacidad produce Cupo excedido. Dos salidas
@@ -337,11 +343,13 @@ sistema. Aplica exactamente uno de tres tratamientos:
    de severidad son Critico (<20 %), Alto (20 a <40 %) y Medio (40 a <75 %). Cuando solo los dias
    permiten detectar, la severidad es Revisar.
 
-No se convierten unidades. En las ventanas kilometrajes, el borde exacto queda fuera. El cupo
-instalado solo se excede al superarlo; el liquido alerta al alcanzar el 120 %. Kilometraje ausente,
-unidad distinta, cantidad no comparable o menos de 10 otros buses validos incluso en la flota
-producen `Revisar`. La pertenencia a liquido o unidades instaladas se guarda explicitamente desde
-Componentes; el nucleo no la deduce por el nombre.
+El control general de líquidos convierte litros y galones reconocidos a la unidad
+configurada y conserva la unidad y cantidad ERP en cada evento de evidencia.
+Los cupos de unidades instaladas y los controles de líquidos por familia que aún
+existan exigen la unidad configurada. El borde exacto queda fuera de la ventana.
+Kilometraje ausente en la OT, cantidades o unidades no comparables, o una muestra
+insuficiente incluso en la flota producen `Revisar`. El tipo de control se guarda
+explícitamente desde Componentes.
 
 El worker publica `derived_repeated_output_cases`; la API `GET /analisis/salidas-repetidas`
 solo filtra y pagina. La pantalla muestra resumen, filtros, episodios y el detalle de cada salida

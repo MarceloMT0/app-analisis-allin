@@ -1296,10 +1296,13 @@ function ComponentHistoryView({
               <div className="history-change">
                 <History />
                 <div>
-                  <strong>{title}</strong>
+                  <strong>
+                    {entry.entity_kind === 'component_plan' ? 'Plan preventivo' : title}
+                  </strong>
                   <span>
                     {String(values.padron || values.code || values.component || values.label || '')}
                     {values.family ? ` · ${String(values.family)}` : ''}
+                    {values.maintenance_type ? ` · ${String(values.maintenance_type)}` : ''}
                   </span>
                   <small>{String(values.reason || '')}</small>
                 </div>
@@ -1337,7 +1340,13 @@ function ComponentHistoryView({
                   <>
                     <strong>
                       {String(
-                        values.attribute || values.code || values.component || 'Configuración',
+                        entry.entity_kind === 'component_plan'
+                          ? entry.action === 'activity_added'
+                            ? 'Actividad asociada'
+                            : entry.action === 'excluded'
+                              ? 'Componente quitado'
+                              : 'Componente incluido'
+                          : values.attribute || values.code || values.component || 'Configuración',
                       )}
                     </strong>
                     <span>Versión {String(values.version || '1')}</span>

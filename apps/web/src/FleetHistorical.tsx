@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { appApi, date, number } from './api';
 import { navigate, useLocation } from './navigation';
+import { historicalLifeTitle } from './reorganization';
 import { queryParams, sameReadScope } from './queryFilters';
 import type {
   HistoricalCondition,
@@ -52,6 +53,14 @@ const frequency = (item: HistoricalSummary) =>
 const scopeKey = (item: HistoricalSummary) =>
   JSON.stringify([item.family, item.code, item.condition]);
 type Patch = Record<string, string | string[] | null>;
+
+function historyRequest(
+  values: Record<string, string | string[]> & { component: string; system: string },
+) {
+  const params = queryParams(values);
+  if (values.component && !values.system) params.set('system', '');
+  return params.toString();
+}
 
 function Pager({
   total,
@@ -208,7 +217,7 @@ function Intervals({
       ? 'valid'
       : 'excluded';
   const offset = offsetOf(params.get('historyOffset'));
-  const request = queryParams({
+  const request = historyRequest({
     calculation_id: panel.calculation_id,
     component: panel.component,
     system: panel.system,
@@ -219,7 +228,7 @@ function Intervals({
     valid: status === 'all' ? '' : String(status === 'valid'),
     offset: String(offset),
     limit: '20',
-  }).toString();
+  });
   const query = useQuery({
     queryKey: ['historical-intervals', request],
     queryFn: ({ signal }) =>
@@ -436,19 +445,19 @@ export default function FleetHistorical() {
     }
     navigate(target.pathname + target.search, false, !push);
   }
-  const requestFor = (id: string, start = offset) =>
-    queryParams({
+  const requestFor = (id: string, start = offset, resetSelection = false) =>
+    historyRequest({
       calculation_id: id,
-      component,
-      system,
-      family,
-      code,
-      condition,
+      component: resetSelection ? '' : component,
+      system: resetSelection ? '' : system,
+      family: resetSelection ? '' : family,
+      code: resetSelection ? '' : code,
+      condition: resetSelection ? 'GLOBAL' : condition,
       site: params.getAll('site'),
       group_by: group,
       offset: String(start),
       limit: '25',
-    }).toString();
+    });
   const request = requestFor(calculation);
   const query = useQuery({
     queryKey: ['historical-life', 'fleet', request],
@@ -460,6 +469,19 @@ export default function FleetHistorical() {
     retry: false,
   });
   const data = query.data;
+  const failedSelection = query.isError && Boolean(component || system);
+  const picker = useQuery({
+    queryKey: ['historical-life', 'fleet-picker', calculation],
+    queryFn: ({ signal }) =>
+      appApi<HistoricalLifePanel>(
+        '/analisis/vida-historica?' + queryParams({ calculation_id: calculation, limit: '1' }),
+        { signal },
+      ),
+    enabled: failedSelection,
+    staleTime: Infinity,
+    retry: false,
+  });
+  const options = data?.component_options ?? picker.data?.component_options ?? [];
   useEffect(() => {
     if (!calculation && data?.calculation_id && !query.isPlaceholderData) {
       client.setQueryData(['historical-life', 'fleet', requestFor(data.calculation_id)], data, {
@@ -473,13 +495,19 @@ export default function FleetHistorical() {
     setRefreshError(null);
     try {
       const next = await appApi<HistoricalLifePanel>(
-        '/analisis/vida-historica?' + requestFor('', 0),
+        '/analisis/vida-historica?' + requestFor('', 0, failedSelection),
       );
       client.setQueryData(
-        ['historical-life', 'fleet', requestFor(next.calculation_id || '', 0)],
+        ['historical-life', 'fleet', requestFor(next.calculation_id, 0, failedSelection)],
         next,
       );
-      update({ historyCalculation: next.calculation_id, offset: null });
+      update({
+        ...(failedSelection
+          ? { component: null, system: null, family: null, code: null, condition: null }
+          : {}),
+        historyCalculation: next.calculation_id,
+        offset: null,
+      });
     } catch (error) {
       setRefreshError(error as Error);
     } finally {
@@ -511,7 +539,7 @@ export default function FleetHistorical() {
       );
   }
   return (
-    <section className="fleet-historical" aria-label="Histórico por intervalos">
+    <section className="fleet-historical" aria-label={historicalLifeTitle}>
       {returnTo && (
         <PartsLink className="text-button history-back" href={returnTo}>
           ← Volver a Estado de piezas
@@ -523,7 +551,7 @@ export default function FleetHistorical() {
             <History size={24} />
           </span>
           <div>
-            <h1>Histórico por intervalos</h1>
+            <h1>{historicalLifeTitle}</h1>
             <p>Compara los recorridos observados entre salidas de un componente.</p>
           </div>
         </div>
@@ -541,14 +569,24 @@ export default function FleetHistorical() {
           Hay una publicación más reciente. Pulsa Actualizar datos para consultarla.
         </div>
       )}
-      {refreshError && <ErrorBox error={refreshError} retry={() => void refresh()} />}
-      {query.error && <ErrorBox error={query.error} retry={() => void query.refetch()} />}
+      {refreshError ? (
+        <ErrorBox error={refreshError} retry={() => void refresh()} />
+      ) : query.error ? (
+        <ErrorBox
+          error={query.error}
+          retry={() => {
+            void query.refetch();
+            if (picker.isError) void picker.refetch();
+          }}
+        />
+      ) : null}
       <div className="history-controls-panel">
         <HistoricalPicker
           value={{ component, system }}
-          options={data?.component_options || []}
-          disabled={!data || refreshing || query.isFetching}
-          onChange={(item) =>
+          options={options}
+          disabled={refreshing || !options.length}
+          onChange={(item) => {
+            setRefreshError(null);
             update(
               {
                 component: item.component,
@@ -559,8 +597,8 @@ export default function FleetHistorical() {
               },
               true,
               true,
-            )
-          }
+            );
+          }}
         />
         {data && !data.selection_required && (
           <FilterToolbar

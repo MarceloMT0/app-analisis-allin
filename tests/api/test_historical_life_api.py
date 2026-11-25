@@ -85,7 +85,7 @@ def historical_database():
                 ("FAMILIA A", "SIN-INTERVALOS.N", "NUEVO", 0),
             ]
         ]
-        for system in ("ELECTRICO", "OTRO"):
+        for system in ("ELECTRICO", "OTRO", ""):
             session.add(
                 DerivedHistoricalLifeSnapshot(
                     calculation_run_id=run_id,
@@ -94,17 +94,17 @@ def historical_database():
                     system=system,
                     payload={
                         "minimum_intervals": 4,
-                        "summaries": scopes if system == "ELECTRICO" else [],
+                        "summaries": scopes if system != "OTRO" else [],
                     },
                 )
             )
-        for valid in (True, False):
+        for system, valid in (("ELECTRICO", True), ("ELECTRICO", False), ("", True)):
             session.add(
                 DerivedHistoricalLifeInterval(
                     calculation_run_id=run_id,
                     batch_id=batch_id,
                     component="ALTERNADOR",
-                    system="ELECTRICO",
+                    system=system,
                     padron="500",
                     family="FAMILIA A",
                     code="ALT.N",
@@ -152,7 +152,7 @@ def request(path, params=None):
 def test_historical_scope_filters_and_exact_published_summary(historical_database):
     picker = request("/analisis/vida-historica").json()
     assert picker["selection_required"]
-    assert len(picker["component_options"]) == 2
+    assert len(picker["component_options"]) == 3
     params = {
         "component": "alternador",
         "system": "electrico",
@@ -184,6 +184,26 @@ def test_historical_scope_filters_and_exact_published_summary(historical_databas
     ).json()
     assert [row["valid_intervals"] for row in all_codes["items"]] == [4, 2, 1]
     assert all(row["code"] != "SIN-INTERVALOS.N" for row in all_codes["items"])
+
+
+def test_empty_system_is_an_exact_published_scope(historical_database):
+    _, run_id, _ = historical_database
+    params = {"calculation_id": str(run_id), "component": "ALTERNADOR", "system": ""}
+    panel = request("/analisis/vida-historica", params)
+    assert panel.status_code == 200
+    assert not panel.json()["selection_required"]
+    assert panel.json()["system"] == ""
+    assert panel.json()["summary"]["median_km"] == 20000
+    assert {"component": "ALTERNADOR", "system": ""} in panel.json()["component_options"]
+
+    path = "/analisis/vida-historica/intervalos"
+    intervals = request(path, params)
+    assert intervals.status_code == 200
+    assert intervals.json()["total"] == 1
+    assert intervals.json()["items"][0]["valid"]
+    assert request(path, {**params, "system": "ELECTRICO"}).json()["total"] == 2
+    del params["system"]
+    assert request(path, params).status_code == 422
 
 
 def test_api_preserves_worker_metric_kind_for_liquid_scopes(historical_database):

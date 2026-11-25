@@ -1,0 +1,185 @@
+from allin_api.routes.preventivos import _build_maintenance_catalog
+from allin_persistence import AuditEvent, ImportedSourceRow, RecalculationJob
+from allin_persistence.component_plan import ComponentPlanSetting
+from sqlalchemy import select
+from test_compatibility_api import db as db
+from test_compatibility_api import request
+
+PATH = "/preventivos/componentes/mesa/plan"
+SCOPE = {"component": "ACEITE MOTOR", "system": "MOTOR", "family": "MISMA FAMILIA"}
+
+
+def read_slot(mp):
+    response = request("GET", PATH, params={**SCOPE, "maintenance_type": mp})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def save_slot(mp, included, **changes):
+    return request(
+        "PUT",
+        PATH,
+        json={
+            **SCOPE,
+            "maintenance_type": mp,
+            "included": included,
+            "expected_batch_key": "QA",
+            "expected_version": read_slot(mp)["version"],
+            **changes,
+        },
+    )
+
+
+def test_scope_reversible_and_activity_can_be_associated_to_multiple_mps(db):
+    factory, _, batch = db
+    original = {
+        "FAMILIA": "MISMA FAMILIA",
+        "MP_APLICA": "MP1 | MP2",
+        "CODIGO_PRODUCTO": "OIL15",
+        "TIPOS_ACTIVIDAD": "CAMBIO",
+        "ACTIVIDADES": "Cambiar aceite",
+        "CANTIDAD": 4,
+        "CANTIDAD_POR_MP": "MP2: 6",
+        "UNIDAD": "LT",
+    }
+    with factory.begin() as session:
+        session.add_all(
+            ImportedSourceRow(
+                batch_id=batch, source_alias=alias, source_row_number=row, payload=values
+            )
+            for alias, row, values in (
+                ("PlanComponentes", 20, original),
+                ("PlanComponentes", 21, {**original, "FAMILIA": "OTRA FAMILIA"}),
+                (
+                    "PlanSecuencia",
+                    2,
+                    {
+                        "FAMILIA": "MISMA FAMILIA",
+                        "MP_ACTUAL": "MP2",
+                        "MP_SIGUIENTE_BASE": "MP3",
+                        "INTERVALO_KM": 1000,
+                    },
+                ),
+            )
+        )
+
+    initial = read_slot("MP1")
+    assert initial["included"] and initial["items"][0]["quantity"] == 4
+    assert initial["families"][SCOPE["family"]] == ["MP1", "MP2", "MP3"]
+    excluded = save_slot("MP1", False)
+    assert excluded.status_code == 200, excluded.text
+    assert excluded.json()["excluded"] and not excluded.json()["included"]
+    assert excluded.json()["items"] == initial["items"]
+    with factory() as session:
+        catalog = _build_maintenance_catalog(session, batch)
+        assert (SCOPE["family"], "MP1") not in catalog
+        assert catalog[(SCOPE["family"], "MP2")][0].quantity == 6
+        assert catalog[("OTRA FAMILIA", "MP1")][0].quantity == 4
+    assert save_slot("MP1", True, expected_version=None).status_code == 409
+    restored = save_slot("MP1", True)
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["items"] == initial["items"]
+
+    activity = {
+        **initial["activities"][0],
+        "code": "OIL10",
+        "quantity": 3,
+        "unit": "LT",
+        "activity_source": "existing",
+    }
+    invalid = save_slot("MP3", True, items=[{**activity, "activity": "Inexistente"}])
+    assert invalid.status_code == 422
+    stale = save_slot("MP3", True, items=[activity], additional_mp_versions={"MP1": None})
+    assert stale.status_code == 409
+    assert not read_slot("MP3")["included"]
+    added = save_slot(
+        "MP3", True, items=[activity], additional_mp_versions={"MP1": restored.json()["version"]}
+    )
+    assert added.status_code == 200, added.text
+    assert [(i["code"], i["quantity"], i["source"]) for i in read_slot("MP1")["items"]] == [
+        ("OIL15", 4, "imported"),
+        ("OIL10", 3, "manual"),
+    ]
+    mp3 = read_slot("MP3")
+    assert mp3["items"][0]["activity"] == "Cambiar aceite"
+    assert save_slot("MP3", False).json()["excluded"]
+    assert save_slot("MP3", True).json()["items"] == mp3["items"]
+    assert (
+        save_slot(
+            "MP2", True, items=[{**activity, "activity_type": "CAMBIO", "quantity": None}]
+        ).status_code
+        == 422
+    )
+    created = save_slot(
+        "MP2",
+        True,
+        items=[{"code": "OIL10", "activity": "Inspeccionar sello", "activity_type": "INSPECCIÓN"}],
+    )
+    assert created.status_code == 200, created.text
+    assert created.json()["items"][-1]["activity"] == "Inspeccionar sello"
+    panel = request("GET", "/preventivos/componentes/planes", params={"family": SCOPE["family"]})
+    assert panel.status_code == 200, panel.text
+    assert any(
+        row["activity"] == "Inspeccionar sello" and row["activity_role"] == "review"
+        for row in panel.json()["activities"]
+    )
+    assert (
+        save_slot(
+            "MP2",
+            True,
+            items=[
+                {"code": "OIL10", "activity": "Inspeccionar sello", "activity_type": "INSPECCIÓN"}
+            ],
+        ).status_code
+        == 422
+    )
+    with factory() as session:
+        catalog = _build_maintenance_catalog(session, batch)
+        assert {item.code for item in catalog[(SCOPE["family"], "MP1")]} == {"OIL15", "OIL10"}
+        assert catalog[(SCOPE["family"], "MP2")][1].kind == "task"
+        assert [item.code for item in catalog[(SCOPE["family"], "MP3")]] == ["OIL10"]
+        assert len(session.scalars(select(ComponentPlanSetting)).all()) == 3
+        assert (
+            len(
+                session.scalars(
+                    select(AuditEvent).where(AuditEvent.entity_type == "component_plan")
+                ).all()
+            )
+            == 7
+        )
+        assert (
+            session.scalar(
+                select(RecalculationJob).where(RecalculationJob.job_type == "preventive_status")
+            ).status
+            == "pending"
+        )
+        assert (
+            session.scalar(
+                select(ImportedSourceRow.payload).where(
+                    ImportedSourceRow.source_alias == "PlanComponentes",
+                    ImportedSourceRow.source_row_number == 20,
+                )
+            )
+            == original
+        )
+    registration = request(
+        "POST",
+        "/preventivos/mantenimientos",
+        json={
+            "padron": "1",
+            "maintenance_type": "MP3",
+            "performed_on": "2026-09-03",
+            "work_order": "QA-1",
+            "execution_items": [{"source_row": mp3["items"][0]["source_row"], "completed": True}],
+        },
+    )
+    assert registration.status_code == 201, registration.text
+    assert registration.json()["execution_items"][0]["code"] == "OIL10"
+    history = request("GET", "/preventivos/componentes/historial")
+    assert history.status_code == 200, history.text
+    assert any(
+        row["entity_kind"] == "component_plan"
+        and row["action"] == "activity_added"
+        and row["new_values"]["maintenance_type"] == "MP3"
+        for row in history.json()
+    )

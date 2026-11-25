@@ -4,6 +4,7 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
   let historyCalls = 0;
   let evidenceCalls = 0;
   const optionReads: URL[] = [];
+  const evidenceReads: URL[] = [];
   const reference = { value: 50, sample_count: 12, minimum_samples: 10 };
   const row = {
     padron: '101',
@@ -11,7 +12,7 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
     unit: 'GLN',
     quantity: 7,
     distance_km: 700,
-    rate_per_15000_km: 150,
+    rate_per_15000_km: 91.5,
     issues: [],
     status: 'comparable',
     rank: 1,
@@ -60,7 +61,11 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
           calculation_id: 'qa',
           date_from: '2026-10-22',
           date_to: '2026-10-28',
-          items: [row],
+          activity_from: '2026-09-01',
+          items:
+            url.searchParams.get('sort') === 'asc'
+              ? [{ ...row, padron: '102', quantity: 0, rate_per_15000_km: 0, rank: 2 }]
+              : [row],
           total: 1,
           comparable_count: 1,
           review_count: 0,
@@ -70,6 +75,7 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
       });
     if (url.pathname.endsWith('/salidas')) {
       evidenceCalls++;
+      evidenceReads.push(url);
       return route.fulfill({
         json: {
           calculation_id: 'qa',
@@ -99,8 +105,9 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
         padron: '101',
         items: Array.from({ length: count }, (_, i) => ({
           date_from: `2026-${String(11 - count + i).padStart(2, '0')}-01`,
-          date_to: '2026-10-28',
+          date_to: i === count - 2 ? '2026-09-30' : '2026-10-28',
           partial: i === count - 1,
+          no_distance_in_month: i === count - 2,
           consumption: row,
         })),
       },
@@ -112,6 +119,9 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
   await expect(workspace.getByLabel('Periodo')).toHaveCount(0);
   await expect(workspace.getByText('en los últimos 15.000 km', { exact: true })).toBeVisible();
   await expect(workspace.getByLabel('Hasta')).toHaveValue('2026-10-28');
+  await expect(
+    workspace.getByText(/Solo buses con recorrido del 1 set\. 2026 al 28 oct\. 2026/),
+  ).toBeVisible();
   await expect(
     workspace.getByRole('button', { name: 'Abrir consumo del padrón 101', exact: true }),
   ).toBeVisible();
@@ -129,6 +139,19 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
   expect(evidenceCalls).toBe(0);
   await dialog.getByLabel('Histórico', { exact: true }).selectOption('3');
   await expect(dialog.locator('tbody tr')).toHaveCount(3);
+  const inactive = dialog.getByRole('row').filter({ hasText: '2026-09' });
+  await expect(inactive.getByRole('cell', { name: '0 Sin recorrido en el mes' })).toBeVisible();
+  const active = dialog.getByRole('row').filter({ hasText: '2026-10' });
+  await expect(active.getByRole('cell', { name: /91[.,]5/, exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: /Consultar sep?tiembre de 2026/ }).hover();
+  const tooltip = dialog.getByRole('tooltip');
+  await expect(tooltip.getByText('0 GLN', { exact: true })).toBeVisible();
+  await expect(tooltip.getByText('Sin recorrido registrado en el mes.')).toBeVisible();
+  await inactive.getByRole('button', { name: 'Ver salidas del mes' }).click();
+  await expect(dialog.getByText('ACEITE MOTOR ERP 15W40')).toBeVisible();
+  expect(evidenceReads.at(-1)?.searchParams.get('date_from')).toBe('2026-09-01');
+  expect(evidenceReads.at(-1)?.searchParams.get('date_to')).toBe('2026-09-30');
+  await dialog.getByRole('button', { name: 'Ocultar salidas' }).click();
   await dialog.getByRole('button', { name: 'Salidas de los últimos 15.000 km' }).click();
   await expect(dialog.getByText('ACEITE MOTOR ERP 15W40')).toBeVisible();
   await page.keyboard.press('Escape');
@@ -139,6 +162,14 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
   await page.setViewportSize({ width: 390, height: 844 });
   await workspace.getByRole('button', { name: /^Filtros/ }).click();
   await expect(workspace.getByLabel('Líquido')).toBeVisible();
+  const order = workspace.getByRole('combobox', { name: 'Orden', exact: true });
+  await order.selectOption('asc');
+  await expect(page).toHaveURL(/[?&]sort=asc(?:&|$)/);
+  const low = workspace.getByRole('button', { name: 'Abrir consumo del padrón 102' });
+  await expect(low.getByText('0 GLN', { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(order).toHaveValue('asc');
+  await expect(low).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
@@ -199,4 +230,150 @@ test('unprepared publication remains pending and explicit refresh can prepare th
   ).toBeVisible();
   await expect(page.getByText('Pendiente de cálculo', { exact: true })).toHaveCount(0);
   expect(optionsCalls - initialCalls).toBe(1);
+});
+
+test('recent outputs open the ranking before filtered detail and work orders', async ({ page }) => {
+  let rankingReads = 0;
+  let comparisonReads = 0;
+  const evidenceReads: URL[] = [];
+  const family = { value: 0.8, sample_count: 20, minimum_samples: 3 };
+  const fleet = { value: 0.4, sample_count: 308, minimum_samples: 10 };
+  await page.route('**/preventivos/publicaciones/estado', (route) =>
+    route.fulfill({ json: { publications: {}, active: false, revisions: {}, import: null } }),
+  );
+  await page.route('**/ficha/consumo-liquidos/**', (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/opciones')) {
+      return route.fulfill({
+        json: {
+          calculation_id: 'qa',
+          available: true,
+          coverage_start: '2026-01-01',
+          coverage_end: '2026-11-17',
+          families: ['FAMILIA A'],
+          liquids: [{ id: 'oil', component: 'ACEITE MOTOR', system: 'MOTOR', units: ['GLN'] }],
+        },
+      });
+    }
+    expect(url.searchParams.get('calculation_id')).toBe('qa');
+    if (url.pathname.endsWith('/recientes/ranking')) {
+      const bus = { padron: '566', family: 'FAMILIA A', quantity: 8, rank: 2 };
+      const items =
+        url.searchParams.get('query') === '5*6'
+          ? [bus]
+          : [{ ...bus, padron: '107', quantity: 10, rank: 1 }, bus];
+      return route.fulfill({
+        json: {
+          calculation_id: 'qa',
+          date_from: '2026-11-04',
+          date_to: '2026-11-17',
+          items,
+          total: items.length,
+          offset: 0,
+          limit: 25,
+        },
+      });
+    }
+    if (url.pathname.endsWith('/recientes/padrones/566')) {
+      comparisonReads++;
+      const days = Number(url.searchParams.get('days'));
+      const first = 18 - days;
+      const day = (n: number) => `2026-11-${String(n).padStart(2, '0')}`;
+      return route.fulfill({
+        json: {
+          calculation_id: 'qa',
+          padron: '566',
+          family: 'FAMILIA A',
+          date_from: day(first),
+          date_to: day(17),
+          total: { quantity: 8, family_quantity: family, fleet_quantity: fleet, distance_km: 690 },
+          items: Array.from({ length: days }, (_, i) => ({
+            day: day(i + first),
+            quantity: i + first === 12 ? 8 : 0,
+            family_quantity: family,
+            fleet_quantity: fleet,
+            distance_km: 70,
+          })),
+        },
+      });
+    }
+    if (url.pathname.endsWith('/566/salidas')) {
+      evidenceReads.push(url);
+      return route.fulfill({
+        json: {
+          calculation_id: 'qa',
+          total: 1,
+          offset: 0,
+          limit: 25,
+          items: [
+            {
+              day: '2026-11-12',
+              source_row: 24,
+              code: 'ERP-1',
+              description: 'ACEITE MOTOR ERP 15W40',
+              work_order: 'OT-12',
+              quantity: 8,
+              unit: 'GLN',
+              issue: '',
+            },
+          ],
+        },
+      });
+    }
+    if (url.pathname.endsWith('/ranking')) {
+      rankingReads++;
+      return route.fulfill({
+        json: { items: [], total: 0, comparable_count: 0, review_count: 0, offset: 0, limit: 25 },
+      });
+    }
+    return route.abort();
+  });
+  await page.goto('/app/flota/consumo-liquidos?liquidView=recent');
+  const recent = page.getByRole('region', { name: 'Salidas recientes' });
+  const rows = recent.getByRole('list', { name: 'Ranking por padrón' }).getByRole('button');
+  await expect(rows.first()).toHaveAccessibleName('Abrir salidas del padrón 107');
+  await expect(rows).toHaveCount(2);
+  expect(comparisonReads).toBe(0);
+  const search = recent.getByRole('searchbox', { name: 'Buscar padrón', exact: true });
+  await search.fill('5*6');
+  await expect(rows).toHaveCount(1);
+  await rows.first().click();
+  await expect(recent.getByRole('heading', { name: 'Total de los últimos 14 días' })).toBeVisible();
+  const days = recent.getByRole('group', { name: 'Consultar valores por día' });
+  await expect(days.getByRole('button')).toHaveCount(14);
+  await days.getByRole('button', { name: /12 nov/ }).click();
+  await expect(recent.getByRole('combobox', { name: 'Día', exact: true })).toHaveValue(
+    '2026-11-12',
+  );
+  expect(evidenceReads).toHaveLength(0);
+  await recent.getByRole('button', { name: 'Ver salidas del día' }).click();
+  await expect(
+    recent.getByRole('table', { name: 'Salidas del líquido' }).getByText('OT-12'),
+  ).toBeVisible();
+  expect(evidenceReads[0].searchParams.get('date_from')).toBe('2026-11-12');
+  expect(evidenceReads[0].searchParams.get('date_to')).toBe('2026-11-12');
+  await recent.getByRole('combobox', { name: 'Período' }).selectOption('7');
+  await expect(days.getByRole('button')).toHaveCount(7);
+  await page.reload();
+  await expect(recent.getByRole('heading', { name: 'Total de los últimos 7 días' })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await recent.getByRole('combobox', { name: 'Período' }).selectOption('14');
+  await expect(days.getByRole('button', { name: /17 nov/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect
+    .poll(() => recent.locator('.liquid-chart-scroll').evaluate((el) => el.scrollLeft))
+    .toBeGreaterThan(0);
+  await recent.getByRole('button', { name: 'Volver al ranking', exact: true }).click();
+  await expect(search).toHaveValue('5*6');
+  await expect(search).toBeFocused();
+  await expect(rows).toHaveCount(1);
+  expect(rankingReads).toBe(0);
+  await page.getByRole('button', { name: 'Últimos 15.000 km', exact: true }).click();
+  await expect(
+    page.getByText('Sin buses comparables para estos filtros', { exact: true }),
+  ).toBeVisible();
+  expect(rankingReads).toBeGreaterThan(0);
 });

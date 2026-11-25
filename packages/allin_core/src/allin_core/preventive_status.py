@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
@@ -319,6 +320,32 @@ def _odometer_at_event(
     return value
 
 
+def _maintenance_anchor(event: MaintenanceEvent, daily_history: list[tuple[date, float]]):
+    index = bisect_right(daily_history, event.performed_on, key=lambda reading: reading[0]) - 1
+    if event.source == "app" and event.odometer_km is not None:
+        return index, event.performed_on, float(event.odometer_km), "Registrado en app"
+    if index < 0:
+        return -1, None, None, None
+    reading_date, total = daily_history[index]
+    gap_days = (event.performed_on - reading_date).days
+    if event.source == "app":
+        if gap_days:
+            return -1, None, None, None
+        return index, reading_date, total, "Importado para la fecha del MP"
+    return index, reading_date, total, "Exacta" if not gap_days else f"Anterior - {gap_days} dias"
+
+
+def overdue_special_progress(result):
+    """Show travel since the last MP separately from a special's absolute due target."""
+    if result.interval_km is not None or result.remaining_km is None or result.remaining_km >= 0:
+        return None
+    last = result.last_maintenance_odometer_km
+    current = result.current_odometer_km
+    return {
+        "distance_since_last_mp_km": round(current - last) if last is not None else None,
+    }
+
+
 def _empty_status(
     *,
     padron: str,
@@ -485,6 +512,22 @@ def calculate_preventive_status(
             base_state = "Inoperativo"
             display_state = "Inoperativo"
         latest_event = principal_events[-1] if principal_events else None
+        anchor_date = anchor_km = anchor_source = None
+        if latest_event and remaining < 0:
+            _, candidate_date, candidate_km, candidate_source = _maintenance_anchor(
+                latest_event, daily_history
+            )
+            if (
+                candidate_date is not None
+                and candidate_km is not None
+                and 0 < candidate_km <= current_odometer
+                and (latest_event.performed_on - candidate_date).days <= 7
+            ):
+                anchor_date, anchor_km, anchor_source = (
+                    candidate_date,
+                    candidate_km,
+                    candidate_source,
+                )
         return PreventiveStatus(
             padron=normalized_padron,
             family=family,
@@ -497,9 +540,9 @@ def calculate_preventive_status(
             last_maintenance_date=latest_event.performed_on if latest_event else None,
             last_work_order=latest_event.work_order if latest_event else None,
             last_maintenance_source=latest_event.source if latest_event else None,
-            last_maintenance_odometer_km=None,
-            odometer_anchor_date=None,
-            odometer_anchor_source=None,
+            last_maintenance_odometer_km=anchor_km,
+            odometer_anchor_date=anchor_date,
+            odometer_anchor_source=anchor_source,
             next_maintenance_type=due_special.maintenance_type,
             interval_km=None,
             target_odometer_km=due_special.target_odometer_km,
@@ -599,37 +642,9 @@ def calculate_preventive_status(
             )
         )
 
-    anchor_date: date | None = None
-    anchor_odometer: float | None = None
-    anchor_source: str | None = None
-    anchor_index = -1
-    if last_event.source == "app":
-        if last_event.odometer_km is not None:
-            anchor_date = last_event.performed_on
-            anchor_odometer = float(last_event.odometer_km)
-            anchor_source = "Registrado en app"
-            for index, (reading_date, _total) in enumerate(daily_history):
-                if reading_date <= anchor_date:
-                    anchor_index = index
-        else:
-            for index, (reading_date, total) in enumerate(daily_history):
-                if reading_date == last_event.performed_on:
-                    anchor_index = index
-                    anchor_date = reading_date
-                    anchor_odometer = total
-                    anchor_source = "Importado para la fecha del MP"
-                    break
-    else:
-        for index, (reading_date, total) in enumerate(daily_history):
-            if reading_date <= last_event.performed_on:
-                anchor_index = index
-                anchor_date = reading_date
-                anchor_odometer = total
-            else:
-                break
-        if anchor_date is not None:
-            gap_days = (last_event.performed_on - anchor_date).days
-            anchor_source = "Exacta" if gap_days == 0 else f"Anterior - {gap_days} dias"
+    anchor_index, anchor_date, anchor_odometer, anchor_source = _maintenance_anchor(
+        last_event, daily_history
+    )
 
     common = {
         "padron": normalized_padron,

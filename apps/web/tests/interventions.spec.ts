@@ -10,15 +10,6 @@ async function pick(dialog: Locator, label: string, search: string, index = 0) {
   await input.fill(search);
   await input.press('Enter');
 }
-async function notes(dialog: Locator, value: string) {
-  const details = dialog.locator('.intervention-general-notes');
-  if (!(await details.getAttribute('open'))) {
-    if (!(await details.evaluate((element) => (element as HTMLDetailsElement).open)))
-      await details.locator('summary').click();
-  }
-  await dialog.getByLabel('Observación general', { exact: true }).fill(value);
-}
-
 const workRecord = {
   id: '01000000-0000-4000-8000-000000000001',
   padron: '805',
@@ -128,7 +119,8 @@ test('work selectors search with keyboard and wildcards, keep Escape local, and 
   await expect(dialog.getByText('7,500 km', { exact: true })).toBeVisible();
   await dialog.getByRole('radio', { name: 'Reemplazo nuevo', exact: true }).check();
   await expect(dialog.locator('.intervention-life')).toContainText('15,000 km');
-  await dialog.locator('.intervention-optional').first().locator('summary').click();
+  await expect(dialog.getByLabel('Observación del componente', { exact: true })).toBeVisible();
+  await expect(dialog.getByLabel('Observación general', { exact: true })).toBeVisible();
   await pick(dialog, 'Producto instalado (opcional)', '*aceite*TOTAL*');
   const product = dialog.getByRole('combobox', {
     name: 'Producto instalado (opcional)',
@@ -297,7 +289,7 @@ test('works share the register form, protect drafts and block resubmission after
   await page.goto('/app/mantenimiento/trabajos?workOffset=25');
   await page.getByRole('button', { name: 'Registrar trabajo', exact: true }).click();
   const dialog = page.getByRole('dialog');
-  await notes(dialog, 'borrador');
+  await dialog.getByLabel('Observación general', { exact: true }).fill('borrador');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('heading', { name: 'Cambios sin guardar' })).toBeVisible();
   await page.getByRole('button', { name: 'Seguir editando' }).click();
@@ -316,7 +308,7 @@ test('works share the register form, protect drafts and block resubmission after
   await page.getByRole('button', { name: 'Registrar trabajo', exact: true }).click();
   await pick(dialog, 'Padrón', '805', 0);
   await pick(dialog, 'Componente controlado', 'ACEITE MOTOR', 0);
-  await notes(dialog, 'incierto');
+  await dialog.getByLabel('Observación general', { exact: true }).fill('incierto');
   await dialog.getByRole('button', { name: 'Registrar trabajo', exact: true }).click();
   await expect(dialog.getByRole('alert')).toContainText('incierto');
   await expect(
@@ -447,6 +439,9 @@ test('creates a campaign and records different work on multiple buses without ER
   expect(campaigns[0]).toMatchObject({ items: [{ quantity: 6 }, { quantity: 1 }] });
   await page.getByRole('button', { name: 'Registrar trabajos', exact: true }).click();
   await pick(dialog, 'Padrón', '1', 0);
+  await expect(dialog.getByLabel('Cantidad', { exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Ajustar trabajos', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'Trabajos', exact: true })).toBeFocused();
   await expect(dialog.getByLabel('Cantidad', { exact: true }).first()).toHaveValue('6');
   await dialog.getByLabel('Cantidad', { exact: true }).first().fill('4');
   await expect(dialog.getByText('20,000 km', { exact: true }).first()).toBeVisible();
@@ -465,8 +460,8 @@ test('creates a campaign and records different work on multiple buses without ER
     .getByRole('button', { name: 'Editar', exact: true })
     .click();
   await dialog.getByLabel('Kilometraje al intervenir').nth(1).fill('12000');
-  await notes(dialog, 'Proveedor externo');
-  await dialog.getByRole('button', { name: 'Registrar campaña', exact: true }).click();
+  await dialog.getByLabel('Observación general', { exact: true }).fill('Proveedor externo');
+  await dialog.getByRole('button', { name: 'Registrar padrones', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(executions).toHaveLength(1);
   expect(executions[0]).toMatchObject({

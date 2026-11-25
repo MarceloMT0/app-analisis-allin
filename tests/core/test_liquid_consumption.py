@@ -97,13 +97,19 @@ def test_unit_separation_and_uncertainty():
     assert "Unidad no informada" in result[1]["issues"]
 
 
-@pytest.mark.parametrize("kind", ["missing", "zero", "negative", "nan"])
-def test_invalid_distance_never_ranks(kind):
-    km = readings("1")
-    if kind == "missing":
-        km.pop()
-    else:
-        km = readings("1", {"zero": 0, "negative": -1, "nan": float("nan")}[kind])
+def test_missing_day_is_zero_distance_in_period_comparisons():
+    vehicles = [LiquidVehicle("1", "A")]
+    outputs = [DailyQuantity("1", END, "GLN", 3)]
+    recorded = readings("1")[:-1]
+    row = evaluate(vehicles, recorded, outputs)[0]
+    assert row == evaluate(vehicles, [*recorded, DailyDistance("1", END, 0)], outputs)[0]
+    assert row["distance_km"] == 600
+    assert row["rate_per_15000_km"] == 75
+
+
+@pytest.mark.parametrize("distance", [0, -1, float("nan")])
+def test_invalid_or_zero_distance_never_ranks(distance):
+    km = readings("1", distance)
     row = evaluate([LiquidVehicle("1", "A")], km, [DailyQuantity("1", END, "GLN", 3)])[0]
     assert row["quantity"] == 3
     assert row["rate_per_15000_km"] is None
@@ -156,14 +162,15 @@ def test_multiple_distance_rows_preserve_existing_additive_semantics():
     assert row["rate_per_15000_km"] == 150
 
 
-def test_worker_preparation_reuses_net_quantities_and_keeps_open_refills():
+def test_worker_preparation_includes_buses_without_outputs_and_keeps_net_refills():
     from allin_core.component_progress import build_component_context
     from allin_core.liquid_consumption import prepare_facts
     from allin_core.maintenance_package import PlanSourceRow
     from allin_core.preventive_status import OdometerReading
     from allin_core.repeated_outputs import OutputQuotaPolicy
 
-    fleet = {"1": ["1", "", "OPERATIVO", "A"]}
+    fleet = {p: [p, "", "OPERATIVO", "A"] for p in ("1", "2", "3")}
+    fleet["4"] = ["4", "", "OPERATIVO", "B"]
     master = [
         PlanSourceRow(
             2,
@@ -188,7 +195,15 @@ def test_worker_preparation_reuses_net_quantities_and_keeps_open_refills():
     rows = [
         PlanSourceRow(2, sale),
         PlanSourceRow(3, {**sale, "Cantidad": 0.25, "Descripcion Formulario": "ANULACION"}),
+        PlanSourceRow(4, {**sale, "Padron": "2"}),
+        PlanSourceRow(5, {**sale, "Padron": "2", "Descripcion Formulario": "ANULACION"}),
+        PlanSourceRow(6, {**sale, "Padron": "3", "Codigo Producto": "AMB"}),
+        PlanSourceRow(7, {**sale, "Padron": "4"}),
     ]
+    master.extend(
+        PlanSourceRow(number, {**master[0].values, "Codigo Producto": "AMB", "Sistema": system})
+        for number, system in ((3, "MOTOR"), (4, "CAJA"))
+    )
     context = build_component_context(
         [],
         master,
@@ -206,17 +221,15 @@ def test_worker_preparation_reuses_net_quantities_and_keeps_open_refills():
         quota_quantity=None,
         window_km=15000,
     )
-    facts = prepare_facts(
-        context,
-        master,
-        fleet,
-        {"1": {"components": [{"component": "ACEITE", "system": "MOTOR"}]}},
-        [policy],
-        rows,
+    facts = prepare_facts(context, master, fleet, [policy], rows)
+    assert set(facts["liquids"]["ACEITE\0MOTOR"]["vehicles"]) == {"1", "2", "3"}
+    assert {row["padron"] for row in facts["evidence"]} == {"1", "3"}
+    assert [row["quantity"] for row in facts["quantities"] if row["padron"] == "1"] == [0.75]
+    assert all(
+        row["payload"]["issue"] == "Código con clasificación ambigua"
+        for row in facts["evidence"]
+        if row["padron"] == "3"
     )
-    assert len(facts["evidence"]) == 1
-    assert facts["evidence"][0]["quantity"] == 0.75
-    assert facts["quantities"][0]["quantity"] == 0.75
     assert context.historical_events == []  # Below change minimum, still counts here.
 
 
@@ -267,7 +280,6 @@ def test_missing_liquid_units_use_the_unique_volume_mode(observed_units, expecte
         context,
         master,
         {"1": ["1", "", "OPERATIVO", "A"]},
-        {"1": {"components": [{"component": "ACEITE", "system": "MOTOR"}]}},
         [policy],
         [],
     )
@@ -286,7 +298,7 @@ def test_distance_window_boundary_and_average_instead_of_median():
     from allin_core.liquid_consumption import distance_windows, evaluate_distance_windows
 
     vehicles = [
-        {"padron": str(i), "family": "A", "minimum_peers": 3, "units": ["GLN"]} for i in range(4)
+        {"padron": str(i), "family": "A", "minimum_peers": 10, "units": ["GLN"]} for i in range(4)
     ]
     distances = [
         {
@@ -307,12 +319,21 @@ def test_distance_window_boundary_and_average_instead_of_median():
     result = evaluate_distance_windows(vehicles, windows, totals)
     row = next(r for r in result if r["padron"] == "0")
     assert row["family_rate"]["value"] == 10  # Mean of other buses: 0, 0, 30.
-    assert row["fleet_rate"]["value"] == 10
+    assert row["family_rate"]["minimum_samples"] == 3
+    assert row["fleet_rate"]["value"] is None
+    assert row["fleet_rate"]["minimum_samples"] == 10
     assert row["family_difference_percent"] == 800
     assert row["rate_per_15000_km"] == 90
 
+    totals["3"]["quantity_incomplete"] = True
+    result = evaluate_distance_windows(vehicles, windows, totals)
+    assert all(row["family_rate"]["value"] is None for row in result)
+    review = next(row for row in result if row["padron"] == "3")
+    assert review["family_rate"]["sample_count"] == 3
+    assert review["family_rate"]["minimum_samples"] == 4
 
-def test_short_missing_and_invalid_distance_windows_are_not_extrapolated():
+
+def test_short_missing_and_invalid_distance_windows():
     from allin_core.liquid_consumption import distance_windows, evaluate_distance_windows
 
     vehicles = [{"padron": "1", "family": "A", "minimum_peers": 1, "units": ["GLN"]}]
@@ -322,12 +343,22 @@ def test_short_missing_and_invalid_distance_windows_are_not_extrapolated():
     assert row["rate_per_15000_km"] is None
     assert row["quantity"] == 7
     assert row["rank"] is None
-    missing = [
+    assert (
+        "Historial inferior a 15.000 km"
+        in distance_windows(vehicles, [], END, START)["1"]["issues"]
+    )
+    sparse = [
         {"padron": "1", "day": END - timedelta(days=2), "distance_km": 16000, "invalid_count": 0}
     ]
+    explicit_zero = [
+        {**sparse[0], "day": END - timedelta(days=i), "distance_km": 0} for i in (0, 1)
+    ]
+    windows = distance_windows(vehicles, sparse, END, START)
+    assert windows == distance_windows(vehicles, [*sparse, *explicit_zero], END, START)
+    assert not windows["1"]["issues"]
     assert (
-        "Kilometraje diario incompleto"
-        in distance_windows(vehicles, missing, END, START)["1"]["issues"]
+        evaluate_distance_windows(vehicles, windows, {"1": {"quantity": 7}})[0]["rate_per_15000_km"]
+        == 7
     )
     invalid = [{"padron": "1", "day": END, "distance_km": 16000, "invalid_count": 1}]
     assert "Kilometraje inválido" in distance_windows(vehicles, invalid, END, START)["1"]["issues"]

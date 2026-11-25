@@ -398,7 +398,18 @@ export function MaintenanceSchedule({
                             </td>
                             <td>{bus.next_maintenance_type || '—'}</td>
                             <td>
-                              {bus.remaining_km == null ? (
+                              {bus.overdue_special ? (
+                                bus.overdue_special.distance_since_last_mp_km == null ? (
+                                  'Sin kilometraje del último MP'
+                                ) : (
+                                  <>
+                                    <strong>
+                                      {kilometers(bus.overdue_special.distance_since_last_mp_km)} km
+                                    </strong>
+                                    <small>desde el último MP</small>
+                                  </>
+                                )
+                              ) : bus.remaining_km == null ? (
                                 'Sin dato'
                               ) : bus.remaining_km === 0 ? (
                                 'Corresponde ahora'

@@ -85,7 +85,10 @@ export function InterventionPicker({
       }}
     >
       <span className="filter-label" id={id + '-label'}>
-        {label}
+        <span>
+          {label}
+          {required && <span className="intervention-required" aria-hidden="true" />}
+        </span>
       </span>
       <button
         type="button"

@@ -5,22 +5,69 @@
 `/app/ficha/consumo-liquidos` ordena los buses por galones retirados en sus últimos
 15.000 km, hasta la fecha de corte elegida. No utiliza un periodo por días ni
 extrapola ventanas incompletas. Familia y flota muestran el promedio aritmético de
-otros buses comparables, excluyendo el propio padrón, con el mínimo de muestra
-configurado. Los ceros con ventana válida cuentan; filtrar familias o paginar no
-altera las referencias.
+otros buses comparables. Familia requiere 4 buses comparables en total, incluido
+el padrón consultado cuando es comparable. El promedio de ese padrón usa solo
+a los otros buses. Flota aplica su muestra mínima configurada. Los ceros con
+ventana válida cuentan y filtrar familias o paginar conserva las referencias.
+
+El ranking y «Por revisar» muestran padrones con algún recorrido diario
+positivo válido desde el primer día del mes anterior hasta el corte elegido.
+Los puestos y conteos se obtienen de esos padrones antes de paginar. Los
+promedios siguen comparando ventanas válidas de la publicación.
+
+En el ranking, **Orden → Menor consumo** muestra primero los padrones con
+menor volumen, incluidos los ceros válidos. Conserva las referencias y aplica
+el orden a todos los resultados antes de paginar.
+
+El control general de Líquidos se guarda por componente y se aplica a las familias
+actuales y futuras. Consumo evalúa a todos los padrones de las familias cubiertas
+por ese control. Suma las salidas netas clasificadas del líquido, incluidos los
+rellenos. Un padrón con la ventana válida y sin salidas atribuibles tiene consumo
+cero. El mínimo del Maestro se reserva al reconocimiento de un cambio.
+Ver [Control de salidas](components.md).
 
 Los datos diarios se recorren hacia atrás hasta cubrir 15.000 km. Cada salida se
 ubica al kilometraje de cierre de su día (la misma granularidad de la fuente ERP).
 Se incluyen salidas cuyo cierre está estrictamente dentro de los últimos 15.000 km;
 una salida sobre el borde exacto queda fuera. No se prorratea una OT. Los kilómetros
 mostrados para ventanas completas son 15.000, aunque el día límite aporte recorrido
-anterior al borde. Faltantes diarios, km inválidos, cantidades inciertas, unidades
-no convertibles e historial insuficiente producen Por revisar, sin tasa ni posición.
+anterior al borde. Un día sin registro aporta 0 km al cálculo. Los km inválidos,
+las cantidades inciertas, las unidades no convertibles y el historial inferior
+a 15.000 km producen Por revisar, sin tasa ni posición. Ver [DEC-092](../decisions/092-liquid-missing-km.md).
 
 Abrir un padrón muestra 3, 6 (inicial) o 12 cierres mensuales: para cada cierre
 se evalúan los últimos 15.000 km del bus y los de los pares en ese corte. No es
 la suma de salidas de ese mes. El detalle conserva comienzo/fin de cada ventana,
 promedios, evidencia ERP, OT, código, descripción y fila original.
+
+Si el padrón no tiene recorrido registrado en un mes cubierto, el gráfico y
+la tabla muestran 0 con «Sin recorrido en el mes». El punto queda separado
+de la línea de consumo. «Ver salidas del mes» consulta el calendario de ese
+mes y muestra cualquier movimiento real registrado allí. Una lectura inválida
+conserva la revisión. El resumen de 15.000 km y las referencias de familia y
+flota siguen basados en sus ventanas completas.
+
+### Salidas recientes
+
+La pestaña de Flota abre con un ranking por galones netos, de mayor a menor, en
+los últimos 14 días de calendario. Permite cambiar a 7 días y buscar por padrón
+con el comodín `*`. La búsqueda conserva el puesto y se aplica antes de paginar.
+Los ceros válidos tienen puesto y las cantidades por revisar aparecen al final.
+Al abrir un padrón se compara su evolución con su familia y la flota. Al volver
+al ranking se conserva la búsqueda. El período termina en el último día de
+cobertura conjunta de Salidas y Kilometraje de la publicación fijada. Si la
+cobertura es menor, se muestran las fechas efectivamente disponibles.
+
+La gráfica y el acumulado muestran galones netos de cada bus. Las referencias
+promedian los mismos días o acumulados de otros buses del ámbito publicado del
+líquido. Un bus sin salidas aporta cero. Las cantidades no convertibles o
+inciertas quedan por revisar y excluyen al bus del promedio de ese día y del
+acumulado. Se conservan el mínimo de cuatro buses comparables en la familia y
+el mínimo configurado de otros buses para flota. El kilometraje del padrón se
+muestra como contexto, con cero cuando falta el registro y «Por revisar» si es
+inválido. Seleccionar un día permite consultar sus órdenes y movimientos ERP.
+
+### Unidades y evidencia
 
 La vista usa GLN: litros y abreviaturas explícitas se dividen entre 3,785411784
 (galón US). Conserva cantidad/unidad original; no infiere volumen de UN ni de
@@ -30,13 +77,14 @@ abreviaturas de galones y litros. El detalle muestra «Unidad asumida» y conser
 la unidad ERP vacía. Si hay empate, faltan observaciones válidas o la cantidad
 neta quedó incierta por una anulación, la salida queda por revisar.
 Incluye cambios, rellenos y la última salida abierta;
-las confirmaciones MP no son consumo. No modifica alertas, frecuencias ni las
-medianas o tasas de Vida histórica/Salidas repetidas.
+las confirmaciones MP no son consumo. Las nuevas publicaciones de Alertas de
+consumo usan la misma ventana. Las frecuencias y Vida histórica/Salidas repetidas
+mantienen sus criterios de cálculo.
 
 La fase `liquid_consumption` publica hechos diarios y evidencia tipados (0034)
 en la transacción preventiva. El lector reutiliza esos hechos, sin migración ni
 recálculo de las fuentes, con `conversion_version=liquid-volume-us-gallon-v1` y
-`window_version=liquid-last-15000-km-mean-v1`. El núcleo resuelve límites,
+`window_version=liquid-last-15000-km-mean-v3`. El núcleo resuelve límites,
 calidad y promedios. HTTP recupera kilómetros por bloques ampliables para buses
 que todavía no alcanzan 15.000 km y agrega cantidades mediante una unión de
 límites por padrón, sin consultas por bus ni lecturas de filas importadas. El
@@ -363,13 +411,17 @@ no monta otra interfaz (DEC-083). Ver
 [Trabajos](../reviews/maintenance-work-2026-11-10.md) y
 [Campañas](../reviews/maintenance-campaigns-2026-11-10.md).
 
-El formulario compartido usa la distribución bus/campaña a la izquierda y trabajos
-a la derecha, apilada en móvil. Padrón, componente y producto tienen búsqueda con `*`,
+La creación y edición de campañas conserva la distribución de campaña y trabajos
+en dos columnas, apiladas en móvil. Registrar en una campaña existente abre una
+vista corta con padrón, fecha de hoy y kilometraje editable. Aplica los trabajos de
+la plantilla y permite añadir padrones. «Ajustar trabajos» abre el editor completo
+para cambiar los datos de esa ejecución. Padrón, componente y producto tienen búsqueda con `*`,
 selección exacta, flechas/Enter y Escape local. El producto se elige por descripción,
 con el código debajo; solo se ofrecen productos activos del componente/sistema.
 El servidor vuelve a comprobar la actividad al guardar o ejecutar una campaña.
 Una plantilla con producto retirado conserva su identidad y pide corregirla o dejarla
-sin identificar. Producto/observación y observación general están plegados inicialmente.
+sin identificar. Producto instalado y observaciones están visibles en el formulario
+completo. El asterisco rojo indica los campos obligatorios.
 Los km automáticos se editan mediante «Editar» y permiten «Usar km importados».
 
 El detalle de un componente en la ficha canónica de Vehículos ofrece «Registrar
