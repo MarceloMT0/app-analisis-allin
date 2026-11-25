@@ -879,51 +879,69 @@ export class ApiError extends Error {
 function combineSignals(signal: AbortSignal | null | undefined, timeout: AbortSignal): AbortSignal {
   if (!signal) return timeout;
   if (typeof AbortSignal.any === 'function') return AbortSignal.any([signal, timeout]);
+  if (signal.aborted) return signal;
+  if (timeout.aborted) return timeout;
   const controller = new AbortController();
   const abort = (event: Event) => controller.abort((event.target as AbortSignal).reason);
-  if (signal.aborted) controller.abort(signal.reason);
-  else {
-    signal.addEventListener('abort', abort, { once: true, signal: controller.signal });
-    timeout.addEventListener('abort', abort, { once: true, signal: controller.signal });
-  }
+  signal.addEventListener('abort', abort, { signal: controller.signal });
+  timeout.addEventListener('abort', abort, { signal: controller.signal });
   return controller.signal;
+}
+
+function requestHeaders(overrides: HeadersInit | undefined) {
+  const headers = new Headers({ 'Content-Type': 'application/json', ...sessionHeaders() });
+  if (overrides) new Headers(overrides).forEach((value, name) => headers.set(name, value));
+  return headers;
+}
+
+function requestFailure(error: unknown, writing: boolean, caller?: AbortSignal | null) {
+  if (writing) {
+    return new ApiError(
+      'No pudimos confirmar si se guardó. Cierra este formulario y revisa el historial antes de intentarlo otra vez.',
+      true,
+    );
+  }
+  if (caller?.aborted) return error;
+  if (error instanceof DOMException && error.name === 'TimeoutError') {
+    return new ApiError('La consulta tardó más de lo esperado. Vuelve a intentarlo.');
+  }
+  return new ApiError(
+    'No se pudo conectar con Allin. Comprueba que la aplicación esté encendida y vuelve a intentar.',
+  );
+}
+
+function responseMessage(detail: unknown) {
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((item: { msg?: unknown } | null) => item?.msg)
+      .filter((message) => typeof message === 'string');
+    if (messages.length) return messages.join(' · ');
+  }
+  return 'El servidor no pudo completar la solicitud.';
+}
+
+async function responseFailure(response: Response, writing: boolean) {
+  const body: { detail?: unknown } | null = await response.json().catch(() => null);
+  return new ApiError(responseMessage(body?.detail), writing && response.status >= 500);
 }
 
 // Mutations are never retried automatically: a lost response may already have committed.
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const writing = options.method && options.method !== 'GET';
+  const writing = Boolean(options.method && options.method !== 'GET');
   if (writing && !canWrite())
     throw new ApiError('Tu cuenta es de consulta. Solicita el cambio al administrador.');
   let response: Response;
   try {
     response = await fetch(path, {
       ...options,
-      headers: { 'Content-Type': 'application/json', ...sessionHeaders(), ...options.headers },
+      headers: requestHeaders(options.headers),
       signal: combineSignals(options.signal, AbortSignal.timeout(20_000)),
     });
   } catch (error) {
-    if (!writing && options.signal?.aborted) throw error;
-    if (!writing && error instanceof DOMException && error.name === 'TimeoutError') {
-      throw new ApiError('La consulta tardó más de lo esperado. Vuelve a intentarlo.');
-    }
-    throw new ApiError(
-      writing
-        ? 'No pudimos confirmar si se guardó. Cierra este formulario y revisa el historial antes de intentarlo otra vez.'
-        : 'No se pudo conectar con Allin. Comprueba que la aplicación esté encendida y vuelve a intentar.',
-      Boolean(writing),
-    );
+    throw requestFailure(error, writing, options.signal);
   }
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    const detail = body.detail as unknown;
-    const message =
-      typeof detail === 'string'
-        ? detail
-        : Array.isArray(detail)
-          ? detail.map((item: { msg: string }) => item.msg).join(' · ')
-          : 'El servidor no pudo completar la solicitud.';
-    throw new ApiError(message, Boolean(writing && response.status >= 500));
-  }
+  if (!response.ok) throw await responseFailure(response, writing);
   if (writing) window.dispatchEvent(new Event('allin:operation'));
   return response.json() as Promise<T>;
 }
