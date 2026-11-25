@@ -295,6 +295,25 @@ def test_stock_publication_is_fixed_and_validates_without_fallback(db):
     )
 
 
+def test_stock_positions_keep_exact_location_and_pagination(db):
+    factory, _, batch = db
+    identity, _, _ = seed_stock(factory, batch, 2)
+    params = {"calculation_id": str(identity), "code": "P000.N", "limit": 1}
+    route = "/stock/detalle/posiciones"
+    for scope in ({}, {"warehouse": "A", "sector": "1"}, {"site": "__none__"}):
+        response = request("GET", route, params={**params, **scope})
+        assert response.status_code == 200, response.text
+        positions = response.json()
+        assert positions["total"] == 1
+        assert [(row["code"], row["warehouse"], row["sector"]) for row in positions["items"]] == [
+            ("P000.N", "A", "1")
+        ]
+    for scope in ({"offset": 1}, {"warehouse": "A", "sector": "2"}, {"code": "P000"}):
+        response = request("GET", route, params={**params, **scope})
+        assert response.status_code == 200, response.text
+        assert response.json()["items"] == []
+
+
 def test_inventory_combines_condition_demand_and_recent_movement_filters(db):
     factory, _, batch = db
     identity, _, _ = seed_stock(factory, batch, count=3)

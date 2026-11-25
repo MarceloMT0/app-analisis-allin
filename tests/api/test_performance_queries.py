@@ -161,6 +161,8 @@ def test_projection_pins_publication_and_avoids_full_snapshot(db, monkeypatch):
     import allin_api.routes.projection as projection
 
     factory, _, batch = db
+    unavailable = request("GET", "/proyeccion/preventiva")
+    assert unavailable.status_code == 503, unavailable.text
     now = datetime.now(UTC)
     vehicle = {
         "padron": "1",
@@ -201,21 +203,35 @@ def test_projection_pins_publication_and_avoids_full_snapshot(db, monkeypatch):
                 },
             )
         )
-        session.flush()
+        run_id = run.id
+        session.commit()
+    snapshot = request("GET", "/proyeccion/preventiva")
+    assert snapshot.status_code == 200, snapshot.text
+    assert snapshot.json()["calculation_id"] == str(run_id)
+    assert [row["padron"] for row in snapshot.json()["vehicles"]] == ["1"]
+    params = {"calculation_id": str(run_id), "family": ["QA"], "query": "*1"}
+    legacy_page = request("GET", "/proyeccion/preventiva/vehiculos", params=params)
+    assert legacy_page.status_code == 200, legacy_page.text
+    assert legacy_page.json()["total"] == 1
+    assert (
+        request(
+            "GET", "/proyeccion/preventiva/vehiculos", params={**params, "view": "review"}
+        ).json()["total"]
+        == 0
+    )
+    with factory.begin() as session:
+        run = session.get(CalculationRun, run_id)
         assert prepare_publication(session, run)
         assert not prepare_publication(session, run)
-        run_id = str(run.id)
-        session.commit()
     monkeypatch.setattr(projection, "_legacy", lambda *a: pytest.fail("full snapshot"))
     summary = request("GET", "/proyeccion/preventiva/resumen")
     assert summary.status_code == 200, summary.text
     assert "vehicles" not in summary.json() and "demand" not in summary.json()
     assert len(summary.content) < 250_000
-    params = {"calculation_id": run_id}
     page = request("GET", "/proyeccion/preventiva/vehiculos", params=params)
     assert page.status_code == 200, page.text
     assert "lines" not in page.json()["items"][0]
-    assert page.json()["calculation_id"] == run_id
+    assert page.json()["calculation_id"] == str(run_id)
     detail = request("GET", "/proyeccion/preventiva/vehiculos/1", params=params)
     assert detail.status_code == 200 and detail.json()["total"] == 0
     assert (

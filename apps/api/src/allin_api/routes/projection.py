@@ -20,7 +20,7 @@ from allin_persistence.products import product_run_id
 from allin_persistence.publications import published_run
 from allin_persistence.published_queries import get_payload, query_rows
 from allin_persistence.text_search import search_condition
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import func, or_, select
 
 from allin_api.routes.preventivos import DatabaseSession, _latest_batch, _latest_calculation_run
@@ -30,23 +30,8 @@ router = APIRouter(prefix="/proyeccion", tags=["proyeccion"])
 
 @router.get("/preventiva", response_model=ProjectionPanelRead)
 def preventive_projection(session: DatabaseSession) -> ProjectionPanelRead:
-    batch = _latest_batch(session)
-    run = _latest_calculation_run(session, batch.id)
-    if run is None:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "No hay cálculo publicado.")
-    snapshot = _projection_snapshot(session, run)
-    if snapshot is None:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE, "La proyección está pendiente de cálculo."
-        )
-    return ProjectionPanelRead.model_validate(
-        {
-            **snapshot.payload,
-            "batch_key": batch.batch_key,
-            "calculation_id": run.id,
-            "calculated_at": run.published_at or run.started_at,
-        }
-    )
+    run, metadata = _publication(session)
+    return ProjectionPanelRead.model_validate({**_legacy(session, run), **metadata})
 
 
 # Additive contracts keep the original snapshot endpoint available to existing callers.
@@ -145,20 +130,8 @@ def projection_vehicles(
 ):
     run, metadata = _publication(session, calculation_id)
     if get_payload(session, run.id, "projection-summary") is None:
-        items = [
-            v
-            for v in _legacy(session, run)["vehicles"]
-            if (bool(v["issues"]) if view == "review" else v["within_horizon"] and not v["issues"])
-            and (not family or v["family"] in family)
-            and text_search(query).matches(v["padron"])
-        ]
-        return {
-            "items": items[offset : offset + limit],
-            "total": len(items),
-            "offset": offset,
-            "limit": limit,
-            **metadata,
-        }
+        vehicles = _legacy(session, run)["vehicles"]
+        return _snapshot_vehicle_page(vehicles, metadata, view, family, query, offset, limit)
     statement = query_rows(run.id, "projection-vehicle").where(
         PublishedQueryData.payload["view"].as_string() == view
     )
@@ -169,6 +142,31 @@ def projection_vehicles(
     # Original snapshot order is stored explicitly, with identity as stable tie-breaker.
     statement = statement.order_by(PublishedQueryData.payload["position"].as_integer())
     return _page(session, statement, offset, limit, metadata)
+
+
+def _snapshot_vehicle_page(vehicles, metadata, view, family, query, offset, limit):
+    pattern = text_search(query)
+    families = frozenset(family or ())
+    items = [
+        vehicle
+        for vehicle in vehicles
+        if _vehicle_matches_view(vehicle, view)
+        and (not families or vehicle["family"] in families)
+        and pattern.matches(vehicle["padron"])
+    ]
+    return {
+        "items": items[offset : offset + limit],
+        "total": len(items),
+        "offset": offset,
+        "limit": limit,
+        **metadata,
+    }
+
+
+def _vehicle_matches_view(vehicle, view):
+    if view == "review":
+        return bool(vehicle["issues"])
+    return vehicle["within_horizon"] and not vehicle["issues"]
 
 
 @router.get("/preventiva/demanda", response_model=ProjectionPageRead[ProjectionDemandRead])
