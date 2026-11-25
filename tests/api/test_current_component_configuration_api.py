@@ -1,6 +1,6 @@
 from allin_persistence import CompatibilitySubject, ComponentWorkspaceSettings, ImportedSourceRow
 from allin_persistence.compatibility import profiles
-from sqlalchemy import select
+from sqlalchemy import event, select
 from test_compatibility_api import db as db
 from test_compatibility_api import request
 from test_component_workspace import change
@@ -77,7 +77,19 @@ def test_compatibility_edit_invalidates_catalog_without_waiting_for_worker(db):
         },
     )
     assert response.status_code == 201, response.text
-    result = detail()
+    catalog_reads = []
+
+    def track(connection, cursor, statement, parameters, context, executemany):
+        if "FROM technical_values" in statement:
+            catalog_reads.append(statement)
+
+    engine = factory.kw["bind"]
+    event.listen(engine, "before_cursor_execute", track)
+    try:
+        result = detail()
+    finally:
+        event.remove(engine, "before_cursor_execute", track)
+    assert len(catalog_reads) == 1
     assert result["current_configuration"]["alternatives"] == ["Motor: FPT"]
     states = result["current_configuration"]["families"][0]["compatibility"]
     assert states == {"compatible": 2, "incompatible": 4, "missing_data": 1}

@@ -134,11 +134,11 @@ def ensure_values(session, rows):
                 lookup[(attribute, label)] = {"id": str(entry.id), "label": label}
 
 
-def profiles(session, batch_id, *, initialize=False):
+def profiles(session, batch_id, *, initialize=False, maps=None):
     rows = source_rows(session, batch_id)
     if initialize:
         ensure_values(session, rows)
-    values, lookup = catalog_maps(session)
+    values, lookup = catalog_maps(session) if initialize or maps is None else maps
     corrections = {}
     for row in session.scalars(select(VehicleTechnicalCorrection)):
         value = values.get(str(row.value_id))
@@ -334,10 +334,10 @@ def _inherit_default_declarations(session, batch_id, catalog, result, subjects, 
         )
 
 
-def _validate_declarations(session, result):
+def _validate_declarations(session, result, maps=None):
     if not result:
         return
-    maps = catalog_maps(session)
+    maps = maps if maps is not None else catalog_maps(session)
     for policy in result:
         # JSON columns must not be mutated while resolving aliases for a snapshot.
         policy["alternatives"] = json_safe(policy["alternatives"])
@@ -346,7 +346,7 @@ def _validate_declarations(session, result):
         validate_conditions(session, policy["exclusions"], maps)
 
 
-def declarations(session, batch_id=None, catalog=None, *, subject_ids=None, codes=None):
+def declarations(session, batch_id=None, catalog=None, *, subject_ids=None, codes=None, maps=None):
     """Resolve declarations, optionally loading only a reader's relevant subjects/codes.
 
     Codes are ORed with subjects so a reassigned product retains its old declaration
@@ -372,7 +372,7 @@ def declarations(session, batch_id=None, catalog=None, *, subject_ids=None, code
     }
     result = _explicit_declarations(session, policies, subjects, settings)
     _inherit_default_declarations(session, batch_id, catalog, result, subjects, settings)
-    _validate_declarations(session, result)
+    _validate_declarations(session, result, maps)
     return result
 
 

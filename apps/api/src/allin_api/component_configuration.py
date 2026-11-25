@@ -24,39 +24,46 @@ DOMAINS = ("catalog", "frequency", "compatibility", "technical")
 _cache = CompiledReadCache(capacity=2)
 
 
+def _workspace_settings(session, maps):
+    subjects = {row.id: row for row in session.scalars(select(CompatibilitySubject))}
+    settings = {}
+    for row in session.scalars(select(ComponentWorkspaceSettings)):
+        if not (
+            row.default_frequency_km
+            or row.variant_frequencies
+            or row.code_frequencies
+            or row.frequency_exceptions
+        ):
+            continue
+        config = {
+            name: deepcopy(getattr(row, name))
+            for name in (
+                "default_frequency_km",
+                "variant_frequencies",
+                "code_frequencies",
+                "frequency_exceptions",
+            )
+        }
+        for rules in config["frequency_exceptions"].values():
+            for rule in rules:
+                validate_conditions(session, [rule["conditions"]], maps)
+        subject = subjects[row.subject_id]
+        settings[(subject.component, subject.system)] = config
+    return settings
+
+
 def current_configurations(session, batch, catalog, expected_revision=None):
     revision = revision_key(session, DOMAINS)
     if expected_revision is not None and revision != expected_revision:
         raise HTTPException(409, "La configuración cambió durante la lectura. Vuelve a consultar.")
 
     def build():
-        subjects = {row.id: row for row in session.scalars(select(CompatibilitySubject))}
-        settings = {}
         maps = catalog_maps(session)
-        for row in session.scalars(select(ComponentWorkspaceSettings)):
-            if not (
-                row.default_frequency_km
-                or row.variant_frequencies
-                or row.code_frequencies
-                or row.frequency_exceptions
-            ):
-                continue
-            config = {
-                name: deepcopy(getattr(row, name))
-                for name in (
-                    "default_frequency_km",
-                    "variant_frequencies",
-                    "code_frequencies",
-                    "frequency_exceptions",
-                )
-            }
-            for rules in config["frequency_exceptions"].values():
-                for rule in rules:
-                    validate_conditions(session, [rule["conditions"]], maps)
-            subject = subjects[row.subject_id]
-            settings[(subject.component, subject.system)] = config
-        policies = {p["code"]: p for p in declarations(session, batch.id, catalog=catalog)}
-        fleet = profiles(session, batch.id)
+        settings = _workspace_settings(session, maps)
+        policies = {
+            p["code"]: p for p in declarations(session, batch.id, catalog=catalog, maps=maps)
+        }
+        fleet = profiles(session, batch.id, maps=maps)
         independent = {policy.component: policy for policy in active_independent_policies(session)}
         labels = {key: value["label"] for key, value in maps[0].items()}
         result = {
