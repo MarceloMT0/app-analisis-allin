@@ -5,9 +5,8 @@ import inspect
 from collections import defaultdict
 from time import perf_counter
 
-from allin_persistence import CalculationRun
 from allin_persistence.performance_models import PublishedQueryData
-from allin_persistence.products import product_run_id
+from allin_persistence.products import previous_preventive_marker
 from allin_persistence.sites import (
     PREPARATION_VERSION,
     copy_movement_blocks,
@@ -15,7 +14,6 @@ from allin_persistence.sites import (
     insert_movements_with_sites,
     reserve_movement_ids,
 )
-from sqlalchemy import select
 
 from allin_worker.phase_cache import canonical, module_digest
 
@@ -60,24 +58,6 @@ def movement_block_signatures(movements, keys, frequencies, serialize):
     }
 
 
-def previous_blocks(session):
-    previous = session.scalar(
-        select(CalculationRun.id)
-        .where(
-            CalculationRun.status == "published",
-            CalculationRun.calculation_type == "preventive_status",
-        )
-        .order_by(CalculationRun.published_at.desc(), CalculationRun.id)
-        .limit(1)
-    )
-    if previous is not None:
-        origin = product_run_id(session, previous, "analysis")
-        marker = session.get(PublishedQueryData, (origin, MARKER, ""))
-        if marker is not None:
-            return origin, marker.payload
-    return None, {}
-
-
 def publish_movements(
     session,
     run,
@@ -91,7 +71,9 @@ def publish_movements(
 ):
     index = defaultdict(set)
     if previous is None:
-        previous = previous_blocks(session) if signatures else (None, {})
+        previous = (
+            previous_preventive_marker(session, "analysis", MARKER) if signatures else (None, {})
+        )
     origin, saved = previous
     postgres = session.get_bind().dialect.name == "postgresql"
     kept = (

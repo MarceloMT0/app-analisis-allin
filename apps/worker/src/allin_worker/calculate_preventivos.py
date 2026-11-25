@@ -5,9 +5,10 @@ from collections import defaultdict
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from functools import cache
 from pathlib import Path
 from time import perf_counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from allin_contracts import VehicleComponentSheetRead
@@ -25,9 +26,7 @@ from allin_core import (
     calculate_preventive_status,
     component_upcoming_threshold,
     infer_plan_component_frequencies,
-    latest_reliable_source_date,
     normalize_identifier,
-    parse_excel_date,
     preventive_cutoff_date,
 )
 from allin_core import (
@@ -67,6 +66,7 @@ from allin_core.maintenance_package import (
     next_maintenance_package,
 )
 from allin_core.preventive_status import normalize_family
+from allin_core.source_fingerprints import VERSION as SOURCE_VERSION
 from allin_core.vehicle_sheet import update_vehicle_sheet_tracking
 from allin_imports.source_specs import PREVENTIVOS_SOURCE_SPECS
 from allin_persistence import (
@@ -94,9 +94,12 @@ from allin_persistence import (
     build_engine,
     build_session_factory,
 )
+from allin_persistence.component_catalog import plan_source_rows
 from allin_persistence.component_workspace import operational_frequencies, workspace_consumption
+from allin_persistence.job_queue import complete_job
+from allin_persistence.publications import latest_batch
 from pydantic import BaseModel
-from sqlalchemy import func, insert, or_, select, text
+from sqlalchemy import func, insert, or_, select
 from sqlalchemy.orm import Session
 
 from allin_worker.analysis_artifacts import AnalysisArtifacts
@@ -106,8 +109,22 @@ from allin_worker.event_artifacts import EventArtifacts
 from allin_worker.event_context import build_scoped_context
 from allin_worker.order_reconciliation import OrderReconciliation
 from allin_worker.phase_cache import timed_phase
+from allin_worker.preventive_inputs import selected_cutoff, source_fingerprints
 from allin_worker.replacement_choices import ReplacementChoices
 from allin_worker.vehicle_sales import prepare_vehicle_sales
+from allin_worker.worker_lock import worker_lock
+
+if TYPE_CHECKING:
+    from allin_contracts.alerts import OperationalAlertResult
+
+    from allin_worker.stock import StockCalculationResult
+
+    type WorkerCalculationResult = (
+        PreventiveCalculationResult
+        | CompatibilityResult
+        | OperationalAlertResult
+        | StockCalculationResult
+    )
 
 calculate_preventive_status = timed_phase("state")(calculate_preventive_status)
 apply_component_overrides = timed_phase("normalization")(apply_component_overrides)
@@ -216,12 +233,7 @@ def _seed_current_plan_frequencies(
 
 
 def _latest_published_batch(session: Session) -> ImportBatch:
-    batch = session.scalar(
-        select(ImportBatch)
-        .where(ImportBatch.status == "published")
-        .order_by(ImportBatch.published_at.desc())
-        .limit(1)
-    )
+    batch = latest_batch(session)
     if batch is None:
         raise ValueError("No existe un lote publicado para calcular Preventivos.")
     return batch
@@ -243,14 +255,7 @@ def _source_rows(session: Session, batch_id: UUID, alias: str) -> list[dict[str,
 
 @timed_phase("source_reads")
 def _package_rows(session: Session, batch_id: UUID, alias: str) -> list[PlanSourceRow]:
-    return [
-        PlanSourceRow(row_number, payload)
-        for row_number, payload in session.execute(
-            select(ImportedSourceRow.source_row_number, ImportedSourceRow.payload)
-            .where(ImportedSourceRow.batch_id == batch_id, ImportedSourceRow.source_alias == alias)
-            .order_by(ImportedSourceRow.source_row_number)
-        )
-    ]
+    return plan_source_rows(session, batch_id, alias)
 
 
 @timed_phase("source_reads")
@@ -542,7 +547,11 @@ def _publish_alerts(
 
 
 def calculate_preventivos(
-    database_url: str, batch_id: UUID | None = None, *, force_full: bool = False
+    database_url: str,
+    batch_id: UUID | None = None,
+    *,
+    force_full: bool = False,
+    job_id: UUID | None = None,
 ) -> PreventiveCalculationResult:
     engine = build_engine(database_url)
     session_factory = build_session_factory(engine)
@@ -683,114 +692,31 @@ def calculate_preventivos(
                 .where(ImportedVehicle.batch_id == batch.id)
                 .order_by(ImportedVehicle.padron)
             ).all()
-            from allin_core.source_fingerprints import VERSION as SOURCE_VERSION
-            from allin_core.source_fingerprints import digest_sale, odometer_digest
             from allin_persistence.odometer import read_odometer_batch
 
-            sales_rows = None
-            readings = None
-            reading_counts = None
-
+            @cache
             def get_sales():
-                nonlocal sales_rows
-                if sales_rows is None:
-                    sales_rows = _package_rows(session, batch.id, "Salidas")
-                return sales_rows
+                return _package_rows(session, batch.id, "Salidas")
+
+            @cache
+            def get_odometer():
+                return timed_phase("read_odometer")(read_odometer_batch)(
+                    session, batch.id, (vehicle.padron for vehicle in vehicles)
+                )
 
             def get_readings():
-                nonlocal readings, reading_counts
-                if readings is None:
-                    readings, reading_counts = timed_phase("read_odometer")(read_odometer_batch)(
-                        session, batch.id, (vehicle.padron for vehicle in vehicles)
-                    )
-                return readings
+                return get_odometer()[0]
 
-            source_manifest = batch.manifest.get("calculation_sources", {})
-            erp_manifest = batch.manifest.get("erp_sources", {})
-            prepared = source_manifest.get("version") == SOURCE_VERSION and not force_full
-            erp_prepared = erp_manifest.get("source_version") == SOURCE_VERSION and not force_full
-            if prepared:
-                km_signatures = source_manifest["km_padrones"]
-                odometer_date_counts = {
-                    date.fromisoformat(day): count
-                    for day, count in source_manifest["km_dates"].items()
-                }
-            else:
-                km_signatures = {
-                    padron: odometer_digest(
-                        (r.reading_date, r.distance_km, r.source_order) for r in rows
-                    )
-                    for padron, rows in get_readings().items()
-                }
-                odometer_date_counts = reading_counts
-
-            if prepared or erp_prepared:
-                source = source_manifest if prepared else erp_manifest
-                sales_signature = source["erp_digest" if prepared else "digest"]
-                operative_sales = source[
-                    "erp_operational_digest" if prepared else "operational_digest"
-                ]
-                output_date_counts = {
-                    date.fromisoformat(day): count
-                    for day, count in source["salidas_dates" if prepared else "dates"].items()
-                }
-            else:
-                output_date_counts = defaultdict(int)
-                sales_digest = hashlib.sha256()
-                operative_digest = hashlib.sha256()
-                for row in get_sales():
-                    digest_sale(sales_digest, operative_digest, row.row_number, row.values)
-                    movement_date = parse_excel_date(row.values.get("Fecha Movimiento"))
-                    if movement_date is not None:
-                        output_date_counts[movement_date] += 1
-                sales_signature = sales_digest.hexdigest()
-                operative_sales = operative_digest.hexdigest()
-            if (
-                not prepared
-                and not force_full
-                and (erp_prepared or engine.dialect.name == "postgresql")
-            ):
-                # Imported source content becomes reusable only with a valid publication.
-                batch.manifest = {
-                    **batch.manifest,
-                    "calculation_sources": {
-                        "version": SOURCE_VERSION,
-                        "erp_digest": sales_signature,
-                        "erp_operational_digest": operative_sales,
-                        "km_padrones": km_signatures,
-                        "salidas_dates": {
-                            day.isoformat(): count for day, count in output_date_counts.items()
-                        },
-                        "km_dates": {
-                            day.isoformat(): count for day, count in odometer_date_counts.items()
-                        },
-                    },
-                }
-            if force_full and source_manifest.get("version") == SOURCE_VERSION:
-                phases.metrics["verify_source_content"] = {
-                    "matches_import": (
-                        sales_signature == source_manifest["erp_digest"]
-                        and km_signatures == source_manifest["km_padrones"]
-                    ),
-                }
-            reliable_source_date = latest_reliable_source_date(
+            (
+                km_signatures,
+                sales_signature,
+                operative_sales,
                 output_date_counts,
                 odometer_date_counts,
+            ) = source_fingerprints(phases, batch, get_sales, get_odometer)
+            cutoff, input_data["preventive_cutoff"] = selected_cutoff(
+                requested_cutoff, output_date_counts, odometer_date_counts
             )
-            if reliable_source_date is None:
-                raise ValueError(
-                    "No hay una fecha común con al menos 20 registros de Salidas y "
-                    "Kilometraje; no se puede fijar el corte preventivo."
-                )
-            cutoff = min(requested_cutoff, reliable_source_date)
-            input_data["preventive_cutoff"] = {
-                "requested_date": requested_cutoff.isoformat(),
-                "latest_reliable_source_date": reliable_source_date.isoformat(),
-                "effective_date": cutoff.isoformat(),
-                "minimum_records_per_source": 20,
-                "outputs_on_source_date": output_date_counts[reliable_source_date],
-                "odometer_readings_on_source_date": odometer_date_counts[reliable_source_date],
-            }
 
             state_index = {}
             state_counts = {}
@@ -1827,13 +1753,14 @@ def calculate_preventivos(
             )
             enqueue_alerts(session, batch.id, None, "publication", run.id, pinned=True)
             enqueue_stock(session, preventive=run)
+            complete_job(session, job_id, run.id)
             session.commit()
             phases.metrics["publication"] = {"ms": (perf_counter() - publish_started) * 1000}
             phases.report()
         except Exception as exc:
             session.rollback()
             failed_run = session.get(CalculationRun, run.id)
-            if failed_run is not None:
+            if failed_run is not None and failed_run.status == "calculating":
                 failed_run.status = "failed"
                 failed_run.failed_at = datetime.now(UTC)
                 failed_run.error_message = str(exc)[:4_000]
@@ -1869,35 +1796,25 @@ def close_worker_resources():
     _worker_resources.clear()
 
 
-def run_next_job(database_url: str) -> PreventiveCalculationResult | CompatibilityResult | None:
+def run_next_job(database_url: str) -> WorkerCalculationResult | None:
     """Serialize local workers and recover jobs interrupted by a process exit.
 
     The advisory lock is held on a dedicated connection for the entire job.
     It is released by PostgreSQL even when Windows terminates the worker.
     """
-    guard_engine, _ = worker_resources(database_url)
-    try:
-        with guard_engine.connect() as guard:
-            postgres = guard.dialect.name == "postgresql"
-            if postgres and not guard.scalar(text("SELECT pg_try_advisory_lock(856710321)")):
-                return None
-            try:
-                # No other compliant worker can be running while this lock is held.
-                from allin_persistence.job_queue import recover_interrupted_jobs
+    engine, factory = worker_resources(database_url)
+    with worker_lock(engine) as acquired:
+        if not acquired:
+            return None
+        from allin_persistence.job_queue import recover_interrupted_jobs
 
-                with worker_resources(database_url)[1]() as recovery:
-                    recover_interrupted_jobs(recovery)
-                    recovery.commit()
-                return _run_next_job(database_url)
-            finally:
-                if postgres:
-                    guard.execute(text("SELECT pg_advisory_unlock(856710321)"))
-    finally:
-        pass
+        with factory.begin() as recovery:
+            recover_interrupted_jobs(recovery)
+        return _run_next_job(database_url)
 
 
-def _run_next_job(database_url: str) -> PreventiveCalculationResult | CompatibilityResult | None:
-    engine, session_factory = worker_resources(database_url)
+def _run_next_job(database_url: str) -> WorkerCalculationResult | None:
+    _, session_factory = worker_resources(database_url)
     with session_factory() as session:
         job = session.scalar(
             select(RecalculationJob)
@@ -1939,33 +1856,30 @@ def _run_next_job(database_url: str) -> PreventiveCalculationResult | Compatibil
 
     try:
         if job_type == "component_compatibility":
-            result = calculate_compatibility(database_url, batch_id)
+            return calculate_compatibility(database_url, batch_id, job_id=job_id)
         elif job_type == "preventive_status":
-            result = calculate_preventivos(database_url, batch_id)
+            return calculate_preventivos(database_url, batch_id, job_id=job_id)
         elif job_type == "operational_alerts":
             from allin_worker.operational_alerts import calculate_alerts
 
-            result = calculate_alerts(
-                database_url, batch_id, reuse=trigger in ("source_request", "publication")
+            return calculate_alerts(
+                database_url,
+                batch_id,
+                reuse=trigger in ("source_request", "publication"),
+                job_id=job_id,
             )
         elif job_type == "stock_coverage":
             from allin_worker.stock import calculate_stock
 
-            result = calculate_stock(database_url, job_id)
+            return calculate_stock(database_url, job_id)
         elif job_type.startswith("alert_sim:"):
             from allin_worker.operational_alerts import calculate_simulation
 
-            result = calculate_simulation(database_url, UUID(job_type.split(":", 1)[1]))
+            return calculate_simulation(
+                database_url, UUID(job_type.split(":", 1)[1]), job_id=job_id
+            )
         else:
             raise ValueError("Tipo de trabajo desconocido: " + job_type)
-        with session_factory() as session:
-            completed_job = session.get(RecalculationJob, job_id)
-            if completed_job is not None:
-                completed_job.status = "completed"
-                completed_job.calculation_run_id = result.calculation_run_id
-                completed_job.completed_at = datetime.now(UTC)
-                session.commit()
-        return result
     except Exception as exc:
         from allin_worker.operational_alerts import AlertDependenciesPending
 
@@ -1978,11 +1892,9 @@ def _run_next_job(database_url: str) -> PreventiveCalculationResult | Compatibil
             return None
         with session_factory() as session:
             failed_job = session.get(RecalculationJob, job_id)
-            if failed_job is not None:
+            if failed_job is not None and failed_job.status == "running":
                 failed_job.status = "failed"
                 failed_job.completed_at = datetime.now(UTC)
                 failed_job.error_message = str(exc)[:4_000]
                 session.commit()
         raise
-    finally:
-        pass

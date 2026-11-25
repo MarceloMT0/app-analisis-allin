@@ -10,12 +10,15 @@ from zoneinfo import ZoneInfo
 from allin_imports.capture_policy import automatic_sources
 from allin_imports.captures import STOCK_HEADERS, CaptureManifest, sha256, stock_rows, verify_packet
 from allin_imports.upload import job_directory
-from allin_persistence import Actor, AuditEvent, ExcelImportJob, ImportBatch
+from allin_persistence import Actor, AuditEvent, ExcelImportJob
 from allin_persistence.office_models import SourceCapture, StockRow, StockSnapshot
-from sqlalchemy import insert, select, text
+from allin_persistence.publications import latest_batch
+from allin_persistence.stock import enqueue_stock
+from sqlalchemy import insert, select
 
 from allin_worker.calculate_preventivos import worker_resources
 from allin_worker.capacity import check_capacity
+from allin_worker.worker_lock import worker_lock
 
 SYSTEM_ACTOR = UUID("00000000-0000-0000-0000-000000000002")
 
@@ -68,6 +71,7 @@ def ingest_packet(db, folder: Path):
             raise ValueError("El stock cambio durante la lectura; no se guardo la instantanea.")
         capture.status = "stored"
         capture.loaded_at = datetime.now(UTC)
+        enqueue_stock(db, stock_id=snapshot.id)
     db.add(
         AuditEvent(
             actor_id=SYSTEM_ACTOR,
@@ -113,122 +117,106 @@ def process_office_ingestion(database_url: str, shared: Path, source_root: Path)
         return False
     enabled = automatic_sources(shared)
     engine, factory = worker_resources(database_url)
-    with engine.connect() as guard:
-        postgres = guard.dialect.name == "postgresql"
-        if postgres and not guard.scalar(text("SELECT pg_try_advisory_lock(856710321)")):
+    with worker_lock(engine) as acquired:
+        if not acquired:
             return False
-        try:
-            with factory() as db:
-                if _synchronize(db):
-                    check_capacity(db, shared)
-                db.commit()
-                for folder in sorted((shared / "bridge/inbox").glob("[a-f0-9]" * 64)):
-                    if db.scalar(
-                        select(SourceCapture.id).where(SourceCapture.identity == folder.name)
-                    ):
-                        continue
-                    # Keep space for a new complete publication, plus a local recovery copy.
-                    if not check_capacity(db, shared):
-                        return False
-                    try:
-                        policy_manifest = CaptureManifest.model_validate_json(
-                            (folder / "capture.json").read_text("utf-8")
-                        )
-                        if policy_manifest.source not in enabled:
-                            continue
-                        ingest_packet(db, folder)
-                        db.commit()
-                    except (ValueError, OSError) as error:
-                        db.rollback()
-                        # Preserve evidence; one corrupt packet must not starve other jobs.
-                        quarantine = shared / "bridge/quarantine"
-                        quarantine.mkdir(exist_ok=True)
-                        if (
-                            folder.is_symlink()
-                            or folder.resolve().parent != (shared / "bridge/inbox").resolve()
-                        ):
-                            raise ValueError("Bandeja fuera de la ruta autorizada.") from None
-                        report = {
-                            "identity": folder.name,
-                            "error_type": type(error).__name__,
-                            "detected_at": datetime.now(UTC).isoformat(),
-                        }
-                        destination = quarantine / (folder.name + "-" + uuid4().hex)
-                        folder.rename(destination)
-                        (destination / "rejection.json").write_text(json.dumps(report), "utf-8")
-                status_file = shared / "bridge/bridge-status.json"
-                if not {"kilometraje", "salidas"}.issubset(enabled):
-                    return False
-                if not status_file.exists():
-                    return False
-                statuses = json.loads(status_file.read_text("utf-8"))
-                target = datetime.now(ZoneInfo("America/Lima")).date() - timedelta(days=1)
-                pair = []
-                for source in ("kilometraje", "salidas"):
-                    status = statuses.get(source, {})
-                    if status.get("status") != "verified" or status.get("target_day") != str(
-                        target
-                    ):
-                        return False
-                    capture = db.scalar(
-                        select(SourceCapture).where(
-                            SourceCapture.identity == status.get("identity")
-                        )
-                    )
-                    if not capture or capture.status not in {"verified", "published"}:
-                        return False
-                    pair.append(capture)
-                if all(capture.status == "published" for capture in pair):
-                    return False
-                if db.scalar(
-                    select(ExcelImportJob.id).where(
-                        ExcelImportJob.status.in_(["queued", "validating", "approved", "importing"])
-                    )
-                ):
-                    return False
-                base = db.scalar(
-                    select(ImportBatch)
-                    .where(ImportBatch.status == "published")
-                    .order_by(ImportBatch.published_at.desc())
-                    .limit(1)
-                )
-                if not base:
-                    return False
+        with factory() as db:
+            if _synchronize(db):
+                check_capacity(db, shared)
+            db.commit()
+            for folder in sorted((shared / "bridge/inbox").glob("[a-f0-9]" * 64)):
+                if db.scalar(select(SourceCapture.id).where(SourceCapture.identity == folder.name)):
+                    continue
+                # Keep space for a new complete publication, plus a local recovery copy.
                 if not check_capacity(db, shared):
                     return False
-                if db.get(Actor, SYSTEM_ACTOR) is None:
-                    db.add(Actor(id=SYSTEM_ACTOR, display_name="Actualizacion diaria appAllin"))
-                    db.flush()
-                job_id = uuid4()
-                folder = job_directory(source_root, job_id)
-                folder.mkdir(parents=True)
-                files = {}
-                for capture in pair:
-                    manifest = verify_packet(Path(capture.packet_path))
-                    shutil.copyfile(
-                        Path(capture.packet_path) / manifest.file_name, folder / manifest.file_name
+                try:
+                    policy_manifest = CaptureManifest.model_validate_json(
+                        (folder / "capture.json").read_text("utf-8")
                     )
-                    files[manifest.file_name] = {
-                        "sha256": manifest.sha256,
-                        "size_bytes": manifest.size_bytes,
+                    if policy_manifest.source not in enabled:
+                        continue
+                    ingest_packet(db, folder)
+                    db.commit()
+                except (ValueError, OSError) as error:
+                    db.rollback()
+                    # Preserve evidence; one corrupt packet must not starve other jobs.
+                    quarantine = shared / "bridge/quarantine"
+                    quarantine.mkdir(exist_ok=True)
+                    if (
+                        folder.is_symlink()
+                        or folder.resolve().parent != (shared / "bridge/inbox").resolve()
+                    ):
+                        raise ValueError("Bandeja fuera de la ruta autorizada.") from None
+                    report = {
+                        "identity": folder.name,
+                        "error_type": type(error).__name__,
+                        "detected_at": datetime.now(UTC).isoformat(),
                     }
-                db.add(
-                    ExcelImportJob(
-                        id=job_id,
-                        base_batch_id=base.id,
-                        status="queued",
-                        selected_files=list(files),
-                        uploaded_files=files,
-                        report={},
-                        requested_by=SYSTEM_ACTOR,
-                    )
+                    destination = quarantine / (folder.name + "-" + uuid4().hex)
+                    folder.rename(destination)
+                    (destination / "rejection.json").write_text(json.dumps(report), "utf-8")
+            status_file = shared / "bridge/bridge-status.json"
+            if not {"kilometraje", "salidas"}.issubset(enabled):
+                return False
+            if not status_file.exists():
+                return False
+            statuses = json.loads(status_file.read_text("utf-8"))
+            target = datetime.now(ZoneInfo("America/Lima")).date() - timedelta(days=1)
+            pair = []
+            for source in ("kilometraje", "salidas"):
+                status = statuses.get(source, {})
+                if status.get("status") != "verified" or status.get("target_day") != str(target):
+                    return False
+                capture = db.scalar(
+                    select(SourceCapture).where(SourceCapture.identity == status.get("identity"))
                 )
+                if not capture or capture.status not in {"verified", "published"}:
+                    return False
+                pair.append(capture)
+            if all(capture.status == "published" for capture in pair):
+                return False
+            if db.scalar(
+                select(ExcelImportJob.id).where(
+                    ExcelImportJob.status.in_(["queued", "validating", "approved", "importing"])
+                )
+            ):
+                return False
+            base = latest_batch(db)
+            if not base:
+                return False
+            if not check_capacity(db, shared):
+                return False
+            if db.get(Actor, SYSTEM_ACTOR) is None:
+                db.add(Actor(id=SYSTEM_ACTOR, display_name="Actualizacion diaria appAllin"))
                 db.flush()
-                for capture in pair:
-                    capture.job_id = job_id
-                    capture.status = "queued"
-                db.commit()
-                return True
-        finally:
-            if postgres:
-                guard.execute(text("SELECT pg_advisory_unlock(856710321)"))
+            job_id = uuid4()
+            folder = job_directory(source_root, job_id)
+            folder.mkdir(parents=True)
+            files = {}
+            for capture in pair:
+                manifest = verify_packet(Path(capture.packet_path))
+                shutil.copyfile(
+                    Path(capture.packet_path) / manifest.file_name, folder / manifest.file_name
+                )
+                files[manifest.file_name] = {
+                    "sha256": manifest.sha256,
+                    "size_bytes": manifest.size_bytes,
+                }
+            db.add(
+                ExcelImportJob(
+                    id=job_id,
+                    base_batch_id=base.id,
+                    status="queued",
+                    selected_files=list(files),
+                    uploaded_files=files,
+                    report={},
+                    requested_by=SYSTEM_ACTOR,
+                )
+            )
+            db.flush()
+            for capture in pair:
+                capture.job_id = job_id
+                capture.status = "queued"
+            db.commit()
+            return True

@@ -5,8 +5,8 @@ from datetime import UTC, datetime
 from allin_contracts.alerts import AlertThresholds
 from sqlalchemy import select
 
-from allin_persistence import CalculationRun
 from allin_persistence.alert_models import OperationalAlertSettings
+from allin_persistence.publications import latest_run as latest_run
 from allin_persistence.revisions import revision_key
 
 PREVENTIVE_DOMAINS = (
@@ -20,17 +20,6 @@ PREVENTIVE_DOMAINS = (
 )
 COMPATIBILITY_DOMAINS = ("classification", "compatibility", "technical")
 ALERT_DOMAINS = (*PREVENTIVE_DOMAINS, "compatibility", "alert_policy")
-
-
-def latest_run(session, kind, batch_id=None):
-    query = select(CalculationRun).where(
-        CalculationRun.calculation_type == kind, CalculationRun.status == "published"
-    )
-    if batch_id:
-        query = query.where(CalculationRun.batch_id == batch_id)
-    return session.scalar(
-        query.order_by(CalculationRun.published_at.desc(), CalculationRun.id.desc()).limit(1)
-    )
 
 
 def configuration(session):

@@ -331,6 +331,7 @@ def test_individual_edits_match_complete_worker_publications(tmp_path, monkeypat
                     DerivedAnalysisMovement.calculation_run_id
                     == product_run_id(session, partial, "analysis"),
                     DerivedAnalysisMovement.padron == "500",
+                    DerivedAnalysisMovement.code == "QA.N",
                 )
             )
             assert frequency == 22000

@@ -9,16 +9,23 @@ from allin_persistence.models import RecalculationJob
 from allin_persistence.performance_models import RecalculationTrigger
 
 
-def enqueue_job(session, batch_id, actor_id, job_type, kind, identity, *, pinned=False):
-    mode = "pinned" if pinned else "live"
-    key = f"{job_type}:{batch_id if pinned else 'live'}"
-    if session.bind.dialect.name == "postgresql":
+def _pending_job(session, key):
+    if key is None:
+        return None
+    # Lock the key even when the query cannot lock a row yet.
+    if session.get_bind().dialect.name == "postgresql":
         session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": key})
-    job = session.scalar(
+    return session.scalar(
         select(RecalculationJob)
         .where(RecalculationJob.coalesce_key == key, RecalculationJob.status == "pending")
         .with_for_update()
     )
+
+
+def enqueue_job(session, batch_id, actor_id, job_type, kind, identity, *, pinned=False):
+    mode = "pinned" if pinned else "live"
+    key = f"{job_type}:{batch_id if pinned else 'live'}"
+    job = _pending_job(session, key)
     now = datetime.now(UTC)
     if job is None:
         job = RecalculationJob(
@@ -66,6 +73,16 @@ def enqueue_job(session, batch_id, actor_id, job_type, kind, identity, *, pinned
     return job
 
 
+def complete_job(session, job_id, calculation_run_id):
+    """Record the result in the same transaction that makes it visible."""
+    if job_id is None:
+        return
+    job = session.get(RecalculationJob, job_id)
+    job.status = "completed"
+    job.calculation_run_id = calculation_run_id
+    job.completed_at = datetime.now(UTC)
+
+
 def recover_interrupted_jobs(session):
     """Called only while holding the worker advisory lock.
 
@@ -81,22 +98,7 @@ def recover_interrupted_jobs(session):
         )
     )
     for job in running:
-        if job.coalesce_key and session.bind.dialect.name == "postgresql":
-            session.execute(
-                text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": job.coalesce_key}
-            )
-        successor = (
-            session.scalar(
-                select(RecalculationJob)
-                .where(
-                    RecalculationJob.status == "pending",
-                    RecalculationJob.coalesce_key == job.coalesce_key,
-                )
-                .with_for_update()
-            )
-            if job.coalesce_key
-            else None
-        )
+        successor = _pending_job(session, job.coalesce_key)
         if successor:
             job.status = "failed"
             job.completed_at = datetime.now(UTC)
@@ -123,13 +125,7 @@ def recover_interrupted_jobs(session):
 def defer_job(session, job_id, reason):
     """Wait for dependencies without colliding with a newer coalesced request."""
     job = session.get(RecalculationJob, job_id)
-    successor = session.scalar(
-        select(RecalculationJob)
-        .where(
-            RecalculationJob.coalesce_key == job.coalesce_key, RecalculationJob.status == "pending"
-        )
-        .with_for_update()
-    )
+    successor = _pending_job(session, job.coalesce_key)
     if successor:
         job.status = "failed"
         job.completed_at = datetime.now(UTC)

@@ -6,7 +6,7 @@ import json
 import logging
 from datetime import UTC, date, datetime, timedelta
 from time import perf_counter
-from types import SimpleNamespace
+from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -22,6 +22,7 @@ from allin_core.stock import (
     scope_need_buses,
 )
 from allin_persistence import CalculationRun, DerivedAnalysisMovement, RecalculationJob
+from allin_persistence.job_queue import complete_job
 from allin_persistence.office_models import SourceCapture, StockRow, StockSnapshot
 from allin_persistence.performance_models import (
     CalculationInputSnapshot,
@@ -31,7 +32,13 @@ from allin_persistence.performance_models import (
 from allin_persistence.products import product_run_id
 from allin_persistence.published_queries import projection_query_origin
 from allin_persistence.stock import content_digest, coverage_signature, stock_origin
+from pydantic import BaseModel
 from sqlalchemy import insert, select, text
+
+
+class StockCalculationResult(BaseModel):
+    calculation_run_id: UUID
+    status: Literal["published", "reused"]
 
 
 def catalog_snapshot(values):
@@ -219,6 +226,7 @@ def prepare_stock(session, snapshot_id, preventive_id):
         .where(
             CalculationRun.calculation_type == "stock_coverage",
             CalculationRun.status == "published",
+            CalculationRun.published_at.is_not(None),
             CalculationInputSnapshot.signature == signature,
         )
         .order_by(CalculationRun.published_at, CalculationRun.id)
@@ -232,6 +240,7 @@ def prepare_stock(session, snapshot_id, preventive_id):
         not stock
         or not preventive
         or preventive.status != "published"
+        or preventive.published_at is None
         or preventive.calculation_type != "preventive_status"
     ):
         raise ValueError("Las fuentes fijadas de stock y demanda no están disponibles.")
@@ -453,7 +462,7 @@ def prepare_stock(session, snapshot_id, preventive_id):
     return run.id
 
 
-def calculate_stock(database_url, job_id):
+def calculate_stock(database_url, job_id) -> StockCalculationResult:
     started = perf_counter()
     from allin_worker.calculate_preventivos import worker_resources
 
@@ -462,6 +471,7 @@ def calculate_stock(database_url, job_id):
         snapshot_id, preventive_id = map(UUID, job.trigger_entity_id.split(":"))
         identity = prepare_stock(session, snapshot_id, preventive_id)
         reused = stock_origin(session, identity) != identity
+        complete_job(session, job_id, identity)
         session.commit()
         logging.getLogger("allin.worker.performance").info(
             "stock_run=%s ms=%.2f reused_coverage=%s",
@@ -469,4 +479,6 @@ def calculate_stock(database_url, job_id):
             (perf_counter() - started) * 1000,
             reused,
         )
-        return SimpleNamespace(calculation_run_id=identity)
+        return StockCalculationResult(
+            calculation_run_id=identity, status="reused" if reused else "published"
+        )

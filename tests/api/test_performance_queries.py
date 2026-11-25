@@ -87,6 +87,7 @@ def test_phase_codec_closed_registry_and_immutable_origin(db, monkeypatch):
             status="published",
             rules_version="qa",
             operations_cutoff_at=datetime.now(UTC),
+            published_at=datetime.now(UTC),
         )
         session.add(run)
         session.flush()
@@ -100,6 +101,7 @@ def test_phase_codec_closed_registry_and_immutable_origin(db, monkeypatch):
             status="published",
             rules_version="qa",
             operations_cutoff_at=datetime.now(UTC),
+            published_at=datetime.now(UTC),
         )
         session.add(run2)
         session.flush()

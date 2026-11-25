@@ -3,7 +3,13 @@ from decimal import Decimal
 
 import pytest
 from allin_imports.captures import STOCK_HEADERS, stage_capture, verify_packet
-from allin_persistence import Base, build_session_factory
+from allin_persistence import (
+    Base,
+    CalculationRun,
+    ImportBatch,
+    RecalculationJob,
+    build_session_factory,
+)
 from allin_persistence.office_models import SourceCapture, StockRow, StockSnapshot
 from allin_worker.office_ingestion import ingest_packet
 from openpyxl import Workbook
@@ -34,12 +40,37 @@ def test_stock_is_exact_idempotent_and_transactional(tmp_path):
     Base.metadata.create_all(engine)
     factory = build_session_factory(engine)
     with factory() as db:
+        now = datetime.now(UTC)
+        batch = ImportBatch(
+            batch_key="stock-pair",
+            source_path="synthetic",
+            status="published",
+            source_created_at=now,
+            published_at=now,
+            manifest={},
+        )
+        db.add(batch)
+        db.flush()
+        run = CalculationRun(
+            batch_id=batch.id,
+            calculation_type="preventive_status",
+            status="published",
+            rules_version="QA",
+            operations_cutoff_at=now,
+            published_at=now,
+        )
+        db.add(run)
+        db.commit()
         ingest_packet(db, folder)
         db.commit()
         ingest_packet(db, folder)
         db.commit()
         assert db.scalar(select(func.count()).select_from(StockSnapshot)) == 1
         assert db.scalar(select(func.count()).select_from(SourceCapture)) == 1
+        snapshot_id = db.scalar(select(StockSnapshot.id))
+        job = db.scalars(select(RecalculationJob)).one()
+        assert job.status == "pending" and job.target_mode == "pinned"
+        assert job.trigger_entity_id == f"{snapshot_id}:{run.id}"
         rows = db.scalars(select(StockRow).order_by(StockRow.row_number)).all()
         assert [row.quantity for row in rows] == list(
             map(Decimal, ["-3500", "-1", "-1", "0", "7.125"])

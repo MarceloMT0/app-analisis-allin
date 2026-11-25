@@ -14,6 +14,7 @@ from allin_persistence.models import CalculationRun, RecalculationJob
 from allin_persistence.office_models import StockSnapshot
 from allin_persistence.performance_models import CalculationInputSnapshot
 from allin_persistence.products import product_run_id
+from allin_persistence.publications import latest_run
 
 
 def content_digest(value):
@@ -59,16 +60,8 @@ def enqueue_stock(session, stock_id=None, *, preventive=None):
     )
     if not stock:
         return None
-    run = preventive or session.scalar(
-        select(CalculationRun)
-        .where(
-            CalculationRun.calculation_type == "preventive_status",
-            CalculationRun.status == "published",
-        )
-        .order_by(CalculationRun.published_at.desc(), CalculationRun.id)
-        .limit(1)
-    )
-    if not stock or not run:
+    run = preventive or latest_run(session, "preventive_status")
+    if not run:
         return None
     signature = coverage_signature(session, stock.id, run.id)
     key = f"stock:{signature}:{run.id}"

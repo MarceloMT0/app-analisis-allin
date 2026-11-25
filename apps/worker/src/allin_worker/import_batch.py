@@ -132,6 +132,15 @@ def _create_or_reopen_batch(
 ) -> ImportBatch:
     existing = session.scalar(select(ImportBatch).where(ImportBatch.batch_key == manifest.batch_id))
     if existing is not None:
+        recorded = {
+            item["file_name"]: (item["sha256"].lower(), item["size_bytes"])
+            for item in existing.manifest["files"]
+        }
+        received = {
+            item.file_name: (item.sha256.lower(), item.size_bytes) for item in manifest.files
+        }
+        if recorded != received:
+            raise ValueError(f"El identificador {manifest.batch_id} ya registra fuentes distintas.")
         if existing.status in {"published", "staged"}:
             return existing
         if existing.status == "importing":

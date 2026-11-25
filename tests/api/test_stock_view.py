@@ -1,5 +1,8 @@
+import json
+import sys
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 from allin_persistence import Actor, CalculationRun, RecalculationJob
@@ -10,7 +13,7 @@ from allin_persistence.performance_models import (
     PublishedQueryData,
 )
 from allin_persistence.stock import enqueue_stock, stock_origin
-from allin_worker.calculate_preventivos import run_next_job
+from allin_worker import main as worker
 from allin_worker.stock import prepare_stock, publish_coverage_inputs
 from sqlalchemy import event, select
 from test_compatibility_api import db as db
@@ -361,7 +364,7 @@ def test_preparation_recovery_is_idempotent_and_readers_do_not_write_or_scan_sou
     assert not any("import_source_rows" in q or "stock_rows" in q for q in sql)
 
 
-def test_fixed_pair_queue_retry_and_worker_recovery(db):
+def test_fixed_pair_queue_retry_and_worker_recovery(db, monkeypatch, capsys):
     factory, url, batch = db
     identity, stock, preventive = seed_stock(factory, batch, 1)
     with factory() as session:
@@ -377,7 +380,12 @@ def test_fixed_pair_queue_retry_and_worker_recovery(db):
         session.commit()
     response = request("POST", "/stock/reintentar", params={"job_id": str(job_id)})
     assert response.status_code == 200, response.text
-    assert run_next_job(url).calculation_run_id == identity
+    monkeypatch.setattr(sys, "argv", ["allin-worker", "run-next"])
+    monkeypatch.setattr(worker, "get_worker_settings", lambda: SimpleNamespace(database_url=url))
+    worker.main()
+    result = json.loads(capsys.readouterr().out)
+    assert result["calculation_run_id"] == str(identity)
+    assert result["status"] in {"published", "reused"}
     with factory() as session:
         job = session.get(RecalculationJob, job_id)
         assert job.status == "completed" and job.calculation_run_id == identity

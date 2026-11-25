@@ -320,6 +320,7 @@ class CachedPhases:
                 PhaseArtifact.signature == signature,
                 PhaseArtifact.phase == name,
                 CalculationRun.status == "published",
+                CalculationRun.published_at.is_not(None),
             )
             artifact = (
                 self.session.scalar(statement)
@@ -408,7 +409,11 @@ class CachedPhases:
         statement = (
             select(PhaseArtifact.payload, PhaseArtifact.source_run_id)
             .join(CalculationRun, CalculationRun.id == PhaseArtifact.source_run_id)
-            .where(PhaseArtifact.phase == name, CalculationRun.status == "published")
+            .where(
+                PhaseArtifact.phase == name,
+                CalculationRun.status == "published",
+                CalculationRun.published_at.is_not(None),
+            )
             .order_by(CalculationRun.published_at.desc(), CalculationRun.id)
             .limit(1)
         )

@@ -12,7 +12,6 @@ from allin_core.compatibility import (
 )
 from allin_core.component_management import ComponentClassificationOverride as Classification
 from allin_core.component_management import build_component_catalog
-from allin_core.maintenance_package import PlanSourceRow
 from sqlalchemy import func, or_, select
 
 from allin_persistence import (
@@ -30,7 +29,7 @@ from allin_persistence import (
     VehicleTechnicalCorrection,
 )
 from allin_persistence.code_activity import inactive_codes
-from allin_persistence.component_catalog import observed_erp_codes
+from allin_persistence.component_catalog import observed_erp_codes, plan_source_rows
 
 
 def json_safe(value):
@@ -170,16 +169,10 @@ def profiles(session, batch_id, *, initialize=False):
 def effective_catalog(session, batch_id):
     from allin_persistence.component_plan import effective_plan_rows
 
-    rows = {}
-    for alias in ("Maestro", "PlanComponentes"):
-        rows[alias] = [
-            PlanSourceRow(number, payload)
-            for number, payload in session.execute(
-                select(ImportedSourceRow.source_row_number, ImportedSourceRow.payload).where(
-                    ImportedSourceRow.batch_id == batch_id, ImportedSourceRow.source_alias == alias
-                )
-            )
-        ]
+    rows = {
+        alias: plan_source_rows(session, batch_id, alias)
+        for alias in ("Maestro", "PlanComponentes")
+    }
     corrections = [
         Classification(
             code=row.code,

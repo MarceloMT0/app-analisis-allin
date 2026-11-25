@@ -36,6 +36,7 @@ from allin_persistence import (
 )
 from allin_persistence.alert_models import AlertEvidence, AlertSimulation, AlertTechnicalSnapshot
 from allin_persistence.compatibility import json_safe
+from allin_persistence.job_queue import complete_job
 from allin_persistence.liquid_models import LiquidOutputEvidence
 from allin_persistence.liquid_windows import window_rows
 from allin_persistence.operational_alerts import (
@@ -555,7 +556,7 @@ def publish(session, run, observations, manifest, timeline):
     run.row_count = len(produced)
 
 
-def calculate_alerts(database_url, batch_id, *, reuse=False):
+def calculate_alerts(database_url, batch_id, *, reuse=False, job_id=None):
     from allin_worker.calculate_preventivos import worker_resources
 
     engine, factory = worker_resources(database_url)
@@ -565,6 +566,9 @@ def calculate_alerts(database_url, batch_id, *, reuse=False):
                 session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
             previous = _reusable_publication(session, batch_id)
             if previous is not None:
+                if job_id is not None:
+                    complete_job(session, job_id, previous.id)
+                    session.commit()
                 return OperationalAlertResult(
                     calculation_run_id=previous.id,
                     batch_id=batch_id,
@@ -607,6 +611,7 @@ def calculate_alerts(database_url, batch_id, *, reuse=False):
             observations, manifest, timeline = capture(session, batch_id)
             run = session.get(CalculationRun, run_id)
             publish(session, run, observations, manifest, timeline)
+            complete_job(session, job_id, run_id)
             session.commit()
         return OperationalAlertResult(
             calculation_run_id=run_id,
@@ -617,12 +622,13 @@ def calculate_alerts(database_url, batch_id, *, reuse=False):
     except Exception:
         with factory() as session:
             run = session.get(CalculationRun, run_id)
-            run.status = "failed"
-            session.commit()
+            if run.status == "calculating":
+                run.status = "failed"
+                session.commit()
         raise
 
 
-def calculate_simulation(database_url, simulation_id):
+def calculate_simulation(database_url, simulation_id, *, job_id=None):
     from allin_worker.calculate_preventivos import worker_resources
 
     engine, factory = worker_resources(database_url)
@@ -661,6 +667,7 @@ def calculate_simulation(database_url, simulation_id):
         except Exception as exc:
             simulation.status = "failed"
             simulation.error = str(exc)
+        complete_job(session, job_id, simulation.source_run_id)
         session.commit()
     return OperationalAlertResult(
         calculation_run_id=simulation.source_run_id,

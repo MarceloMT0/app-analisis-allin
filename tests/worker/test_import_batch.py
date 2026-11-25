@@ -21,13 +21,15 @@ from allin_persistence import (
     ImportedSourceRow,
     ImportedVehicle,
     RecalculationJob,
+    build_session_factory,
 )
 from allin_worker.calculate_preventivos import calculate_preventivos, run_next_job
 from allin_worker.import_batch import import_batch
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.table import Table
-from sqlalchemy import create_engine, func, insert, select, update
+from sqlalchemy import create_engine, event, func, insert, select, update
+from sqlalchemy.orm import Session
 
 
 def _sample_value(column: str):
@@ -104,6 +106,86 @@ def _create_source_workbooks(batch_dir: Path) -> None:
                 Table(displayName=spec.table_name, ref=f"A1:{last_column}{worksheet.max_row}")
             )
         workbook.save(batch_dir / file_name)
+
+
+@pytest.mark.parametrize("publish", [False, True])
+def test_batch_key_rejects_different_sources_after_an_identical_retry(tmp_path, publish):
+    batch_dir = tmp_path / "20260903-120445"
+    batch_dir.mkdir()
+    _create_source_workbooks(batch_dir)
+
+    def save_manifest():
+        manifest = build_batch_manifest(batch_dir)
+        (batch_dir / "manifest.json").write_text(manifest.model_dump_json(), encoding="utf-8")
+
+    save_manifest()
+    database_url = f"sqlite+pysqlite:///{(tmp_path / 'test.db').as_posix()}"
+    engine = create_engine(database_url)
+    Base.metadata.create_all(engine)
+    first = import_batch(batch_dir, database_url, publish=publish)
+    save_manifest()
+    retry = import_batch(batch_dir, database_url, publish=publish)
+    assert retry.batch_id == first.batch_id and retry.total_rows == first.total_rows
+
+    workbook_path = batch_dir / "BD_SalidasERP.xlsx"
+    workbook = load_workbook(workbook_path)
+    workbook.active["A2"] = date(2026, 9, 4)
+    workbook.save(workbook_path)
+    workbook.close()
+    save_manifest()
+
+    with pytest.raises(ValueError, match="fuentes distintas"):
+        import_batch(batch_dir, database_url, publish=publish)
+
+    with build_session_factory(engine)() as session:
+        batch = session.get(ImportBatch, first.batch_id)
+        assert batch.status == first.status and batch.row_count == first.total_rows
+
+
+@pytest.mark.parametrize("kind", ["preventive_status", "component_compatibility"])
+def test_worker_records_job_completion_in_publication_commit(tmp_path, kind):
+    class Interrupted(BaseException):
+        pass
+
+    batch_dir = tmp_path / "20260903-120445"
+    batch_dir.mkdir()
+    _create_source_workbooks(batch_dir)
+    manifest = build_batch_manifest(batch_dir)
+    (batch_dir / "manifest.json").write_text(manifest.model_dump_json(), encoding="utf-8")
+    database_url = f"sqlite+pysqlite:///{(tmp_path / 'test.db').as_posix()}"
+    engine = create_engine(database_url)
+    Base.metadata.create_all(engine)
+    batch = import_batch(batch_dir, database_url)
+    factory = build_session_factory(engine)
+    with factory.begin() as session:
+        job = session.scalar(select(RecalculationJob))
+        job.job_type = kind
+        job_id = job.id
+
+    def interrupt(session):
+        if any(
+            isinstance(row, CalculationRun)
+            and row.batch_id == batch.batch_id
+            and row.calculation_type == kind
+            and row.status == "published"
+            for row in session.identity_map.values()
+        ):
+            raise Interrupted
+
+    event.listen(Session, "after_commit", interrupt)
+    try:
+        with pytest.raises(Interrupted):
+            run_next_job(database_url)
+    finally:
+        event.remove(Session, "after_commit", interrupt)
+
+    with factory() as session:
+        job = session.get(RecalculationJob, job_id)
+        assert job.status == "completed" and job.completed_at is not None
+        assert job.calculation_run_id is not None
+        publication = session.get(CalculationRun, job.calculation_run_id)
+        assert publication.status == "published" and publication.batch_id == batch.batch_id
+    assert run_next_job(database_url) is None
 
 
 def test_worker_imports_complete_batch_atomically(tmp_path: Path) -> None:

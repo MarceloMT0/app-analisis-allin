@@ -30,6 +30,7 @@ from allin_persistence.compatibility import (
     save_policy,
     save_variant,
 )
+from allin_persistence.job_queue import complete_job
 from allin_persistence.performance_models import (
     CalculationInputSnapshot,
     CompatibilityPolicySnapshot,
@@ -72,6 +73,7 @@ def prior_evaluations(session, batch_id, rules_hash, profile_signatures, policy_
             CalculationRun.batch_id == batch_id,
             CalculationRun.calculation_type == "component_compatibility",
             CalculationRun.status == "published",
+            CalculationRun.published_at.is_not(None),
         )
         .order_by(CalculationRun.published_at.desc(), CalculationRun.id)
         .limit(1)
@@ -104,7 +106,7 @@ def prior_evaluations(session, batch_id, rules_hash, profile_signatures, policy_
     }
 
 
-def calculate_compatibility(database_url, batch_id, *, force_full=False):
+def calculate_compatibility(database_url, batch_id, *, force_full=False, job_id=None):
     engine = build_engine(database_url)
     factory = build_session_factory(engine)
     with factory() as session:
@@ -245,6 +247,7 @@ def calculate_compatibility(database_url, batch_id, *, force_full=False):
             from allin_persistence.operational_alerts import enqueue_alerts
 
             enqueue_alerts(session, batch_id, None, "publication", run_id, pinned=True)
+            complete_job(session, job_id, run_id)
             session.commit()
         logging.getLogger("allin.worker.performance").info(
             "run=%s type=component_compatibility inputs_ms=%.2f "
@@ -266,12 +269,13 @@ def calculate_compatibility(database_url, batch_id, *, force_full=False):
     except Exception:
         with factory() as session:
             run = session.get(CalculationRun, run_id)
-            run.status = "failed"
-            run.failed_at = datetime.now(UTC)
-            run.error_message = (
-                "No se publicó compatibilidad. Se conserva el último cálculo válido."
-            )
-            session.commit()
+            if run.status == "calculating":
+                run.status = "failed"
+                run.failed_at = datetime.now(UTC)
+                run.error_message = (
+                    "No se publicó compatibilidad. Se conserva el último cálculo válido."
+                )
+                session.commit()
         raise
     finally:
         engine.dispose()

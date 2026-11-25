@@ -6,10 +6,10 @@ from uuid import UUID
 
 from allin_core.repeated_outputs import RepeatedOutputCase, _normalized, build_repeated_output_cases
 from allin_persistence.bulk_publication import copy_stage_rows
-from allin_persistence.models import CalculationRun, DerivedRepeatedOutputCase
+from allin_persistence.models import DerivedRepeatedOutputCase
 from allin_persistence.performance_models import PublishedQueryData
-from allin_persistence.products import product_run_id
-from sqlalchemy import insert, select, text
+from allin_persistence.products import previous_preventive_marker
+from sqlalchemy import insert, text
 
 from allin_worker.phase_cache import canonical
 
@@ -27,21 +27,7 @@ class RepeatedBlocks:
 
 
 def previous_repeated_blocks(session):
-    latest = session.scalar(
-        select(CalculationRun.id)
-        .where(
-            CalculationRun.status == "published",
-            CalculationRun.calculation_type == "preventive_status",
-        )
-        .order_by(CalculationRun.published_at.desc(), CalculationRun.id)
-        .limit(1)
-    )
-    if latest is not None:
-        origin = product_run_id(session, latest, "repeated")
-        marker = session.get(PublishedQueryData, (origin, MARKER, ""))
-        if marker is not None:
-            return origin, marker.payload
-    return None, {}
+    return previous_preventive_marker(session, "repeated", MARKER)
 
 
 def calculate_repeated_blocks(
