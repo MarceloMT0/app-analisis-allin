@@ -3,10 +3,17 @@
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from allin_persistence import Actor, CalculationRun, ComponentClassificationOverride
+from allin_persistence import (
+    Actor,
+    CalculationRun,
+    CompatibilitySubject,
+    ComponentClassificationOverride,
+    ComponentWorkspaceSettings,
+)
 from allin_persistence.performance_models import PublishedQueryData
 from allin_persistence.published_queries import prepare_publication
 from allin_persistence.revisions import revision_key
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 from test_compatibility_api import db as db
 
@@ -84,6 +91,58 @@ def test_revision_changes_once_per_domain_and_rolls_back_with_operations(db):
         session.delete(rows[0])
         session.commit()
         assert dict(revision_key(session, domains)) == {k: v + 1 for k, v in expected.items()}
+
+
+def test_multi_domain_flush_uses_one_upsert_and_keeps_rollback(db):
+    factory, _, _ = db
+    with factory() as session:
+        _verify_revision_flush(session, 1)
+
+
+def _verify_revision_flush(session, expected_writes):
+    actor = Actor(id=uuid4(), display_name="QA")
+    subject = CompatibilitySubject(component="FILTRO", system="MOTOR")
+    session.add_all([actor, subject])
+    session.flush()
+    settings = ComponentWorkspaceSettings(
+        subject_id=subject.id,
+        default_frequency_km=10000,
+        updated_by=actor.id,
+    )
+    session.add(settings)
+    session.commit()
+    domains = ("catalog", "classification", "compatibility", "frequency", "tracking", "alerts")
+    before = dict(revision_key(session, domains))
+    expected = {domain: version + (domain != "alerts") for domain, version in before.items()}
+    writes = []
+
+    def record(conn, cursor, statement, parameters, context, many):
+        if statement.startswith("INSERT") and "operation_domain_revisions" in statement:
+            writes.append(statement)
+
+    def edit():
+        subject.system = "CAJA"
+        settings.default_frequency_km = 20000
+        settings.ficha_tracking = True
+        settings.default_alternatives = [[{"attribute": "padron", "values": ["QA-1"]}]]
+        session.flush()
+
+    engine = session.get_bind()
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        edit()
+        assert dict(revision_key(session, domains)) == expected
+        first_flush = len(writes)
+        session.rollback()
+        assert dict(revision_key(session, domains)) == before
+        assert subject.system == "MOTOR" and settings.default_frequency_km == 10000
+        edit()
+        session.commit()
+        assert dict(revision_key(session, domains)) == expected
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    assert (first_flush, len(writes) - first_flush) == (expected_writes, expected_writes)
 
 
 def test_general_publication_preparation_preserves_site_readiness_and_evidence(db):

@@ -77,11 +77,27 @@ def changed_domains(row, is_new):
     return DOMAINS.get(name, ())
 
 
+def _bump_domain_versions(connection, domains):
+    if connection.dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+    elif connection.dialect.name == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert
+    else:
+        raise RuntimeError("Unsupported revision database")
+    upsert = insert(DomainRevision).values([{"domain": domain, "version": 1} for domain in domains])
+    connection.execute(
+        upsert.on_conflict_do_update(
+            index_elements=[DomainRevision.domain], set_={"version": DomainRevision.version + 1}
+        )
+    )
+
+
 @event.listens_for(Session, "before_flush")
 def revise_operations(session, flush_context, instances):
     # Session.new/dirty/deleted each materialize an IdentitySet. Snapshot once:
     # checking session.new for every derived row made large publications quadratic.
     new, dirty, deleted = session.new, session.dirty, session.deleted
+    # Acquire overlapping revision row locks in the same order across transactions.
     domains = sorted(
         {
             domain
@@ -91,19 +107,5 @@ def revise_operations(session, flush_context, instances):
             for domain in changed_domains(row, row in new or row in deleted)
         }
     )
-    if not domains:
-        return
-    connection = session.connection()
-    if connection.dialect.name == "postgresql":
-        from sqlalchemy.dialects.postgresql import insert
-    elif connection.dialect.name == "sqlite":
-        from sqlalchemy.dialects.sqlite import insert
-    else:
-        raise RuntimeError("Unsupported revision database")
-    for domain in domains:
-        statement = insert(DomainRevision).values(domain=domain, version=1)
-        connection.execute(
-            statement.on_conflict_do_update(
-                index_elements=[DomainRevision.domain], set_={"version": DomainRevision.version + 1}
-            )
-        )
+    if domains:
+        _bump_domain_versions(session.connection(), domains)
