@@ -1,9 +1,10 @@
 # Auditoría integral de Allin · 25 de noviembre de 2026
 
-La revisión parte de `ac8fcd5` y se integra en `codex/auditoria-integral-ub`.
-La publicación conjunta queda pendiente hasta el cierre. El historial de commits
-de la rama registra las correcciones y sus comprobaciones. Las mediciones, las
-copias instrumentadas y las trazas permanecen en el almacenamiento local.
+La revisión parte de `ac8fcd5` y se desarrolló en `codex/auditoria-integral-ub`.
+La entrega conjunta para `main` reúne los cambios verificados de la auditoría.
+El cierre global de `$ub-mode` sigue pendiente. El historial de commits registra
+las correcciones y sus comprobaciones. Las mediciones, las copias instrumentadas
+y las trazas permanecen en el almacenamiento local.
 
 ## Alcance y medición
 
@@ -213,6 +214,24 @@ de mutaciones.
 Los ensayos de rendimiento de los tramos posteriores se anotaron en
 DEC-068. Las métricas y trazas reproducibles del corte y de las ejecuciones
 dirigidas permanecen bajo `data/local/ub-mode`.
+
+### Optimización previa a la integración en `main`
+
+| Cambio | Verificación | Commit |
+| --- | --- | --- |
+| Validación del tamaño declarado en el paquete de oficina | Cuatro casos fallaron antes de exigir un entero positivo. Pasaron 12 pruebas y las siete mutaciones dirigidas quedaron detectadas. | `88c90fd` |
+| Lectura de políticas para propuestas de aceite | La lectura pasó de 34 a 2 filas en SQLite y PostgreSQL 17 con la misma respuesta. `oil_proposals` quedó en CRAP 8. | `a7f640d` |
+| Búsqueda en el selector de componentes del Panel | 2.510 → 502 normalizaciones en el mismo recorrido. Pasaron 16 pruebas focales, seis instrumentadas y las seis mutaciones seleccionadas. El selector quedó en CRAP 9. | `1d2a86b` |
+| Decodificación de la caché de fases | 171,88 → 140,62 ms de mediana de CPU con 72.000 valores tipados y los mismos bytes canónicos. Pasaron 13 pruebas y se detectaron las cinco mutaciones de origen y tiempos. | `8ac76da` |
+| Asignación de un código a una variante | Cinco → tres consultas con bloqueo. PostgreSQL 17 conservó el orden y rechazó una versión desactualizada después de esperar al escritor concurrente. Pasaron 40 pruebas de Compatibilidad y el módulo de persistencia quedó por debajo de CRAP 10. | `0053a01` |
+
+En el corte `0053a01` se conservaron las mediciones anteriores de los archivos
+idénticos y se usó cobertura nueva para los cuatro archivos de aplicación y
+scripts modificados. De 2.306 funciones, 260 quedaron en CRAP 10 o más y 191
+conservaron complejidad ciclomática de 10 o más. Dryer encontró únicamente
+los siete pares históricos documentados. Mutator inventarió 16.115 candidatos
+y 9.316 quedaron en líneas sin cobertura registrada. El umbral de Crapper y
+la validación exhaustiva con Mutator siguen abiertos para la aplicación.
 
 ## Correcciones comprobadas
 

@@ -623,6 +623,31 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   primer refactor. La versión previa a ese refactor midió 250,00 ms. Las
   1.400 comparaciones conservaron el resultado y la evidencia completos.
 
+- **Decodificación de la caché de fases.** Los cuatro conversores de valores
+  tipados se preparan una vez por proceso. En once pares de ensayos con
+  72.000 valores tipados, la mediana de CPU pasó de 171,88 a 140,62 ms
+  durante la decodificación. Se conservaron los bytes canónicos y el
+  resultado completo. El lector de fases anteriores se verificó con dos
+  orígenes publicados y tiempos de lectura y decodificación de la muestra.
+
+- **Selector de componentes del Panel.** Abrir el selector, ampliar la lista
+  y navegar entre opciones deja de repetir la búsqueda. En un catálogo
+  sintético de 502 componentes, el recorrido de abrir, ampliar, buscar y
+  navegar pasó de 2.510 a 502 normalizaciones. La prueba conservó comodines,
+  acentos, selección exacta de sistema y navegación con teclado.
+
+- **Propuestas de aceite.** La consulta de políticas aplica en SQL el alcance
+  de los códigos de aceite del catálogo activo. En SQLite y PostgreSQL 17
+  pasó de 34 a 2 filas con la misma respuesta. Se comprobó con Salidas crudas
+  y con el resumen ERP preparado, incluyendo políticas inactivas y códigos
+  que todavía carecen de política.
+
+- **Asignación de variantes.** PostgreSQL 17 pasó de cinco a tres consultas
+  con bloqueo para el mismo cambio. Se conserva el orden de bloqueo de
+  sujeto, variante y política. La asignación relee la versión de la fila al
+  obtener su bloqueo. La prueba concurrente rechazó la versión anterior
+  después de esperar al escritor que confirmó el cambio.
+
 - **Demanda histórica por producto.** Al agrupar las necesidades se crea un acumulador
   la primera vez que aparece cada combinación de código y unidad. En seis pares de ensayos sobre 45.000
   necesidades y 63 códigos, el tramo medido pasó de 198,72 a 123,02 ms.
@@ -786,14 +811,6 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   regulares en rutas verificadas y se retiraron los directorios una vez vacíos.
 
 ### Oportunidades pendientes
-
-- **Propuestas de aceite y asignación de variantes.** La revisión de propuestas
-  de aceite lee todas las políticas de compatibilidad aunque solo use las de
-  los códigos de aceite del catálogo activo. Medir cuántas filas se ahorrarían
-  al filtrar en SQL. Asignar un código a una variante bloquea la política y
-  luego llama a `save_policy`, que vuelve a consultarla con bloqueo. Medir
-  ambas consultas y comprobar concurrencia y versiones antes de compartir
-  la política ya bloqueada.
 
 - **Historial de Stock del formato anterior.** `public.published_query_data` ocupa
   62,91 GiB, incluidos 10,19 GiB de su clave primaria. Las diez publicaciones
