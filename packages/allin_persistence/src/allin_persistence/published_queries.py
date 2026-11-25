@@ -45,6 +45,23 @@ def projection_query_origin(session, run_id):
     return reference.source_run_id if reference else product_run_id(session, run_id, "projection")
 
 
+def unresolved_projection_need_ids(session, source, horizon):
+    prefix = f"{horizon:03}|"
+    # The worker owns resolution, including ambiguous components and units.
+    # Read only its prepared identities once. NOT IN over wide JSON rows can
+    # otherwise be materialized and rescanned once per projected need in PostgreSQL.
+    return list(
+        session.scalars(
+            select(PublishedQueryData.payload["need_id"].as_string()).where(
+                PublishedQueryData.calculation_run_id == source,
+                PublishedQueryData.kind == "projection-unresolved",
+                PublishedQueryData.identity >= prefix,
+                PublishedQueryData.identity < prefix + "~",
+            )
+        )
+    )
+
+
 def mark_projection_queries(session, run_id, signature):
     session.merge(
         CalculationProductReference(

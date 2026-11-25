@@ -31,7 +31,10 @@ from allin_persistence import (
 from allin_persistence.performance_models import CalculationInputSnapshot as Snapshot
 from allin_persistence.performance_models import PublishedQueryData as Published
 from allin_persistence.products import product_run_id
-from allin_persistence.published_queries import projection_query_origin
+from allin_persistence.published_queries import (
+    projection_query_origin,
+    unresolved_projection_need_ids,
+)
 from allin_persistence.sites import movement_model, participation
 from sqlalchemy import func, select
 
@@ -495,8 +498,7 @@ def _read_fleet(session, run, domain, filters, cutoff):
     return rows
 
 
-def _read_projected_demand(session, run, filters):
-    matches = _fleet_filter(filters)
+def _projected_need_publication(session, run):
     source = projection_query_origin(session, run.id)
     info = session.execute(
         select(
@@ -519,59 +521,62 @@ def _read_projected_demand(session, run, filters):
         raise MissingDashboardFacts(
             "Esta publicación no tiene necesidades trazables por producto. Actualiza los datos."
         )
-    until = str(date.fromisoformat(info[0]) + timedelta(days=filters.get("horizon", 90)))
-    prefix = f"{filters.get('horizon', 90):03}|"
-    unresolved = set(
-        session.scalars(
-            select(Published.payload["need_id"].as_string()).where(
-                Published.calculation_run_id == source,
-                Published.kind == "projection-unresolved",
-                Published.identity >= prefix,
-                Published.identity < prefix + "~",
+    return source, info[0]
+
+
+def _projected_need_row(need, unresolved, cutoff):
+    pending = need.get("need_id") in unresolved
+    return {
+        **{
+            k: need.get(k)
+            for k in (
+                "padron",
+                "family",
+                "component",
+                "system",
+                "code",
+                "description",
+                "original_code",
+                "unit",
             )
-        )
-    )
-    rows = []
-    for need in session.scalars(
+        },
+        "date": need.get("projected_date"),
+        "maintenance": need.get("maintenance_type"),
+        "quantity": None if pending else need.get("quantity"),
+        "cost": None if pending else need.get("estimated_cost"),
+        "origin": need.get("selection_origin"),
+        "resolution": "Por resolver" if pending else "Resuelta",
+        "price_status": "Con precio"
+        if not pending and need.get("estimated_cost") is not None
+        else "Sin precio",
+        "immediate": need.get("projected_date", "") <= cutoff,
+        "reason": " · ".join(need.get("issues", [])),
+        "problem": pending or need.get("estimated_cost") is None,
+    }
+
+
+def _read_projected_demand(session, run, filters):
+    matches = _fleet_filter(filters)
+    source, cutoff = _projected_need_publication(session, run)
+    horizon = filters.get("horizon", 90)
+    until = str(date.fromisoformat(cutoff) + timedelta(days=horizon))
+    unresolved = set(unresolved_projection_need_ids(session, source, horizon))
+    needs = session.scalars(
         select(Published.payload).where(
             Published.calculation_run_id == source,
             Published.kind == "projection-need",
             Published.payload["projected_date"].as_string() <= until,
         )
-    ):
-        pending = need.get("need_id") in unresolved
-        row = {
-            **{
-                k: need.get(k)
-                for k in (
-                    "padron",
-                    "family",
-                    "component",
-                    "system",
-                    "code",
-                    "description",
-                    "original_code",
-                    "unit",
-                )
-            },
-            "date": need.get("projected_date"),
-            "maintenance": need.get("maintenance_type"),
-            "quantity": None if pending else need.get("quantity"),
-            "cost": None if pending else need.get("estimated_cost"),
-            "origin": need.get("selection_origin"),
-            "resolution": "Por resolver" if pending else "Resuelta",
-            "price_status": "Con precio"
-            if not pending and need.get("estimated_cost") is not None
-            else "Sin precio",
-            "immediate": need.get("projected_date", "") <= info[0],
-            "reason": " · ".join(need.get("issues", [])),
-            "problem": pending or need.get("estimated_cost") is None,
-        }
-        if (
-            matches(row)
-            and (not filters.get("unit") or filters["unit"] == row["unit"])
-            and (not filters.get("origin") or filters["origin"] == row["origin"])
-        ):
+    )
+    rows = []
+    unit, origin = filters.get("unit"), filters.get("origin")
+    for need in needs:
+        if unit and unit != need.get("unit"):
+            continue
+        if origin and origin != need.get("selection_origin"):
+            continue
+        row = _projected_need_row(need, unresolved, cutoff)
+        if matches(row):
             rows.append(row)
     return rows
 

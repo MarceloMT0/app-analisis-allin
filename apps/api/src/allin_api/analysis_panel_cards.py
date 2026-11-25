@@ -8,7 +8,12 @@ from allin_persistence import DerivedPreventiveStatus as Preventive
 from allin_persistence import DerivedProjectionSnapshot as Projection
 from allin_persistence.performance_models import PublishedQueryData as Published
 from allin_persistence.products import product_run_id
-from allin_persistence.published_queries import get_payload, projection_query_origin, query_rows
+from allin_persistence.published_queries import (
+    get_payload,
+    projection_query_origin,
+    query_rows,
+    unresolved_projection_need_ids,
+)
 from fastapi import HTTPException
 from sqlalchemy import func, select
 
@@ -162,23 +167,6 @@ def _projection_source(session, run):
     return source, snapshot[0]
 
 
-def _unresolved_ids(session, source, horizon):
-    prefix = f"{horizon:03}|"
-    # The worker owns resolution, including ambiguous components and units.
-    # Read only its prepared identities once. NOT IN over wide JSON rows can
-    # otherwise be materialized and rescanned once per projected need in PostgreSQL.
-    return list(
-        session.scalars(
-            select(Published.payload["need_id"].as_string()).where(
-                Published.calculation_run_id == source,
-                Published.kind == "projection-unresolved",
-                Published.identity >= prefix,
-                Published.identity < prefix + "~",
-            )
-        )
-    )
-
-
 def _projection_card(session, run, fleet, scope, system, horizon, unit, origin):
     source, cutoff = _projection_source(session, run)
     end = (date.fromisoformat(cutoff) + timedelta(days=horizon)).isoformat()
@@ -200,7 +188,7 @@ def _projection_card(session, run, fleet, scope, system, horizon, unit, origin):
         base.append(p["unit"].as_string() == unit)
     if origin is not None:
         base.append(p["selection_origin"].as_string() == origin)
-    unresolved_ids = _unresolved_ids(session, source, horizon)
+    unresolved_ids = unresolved_projection_need_ids(session, source, horizon)
     pending = p["need_id"].as_string().in_(unresolved_ids).label("pending")
     price = p["estimated_cost"].as_float()
     groups = session.execute(
