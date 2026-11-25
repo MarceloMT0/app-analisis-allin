@@ -486,8 +486,7 @@ def _backing_exposures(records, support):
     return [r for r in records if r["kind"] == "exposure" and r["support_id"] in support_ids]
 
 
-def _describe_backing(result, key, needs, support, records, matches):
-    result["sample"] = len(support)
+def _describe_backing_statistics(result, key, support, records):
     if key in ("events", "buses", "window", "latest"):
         _backing_totals(result, key, support)
     elif key == "km":
@@ -502,10 +501,16 @@ def _describe_backing(result, key, needs, support, records, matches):
         _backing_scatter(result, _backing_exposures(records, support))
     elif key == "table":
         _backing_table(result, support)
-    elif key in ("product", "associations"):
+
+
+def _describe_backing(result, key, needs, support, records, matches):
+    result["sample"] = len(support)
+    if key in ("product", "associations"):
         _backing_products(result, needs, key)
     elif key == "quality":
         _backing_quality(result, records, matches)
+    else:
+        _describe_backing_statistics(result, key, support, records)
 
 
 def _select_backing(records, needs, filters, backing_unit):
@@ -520,6 +525,14 @@ def _select_backing(records, needs, filters, backing_unit):
     if unit and (backing_unit or not narrowed):
         rows = (r for r in rows if r["unit"] == unit)
     return list(rows)
+
+
+def _complete_historical_card(result, support, filters, visual):
+    if any(r["state"] != "Respaldo suficiente" for r in support):
+        result["warnings"].append(
+            "Hay cohortes con respaldo insuficiente; se muestran para revisión, sin tasa inventada."
+        )
+    return bounded(result, filters, visual)
 
 
 def describe_historical_demand(spec, records, filters):
@@ -540,8 +553,4 @@ def describe_historical_demand(spec, records, filters):
         _describe_demand(result, key, needs, all_needs, support, unresolved)
     else:
         _describe_backing(result, key, needs, support, records, matches)
-    if any(r["state"] != "Respaldo suficiente" for r in support):
-        result["warnings"].append(
-            "Hay cohortes con respaldo insuficiente; se muestran para revisión, sin tasa inventada."
-        )
-    return bounded(result, filters, spec["visual"])
+    return _complete_historical_card(result, support, filters, spec["visual"])
