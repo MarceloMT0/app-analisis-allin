@@ -64,7 +64,7 @@ def test_small_outputs_are_pinned_paginated_and_preserved_by_backfill(db):
     empty = request("GET", path, params={**params, "calculation_id": ids[1]}).json()
     assert empty["available"] and empty["total"] == 0
     old = request("GET", path, params={**params, "calculation_id": ids[2]}).json()
-    assert not old["available"]
+    assert not old["available"] and old["total"] == 0 and old["items"] == []
     other = request("GET", path, params={**params, "system": "OTHER"}).json()
     assert other["available"] and other["total"] == 0
     assert request("GET", path, params={**params, "limit": 101}).status_code == 422

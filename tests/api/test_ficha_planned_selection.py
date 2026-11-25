@@ -71,6 +71,20 @@ def test_critical_scope_selects_all_published_planned_components_without_manual_
     assert {r["component"] for r in body["items"][0]["components"]} == {
         f"COMPONENTE {i}" for i in range(25)
     }
+    found = request("GET", "/ficha/componentes", params={"query": "COMPONENTE 1 MOTOR"})
+    assert found.status_code == 200, found.text
+    assert [(item["component"], item["system"]) for item in found.json()["items"]] == [
+        ("COMPONENTE 1", "MOTOR")
+    ]
+    detail_params = {"component": "COMPONENTE 1", "system": "MOTOR"}
+    for selectors, total in [
+        ({"family": "misma familia", "state": "vencido"}, 1),
+        ({"family": "otra familia", "state": "vencido"}, 0),
+        ({"family": "misma familia", "state": "vigente"}, 0),
+    ]:
+        detail = request("GET", "/ficha/componentes/detalle", params={**detail_params, **selectors})
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["total"] == total
     if prepared:
         assert len(queries) <= 12
         assert not any("import_source_rows" in query for query in queries)

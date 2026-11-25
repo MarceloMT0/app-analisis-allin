@@ -387,6 +387,12 @@ def test_vehicle_history_searches_before_paging_and_keeps_its_product_origin(db)
     assert body["calculation_id"] == str(selected)
     assert all(row["component"] == "FILTRO" and row["system"] == "MOTOR" for row in body["items"])
     assert all(row["odometer_km"] is None for row in body["items"])
+    joined = request(
+        "GET",
+        path,
+        params={"calculation_id": selected, "query": "ALT-1.N OT-ALT-1.N"},
+    ).json()
+    assert [row["code"] for row in joined["items"]] == ["ALT-1.N"]
     all_rows = request("GET", path, params={"calculation_id": selected, "limit": 100}).json()
     assert all_rows["total"] == 10
     assert "OTHER-BUS.N" not in {row["code"] for row in all_rows["items"]}
