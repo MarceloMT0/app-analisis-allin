@@ -1,15 +1,16 @@
 """Worker-prepared ERP evidence with a safe read-only legacy fallback."""
 
 from collections import Counter, defaultdict
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from hashlib import sha256
+from itertools import batched
 
 from allin_core.component_management import normalized_code, summarize_erp_descriptions
 from allin_core.identifiers import normalize_identifier, parse_excel_date
 from allin_core.maintenance_package import PlanSourceRow
 from allin_core.source_fingerprints import VERSION as SOURCE_VERSION
 from allin_core.source_fingerprints import digest_row, digest_sale, erp_summary_values
-from sqlalchemy import Integer, any_, bindparam, delete, func, insert, literal, select
+from sqlalchemy import any_, bindparam, delete, func, insert, literal, select
 from sqlalchemy.dialects.postgresql import ARRAY
 
 from allin_persistence.models import ImportBatch, ImportedSourceRow
@@ -22,9 +23,28 @@ from allin_persistence.performance_models import (
 VERSION = "erp-summary-v3"
 
 
+@dataclass(frozen=True, slots=True)
+class _ErpEvidence:
+    by_code: dict[str, list[PlanSourceRow]]
+    counts: Counter[str]
+    raw_labels: dict[str, set[str]]
+    first_description_rows: dict[tuple[str, str], int]
+
+
 def ready(session, batch_id):
     marker = session.get(QueryPreparation, (batch_id, "erp"))
     return marker is not None and marker.version == VERSION
+
+
+def _membership_filters(column, members, *, postgres):
+    if not members:
+        return
+    if postgres:
+        parameters = bindparam("members", members, type_=ARRAY(column.type))
+        yield column == any_(parameters)
+    else:
+        for chunk in batched(members, 1000):
+            yield column.in_(chunk)
 
 
 def _sales_rows(session, batch_id, selected=None, *, summary_only=False):
@@ -38,48 +58,67 @@ def _sales_rows(session, batch_id, selected=None, *, summary_only=False):
         .order_by(row.source_row_number)
         .execution_options(yield_per=2000)
     )
-    if selected is None or postgres:
-        if selected is not None:
-            row_numbers = bindparam("source_rows", selected, type_=ARRAY(Integer))
-            statement = statement.where(row.source_row_number == any_(row_numbers))
+    statements = (
+        (statement,)
+        if selected is None
+        else (
+            statement.where(predicate)
+            for predicate in _membership_filters(row.source_row_number, selected, postgres=postgres)
+        )
+    )
+    for query in statements:
         if fields:
-            for row_number, *payload in session.execute(statement):
+            for row_number, *payload in session.execute(query):
                 yield row_number, dict(zip(fields, payload, strict=True))
         else:
-            yield from session.execute(statement)
-    else:
-        for start in range(0, len(selected), 1000):
-            yield from session.execute(
-                statement.where(row.source_row_number.in_(selected[start : start + 1000]))
-            )
+            yield from session.execute(query)
 
 
 def _copy_codes(session, model, base_id, batch_id, unchanged):
     table = model.__table__
     columns = [col for col in table.c if col.name != "batch_id"]
-    codes = sorted(unchanged)
-    for start in range(0, len(codes), 1000):
+    postgres = session.get_bind().dialect.name == "postgresql"
+    rows = select(literal(batch_id), *columns).where(table.c.batch_id == base_id)
+    for predicate in _membership_filters(table.c.code, sorted(unchanged), postgres=postgres):
         session.execute(
-            insert(table).from_select(
-                [table.c.batch_id, *columns],
-                select(literal(batch_id), *columns).where(
-                    table.c.batch_id == base_id,
-                    table.c.code.in_(codes[start : start + 1000]),
-                ),
-            )
+            insert(table).from_select([table.c.batch_id, *columns], rows.where(predicate))
         )
 
 
 def _matching_codes(signatures, prior):
+    codes = prior.get("codes", {})
+    return {code for code, digest in signatures.items() if codes.get(code) == digest}
+
+
+def _previous_source(session, base_id, record_sources):
+    if not record_sources or not base_id or not ready(session, base_id):
+        return {}
+    saved = session.get(ImportBatch, base_id).manifest.get("erp_sources", {})
+    if saved.get("version") == VERSION and saved.get("source_version") == SOURCE_VERSION:
+        return saved
+    return {}
+
+
+def _affected_source_rows(source, unchanged):
+    if not source or not unchanged:
+        return None
+    code_rows = source["code_rows"]
+    selected = sorted(
+        row for code, rows in code_rows.items() if code not in unchanged for row in rows
+    )
+    return selected if len(selected) <= sum(map(len, code_rows.values())) // 2 else None
+
+
+def _source_fingerprints(fingerprints, dates, content, operational):
     return {
-        code for code, digest in signatures.items() if prior.get("codes", {}).get(code) == digest
+        "codes": {code: digest.hexdigest() for code, digest in fingerprints.items()},
+        "dates": dict(dates),
+        "digest": content.hexdigest(),
+        "operational_digest": operational.hexdigest(),
     }
 
 
-def prepare_erp(session, batch_id, *, base_id=None, record_sources=False, source=None):
-    """Call only from worker/maintenance; marker and summaries commit atomically."""
-    if ready(session, batch_id):
-        return False
+def _read_erp_evidence(session, batch_id, selected, unchanged, *, track_sources):
     by_code = defaultdict(list)
     counts = Counter()
     raw_labels = defaultdict(set)
@@ -89,21 +128,6 @@ def prepare_erp(session, batch_id, *, base_id=None, record_sources=False, source
     content = sha256()
     operational = sha256()
 
-    prior = {}
-    if record_sources and base_id and ready(session, base_id):
-        saved = session.get(ImportBatch, base_id).manifest.get("erp_sources", {})
-        if saved.get("version") == VERSION and saved.get("source_version") == SOURCE_VERSION:
-            prior = saved
-    unchanged = _matching_codes(source["codes"], prior) if source else set()
-    selected = None
-    if source and unchanged:
-        code_rows = source["code_rows"]
-        selected = sorted(
-            row for code, rows in code_rows.items() if code not in unchanged for row in rows
-        )
-        if len(selected) > sum(map(len, code_rows.values())) // 2:
-            selected = None
-    track_sources = record_sources and not source
     for row_number, payload in _sales_rows(
         session, batch_id, selected, summary_only=not track_sources
     ):
@@ -116,38 +140,39 @@ def prepare_erp(session, batch_id, *, base_id=None, record_sources=False, source
         if not code or code in unchanged:
             continue
         counts[code] += 1
-        if payload.get("Descripcion"):
-            raw_labels[code].add(str(payload["Descripcion"]))
-            description_key = " ".join(normalize_identifier(payload["Descripcion"]).split()).upper()
+        description = payload.get("Descripcion")
+        if description:
+            raw_labels[code].add(str(description))
+            description_key = " ".join(normalize_identifier(description).split()).upper()
             first_description_rows.setdefault((code, description_key), row_number)
         values = erp_summary_values(payload)
         by_code[code].append(PlanSourceRow(row_number, values))
         if track_sources:
             digest_row(fingerprints[code], (row_number, values))
 
-    if track_sources:
-        source = {
-            "codes": {code: digest.hexdigest() for code, digest in fingerprints.items()},
-            "dates": dict(dates),
-            "digest": content.hexdigest(),
-            "operational_digest": operational.hexdigest(),
-        }
-        unchanged = _matching_codes(source["codes"], prior)
-    if source:
-        batch = session.get(ImportBatch, batch_id)
-        batch.manifest = {
-            **batch.manifest,
-            "erp_sources": {
-                **{key: source[key] for key in ("codes", "dates", "digest", "operational_digest")},
-                "version": VERSION,
-                "source_version": SOURCE_VERSION,
-            },
-        }
+    source = (
+        _source_fingerprints(fingerprints, dates, content, operational) if track_sources else None
+    )
+    return _ErpEvidence(by_code, counts, raw_labels, first_description_rows), source
+
+
+def _set_erp_manifest(batch, source):
+    batch.manifest = {
+        **batch.manifest,
+        "erp_sources": {
+            **{key: source[key] for key in ("codes", "dates", "digest", "operational_digest")},
+            "version": VERSION,
+            "source_version": SOURCE_VERSION,
+        },
+    }
+
+
+def _replace_erp_summaries(session, batch_id, base_id, unchanged, summary):
     for model in (ErpDescriptionSummary, ErpCodeSummary):
         session.execute(delete(model).where(model.batch_id == batch_id))
         _copy_codes(session, model, base_id, batch_id, unchanged)
     records = []
-    for code, sources in by_code.items():
+    for code, sources in summary.by_code.items():
         if code in unchanged:
             continue
         for evidence in summarize_erp_descriptions(sources, code):
@@ -157,7 +182,7 @@ def prepare_erp(session, batch_id, *, base_id=None, record_sources=False, source
                     "code": code,
                     "description_key": sha256(evidence.description.upper().encode()).hexdigest(),
                     **asdict(evidence),
-                    "first_source_row": first_description_rows[
+                    "first_source_row": summary.first_description_rows[
                         (code, evidence.description.upper())
                     ],
                 }
@@ -167,20 +192,41 @@ def prepare_erp(session, batch_id, *, base_id=None, record_sources=False, source
             "batch_id": batch_id,
             "code": code,
             "movement_count": count,
-            "descriptions": sorted(raw_labels[code]),
+            "descriptions": sorted(summary.raw_labels[code]),
         }
-        for code, count in counts.items()
+        for code, count in summary.counts.items()
         if code not in unchanged
     ]
     for model, values in ((ErpCodeSummary, code_records), (ErpDescriptionSummary, records)):
         for start in range(0, len(values), 500):
             session.execute(insert(model), values[start : start + 500])
+
+
+def prepare_erp(session, batch_id, *, base_id=None, record_sources=False, source=None):
+    """Call only from worker/maintenance; marker and summaries commit atomically."""
+    if ready(session, batch_id):
+        return False
+    prior = _previous_source(session, base_id, record_sources)
+    unchanged = _matching_codes(source["codes"], prior) if source else set()
+    summary, calculated_source = _read_erp_evidence(
+        session,
+        batch_id,
+        _affected_source_rows(source, unchanged),
+        unchanged,
+        track_sources=record_sources and not source,
+    )
+    if calculated_source is not None:
+        source = calculated_source
+        unchanged = _matching_codes(source["codes"], prior)
+    if source:
+        _set_erp_manifest(session.get(ImportBatch, batch_id), source)
+    _replace_erp_summaries(session, batch_id, base_id, unchanged, summary)
     session.merge(
         QueryPreparation(
             batch_id=batch_id,
             kind="erp",
             version=VERSION,
-            row_count=len(source["codes"]) if source else len(counts),
+            row_count=len(source["codes"]) if source else len(summary.counts),
         )
     )
     session.flush()
