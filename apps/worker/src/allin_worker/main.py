@@ -13,6 +13,50 @@ from allin_worker.excel_imports import process_next_excel_import
 from allin_worker.import_batch import import_batch
 
 
+def _processing_paused(database_url, settings):
+    if (settings.allin_shared_root / "maintenance.json").exists():
+        return True
+    if settings.app_env != "office":
+        return False
+    from allin_worker.calculate_preventivos import worker_resources
+    from allin_worker.capacity import check_capacity
+
+    _, factory = worker_resources(database_url)
+    with factory() as session:
+        return not check_capacity(session, settings.allin_shared_root)
+
+
+def _process_capture(database_url, settings, source_root):
+    if settings.allin_ingestion_enabled:
+        from allin_worker.office_ingestion import process_office_ingestion
+
+        process_office_ingestion(database_url, settings.allin_shared_root, source_root)
+
+
+def _reconcile_stock(database_url):
+    from allin_persistence.stock import enqueue_stock
+
+    from allin_worker.calculate_preventivos import worker_resources
+
+    with worker_resources(database_url)[1]() as session:
+        enqueue_stock(session)
+        session.commit()
+
+
+def _process_job(database_url, source_root):
+    result = run_next_job(database_url)
+    if result:
+        if result.status == "reused":
+            logging.info("Publicacion reutilizada: %s", result.calculation_run_id)
+        else:
+            logging.info("Recalculo publicado: %s", result.calculation_run_id)
+        return True
+    if process_next_excel_import(database_url, source_root):
+        logging.info("Etapa de importacion Excel procesada.")
+        return True
+    return False
+
+
 def work(database_url: str, interval: float = 3.0, source_root: Path | None = None) -> None:
     """Keep consuming persistent jobs; failed jobs stay visible for diagnosis."""
     stop = Event()
@@ -23,46 +67,15 @@ def work(database_url: str, interval: float = 3.0, source_root: Path | None = No
         while not stop.is_set():
             try:
                 settings = get_worker_settings()
-                if (settings.allin_shared_root / "maintenance.json").exists():
+                if _processing_paused(database_url, settings):
                     stop.wait(interval)
                     continue
-                if settings.app_env == "office":
-                    from allin_worker.calculate_preventivos import worker_resources
-                    from allin_worker.capacity import check_capacity
-
-                    _, factory = worker_resources(database_url)
-                    with factory() as capacity_session:
-                        if not check_capacity(capacity_session, settings.allin_shared_root):
-                            stop.wait(interval)
-                            continue
-                if settings.allin_ingestion_enabled:
-                    from allin_worker.office_ingestion import process_office_ingestion
-
-                    process_office_ingestion(
-                        database_url,
-                        settings.allin_shared_root,
-                        source_root or settings.allin_source_batch_root,
-                    )
+                batch_root = source_root or settings.allin_source_batch_root
+                _process_capture(database_url, settings, batch_root)
                 if not reconciled_stock:
-                    from allin_persistence.stock import enqueue_stock
-
-                    from allin_worker.calculate_preventivos import worker_resources
-
-                    with worker_resources(database_url)[1]() as stock_session:
-                        enqueue_stock(stock_session)
-                        stock_session.commit()
+                    _reconcile_stock(database_url)
                     reconciled_stock = True
-                result = run_next_job(database_url)
-                if result:
-                    if result.status == "reused":
-                        logging.info("Publicacion reutilizada: %s", result.calculation_run_id)
-                    else:
-                        logging.info("Recalculo publicado: %s", result.calculation_run_id)
-                    continue
-                if process_next_excel_import(
-                    database_url, source_root or get_worker_settings().allin_source_batch_root
-                ):
-                    logging.info("Etapa de importacion Excel procesada.")
+                if _process_job(database_url, batch_root):
                     continue
             except Exception as exc:
                 # Do not dump connection strings or operational data into the console.
