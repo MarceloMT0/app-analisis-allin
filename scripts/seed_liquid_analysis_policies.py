@@ -8,6 +8,7 @@ remain untouched.
 from __future__ import annotations
 
 from collections import defaultdict
+from functools import partial
 
 from allin_api.config import get_settings
 from allin_persistence import (
@@ -164,12 +165,12 @@ def run(*, apply: bool) -> dict:
         engine.dispose()
 
 
-def main() -> None:
-    run_policy_seed(
-        run,
-        "Inicializa políticas automáticas para líquidos confirmados.",
-        "Guarda las políticas, audita y solicita un solo recálculo.",
-    )
+main = partial(
+    run_policy_seed,
+    run,
+    "Inicializa políticas automáticas para líquidos confirmados.",
+    "Guarda las políticas, audita y solicita un solo recálculo.",
+)
 
 
 if __name__ == "__main__":

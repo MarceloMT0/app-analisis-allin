@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import asdict
 from decimal import Decimal
+from functools import partial
 
 from allin_api.config import get_settings
 from allin_core import (
@@ -205,12 +206,12 @@ def run(*, apply: bool) -> dict:
         engine.dispose()
 
 
-def main() -> None:
-    run_policy_seed(
-        run,
-        "Inicializa controles fuera del plan usando Frecuencia Km del Maestro.",
-        "Guarda las propuestas, audita y solicita un solo recalculo.",
-    )
+main = partial(
+    run_policy_seed,
+    run,
+    "Inicializa controles fuera del plan usando Frecuencia Km del Maestro.",
+    "Guarda las propuestas, audita y solicita un solo recalculo.",
+)
 
 
 if __name__ == "__main__":
