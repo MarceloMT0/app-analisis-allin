@@ -17,6 +17,7 @@ from allin_core.compatibility import normalized
 from allin_core.liquid_consumption import gallon_factor
 from allin_core.projection import (
     _COUNT_UNITS,
+    _catalog_matches_scope,
     _compatible_candidate,
     _convert_quantity,
     _daily_average,
@@ -92,6 +93,62 @@ def _exposure_by_bus(days, start):
     return totals
 
 
+def _new_product_group(code, unit, description):
+    return dict(
+        code=code,
+        unit=unit,
+        description=description,
+        preventive=Decimal(0),
+        additional=Decimal(0),
+        total=Decimal(0),
+        buses=set(),
+        needs=0,
+        preventive_cost=Decimal(0),
+        additional_cost=Decimal(0),
+        total_cost=Decimal(0),
+        unpriced=0,
+        partial=0,
+    )
+
+
+def _add_product_need(group, row, total):
+    price = row.get("unit_price")
+    decimal_price = Decimal(str(price)) if price is not None else None
+    group["buses"].add(row["padron"])
+    group["needs"] += 1
+    group["unpriced"] += price is None
+    group["partial"] += row["additional_quantity"] is None
+    for name, value in (
+        ("preventive", row["preventive_quantity"]),
+        ("additional", row["additional_quantity"]),
+        ("total", total),
+    ):
+        if value is None:
+            continue
+        amount = Decimal(str(value)) if not isinstance(value, Decimal) else value
+        group[name] += amount
+        if decimal_price is not None:
+            group[name + "_cost"] += amount * decimal_price
+
+
+def _finish_product_group(group):
+    group["buses"] = len(group["buses"])
+    total = group["total"]
+    group["prepare"] = (
+        total.to_integral_value(rounding=ROUND_CEILING) if group["unit"] == "UN" else total
+    )
+    for key, value in group.items():
+        if isinstance(value, Decimal):
+            group[key] = float(value)
+    if group["partial"]:
+        group["additional"] = None
+        group["additional_cost"] = None
+    if group["unpriced"] == group["needs"]:
+        for key in ("preventive_cost", "additional_cost", "total_cost"):
+            group[key] = None
+    return group
+
+
 def aggregate_historical_products(needs):
     """Round count pieces once per selected code/unit, AFTER scope filtering.
 
@@ -102,64 +159,18 @@ def aggregate_historical_products(needs):
     for row in needs:
         if not row.get("code") or row.get("total_quantity") is None:
             continue
-        if Decimal(str(row["total_quantity"])) <= 0:
+        total = Decimal(str(row["total_quantity"]))
+        if total <= 0:
             continue
         key = (row["code"], row["unit"])
-        group = groups.setdefault(
-            key,
-            dict(
-                code=key[0],
-                unit=key[1],
-                description=row["description"],
-                preventive=Decimal(0),
-                additional=Decimal(0),
-                total=Decimal(0),
-                buses=set(),
-                needs=0,
-                preventive_cost=Decimal(0),
-                additional_cost=Decimal(0),
-                total_cost=Decimal(0),
-                unpriced=0,
-                partial=0,
-            ),
-        )
-        group["buses"].add(row["padron"])
-        group["needs"] += 1
-        for name, field in (
-            ("preventive", "preventive_quantity"),
-            ("additional", "additional_quantity"),
-            ("total", "total_quantity"),
-        ):
-            # A known MP remains usable when the additional historical quantity
-            # is still unknown. Do not parse None as a decimal or count it as zero.
-            if row[field] is None:
-                continue
-            value = Decimal(str(row[field]))
-            group[name] += value
-            price = row.get("unit_price")
-            if price is not None:
-                group[name + "_cost"] += value * Decimal(str(price))
-        group["unpriced"] += row.get("unit_price") is None
-        group["partial"] += row.get("additional_quantity") is None
-    result = []
-    for group in groups.values():
-        group["buses"] = len(group["buses"])
-        group["prepare"] = (
-            group["total"].to_integral_value(rounding=ROUND_CEILING)
-            if group["unit"] == "UN"
-            else group["total"]
-        )
-        for key, value in list(group.items()):
-            if isinstance(value, Decimal):
-                group[key] = float(value)
-        if group["partial"]:
-            group["additional"] = None
-            group["additional_cost"] = None
-        if group["unpriced"] == group["needs"]:
-            for key in ("preventive_cost", "additional_cost", "total_cost"):
-                group[key] = None
-        result.append(group)
-    return sorted(result, key=lambda r: (r["description"], r["code"], r["unit"]))
+        group = groups.get(key)
+        if group is None:
+            group = groups[key] = _new_product_group(*key, row["description"])
+        _add_product_need(group, row, total)
+    return sorted(
+        (_finish_product_group(group) for group in groups.values()),
+        key=lambda r: (r["description"], r["code"], r["unit"]),
+    )
 
 
 def _historical_odometer_basis(readings, fleet, cutoff):
@@ -176,16 +187,6 @@ def _historical_odometer_basis(readings, fleet, cutoff):
         # A negative/invalid daily row must not help a future estimate either.
         averages[padron] = (Decimal(str(avg)) if avg is not None and not issue else None, issue)
     return days, windows, exposure_totals, averages
-
-
-def _movement_matches_catalog(item, component, system):
-    return (
-        component
-        and item is not None
-        and item.status in {"correct", "corrected"}
-        and normalized(item.effective_component) == component
-        and normalized(item.effective_system) == system
-    )
 
 
 def _history_movements(movements, start24, cutoff, fleet, catalog, days, exclude):
@@ -207,7 +208,7 @@ def _history_movements(movements, start24, cutoff, fleet, catalog, days, exclude
             unit=canonical_unit(m.unit),
         )
         item = catalog.get(normalized(m.code))
-        if not _movement_matches_catalog(item, component, system):
+        if not component or not _catalog_matches_scope(item, component, system):
             exclude("Clasificación no inequívoca", **common)
             continue
         work_order = normalized(m.work_order)

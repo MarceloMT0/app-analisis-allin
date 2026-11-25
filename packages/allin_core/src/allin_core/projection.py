@@ -32,6 +32,23 @@ _COUNT_UNITS = {
     "PIEZAS": "UN",
     "EA": "UN",
 }
+_BLOCKING_DEMAND_ISSUES = {
+    "CODIGO_COMPATIBLE_NO_RESUELTO",
+    "COMPONENTE_AMBIGUO",
+    "CANTIDAD_NO_VALIDA",
+    "UNIDAD_NO_RESUELTA",
+    "UNIDAD_NO_CONVERTIBLE",
+}
+
+
+def _recent_projection_distances(ordered, last_date):
+    start = last_date - timedelta(days=AVERAGE_WINDOW_DAYS - 1)
+    daily: dict[date, float] = defaultdict(float)
+    # The first reading is the cumulative baseline, not daily travel.
+    for item in ordered[1:]:
+        if start <= item.reading_date <= last_date:
+            daily[item.reading_date] += float(item.distance_km)
+    return daily
 
 
 def _daily_average(
@@ -46,12 +63,7 @@ def _daily_average(
     last_date = ordered[-1].reading_date
     if (cutoff - last_date).days > MAX_READING_AGE_DAYS:
         return None, last_date, "KILOMETRAJE_DESACTUALIZADO"
-    start = last_date - timedelta(days=AVERAGE_WINDOW_DAYS - 1)
-    daily: dict[date, float] = defaultdict(float)
-    # The first reading is the cumulative baseline, not daily travel.
-    for item in ordered[1:]:
-        if start <= item.reading_date <= last_date:
-            daily[item.reading_date] += float(item.distance_km)
+    daily = _recent_projection_distances(ordered, last_date)
     if not daily:
         return None, last_date, "PROMEDIO_INSUFICIENTE"
     span = (max(daily) - min(daily)).days + 1
@@ -67,13 +79,18 @@ def _unit_key(value: Any) -> str:
     return " ".join(normalize_identifier(value).upper().split())
 
 
-def _convert_quantity(quantity: Any, source_unit: Any, target_unit: Any):
-    """Return quantity, target unit, applied conversion and any unresolved reason."""
+def _positive_decimal(quantity):
     try:
         amount = Decimal(str(quantity))
     except (InvalidOperation, ValueError, TypeError):
-        return None, "", None, "CANTIDAD_NO_VALIDA"
-    if not amount.is_finite() or amount <= 0:
+        return None
+    return amount if amount.is_finite() and amount > 0 else None
+
+
+def _convert_quantity(quantity: Any, source_unit: Any, target_unit: Any):
+    """Return quantity, target unit, applied conversion and any unresolved reason."""
+    amount = _positive_decimal(quantity)
+    if amount is None:
         return None, "", None, "CANTIDAD_NO_VALIDA"
     source = _unit_key(source_unit)
     target = _unit_key(target_unit)
@@ -114,6 +131,24 @@ def _policy_index(policies):
     return result
 
 
+def _catalog_matches_scope(item, component, system):
+    return (
+        item is not None
+        and normalized(item.effective_component) == component
+        and normalized(item.effective_system) == system
+        and item.status in {"correct", "corrected"}
+    )
+
+
+def _potential_replacement(movement, code, cutoff):
+    return (
+        movement.movement_date <= cutoff
+        and math.isfinite(float(movement.quantity))
+        and movement.quantity > 0
+        and code.endswith(".N")
+    )
+
+
 def _selection_indexes(movements, catalog, cutoff):
     """Index eligible-shaped history once; target compatibility is evaluated later."""
     by_vehicle = defaultdict(list)
@@ -122,21 +157,13 @@ def _selection_indexes(movements, catalog, cutoff):
         code = normalized(movement.code)
         component = normalized(movement.component)
         system = normalized(movement.system)
-        if (
-            movement.movement_date > cutoff
-            or not math.isfinite(float(movement.quantity))
-            or movement.quantity <= 0
-            or not code.endswith(".N")
-            or not component
-        ):
+        if not _potential_replacement(movement, code, cutoff) or not component:
             continue
         item = catalog.get(code)
         if (
             item is None
             or not item.is_active
-            or normalized(item.effective_component) != component
-            or normalized(item.effective_system) != system
-            or item.status not in {"correct", "corrected"}
+            or not _catalog_matches_scope(item, component, system)
         ):
             continue
         key = (component, system)
@@ -243,32 +270,33 @@ def _selected_price(master_rows):
     return None, ""
 
 
+def _within_projection_horizon(need, until):
+    try:
+        projected_date = date.fromisoformat(need["projected_date"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return projected_date <= until
+
+
+def _has_resolved_demand(need):
+    issues = set(need.get("issues", []))
+    return (
+        bool(need.get("code"))
+        and need.get("quantity") is not None
+        and bool(need.get("unit"))
+        and not issues & _BLOCKING_DEMAND_ISSUES
+    )
+
+
 def aggregate_projection_needs(needs, cutoff: date, period_days: int = 90):
     """Filter published needs by date, then aggregate only usable code/unit pairs."""
     until = cutoff + timedelta(days=period_days)
     groups = {}
     unresolved = []
     for need in needs:
-        try:
-            projected_date = date.fromisoformat(need["projected_date"])
-        except (KeyError, TypeError, ValueError):
+        if not _within_projection_horizon(need, until):
             continue
-        if projected_date > until:
-            continue
-        blocking = {
-            "CODIGO_COMPATIBLE_NO_RESUELTO",
-            "COMPONENTE_AMBIGUO",
-            "CANTIDAD_NO_VALIDA",
-            "UNIDAD_NO_RESUELTA",
-            "UNIDAD_NO_CONVERTIBLE",
-        }
-        issues = set(need.get("issues", []))
-        if (
-            not need.get("code")
-            or need.get("quantity") is None
-            or not need.get("unit")
-            or issues & blocking
-        ):
+        if not _has_resolved_demand(need):
             unresolved.append(need)
             continue
         key = (need["code"], _unit_key(need["unit"]))
