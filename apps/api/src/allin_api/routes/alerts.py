@@ -339,18 +339,8 @@ def simulation_read(simulation_id: UUID, session: DatabaseSession):
     return {"id": row.id, "status": row.status, "result": row.result, "error": row.error}
 
 
-def save_settings(session, body, subject_id=None):
-    actor = _ensure_actor(session)
-    scope = str(subject_id) if subject_id else "global"
-    row = session.scalar(
-        select(OperationalAlertSettings)
-        .where(OperationalAlertSettings.scope == scope)
-        .with_for_update()
-    )
-    if (row.version if row else None) != body.expected_version:
-        raise HTTPException(409, "La configuración cambió. Se conserva tu borrador.")
+def _current_settings_simulation(session, actor, body):
     simulation = session.get(AlertSimulation, body.simulation_id)
-    expected = body.thresholds.model_dump(mode="json") if body.thresholds else None
     source = latest_run(session, "preventive_status", _latest_batch(session).id)
     if (
         not simulation
@@ -361,6 +351,12 @@ def save_settings(session, body, subject_id=None):
         or simulation.source_run_id != source.id
     ):
         raise HTTPException(409, "La previsualización ya no está vigente. Vuelve a previsualizar.")
+    return simulation
+
+
+def _confirmed_settings(session, actor, body, subject_id):
+    expected = body.thresholds.model_dump(mode="json") if body.thresholds else None
+    simulation = _current_settings_simulation(session, actor, body)
     if (
         simulation.request.get("subject_id") != (str(subject_id) if subject_id else None)
         or simulation.request.get("expected_version") != body.expected_version
@@ -371,6 +367,20 @@ def save_settings(session, body, subject_id=None):
             raise HTTPException(422, "Solo un componente puede restaurar el valor general.")
     elif expected != simulation.request.get("thresholds") or simulation.request.get("restore"):
         raise HTTPException(409, "El borrador cambió después de previsualizar.")
+    return expected
+
+
+def save_settings(session, body, subject_id=None):
+    actor = _ensure_actor(session)
+    scope = str(subject_id) if subject_id else "global"
+    row = session.scalar(
+        select(OperationalAlertSettings)
+        .where(OperationalAlertSettings.scope == scope)
+        .with_for_update()
+    )
+    if (row.version if row else None) != body.expected_version:
+        raise HTTPException(409, "La configuración cambió. Se conserva tu borrador.")
+    expected = _confirmed_settings(session, actor, body, subject_id)
     before = row.thresholds if row else None
     if row is None:
         row = OperationalAlertSettings(
