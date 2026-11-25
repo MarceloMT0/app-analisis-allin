@@ -104,6 +104,25 @@ def test_nonfinite_current_frequency_is_rejected(frequency):
         )
 
 
+def test_effective_master_preserves_all_imported_rows_and_orders_new_aliases():
+    rows = [
+        PlanSourceRow(3, {"Codigo Producto": " ALT.N ", "Activo en Ficha": "NO"}),
+        PlanSourceRow(7, {"Codigo Producto": "alt.n", "Activo en Ficha": "SI"}),
+    ]
+    rule = ComponentClassificationOverride(
+        " ALT.N ", "Alternador", "Eléctrico", ("Z.N", " a.n ", "A.N", "ALT.N")
+    )
+    _, effective = apply_component_overrides([], rows, [rule])
+    assert [(row.row_number, row.values["Codigo Producto"]) for row in effective] == [
+        (3, " ALT.N "),
+        (7, "alt.n"),
+        (-1, "A.N"),
+        (-2, "Z.N"),
+    ]
+    assert all(row.values["Componente Controlado"] == "ALTERNADOR" for row in effective)
+    assert "Componente Controlado" not in rows[0].values
+
+
 @pytest.mark.parametrize(
     ("options", "expected"),
     [
