@@ -748,6 +748,31 @@ test('global fleet intersection, independent local filters, bulk application and
   expect(writes).toEqual([]);
 });
 
+test('family restrictions keep an already selected bus and custom periods keep their dates', async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.goto(`${root}?family=VW&padron=2001`);
+  const padron = page.getByRole('button', { name: 'Padrón', exact: true });
+  await padron.click();
+  await expect(page.getByRole('checkbox', { name: '805 · VW', exact: true })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: '2001 · AG', exact: true })).toBeChecked();
+  await page.keyboard.press('Escape');
+
+  const period = page.getByRole('combobox', { name: 'Período', exact: true });
+  await period.selectOption('custom');
+  await expect(page.getByLabel('Desde', { exact: true })).toHaveValue('2025-11-01');
+  await expect(page.getByLabel('Hasta', { exact: true })).toHaveValue('2026-10-28');
+  await page.getByLabel('Desde', { exact: true }).fill('2026-03-01');
+  await page.getByLabel('Hasta', { exact: true }).fill('2026-09-30');
+  const custom = new URL(page.url()).searchParams;
+  expect(custom.get('dateFrom')).toBe('2026-03-01');
+  expect(custom.get('dateTo')).toBe('2026-09-30');
+  await period.selectOption('6m');
+  await expect(page.getByLabel('Desde', { exact: true })).toHaveCount(0);
+  await expect(period).toHaveValue('6m');
+});
+
 test('new catalog, saved geometry and explicit current versus future scopes', async ({ page }) => {
   const { reads, writes } = await fixture(page);
   await page.goto(root);

@@ -119,6 +119,69 @@ function Distance({ value }: { value: number | null }) {
   );
 }
 
+function HistorySummary({ data }: { data: MileageHistory }) {
+  return (
+    <div className="data-output-summary">
+      <dl className="data-output-hero">
+        <dt>Kilometraje acumulado</dt>
+        <dd>
+          {data.accumulated_km == null ? (
+            '—'
+          ) : (
+            <>
+              {kilometers(data.accumulated_km)} <small>km</small>
+            </>
+          )}
+        </dd>
+      </dl>
+      <dl className="data-output-movement">
+        <div>
+          <dt>Última lectura</dt>
+          <dd>{data.latest_reading_date ? date(data.latest_reading_date) : 'Sin lecturas'}</dd>
+        </div>
+      </dl>
+    </div>
+  );
+}
+
+function HistorySources({ data }: { data: MileageHistory }) {
+  return (
+    <details className="mileage-source">
+      <summary>Procedencia</summary>
+      <dl>
+        <div>
+          <dt>Archivo</dt>
+          <dd>{data.source_file}</dd>
+        </div>
+        <div>
+          <dt>Tabla</dt>
+          <dd>{data.source_table}</dd>
+        </div>
+        <div>
+          <dt>Lote</dt>
+          <dd>{data.batch_key}</dd>
+        </div>
+      </dl>
+      {data.items.length > 0 && (
+        <ul>
+          {data.items.map((day) => (
+            <li key={day.reading_date}>
+              <strong>{date(day.reading_date)}</strong>
+              <ul>
+                {day.source_rows.map((row) => (
+                  <li key={row.row_number}>
+                    Fila {number(row.row_number)} · <Distance value={row.distance_km} />
+                  </li>
+                ))}
+              </ul>
+            </li>
+          ))}
+        </ul>
+      )}
+    </details>
+  );
+}
+
 function History({
   padron,
   calculation,
@@ -162,28 +225,7 @@ function History({
           <Empty title="Consultando lecturas…" />
         ) : (
           <>
-            <div className="data-output-summary">
-              <dl className="data-output-hero">
-                <dt>Kilometraje acumulado</dt>
-                <dd>
-                  {data.accumulated_km == null ? (
-                    '—'
-                  ) : (
-                    <>
-                      {kilometers(data.accumulated_km)} <small>km</small>
-                    </>
-                  )}
-                </dd>
-              </dl>
-              <dl className="data-output-movement">
-                <div>
-                  <dt>Última lectura</dt>
-                  <dd>
-                    {data.latest_reading_date ? date(data.latest_reading_date) : 'Sin lecturas'}
-                  </dd>
-                </div>
-              </dl>
-            </div>
+            <HistorySummary data={data} />
             <h3>Historial de lecturas</h3>
             {data.items.length ? (
               <div className="table-scroll">
@@ -214,39 +256,7 @@ function History({
               />
             )}
             <Pages {...data} label="Páginas del historial" onChange={paginate} />
-            <details className="mileage-source">
-              <summary>Procedencia</summary>
-              <dl>
-                <div>
-                  <dt>Archivo</dt>
-                  <dd>{data.source_file}</dd>
-                </div>
-                <div>
-                  <dt>Tabla</dt>
-                  <dd>{data.source_table}</dd>
-                </div>
-                <div>
-                  <dt>Lote</dt>
-                  <dd>{data.batch_key}</dd>
-                </div>
-              </dl>
-              {data.items.length > 0 && (
-                <ul>
-                  {data.items.map((day) => (
-                    <li key={day.reading_date}>
-                      <strong>{date(day.reading_date)}</strong>
-                      <ul>
-                        {day.source_rows.map((row) => (
-                          <li key={row.row_number}>
-                            Fila {number(row.row_number)} · <Distance value={row.distance_km} />
-                          </li>
-                        ))}
-                      </ul>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </details>
+            <HistorySources data={data} />
             <footer className="data-output-detail-actions">
               <PartsLink className="button secondary" href={vehicleLink}>
                 Abrir ficha del bus <ArrowUpRight size={15} />

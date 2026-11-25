@@ -134,3 +134,35 @@ test('searches with wildcards and changes the pinned publication only on refresh
   );
   await expect(page).toHaveURL(new RegExp(`mileageCalculation=${next}`));
 });
+
+test('history distinguishes an empty import from an out-of-range page', async ({ page }) => {
+  await mileageFixture(page);
+  await page.route('**/analisis/kilometraje/805?*', (route) => {
+    const offset = Number(new URL(route.request().url()).searchParams.get('offset'));
+    return route.fulfill({
+      json: {
+        accumulated_km: null,
+        family: null,
+        latest_reading_date: null,
+        batch_key: 'QA',
+        source_file: 'BD_Kilometraje_Allin.xlsx',
+        source_table: 'tblBDKilometrajeAllin',
+        total: offset ? 1 : 0,
+        offset,
+        limit: 10,
+        items: [],
+      },
+    });
+  });
+  await page.goto(`${root}?mileageCalculation=${first}&mileagePadron=805&mileageHistoryOffset=10`);
+  const dialog = page.getByRole('dialog', { name: 'Padrón 805' });
+  await expect(dialog.getByText('Esta página no tiene lecturas', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Primera página' }).click();
+  await expect(dialog.getByText('Sin lecturas importadas', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Historial de kilometraje', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Sin lecturas', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('—', { exact: true })).toBeVisible();
+  await dialog.getByText('Procedencia', { exact: true }).click();
+  await expect(dialog.getByText('BD_Kilometraje_Allin.xlsx', { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('list')).toHaveCount(0);
+});

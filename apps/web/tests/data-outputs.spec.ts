@@ -337,3 +337,36 @@ test('local consultations keep independent URLs and old routes remain available'
   await page.goForward();
   await expect(page).toHaveURL(/outputsOffset=25/);
 });
+
+test('local consultation links keep their own queries and work without storage', async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.addInitScript(() => {
+    sessionStorage.setItem(
+      'allin.navigation.v2:/app/datos/salidas:componente',
+      'view=movimientos&component=FILTRO&system=MOTOR',
+    );
+    const original = Storage.prototype.getItem;
+    Storage.prototype.getItem = function (key) {
+      if (key === 'allin.navigation.v2:/app/datos/salidas:panel') throw new Error('Unavailable');
+      return original.call(this, key);
+    };
+  });
+  await page.goto(root + '&outputsQuery=ACEITE&outputsOffset=25');
+  const links = page.getByRole('navigation', { name: 'Consultas de salidas', exact: true });
+  await expect(links.getByRole('link', { name: 'Movimientos', exact: true })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
+  const component = links.getByRole('link', { name: 'Por componente', exact: true });
+  await expect(component).toHaveAttribute(
+    'href',
+    '/app/datos/salidas?view=componente&component=FILTRO&system=MOTOR',
+  );
+  const panel = links.getByRole('link', { name: 'Panel de análisis', exact: true });
+  await expect(panel).toHaveAttribute('href', '/app/datos/panel');
+  await component.click();
+  await expect(component).toHaveAttribute('aria-current', 'page');
+  expect(new URL(page.url()).searchParams.has('outputsOffset')).toBe(false);
+});

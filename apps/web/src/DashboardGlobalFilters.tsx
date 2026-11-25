@@ -10,6 +10,67 @@ export type DashboardFilterOptions = {
   padrones?: { padron: string; family: string }[];
 };
 
+function PeriodFilter({
+  period,
+  from,
+  to,
+}: Pick<DashboardContext, 'from' | 'to'> & {
+  period: string;
+}) {
+  return (
+    <>
+      <label>
+        Período
+        <select
+          value={period}
+          onChange={(e) =>
+            updateDetailQuery(
+              e.target.value === 'custom'
+                ? { period: 'custom', dateFrom: from, dateTo: to }
+                : { period: e.target.value },
+            )
+          }
+        >
+          <option value="12m">Últimos 12 meses</option>
+          <option value="6m">Últimos 6 meses</option>
+          <option value="all">Todo el histórico</option>
+          <option value="custom">Personalizado</option>
+        </select>
+      </label>
+      {period === 'custom' && (
+        <>
+          <label>
+            Desde
+            <input
+              type="date"
+              value={from}
+              onChange={(e) => updateDetailQuery({ dateFrom: e.target.value })}
+            />
+          </label>
+          <label>
+            Hasta
+            <input
+              type="date"
+              value={to}
+              onChange={(e) => updateDetailQuery({ dateTo: e.target.value })}
+            />
+          </label>
+        </>
+      )}
+    </>
+  );
+}
+
+function padronOptions(
+  choices: NonNullable<DashboardFilterOptions['padrones']>,
+  family: DashboardContext['family'],
+  selected: DashboardContext['padron'],
+) {
+  return choices
+    .filter((p) => !family.length || family.includes(p.family) || selected.includes(p.padron))
+    .map((p) => ({ value: p.padron, label: `${p.padron} · ${p.family}` }));
+}
+
 export function DashboardGlobalFilters({
   context,
   period,
@@ -25,44 +86,7 @@ export function DashboardGlobalFilters({
   return (
     <>
       <div className="dashboard-filters">
-        <label>
-          Período
-          <select
-            value={period}
-            onChange={(e) =>
-              updateDetailQuery(
-                e.target.value === 'custom'
-                  ? { period: 'custom', dateFrom: from, dateTo: to }
-                  : { period: e.target.value },
-              )
-            }
-          >
-            <option value="12m">Últimos 12 meses</option>
-            <option value="6m">Últimos 6 meses</option>
-            <option value="all">Todo el histórico</option>
-            <option value="custom">Personalizado</option>
-          </select>
-        </label>
-        {period === 'custom' && (
-          <>
-            <label>
-              Desde
-              <input
-                type="date"
-                value={from}
-                onChange={(e) => updateDetailQuery({ dateFrom: e.target.value })}
-              />
-            </label>
-            <label>
-              Hasta
-              <input
-                type="date"
-                value={to}
-                onChange={(e) => updateDetailQuery({ dateTo: e.target.value })}
-              />
-            </label>
-          </>
-        )}
+        <PeriodFilter period={period} from={from} to={to} />
         <SiteFilter
           calculation={calculation}
           selected={site}
@@ -80,9 +104,7 @@ export function DashboardGlobalFilters({
         <MultiSelectFilter
           label="Padrón"
           emptyLabel="Todos"
-          options={(options?.padrones || [])
-            .filter((p) => !family.length || family.includes(p.family) || padron.includes(p.padron))
-            .map((p) => ({ value: p.padron, label: `${p.padron} · ${p.family}` }))}
+          options={padronOptions(options?.padrones || [], family, padron)}
           selected={padron}
           onChange={(values) => updateDetailQuery({ padron: values })}
         />
