@@ -63,11 +63,30 @@ def observation(
     }
 
 
+def _positive_measure(value):
+    return value is not None and value > 0
+
+
+def _nonnegative_measure(value):
+    return value is not None and value >= 0
+
+
+def _condition_state(valid, severe, rule, kind):
+    if not valid:
+        return "indeterminate"
+    return "detected" if severe and rule["enabled"][kind] else "not_detected"
+
+
+def _ratio_condition(ratio, rule, kind, threshold):
+    valid = ratio is not None
+    return _condition_state(valid, valid and ratio >= threshold, rule, kind)
+
+
 def component_overdue(vehicle, item, subject, config, cutoff):
     progress = item.get("progress") or {}
     frequency, distance = progress.get("frequency_km"), progress.get("distance_km")
     rule = settings_for(config, subject)
-    valid = frequency is not None and frequency > 0 and distance is not None and distance >= 0
+    valid = _positive_measure(frequency) and _nonnegative_measure(distance)
     valid &= item.get("state") not in {
         "Revisar",
         "Sin registro",
@@ -104,11 +123,7 @@ def component_overdue(vehicle, item, subject, config, cutoff):
             "ratio": ratio or 0,
         },
         anchor=anchor,
-        detected="indeterminate"
-        if not valid
-        else "detected"
-        if rule["enabled"]["overdue"] and ratio >= threshold
-        else "not_detected",
+        detected=_ratio_condition(ratio, rule, "overdue", threshold),
         evidence=[evidence] if evidence else [],
     )
 
@@ -116,10 +131,11 @@ def component_overdue(vehicle, item, subject, config, cutoff):
 def mp_overdue(vehicle, config, cutoff, special_interval=None):
     interval = vehicle.get("interval_km") or special_interval
     target, current = vehicle.get("target_odometer_km"), vehicle.get("current_odometer_km")
-    valid = interval is not None and interval > 0 and target is not None and current is not None
+    valid = _positive_measure(interval) and target is not None and current is not None
     valid &= not vehicle.get("issues")
     ratio = 1 + (current - target) / interval if valid else None
     rule = config["global"]
+    threshold = rule["overdue_percent"] / 100
     return observation(
         "overdue",
         vehicle["padron"],
@@ -135,7 +151,7 @@ def mp_overdue(vehicle, config, cutoff, special_interval=None):
             "percent": ratio * 100 if valid else None,
             "excess_km": max(current - target, 0) if valid else None,
             "target_odometer_km": target,
-            "threshold": rule["overdue_percent"] / 100,
+            "threshold": threshold,
             "ratio": ratio or 0,
         },
         anchor=identity(
@@ -144,11 +160,7 @@ def mp_overdue(vehicle, config, cutoff, special_interval=None):
             vehicle.get("last_work_order"),
         ),
         event_key="mp",
-        detected="indeterminate"
-        if not valid
-        else "detected"
-        if rule["enabled"]["overdue"] and ratio >= rule["overdue_percent"] / 100
-        else "not_detected",
+        detected=_ratio_condition(ratio, rule, "overdue", threshold),
     )
 
 
@@ -159,7 +171,7 @@ def liquid_observation(row, liquid, subject, config, cutoff):
     if reference.get("value") is None:
         reference, scope = row.get("fleet_rate") or {}, "fleet"
     value, usual = row.get("rate_per_15000_km"), reference.get("value")
-    valid = value is not None and usual is not None and usual > 0 and not row.get("issues")
+    valid = value is not None and _positive_measure(usual) and not row.get("issues")
     ratio = value / usual if valid else None
     return observation(
         "liquid",
@@ -182,29 +194,31 @@ def liquid_observation(row, liquid, subject, config, cutoff):
             "liquid_id": liquid["id"],
             "ratio": ratio or 0,
         },
-        detected="indeterminate"
-        if not valid
-        else "detected"
-        if rule["enabled"]["liquid"] and ratio >= rule["liquid_multiple"]
-        else "not_detected",
+        detected=_ratio_condition(ratio, rule, "liquid", rule["liquid_multiple"]),
     )
+
+
+def _repeated_measure(case, rule, life, quota):
+    if case["case_type"] == "REPEATED":
+        threshold = rule["repeated_life_percent"]
+        valid = _nonnegative_measure(life) and case.get("km_between") is not None
+        ratio = 100 / max(life, 0.01) if valid else 0
+        return valid, valid and life < threshold, ratio, threshold
+    if case["case_type"] == "QUOTA_EXCEEDED":
+        threshold = rule["installed_multiple"]
+        valid = _positive_measure(quota) and case.get("quantity_total") is not None
+        ratio = case["quantity_total"] / quota if valid else 0
+        return valid, valid and ratio >= threshold, ratio, threshold
+    return None
 
 
 def repeated_observation(case, subject, config):
     rule = settings_for(config, subject)
     life, quota = case.get("life_percent"), case.get("quota_quantity")
-    if case["case_type"] == "REPEATED":
-        valid = life is not None and life >= 0 and case.get("km_between") is not None
-        severe = valid and life < rule["repeated_life_percent"]
-        ratio = 100 / max(life, 0.01) if valid else 0
-        threshold = rule["repeated_life_percent"]
-    elif case["case_type"] == "QUOTA_EXCEEDED":
-        valid = quota is not None and quota > 0 and case.get("quantity_total") is not None
-        ratio = case["quantity_total"] / quota if valid else 0
-        severe = valid and ratio >= rule["installed_multiple"]
-        threshold = rule["installed_multiple"]
-    else:
+    comparison = _repeated_measure(case, rule, life, quota)
+    if comparison is None:
         return None
+    valid, severe, ratio, threshold = comparison
     valid &= not case.get("incomplete")
     events = case.get("events") or []
     event_key = identity(
@@ -232,11 +246,7 @@ def repeated_observation(case, subject, config):
         },
         event_key=event_key,
         evidence=events,
-        detected="indeterminate"
-        if not valid
-        else "detected"
-        if severe and rule["enabled"]["repeated"]
-        else "not_detected",
+        detected=_condition_state(valid, severe, rule, "repeated"),
     )
 
 
@@ -310,21 +320,39 @@ def temporal_value(entries, day):
     )
 
 
-def incompatibility_observation(movement, timeline, subject, config):
-    day, padron, code = movement["movement_date"], movement["padron"], movement["code"]
-    policy = temporal_value(timeline["policies"].get(code, []), day)
+def _compatibility_at_movement(padron, day, policy, timeline, subject):
     fields = {
         attr: temporal_value(timeline["fields"].get(f"{padron}:{attr}", []), day)
         or {"state": "unknown"}
         for attr in (*ATTRIBUTES, "padron")
     }
     conflict = policy and policy.get("subject_id") != str(subject)
-    result = evaluate(
+    return evaluate(
         fields,
         policy,
         policy.get("exclusions", []) if policy and not conflict else [],
         "Asociación contradictoria" if conflict else "",
     )
+
+
+def _configuration_labels(policy, branch_name):
+    if not policy:
+        return []
+    labels = policy.get("value_labels", {})
+    return [
+        " · ".join(
+            f"{ATTRIBUTES.get(condition['attribute'], ('Padrón',))[0]}: "
+            + " o ".join(labels.get(value, value) for value in condition["values"])
+            for condition in branch
+        )
+        for branch in policy.get(branch_name, [])
+    ]
+
+
+def incompatibility_observation(movement, timeline, subject, config):
+    day, padron, code = movement["movement_date"], movement["padron"], movement["code"]
+    policy = temporal_value(timeline["policies"].get(code, []), day)
+    result = _compatibility_at_movement(padron, day, policy, timeline, subject)
     rule = settings_for(config, subject)
     state = result["state"]
     severe = state in {"incompatible", "not_applicable"} and movement["quantity"] > 0
@@ -337,22 +365,8 @@ def incompatibility_observation(movement, timeline, subject, config):
             key: {**field, "label": ATTRIBUTES.get(key, ("Padrón",))[0]}
             for key, field in result["attributes"].items()
         },
-        "allowed_configurations": [
-            " · ".join(
-                f"{ATTRIBUTES.get(c['attribute'], ('Padrón',))[0]}: "
-                + " o ".join(policy.get("value_labels", {}).get(v, v) for v in c["values"])
-                for c in branch
-            )
-            for branch in (policy.get("alternatives", []) if policy else [])
-        ],
-        "excluded_configurations": [
-            " · ".join(
-                f"{ATTRIBUTES.get(c['attribute'], ('Padrón',))[0]}: "
-                + " o ".join(policy.get("value_labels", {}).get(v, v) for v in c["values"])
-                for c in branch
-            )
-            for branch in (policy.get("exclusions", []) if policy else [])
-        ],
+        "allowed_configurations": _configuration_labels(policy, "alternatives"),
+        "excluded_configurations": _configuration_labels(policy, "exclusions"),
         "conditions": result["alternatives"],
         "exclusions": result["exclusions"],
         "ratio": 1,
@@ -368,11 +382,9 @@ def incompatibility_observation(movement, timeline, subject, config):
         metrics,
         event_key=identity(day, movement["work_order"], code, movement["unit"]),
         evidence=[movement],
-        detected="indeterminate"
-        if state in {"missing_data", "conflict", "undefined"}
-        else "detected"
-        if severe and rule["enabled"]["incompatibility"]
-        else "not_detected",
+        detected=_condition_state(
+            state not in {"missing_data", "conflict", "undefined"}, severe, rule, "incompatibility"
+        ),
     )
 
 

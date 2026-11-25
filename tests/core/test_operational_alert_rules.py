@@ -67,6 +67,20 @@ def test_mp_extraordinary_uses_repetition_not_total_odometer():
     assert mp_overdue(v, config(), date.today(), None)["condition_state"] == "indeterminate"
 
 
+def test_disabling_overdue_keeps_metrics_but_does_not_treat_missing_inputs_as_resolved():
+    settings = config()
+    settings["global"]["enabled"]["overdue"] = False
+    valid = vehicle()
+    observed = mp_overdue(valid, settings, date.today())
+    assert observed["metrics"]["percent"] == 150
+    assert observed["condition_state"] == "not_detected"
+
+    valid["target_odometer_km"] = None
+    unknown = mp_overdue(valid, settings, date.today())
+    assert unknown["metrics"]["percent"] is None
+    assert unknown["condition_state"] == "indeterminate"
+
+
 def test_liquid_mean_fallback_zero_and_exact_two_times():
     row = {
         "padron": "1",
@@ -149,6 +163,7 @@ def test_temporal_compatibility_never_uses_future_profile_or_policy():
             "version": 1,
             "alternatives": [[{"attribute": "engine_make", "values": ["CUMMINS"]}]],
             "exclusions": [],
+            "value_labels": {"CUMMINS": "Cummins registrado"},
         }
     ]
     timeline = advance_timeline(
@@ -170,10 +185,10 @@ def test_temporal_compatibility_never_uses_future_profile_or_policy():
         == "indeterminate"
     )
     movement["movement_date"] = "2026-11-04"
-    assert (
-        incompatibility_observation(movement, timeline, "s", config())["condition_state"]
-        == "detected"
-    )
+    detected = incompatibility_observation(movement, timeline, "s", config())
+    assert detected["condition_state"] == "detected"
+    assert detected["metrics"]["allowed_configurations"] == ["Motor: Cummins registrado"]
+    assert detected["metrics"]["excluded_configurations"] == []
     profiles["1"]["fields"]["engine_make"] = {
         "state": "known",
         "value_id": "CUMMINS",
