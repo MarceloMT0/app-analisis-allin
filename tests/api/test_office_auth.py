@@ -10,6 +10,7 @@ from allin_api.config import get_settings
 from allin_api.database import get_session
 from allin_api.routes.preventivos import _ensure_actor
 from allin_persistence import Actor, AuditEvent, Base, build_session_factory
+from allin_persistence.office_models import LocalAccount
 from fastapi import Depends, FastAPI
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
@@ -47,6 +48,29 @@ def test_rejected_account_creation_leaves_session_reusable(office):
         with pytest.raises(ValueError, match="12 a 200"):
             administer(db, "create", "invitado", "corta")
         administer(db, "create", "invitado", "clave-para-prueba")
+
+
+def test_password_reset_at_upper_limit_clears_failure_count(office):
+    _, factory, _ = office
+    with factory() as db:
+        reader = db.scalar(select(LocalAccount).where(LocalAccount.username == "reader"))
+        reader.failures = 3
+        db.commit()
+        administer(db, "reset", "reader", "x" * 200)
+        db.refresh(reader)
+        assert reader.failures == 0
+
+
+def test_console_can_disable_first_reader_before_any_admin_exists(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'bootstrap.db'}")
+    try:
+        Base.metadata.create_all(engine)
+        with build_session_factory(engine)() as db:
+            administer(db, "create", "first.reader", "test-passphrase")
+            administer(db, "disable", "first.reader")
+            assert db.scalar(select(LocalAccount.active)) is False
+    finally:
+        engine.dispose()
 
 
 @pytest.fixture
