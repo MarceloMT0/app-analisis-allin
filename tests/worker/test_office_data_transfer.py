@@ -11,6 +11,7 @@ from allin_api.accounts import administer
 from allin_imports.capture_policy import automatic_sources
 from allin_persistence import Actor, Base
 from allin_persistence.office_models import LocalAccount, LoginSession
+from dotenv import dotenv_values
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
@@ -108,6 +109,121 @@ def test_office_accounts_keep_passwords_roles_and_imported_actors(tmp_path):
         assert list(db.scalars(select(LoginSession))) == []
     old.dispose()
     new.dispose()
+
+
+@pytest.fixture
+def staging_office(tmp_path, monkeypatch):
+    version = "1.2.0"
+    p = transfer.paths(tmp_path, version)
+    p["env"].parent.mkdir(parents=True)
+    original_url = "postgresql+psycopg://office:disposable@127.0.0.1:5434/current"
+    p["env"].write_text(f"DATABASE_URL={original_url}\nEXISTING_SETTING=keep\n", "utf-8")
+    p["policy"].write_text('{"sources":["stock"]}', "utf-8")
+    (p["env"].parent / "database-admin.json").write_text(
+        '{"owner_user":"owner","owner_password":"disposable"}', "utf-8"
+    )
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    commands = []
+
+    class Connection:
+        def __init__(self, database):
+            self.database = database
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def execute(self, command, params=None):
+            statement = command if isinstance(command, str) else command.as_string()
+            commands.append((self.database, statement, params))
+            return SimpleNamespace(
+                fetchone=lambda: None, fetchall=lambda: [("rows", "r"), ("rows_id_seq", "S")]
+            )
+
+    def restore(url, pg_bin, archive, sources, data):
+        assert url.endswith("127.0.0.1:5434/appallin_1_2_0")
+        assert url.startswith("postgresql+psycopg://owner:")
+        assert pg_bin == tmp_path / "runtime/pgsql/bin"
+        assert archive.is_file()
+        assert sources == p["data"] / "sources"
+        assert data == p["data"] and data.is_dir()
+        return {"counts": {"rows": 1, "actors": 2}}
+
+    monkeypatch.setattr(transfer.psycopg, "connect", lambda *, dbname, **_: Connection(dbname))
+    monkeypatch.setattr(transfer, "restore_data", restore)
+    return SimpleNamespace(version=version, paths=p, original_url=original_url, commands=commands)
+
+
+def test_stage_prepares_candidate_while_the_live_configuration_is_unchanged(
+    tmp_path, monkeypatch, staging_office
+):
+    office = staging_office
+    p = office.paths
+    disposed = []
+    original_env = p["env"].read_bytes()
+    original_policy = p["policy"].read_bytes()
+    monkeypatch.setattr(
+        transfer, "create_engine", lambda url: SimpleNamespace(dispose=lambda: disposed.append(url))
+    )
+    monkeypatch.setattr(transfer, "preserve_accounts", lambda *_: 3)
+
+    assert transfer.stage(tmp_path, data_package(tmp_path, 1024), office.version) == {
+        "stage": "pass",
+        "tables_verified": 2,
+        "accounts": 3,
+    }
+
+    assert p["env"].read_bytes() == p["old_env"].read_bytes() == original_env
+    assert p["policy"].read_bytes() == p["old_policy"].read_bytes() == original_policy
+    candidate_url = office.original_url.replace("/current", "/appallin_1_2_0")
+    settings = dotenv_values(p["new_env"])
+    assert settings == {
+        "DATABASE_URL": candidate_url,
+        "EXISTING_SETTING": "keep",
+        "ALLIN_SOURCE_BATCH_ROOT": str(p["data"] / "sources"),
+        "ALLIN_INGESTION_ENABLED": "true",
+    }
+    assert json.loads(p["new_policy"].read_text("utf-8")) == {"sources": ["kilometraje", "salidas"]}
+    assert json.loads(p["state"].read_text("utf-8")) == {
+        "phase": "prepared",
+        "old_database": "current",
+        "new_database": "appallin_1_2_0",
+        "original_env_sha256": hashlib.sha256(original_env).hexdigest(),
+        "had_policy": True,
+        "tables_verified": 2,
+        "office_accounts_preserved": 3,
+        "source_schema": "0039_alert_query_indexes",
+    }
+    assert office.commands[-2:] == [
+        ("appallin_1_2_0", 'ALTER TABLE "public"."rows" OWNER TO "office"', None),
+        ("appallin_1_2_0", 'ALTER SEQUENCE "public"."rows_id_seq" OWNER TO "office"', None),
+    ]
+    assert sorted(disposed) == sorted([office.original_url, candidate_url])
+
+
+def test_stage_disposes_original_engine_when_candidate_engine_creation_fails(
+    tmp_path, monkeypatch, staging_office
+):
+    office = staging_office
+    p = office.paths
+    original_env = p["env"].read_bytes()
+    disposed = []
+
+    def build_engine(url):
+        if url != office.original_url:
+            raise ValueError("candidate engine unavailable")
+        return SimpleNamespace(dispose=lambda: disposed.append(url))
+
+    monkeypatch.setattr(transfer, "create_engine", build_engine)
+    with pytest.raises(ValueError, match="candidate engine unavailable"):
+        transfer.stage(tmp_path, data_package(tmp_path, 1024), office.version)
+
+    assert disposed == [office.original_url]
+    assert p["env"].read_bytes() == original_env
+    assert json.loads(p["state"].read_text("utf-8"))["phase"] == "staging"
+    assert not p["new_env"].exists()
 
 
 def test_activation_and_rollback_keep_the_old_configuration(tmp_path):

@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import zipfile
+from contextlib import ExitStack
 from pathlib import Path
 
 import psycopg
@@ -104,27 +105,8 @@ def preflight(root, archive):
     return {"preflight": "pass", "required_free_bytes": required}
 
 
-def stage(root, archive, version, *, pg_bin=None):
-    manifest = bundle_info(archive)
-    p = paths(root, version)
-    if p["state"].exists() or p["data"].exists() or p["old_env"].exists():
-        raise ValueError("Ya existe una preparacion de datos; revisar su estado antes de repetir.")
-    current = Settings(_env_file=p["env"])
-    old_url = make_url(current.database_url)
-    if old_url.host not in {"127.0.0.1", "localhost"}:
-        raise ValueError("La transferencia requiere la BD local del servidor.")
-    name = "appallin_" + re.sub(r"[^a-zA-Z0-9]", "_", version)
-    if name == old_url.database or len(name) > 63:
-        raise ValueError("El nombre nuevo debe ser distinto del actual.")
-    admin = json.loads((root / "shared/config/database-admin.json").read_text("utf-8-sig"))
-    with psycopg.connect(
-        host=old_url.host,
-        port=old_url.port,
-        dbname="postgres",
-        user=admin.get("owner_user", "allin_owner"),
-        password=admin["owner_password"],
-        autocommit=True,
-    ) as db:
+def _create_staging_database(p, old_url, name, owner):
+    with psycopg.connect(dbname="postgres", autocommit=True, **owner) as db:
         exists = db.execute("SELECT 1 FROM pg_database WHERE datname=%s", (name,)).fetchone()
         if exists:
             raise ValueError("La BD nueva ya existe; no se sobrescribe.")
@@ -144,25 +126,13 @@ def stage(root, archive, version, *, pg_bin=None):
                 sql.Identifier(name), sql.Identifier(old_url.username)
             )
         )
-    p["data"].mkdir(parents=True)
-    new_url = old_url.set(database=name).render_as_string(hide_password=False)
-    restore_url = old_url.set(
-        database=name,
-        username=admin.get("owner_user", "allin_owner"),
-        password=admin["owner_password"],
-    ).render_as_string(hide_password=False)
-    restored = restore_data(
-        restore_url, pg_bin or root / "runtime/pgsql/bin", archive, p["data"] / "sources", p["data"]
-    )
+    return state
+
+
+def _assign_restored_objects(name, username, owner):
     # Contrib extensions need the cluster owner. Application objects remain owned
     # by the existing non-superuser; never REASSIGN OWNED across other databases.
-    with psycopg.connect(
-        host=old_url.host,
-        port=old_url.port,
-        dbname=name,
-        user=admin.get("owner_user", "allin_owner"),
-        password=admin["owner_password"],
-    ) as db:
+    with psycopg.connect(dbname=name, **owner) as db:
         objects = db.execute(
             "SELECT c.relname,c.relkind FROM pg_class c "
             "JOIN pg_namespace n ON n.oid=c.relnamespace "
@@ -177,15 +147,21 @@ def stage(root, archive, version, *, pg_bin=None):
                 sql.SQL("ALTER {} {} OWNER TO {}").format(
                     sql.SQL(command),
                     sql.Identifier("public", object_name),
-                    sql.Identifier(old_url.username),
+                    sql.Identifier(username),
                 )
             )
-    old_engine, new_engine = create_engine(current.database_url), create_engine(new_url)
-    try:
-        accounts = preserve_accounts(old_engine, new_engine)
-    finally:
-        old_engine.dispose()
-        new_engine.dispose()
+
+
+def _copy_office_accounts(current_url, new_url):
+    with ExitStack() as engines:
+        old = create_engine(current_url)
+        engines.callback(old.dispose)
+        new = create_engine(new_url)
+        engines.callback(new.dispose)
+        return preserve_accounts(old, new)
+
+
+def _write_candidate_configuration(p, new_url):
     shutil.copy2(p["env"], p["new_env"])
     set_key(str(p["new_env"]), "DATABASE_URL", new_url)
     set_key(str(p["new_env"]), "ALLIN_SOURCE_BATCH_ROOT", str(p["data"] / "sources"))
@@ -193,6 +169,39 @@ def stage(root, archive, version, *, pg_bin=None):
     p["new_policy"].write_text(json.dumps({"sources": ["kilometraje", "salidas"]}), "utf-8")
     # Validate using the same configuration class as the installed API.
     Settings(_env_file=p["new_env"])
+
+
+def stage(root, archive, version, *, pg_bin=None):
+    manifest = bundle_info(archive)
+    p = paths(root, version)
+    if p["state"].exists() or p["data"].exists() or p["old_env"].exists():
+        raise ValueError("Ya existe una preparacion de datos; revisar su estado antes de repetir.")
+    current = Settings(_env_file=p["env"])
+    old_url = make_url(current.database_url)
+    if old_url.host not in {"127.0.0.1", "localhost"}:
+        raise ValueError("La transferencia requiere la BD local del servidor.")
+    name = "appallin_" + re.sub(r"[^a-zA-Z0-9]", "_", version)
+    if name == old_url.database or len(name) > 63:
+        raise ValueError("El nombre nuevo debe ser distinto del actual.")
+    admin = json.loads((root / "shared/config/database-admin.json").read_text("utf-8-sig"))
+    owner = {
+        "host": old_url.host,
+        "port": old_url.port,
+        "user": admin.get("owner_user", "allin_owner"),
+        "password": admin["owner_password"],
+    }
+    state = _create_staging_database(p, old_url, name, owner)
+    p["data"].mkdir(parents=True)
+    new_url = old_url.set(database=name).render_as_string(hide_password=False)
+    restore_url = old_url.set(
+        database=name, username=owner["user"], password=owner["password"]
+    ).render_as_string(hide_password=False)
+    restored = restore_data(
+        restore_url, pg_bin or root / "runtime/pgsql/bin", archive, p["data"] / "sources", p["data"]
+    )
+    _assign_restored_objects(name, old_url.username, owner)
+    accounts = _copy_office_accounts(current.database_url, new_url)
+    _write_candidate_configuration(p, new_url)
     state.update(
         phase="prepared",
         tables_verified=len(restored["counts"]),
