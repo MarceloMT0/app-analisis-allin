@@ -1139,6 +1139,7 @@ async function fleetBusFixture(page: Page) {
             life_km: 5000,
             notes: 'OBSERVACIÓN QA',
             campaign_name: 'CAMPAÑA QA',
+            campaign_id: active ? 'campaign-qa' : null,
             padron: 'QA-001',
             performed_on: '2026-09-02',
             odometer_km: 14000,
@@ -1282,6 +1283,9 @@ test('Flota vehicle history separates published outputs and current intervention
   page,
 }) => {
   const { writes } = await fleetBusFixture(page);
+  await page.route('**/analisis/sedes?**', (route) =>
+    route.fulfill({ json: { sites: [{ value: 'CENTRAL', label: 'CENTRAL' }] } }),
+  );
   await page.goto('/app/flota/vehiculos/QA-001?vehicleSection=history');
   const pager = page.getByRole('navigation', { name: 'Paginación de la ficha del bus' });
   await expect(pager).toContainText('1–25 de 26');
@@ -1295,14 +1299,62 @@ test('Flota vehicle history separates published outputs and current intervention
   await page.keyboard.press('Escape');
   await page.getByRole('textbox', { name: 'Buscar en las salidas del bus' }).fill('HIST*26');
   await expect(pager).toContainText('1–1 de 1');
+  const siteRead = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return url.pathname.endsWith('/QA-001/salidas') && url.searchParams.get('site') === 'CENTRAL';
+  });
+  await page.getByRole('button', { name: 'Sede de la salida', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'CENTRAL', exact: true }).click();
+  expect(new URL((await siteRead).url()).searchParams.get('query')).toBe('HIST*26');
+  await page.keyboard.press('Escape');
   await page.getByRole('tab', { name: 'Trabajos', exact: true }).click();
+  await expect(pager).toContainText('Página 1');
+  await expect(pager.getByRole('button', { name: 'Siguiente', exact: true })).toBeDisabled();
   await expect(page.getByRole('table', { name: 'Historial del bus' })).toContainText('Anulada');
   await page.getByRole('button', { name: 'TRABAJO QA 0', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'TRABAJO QA 0', exact: true })).toContainText(
-    'OBSERVACIÓN QA',
-  );
+  const work = page.getByRole('dialog', { name: 'TRABAJO QA 0', exact: true });
+  await expect(work).toContainText('OBSERVACIÓN QA');
+  const link = await work
+    .getByRole('link', { name: 'Abrir campaña', exact: true })
+    .getAttribute('href');
+  const campaign = new URL(link!, page.url());
+  expect(campaign.searchParams.get('campaign')).toBe('campaign-qa');
+  expect(campaign.searchParams.get('vehicleReturn')).toContain('busWork=work-0');
   await page.keyboard.press('Escape');
   expect(writes).toEqual([]);
+});
+
+test('Flota vehicle history discards an uncommitted output search when reading a work', async ({
+  page,
+}) => {
+  await fleetBusFixture(page);
+  await page.goto('/app/flota/vehiculos/QA-001?vehicleSection=history');
+  await expect(
+    page.getByRole('button', { name: 'PRODUCTO HISTÓRICO 1', exact: true }),
+  ).toBeVisible();
+  const now = new Date();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(new Date(now.getTime() + 1_000));
+  await page.getByRole('textbox', { name: 'Buscar en las salidas del bus' }).fill('HIST*26');
+  const response = page.waitForResponse((reply) => {
+    const url = new URL(reply.url());
+    return url.pathname === '/ficha/intervenciones' && url.searchParams.get('padron') === 'QA-001';
+  });
+  await page.getByRole('tab', { name: 'Trabajos', exact: true }).click();
+  await (await response).finished();
+  await page.clock.runFor(100);
+  await page.getByRole('button', { name: 'TRABAJO QA 0', exact: true }).click();
+  const record = page.getByRole('dialog', { name: 'TRABAJO QA 0', exact: true });
+  await expect(record).toBeVisible();
+  await page.clock.runFor(300);
+  await expect(record).toBeVisible();
+  await expect(page).not.toHaveURL(/[?&]busHistoryQuery=/);
+  await page.clock.resume();
+  await page.keyboard.press('Escape');
+  await page.getByRole('tab', { name: 'Salidas ERP', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Buscar en las salidas del bus' })).toHaveValue(
+    '',
+  );
 });
 
 test('Flota vehicle never shows old output rows under a newly selected publication', async ({
