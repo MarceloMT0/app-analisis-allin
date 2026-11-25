@@ -103,6 +103,13 @@ def test_zero_known_demand_is_skipped_but_unknown_additional_need_stays_visible(
     assert partial["review"][0]["reason_code"] == "partial"
 
 
+def test_small_positive_liquid_shortage_keeps_its_fractional_quantity():
+    rows = normalize_positions([position("1.5", unit="L")], {})
+    coverage = build_scope(rows, [need("1.75", unit="L")], {"kind": "all"})["coverage"]
+    assert coverage[0]["shortage"] == "0.25"
+    assert coverage[0]["state"] == "shortage"
+
+
 def test_repaired_and_used_inventory_never_automatically_cover_new_product():
     rows = normalize_positions([position(6), position(4, code="P.R"), position(5, code="P.U")], {})
     result = build_scope(rows, [need()], {"kind": "all"})
