@@ -47,7 +47,7 @@ def seed(factory, batch, count=63, *, status="published", kind="preventive_statu
                     end_date=day,
                     unit="GLN",
                     event_count=2,
-                    codes=[f"OIL-{i}.N", f"CASE-{i}"],
+                    codes=[f"OIL-{i}.N"],
                     quantity_total=0 if i == 0 else None,
                     days_between=0,
                     km_between=0 if i == 0 else None,
@@ -63,7 +63,7 @@ def seed(factory, batch, count=63, *, status="published", kind="preventive_statu
                             family="QA",
                             component="ACEITE MOTOR",
                             system="MOTOR",
-                            codes=[f"OIL-{i}.N", f"EVENT-{i}"],
+                            codes=[f"OIL-{i}.N"],
                             descriptions=["ACEITE TOTAL 10W40"],
                             quantity=0,
                             unit="GLN",
@@ -170,6 +170,15 @@ def test_priority_search_dates_paging_and_lazy_evidence_are_published_read_only(
 def test_wildcards_match_individual_published_values_before_paging(db):
     factory, _, batch = db
     calculation = seed(factory, batch, 3)
+    with factory.begin() as session:
+        case = session.scalar(
+            select(DerivedRepeatedOutputCase).where(
+                DerivedRepeatedOutputCase.calculation_run_id == calculation,
+                DerivedRepeatedOutputCase.case_key == "qa-1",
+            )
+        )
+        case.codes = [*case.codes, "CASE-1"]
+        case.events = [{**row, "codes": [*row["codes"], "EVENT-1"]} for row in case.events]
     for query, expected in (
         ("OIL-1*", 1),
         ("CASE-1*", 1),
