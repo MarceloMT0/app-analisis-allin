@@ -3,6 +3,11 @@
 from datetime import date, timedelta
 
 from allin_core.dashboard import MissingDashboardFacts, recurrence
+from allin_core.dashboard_cross import (
+    compare_life_with_reference,
+    component_needs_by_family,
+    fleet_maintenance_counts,
+)
 from allin_core.preventive_filters import filter_state
 from allin_persistence import (
     DerivedAnalysisMovement as BaseMovement,
@@ -167,9 +172,7 @@ def _read_historical_demand(session, run, filters):
         == ("historical-demand-event" if filters.get("evidence") else "historical-demand-row"),
     )
     if filters.get("family"):
-        statement = statement.where(
-            Published.payload["family"].as_string().in_(filters["family"])
-        )
+        statement = statement.where(Published.payload["family"].as_string().in_(filters["family"]))
     if filters.get("component_scope"):
         from allin_contracts.analysis import AnalysisComponentScope
 
@@ -181,9 +184,7 @@ def _read_historical_demand(session, run, filters):
             Published.payload["system"].as_string() == system,
         )
     if filters.get("system") is not None:
-        statement = statement.where(
-            Published.payload["system"].as_string() == filters["system"]
-        )
+        statement = statement.where(Published.payload["system"].as_string() == filters["system"])
     selected_buses = set(filters.get("padron") or [])
     if selected_buses and filters.get("evidence"):
         scopes = select(Published.payload["support_id"].as_string()).where(
@@ -222,72 +223,21 @@ def _read_cross_domain(session, run, domain, filters, start, end, cutoff):
     parts = fact_rows(session, run, "parts", filters, None, None, cutoff)
     if domain == "life_reference":
         history = fact_rows(session, run, "historical", filters, start, end, cutoff)
-        reference = {}
-        for row in parts:
-            reference.setdefault((row["padron"], row["component"], row["system"]), set()).add(
-                row["frequency"]
-            )
-        return [
-            {
-                **row,
-                "frequency": next(iter(values)) if len(values) == 1 else None,
-                "difference": row["distance"] - next(iter(values))
-                if len(values) == 1
-                and next(iter(values)) is not None
-                and row["distance"] is not None
-                else None,
-            }
-            for row in history
-            for values in [
-                reference.get((row["padron"], row["component"], row["system"]), set())
-            ]
-        ]
+        return compare_life_with_reference(history, parts)
     needs = fact_rows(session, run, "demand", filters, None, None, cutoff)
     if domain == "cross_parts":
-        counts = {}
-        for part in parts:
-            key = (part["family"], part["component"], part["system"])
-            group = counts.setdefault(
-                key,
-                dict(family=key[0], component=key[1], system=key[2], overdue_parts=0, needs=0),
-            )
-            group["overdue_parts"] += part["overdue"]
-        for need in needs:
-            key = (need["family"], need["component"], need["system"])
-            group = counts.setdefault(
-                key,
-                dict(family=key[0], component=key[1], system=key[2], overdue_parts=0, needs=0),
-            )
-            group["needs"] += 1
-        return list(counts.values())
+        return component_needs_by_family(parts, needs)
     preventive = fact_rows(
         session,
         run,
         "preventive",
-        {
-            k: v
-            for k, v in filters.items()
-            if k not in ("component_scope", "system", "condition")
-        },
+        {k: v for k, v in filters.items() if k not in ("component_scope", "system", "condition")},
         None,
         None,
         cutoff,
     )
     cases = fact_rows(session, run, "cases", filters, start, end, cutoff)
-    result = []
-    by_bus = {r["padron"]: dict(overdue_parts=0, needs=0, cases=0) for r in preventive}
-    for sources, field in ((parts, "overdue_parts"), (needs, "needs"), (cases, "cases")):
-        for row in sources:
-            if row["padron"] in by_bus:
-                by_bus[row["padron"]][field] += (
-                    row.get("overdue", False) if field == "overdue_parts" else 1
-                )
-    for row in preventive:
-        counts = by_bus[row["padron"]]
-        result.append(
-            {**row, **counts, "both_overdue": row["overdue"] and counts["overdue_parts"] > 0}
-        )
-    return result
+    return fleet_maintenance_counts(preventive, parts, needs, cases)
 
 
 def _read_movements(session, run, domain, filters, start, end):
@@ -399,19 +349,39 @@ def _read_parts(session, run, filters):
             row["excess"] = (
                 max(0, -(row["remaining"] or 0)) if row["remaining"] is not None else None
             )
-            if matches(row) and (
-                not filters.get("states") or state in filters["states"]
-            ):
+            if matches(row) and (not filters.get("states") or state in filters["states"]):
                 rows.append(row)
     return rows
 
 
-def _read_fleet(session, run, domain, filters, cutoff):
-    matches = _fleet_filter(filters)
+def _fleet_statement(run, domain, filters):
     predicates = [Preventive.calculation_run_id == run.id]
     for field in ("family", "padron"):
         if filters.get(field):
             predicates.append(getattr(Preventive, field).in_(filters[field]))
+    columns = [
+        Preventive.padron,
+        Preventive.family,
+        Preventive.operational_status,
+        Preventive.current_odometer_km,
+        Preventive.last_odometer_date,
+        Preventive.last_maintenance_type,
+        Preventive.last_maintenance_date,
+        Preventive.last_maintenance_odometer_km,
+        Preventive.next_maintenance_type,
+        Preventive.target_odometer_km,
+        Preventive.remaining_km,
+        Preventive.display_state,
+        Preventive.next_maintenance_package["status"].as_string().label("package_status"),
+    ]
+    if domain in ("issues", "package"):
+        columns.append(
+            Preventive.issues if domain == "issues" else Preventive.next_maintenance_package
+        )
+    return select(*columns).where(*predicates)
+
+
+def _fleet_metadata(session, run):
     projection_source = projection_query_origin(session, run.id)
     projections = {
         r["padron"]: r
@@ -428,110 +398,100 @@ def _read_fleet(session, run, domain, filters, cutoff):
             select(ImportedVehicle).where(ImportedVehicle.batch_id == run.batch_id)
         )
     }
-    columns = [
-        Preventive.padron,
-        Preventive.family,
-        Preventive.operational_status,
-        Preventive.current_odometer_km,
-        Preventive.last_odometer_date,
-        Preventive.last_maintenance_type,
-        Preventive.last_maintenance_date,
-        Preventive.last_maintenance_odometer_km,
-        Preventive.next_maintenance_type,
-        Preventive.target_odometer_km,
-        Preventive.remaining_km,
-        Preventive.display_state,
-        Preventive.next_maintenance_package["status"].as_string(),
-    ]
-    if domain in ("issues", "package"):
-        columns.append(
-            Preventive.issues if domain == "issues" else Preventive.next_maintenance_package
-        )
+    return projections, metadata
+
+
+def _fleet_dates(cutoff, forecast, reading):
+    projected = forecast.get("projected_date")
+    days = (date.fromisoformat(projected) - cutoff).days if projected and cutoff else None
+    return {
+        "date": projected,
+        "reading_date": clean(reading),
+        "days": days,
+        "delay_days": max(0, -days) if days is not None else None,
+        "reading_age": (cutoff - reading).days if reading and cutoff else None,
+    }
+
+
+def _fleet_fact(status, forecast, vehicle, domain, cutoff):
+    state_group = filter_state(status.display_state)
+    return dict(
+        padron=status.padron,
+        family=status.family,
+        state=status.operational_status if domain == "fleet" else status.display_state,
+        state_group=state_group,
+        odometer=clean(status.current_odometer_km),
+        last_mp=f"{status.last_maintenance_type} · {status.last_maintenance_date}"
+        if status.last_maintenance_date
+        else status.last_maintenance_type,
+        maintenance=status.next_maintenance_type,
+        target=clean(status.target_odometer_km),
+        remaining=clean(status.remaining_km),
+        excess=max(0, -float(status.remaining_km)) if status.remaining_km is not None else None,
+        daily_average=forecast.get("daily_average_km"),
+        **_fleet_dates(cutoff, forecast, status.last_odometer_date),
+        missing_anchor=not status.last_maintenance_date
+        or status.last_maintenance_odometer_km is None,
+        overdue=state_group == "vencido",
+        evaluable=state_group in ("vencido", "proximo", "al_dia"),
+        plate=getattr(vehicle, "plate", None),
+        brand=getattr(vehicle, "brand", None),
+        fuel=getattr(vehicle, "fuel", None),
+        year=getattr(vehicle, "manufacture_year", None),
+        missing_package=bool(status.next_maintenance_type)
+        and status.package_status not in ("ready", "review"),
+    )
+
+
+def _fleet_rows(status, row, domain, matches):
+    if domain == "issues":
+        for issue in status.issues or []:
+            yield {
+                **row,
+                "issue": issue.get("code", "Sin código"),
+                "reason": issue.get("message", ""),
+            }
+    elif domain == "package":
+        package = status.next_maintenance_package or {}
+        for name in ("changes", "tasks", "pending"):
+            for item in package.get(name, []):
+                part = {
+                    **row,
+                    **{
+                        k: item.get(k)
+                        for k in (
+                            "code",
+                            "description",
+                            "component",
+                            "system",
+                            "quantity",
+                            "unit",
+                        )
+                    },
+                    "kind": name,
+                }
+                if matches(part):
+                    yield part
+    else:
+        yield row
+
+
+def _read_fleet(session, run, domain, filters, cutoff):
+    matches = _fleet_filter(filters)
+    projections, vehicles = _fleet_metadata(session, run)
+    cutoff_day = date.fromisoformat(cutoff) if cutoff else None
+    states = filters.get("states")
     rows = []
-    for values in session.execute(select(*columns).where(*predicates)):
-        (
-            p,
-            family,
-            op,
-            km,
-            reading,
-            last_mp,
-            last_date,
-            anchor,
-            maintenance,
-            target,
-            remaining,
-            state,
-        ) = values[:12]
-        state_group = filter_state(state)
-        forecast, vehicle = projections.get(p, {}), metadata.get(p)
-        projected = forecast.get("projected_date")
-        row = dict(
-            padron=p,
-            family=family,
-            state=op if domain == "fleet" else state,
-            state_group=state_group,
-            date=projected,
-            reading_date=str(reading) if reading else None,
-            odometer=clean(km),
-            last_mp=f"{last_mp} · {last_date}" if last_date else last_mp,
-            maintenance=maintenance,
-            target=clean(target),
-            remaining=clean(remaining),
-            excess=max(0, -float(remaining)) if remaining is not None else None,
-            daily_average=forecast.get("daily_average_km"),
-            days=(date.fromisoformat(projected) - date.fromisoformat(cutoff)).days
-            if projected and cutoff
-            else None,
-            delay_days=max(0, (date.fromisoformat(cutoff) - date.fromisoformat(projected)).days)
-            if projected and cutoff
-            else None,
-            reading_age=(date.fromisoformat(cutoff) - reading).days
-            if reading and cutoff
-            else None,
-            missing_anchor=not last_date or anchor is None,
-            overdue=state_group == "vencido",
-            evaluable=state_group in ("vencido", "proximo", "al_dia"),
-            plate=vehicle.plate if vehicle else None,
-            brand=vehicle.brand if vehicle else None,
-            fuel=vehicle.fuel if vehicle else None,
-            year=vehicle.manufacture_year if vehicle else None,
-            missing_package=bool(maintenance) and values[12] not in ("ready", "review"),
+    for status in session.execute(_fleet_statement(run, domain, filters)):
+        row = _fleet_fact(
+            status,
+            projections.get(status.padron, {}),
+            vehicles.get(status.padron),
+            domain,
+            cutoff_day,
         )
-        if filters.get("states") and str(row["state_group"]) not in filters["states"]:
-            continue
-        if domain == "issues":
-            for issue in values[13] or []:
-                rows.append(
-                    {
-                        **row,
-                        "issue": issue.get("code", "Sin código"),
-                        "reason": issue.get("message", ""),
-                    }
-                )
-        elif domain == "package":
-            package = values[13] or {}
-            for name in ("changes", "tasks", "pending"):
-                for item in package.get(name, []):
-                    part = {
-                        **row,
-                        **{
-                            k: item.get(k)
-                            for k in (
-                                "code",
-                                "description",
-                                "component",
-                                "system",
-                                "quantity",
-                                "unit",
-                            )
-                        },
-                        "kind": name,
-                    }
-                    if matches(part):
-                        rows.append(part)
-        else:
-            rows.append(row)
+        if not states or row["state_group"] in states:
+            rows.extend(_fleet_rows(status, row, domain, matches))
     return rows
 
 
@@ -552,9 +512,7 @@ def _read_projected_demand(session, run, filters):
         or info[1] != "preventive-projection-v2"
         or not session.scalar(
             select(Published.calculation_run_id)
-            .where(
-                Published.calculation_run_id == source, Published.kind == "projection-summary"
-            )
+            .where(Published.calculation_run_id == source, Published.kind == "projection-summary")
             .limit(1)
         )
     ):
