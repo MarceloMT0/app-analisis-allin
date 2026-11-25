@@ -178,6 +178,45 @@ function PickerFilters({
   );
 }
 
+function PickerPageControls({
+  catalog,
+  offset,
+  busy,
+  count,
+  onPage,
+  close,
+}: {
+  catalog: UseQueryResult<FichaComponentPanel>;
+  offset: number;
+  busy: boolean;
+  count: number;
+  onPage: (value: number) => void;
+  close: () => void;
+}) {
+  return (
+    <>
+      <FleetPager
+        limit={criticalPageSize}
+        label="Paginación de componentes críticos"
+        offset={offset}
+        total={catalog.data?.total || 0}
+        busy={busy}
+        onChange={onPage}
+      />
+      <div className="critical-picker-footer">
+        <span role="status">
+          {count === criticalSelectionLimit
+            ? 'Máximo de 20 componentes.'
+            : `${count} de ${criticalSelectionLimit} seleccionados`}
+        </span>
+        <button className="button primary" onClick={close}>
+          Listo
+        </button>
+      </div>
+    </>
+  );
+}
+
 export function FleetCriticalPicker({
   open,
   planned,
@@ -258,24 +297,14 @@ export function FleetCriticalPicker({
             <div ref={items} tabIndex={-1}>
               <PickerItems catalog={catalog} busy={busy} selected={selected} onToggle={onToggle} />
             </div>
-            <FleetPager
-              limit={criticalPageSize}
-              label="Paginación de componentes críticos"
+            <PickerPageControls
+              catalog={catalog}
               offset={offset}
-              total={catalog.data?.total || 0}
               busy={busy}
-              onChange={page}
+              count={selected.length}
+              onPage={page}
+              close={closeAndFocus}
             />
-            <div className="critical-picker-footer">
-              <span role="status">
-                {selected.length === criticalSelectionLimit
-                  ? 'Máximo de 20 componentes.'
-                  : `${selected.length} de ${criticalSelectionLimit} seleccionados`}
-              </span>
-              <button className="button primary" onClick={closeAndFocus}>
-                Listo
-              </button>
-            </div>
           </div>
         </div>
       )}

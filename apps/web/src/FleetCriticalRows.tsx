@@ -47,7 +47,7 @@ function CriticalPieceBalance({ item }: { item: FichaCriticalComponentItem }) {
   );
 }
 
-function CriticalPieceRow({
+function CriticalPieceName({
   item,
   padron,
   descriptions,
@@ -58,8 +58,31 @@ function CriticalPieceRow({
   descriptions: Descriptions;
   busy: boolean;
 }) {
-  const { evidence, distance_km, frequency_km, percent } = item.progress;
+  const { evidence } = item.progress;
   const system = item.system || 'Sin sistema';
+  return (
+    <td>
+      <button
+        className="critical-row-open"
+        aria-label={`Abrir ${item.component} · ${system} del padrón ${padron}`}
+        disabled={busy}
+      >
+        {item.component}
+      </button>
+      <small>{system}</small>
+      {evidence?.codes.map((code) => (
+        <span className="critical-product" key={code}>
+          {descriptions?.[code] || 'Descripción no disponible'}
+        </span>
+      ))}
+      {evidence && <small>{date(evidence.date)}</small>}
+    </td>
+  );
+}
+
+function CriticalPieceRow(props: Parameters<typeof CriticalPieceName>[0]) {
+  const { item, padron, busy } = props;
+  const { distance_km, frequency_km, percent } = item.progress;
   return (
     <tr
       onClick={(event) => {
@@ -77,22 +100,7 @@ function CriticalPieceRow({
         );
       }}
     >
-      <td>
-        <button
-          className="critical-row-open"
-          aria-label={`Abrir ${item.component} · ${system} del padrón ${padron}`}
-          disabled={busy}
-        >
-          {item.component}
-        </button>
-        <small>{system}</small>
-        {evidence?.codes.map((code) => (
-          <span className="critical-product" key={code}>
-            {descriptions?.[code] || 'Descripción no disponible'}
-          </span>
-        ))}
-        {evidence && <small>{date(evidence.date)}</small>}
-      </td>
+      <CriticalPieceName {...props} />
       <td>
         <Badge>{fichaStateLabel(item.state)}</Badge>
       </td>
