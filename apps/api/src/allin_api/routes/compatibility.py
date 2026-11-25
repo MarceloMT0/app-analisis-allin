@@ -499,50 +499,60 @@ def _undeclared_page(session, run, candidate, code, padron, state, offset, limit
     return undefined[offset : offset + limit], len(undefined), counts
 
 
+def _scope_matches(identity, component, system):
+    return (component is None or identity[0] == component) and (
+        system is None or identity[1] == system
+    )
+
+
+def _catalog_identity(item):
+    if item is None:
+        return "", ""
+    return normalized(item.effective_component), normalized(item.effective_system)
+
+
+def _declaration_association(policy, item, subjects):
+    target = _catalog_identity(item)
+    subject = subjects.get(target)
+    return {
+        **policy,
+        "association_conflict": target != (policy["component"], policy["system"]),
+        "target_subject_version": subject.version if subject else None,
+        "target_exclusions": subject.exclusions if subject else [],
+    }
+
+
 def _scoped_declarations(session, batch, catalog, component, system):
     subjects = {
         (row.component, row.system): row for row in session.scalars(select(CompatibilitySubject))
     }
-    policies = []
-    component_key, system_key = normalized(component), normalized(system)
-    declaration_scope = {
-        key: row
-        for key, row in subjects.items()
-        if (not component or key[0] == component_key) and (not system or key[1] == system_key)
-    }
+    component_key = normalized(component) if component else None
+    system_key = normalized(system) if system else None
+    scoped = component_key is not None or system_key is not None
+    matching_subjects = (
+        {row.id for key, row in subjects.items() if _scope_matches(key, component_key, system_key)}
+        if scoped
+        else None
+    )
     declaration_catalog = {
         code: item
         for code, item in catalog.items()
-        if (not component or normalized(item.effective_component) == component_key)
-        and (not system or normalized(item.effective_system) == system_key)
+        if _scope_matches(_catalog_identity(item), component_key, system_key)
     }
     current_codes = set(declaration_catalog) if component else set()
-    for policy in declarations(
+    found = declarations(
         session,
         batch.id,
         catalog=declaration_catalog,
-        subject_ids={row.id for row in declaration_scope.values()} if component or system else None,
-        codes=set(declaration_catalog) if component or system else None,
-    ):
-        item = catalog.get(policy["code"])
-        target = (
-            (normalized(item.effective_component), normalized(item.effective_system))
-            if item
-            else ("", "")
-        )
-        association_conflict = target != (policy["component"], policy["system"])
-        subject = subjects.get(target)
-        policy.update(
-            {
-                "association_conflict": association_conflict,
-                "target_subject_version": subject.version if subject else None,
-                "target_exclusions": subject.exclusions if subject else [],
-            }
-        )
-        if (
-            not component or policy["component"] == component_key or policy["code"] in current_codes
-        ) and (not system or policy["system"] == system_key or policy["code"] in current_codes):
-            policies.append(policy)
+        subject_ids=matching_subjects,
+        codes=set(declaration_catalog) if scoped else None,
+    )
+    policies = [
+        _declaration_association(policy, catalog.get(policy["code"]), subjects)
+        for policy in found
+        if policy["code"] in current_codes
+        or _scope_matches((policy["component"], policy["system"]), component_key, system_key)
+    ]
     return policies, current_codes, declaration_catalog
 
 
