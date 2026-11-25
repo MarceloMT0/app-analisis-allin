@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, Check, GripVertical, LoaderCircle, Plus, Search } from 'lucide-react';
+import { AlertCircle, Check, LoaderCircle, Plus, Search } from 'lucide-react';
 import { api, date, type ControlledComponentDetail, type ControlledComponentPanel } from './api';
 import { DetailTabs, Empty, ErrorBox } from './ui';
 import { WorkspaceEditor, type Change, type Editor } from './WorkspaceComponentEditor';
@@ -12,6 +12,7 @@ import {
   useComponentCompatibility,
 } from './TechnicalCompatibility';
 import { WorkspaceMenu } from './WorkspaceMenu';
+import { WorkspaceCodeTile } from './WorkspaceCodeTile';
 import { OilProposals } from './OilProposals';
 import { WorkspaceFrequencies } from './WorkspaceFrequencies';
 import { WorkspacePlan } from './WorkspacePlan';
@@ -22,6 +23,7 @@ import {
   workspaceApi,
   type WorkspaceCode,
   type WorkspaceData,
+  type WorkspaceInbox,
   type WorkspacePatch,
 } from './componentWorkspaceApi';
 import type { CompatibilityPolicy, ComponentVariant } from './technicalApi';
@@ -123,7 +125,7 @@ export function ComponentWorkspace({
   const knownGroup = data?.group ?? listedGroup;
   const system =
     knownGroup?.system || (knownGroup?.systems.length === 1 ? knownGroup.systems[0] : '') || '';
-  const canReadSettings = !!component && (!!system || knownGroup?.systems.length === 0);
+  const canReadWorkspace = !!component && (!!system || knownGroup?.systems.length === 0);
   const [proposalsOpen, setProposalsOpen] = useState(false);
   useEffect(() => {
     const timer = window.setTimeout(() => setSearch(query), 250);
@@ -157,7 +159,7 @@ export function ComponentWorkspace({
   const workspace = useQuery({
     queryKey: ['component-workspace', component, system, search, inboxView, offset],
     queryFn: ({ signal }) =>
-      workspaceApi<WorkspaceData>(
+      workspaceApi<WorkspaceInbox>(
         '/bandeja?' +
           new URLSearchParams({
             component,
@@ -168,7 +170,7 @@ export function ComponentWorkspace({
           }),
         { signal },
       ),
-    enabled: !!component && !!system,
+    enabled: canReadWorkspace,
     placeholderData: keepPreviousData,
   });
   const settings = useQuery({
@@ -177,7 +179,7 @@ export function ComponentWorkspace({
       workspaceApi<WorkspaceData>('/configuracion?' + new URLSearchParams({ component, system }), {
         signal,
       }),
-    enabled: canReadSettings,
+    enabled: canReadWorkspace,
   });
   const publishedCalculation = settings.data?.publication?.calculation_id;
   useEffect(() => {
@@ -191,12 +193,9 @@ export function ComponentWorkspace({
     [data],
   );
   const policyByCode = useMemo(() => new Map(policies.map((row) => [row.code, row])), [policies]);
-  const configuration = settings.data
-    ? {
-        ...settings.data,
-        ...(workspace.data?.batch_key === settings.data.batch_key ? workspace.data : {}),
-      }
-    : undefined;
+  const configuration = settings.data;
+  const inbox =
+    workspace.data?.batch_key === configuration?.batch_key ? workspace.data : configuration;
   async function refresh(message?: string) {
     await Promise.all(
       [
@@ -269,7 +268,7 @@ export function ComponentWorkspace({
   }
   async function move(id: string, destination: string) {
     if (!data || !configuration) throw new Error('Actualiza el componente antes de mover.');
-    const source = configuration.items.find((row) => row.code === id),
+    const source = inbox?.items.find((row) => row.code === id),
       variant = variants.find((v) => v.id === destination);
     if (destination === 'unclassified')
       return grouped({ codes: data.group.codes.filter((code) => code !== id) });
@@ -326,150 +325,51 @@ export function ComponentWorkspace({
     setFrequencyCode(code);
     setTab('frequencies');
   }
+  function changeCodeActivity(id: string, active: boolean, version: number | null) {
+    command.mutate({
+      run: () =>
+        api('/componentes/' + encodeURIComponent(id) + '/estado', {
+          method: 'PATCH',
+          body: JSON.stringify({ active, expected_version: version, reason: '' }),
+        }),
+      message: active ? 'Código en uso.' : 'Código fuera de uso.',
+    });
+  }
   function codeTile(id: string, source?: WorkspaceCode) {
-    const row = sourceByCode.get(id),
-      item = row?.item,
-      policy = policyByCode.get(id);
-    const tileBusy = busy || (!!source && (workspace.isFetching || workspace.isPlaceholderData));
-    const active = source ? source.is_active : item?.is_active !== false;
-    const description =
-      source?.description || row?.erp_descriptions[0]?.description || item?.erp_name || id;
-    const own =
-      policy?.active &&
-      !policy.inherit_variant &&
-      !policy.inherited_component &&
-      policy.alternatives.length > 0;
+    const row = sourceByCode.get(id);
     return (
-      <article
-        className={`cw-tile ${active ? '' : 'cw-tile-inactive'} ${dragging === id ? 'cw-dragging' : ''}`}
+      <WorkspaceCodeTile
         key={id}
-        data-code={id}
-        draggable={active && !tileBusy}
-        onDragStart={(event) => {
-          event.dataTransfer.setData('application/x-allin-code', id);
-          event.dataTransfer.effectAllowed = 'move';
-          setDragging(id);
-        }}
+        id={id}
+        row={row}
+        source={source}
+        policy={policyByCode.get(id)}
+        variants={variants}
+        tileBusy={busy || (!!source && (workspace.isFetching || workspace.isPlaceholderData))}
+        dragging={dragging === id}
+        ownFrequency={Object.hasOwn(configuration?.settings.code_frequencies ?? {}, id)}
+        onDragStart={() => setDragging(id)}
         onDragEnd={() => {
           setDragging(null);
           setHover('');
         }}
-      >
-        <div className="cw-tile-heading">
-          <GripVertical size={16} className="cw-grip" aria-hidden="true" />
-          <input
-            type="checkbox"
-            checked={active}
-            aria-label={`En uso: ${id}`}
-            disabled={tileBusy}
-            title={active ? 'Desmarcar para dejar fuera de uso' : 'Marcar para reactivar'}
-            onChange={(event) => {
-              const next = event.target.checked;
-              command.mutate({
-                run: () =>
-                  api('/componentes/' + encodeURIComponent(id) + '/estado', {
-                    method: 'PATCH',
-                    body: JSON.stringify({
-                      active: next,
-                      expected_version: source?.activity_version ?? item?.activity_version ?? null,
-                      reason: '',
-                    }),
-                  }),
-                message: next ? 'Código en uso.' : 'Código fuera de uso.',
-              });
-            }}
-          />
-          <div className="cw-tile-identity">
-            <strong>{description}</strong>
-            <small>{id}</small>
-          </div>
-          {!source && (
-            <WorkspaceMenu label={`Opciones de ${id}`}>
-              <button onClick={() => setDialog({ type: 'move', code: id })}>Mover a…</button>
-              <button
-                onClick={() => {
-                  setCompatibilityView('rule');
-                  setCompatibilityCode(id);
-                }}
-              >
-                Compatibilidad…
-              </button>
-              <button onClick={() => editFrequency(id)}>Frecuencia…</button>
-              <button
-                onClick={() => {
-                  setCompatibilityView('vehicles');
-                  setCompatibilityCode(id);
-                }}
-              >
-                Vehículos
-              </button>
-              <button onClick={() => onCode(id)}>Ver detalle</button>
-              <button onClick={() => moveNow(id, 'unclassified')} disabled={tileBusy}>
-                Desasociar
-              </button>
-            </WorkspaceMenu>
-          )}
-        </div>
-        <div className="cw-tags">
-          {!active && <span className="cw-tag cw-out-of-use">Fuera de uso</span>}
-          {policy?.association_conflict ? (
-            <span className="cw-tag cw-out-of-use">Revisar asociación</span>
-          ) : own ? (
-            <span className="cw-tag">Compatibilidad específica</span>
-          ) : null}
-          {configuration && Object.hasOwn(configuration.settings.code_frequencies, id) && (
-            <span className="cw-tag">Frecuencia específica</span>
-          )}
-        </div>
-        {source && active && (
-          <div className="cw-tile-actions">
-            {source.dismissed ? (
-              <button
-                className="button secondary"
-                disabled={tileBusy}
-                onClick={() => configure.mutate({ action: 'dismiss', code: id, dismissed: false })}
-              >
-                Volver a sugerir
-              </button>
-            ) : (
-              <>
-                <div className="cw-quick-actions">
-                  {source.destinations.length ? (
-                    source.destinations.map((destination) => (
-                      <button
-                        className="button secondary"
-                        disabled={tileBusy}
-                        key={destination}
-                        onClick={() => moveNow(id, destination)}
-                      >
-                        {destination === 'component'
-                          ? 'Asociar sin variante'
-                          : 'Asociar a ' +
-                            (variants.find((v) => v.id === destination)?.name ?? 'variante')}
-                      </button>
-                    ))
-                  ) : (
-                    <button
-                      className="button secondary"
-                      disabled={tileBusy}
-                      onClick={() => setDialog({ type: 'move', code: id })}
-                    >
-                      Clasificar…
-                    </button>
-                  )}
-                </div>
-                <button
-                  className="text-button cw-quiet"
-                  disabled={tileBusy}
-                  onClick={() => configure.mutate({ action: 'dismiss', code: id, dismissed: true })}
-                >
-                  Descartar
-                </button>
-              </>
-            )}
-          </div>
-        )}
-      </article>
+        onActivity={(active) =>
+          changeCodeActivity(
+            id,
+            active,
+            source?.activity_version ?? row?.item.activity_version ?? null,
+          )
+        }
+        onMove={(destination) => moveNow(id, destination)}
+        onChooseDestination={() => setDialog({ type: 'move', code: id })}
+        onCompatibility={(view) => {
+          setCompatibilityView(view);
+          setCompatibilityCode(id);
+        }}
+        onFrequency={() => editFrequency(id)}
+        onDetails={() => onCode(id)}
+        onDismiss={(dismissed) => configure.mutate({ action: 'dismiss', code: id, dismissed })}
+      />
     );
   }
   const matches = textSearch(query);
@@ -806,7 +706,7 @@ export function ComponentWorkspace({
                 >
                   <div className="cw-inbox-title">
                     <h3>Sin clasificar</h3>
-                    <span className="cw-caption">{configuration?.counts.all ?? '…'}</span>
+                    <span className="cw-caption">{inbox?.counts.all ?? '…'}</span>
                   </div>
                   <div className="cw-source-tabs">
                     {(['suggested', 'all', 'discarded'] as const).map((view) => (
@@ -819,9 +719,9 @@ export function ComponentWorkspace({
                         }}
                       >
                         {view === 'suggested'
-                          ? `Sugeridos (${configuration?.counts.suggested ?? 0})`
+                          ? `Sugeridos (${inbox?.counts.suggested ?? 0})`
                           : view === 'discarded'
-                            ? `Descartados (${configuration?.counts.discarded ?? 0})`
+                            ? `Descartados (${inbox?.counts.discarded ?? 0})`
                             : 'Todos'}
                       </button>
                     ))}
@@ -844,8 +744,8 @@ export function ComponentWorkspace({
                         Buscando…
                       </span>
                     )}
-                    {configuration?.items.map((row) => codeTile(row.code, row))}
-                    {configuration && !configuration.total && (
+                    {inbox?.items.map((row) => codeTile(row.code, row))}
+                    {inbox && !inbox.total && (
                       <div className="cw-drop-placeholder">
                         {inboxView === 'suggested'
                           ? 'Sin sugerencias'
@@ -866,7 +766,7 @@ export function ComponentWorkspace({
                       </div>
                     )}
                   </div>
-                  {configuration && configuration.total > 25 && (
+                  {inbox && inbox.total > 25 && (
                     <div className="cw-inbox-pager">
                       <button
                         className="text-button"
@@ -876,12 +776,11 @@ export function ComponentWorkspace({
                         Anterior
                       </button>
                       <span className="cw-caption">
-                        {offset + 1}–{Math.min(offset + 25, configuration.total)} de{' '}
-                        {configuration.total}
+                        {offset + 1}–{Math.min(offset + 25, inbox.total)} de {inbox.total}
                       </span>
                       <button
                         className="text-button"
-                        disabled={offset + 25 >= configuration.total || workspace.isFetching}
+                        disabled={offset + 25 >= inbox.total || workspace.isFetching}
                         onClick={() => setOffset(offset + 25)}
                       >
                         Siguiente

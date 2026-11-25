@@ -29,7 +29,15 @@ export interface WorkspaceCode {
   destinations: string[];
   dismissed: boolean;
 }
-export interface WorkspaceData {
+export interface WorkspaceInbox {
+  items: WorkspaceCode[];
+  total: number;
+  counts: { all: number; suggested: number; discarded: number };
+  batch_key: string;
+  offset: number;
+  limit: number;
+}
+export interface WorkspaceData extends WorkspaceInbox {
   tracking?: { enabled: boolean; imported_enabled: boolean; source: 'imported' | 'configuration' };
   publication?: Publication;
   settings: WorkspaceSettings;
@@ -42,12 +50,6 @@ export interface WorkspaceData {
       inherited_origin: string;
     }
   >;
-  items: WorkspaceCode[];
-  total: number;
-  counts: { all: number; suggested: number; discarded: number };
-  batch_key: string;
-  offset: number;
-  limit: number;
 }
 export type WorkspacePatch = {
   action:

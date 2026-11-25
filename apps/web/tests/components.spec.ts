@@ -959,6 +959,59 @@ test('new navigation adapts legacy selections and ignores the retired classic la
   await expect(page.getByRole('dialog', { name: 'ACEITE MOTOR', exact: true })).toHaveCount(0);
 });
 
+test('a component without an assigned system can still read unclassified products', async ({
+  page,
+}) => {
+  const writes = await fixture(page);
+  await page.route('**/preventivos/componentes/agrupados/detalle?*', (route) =>
+    route.fulfill({
+      json: {
+        group: { ...controlledGroup, system: '', systems: [] },
+        codes: [{ item: { ...item, effective_system: '' }, erp_descriptions: [] }],
+        frequencies: [],
+        classification_versions: {},
+        available_families: [],
+        output_quota_policies: [],
+      },
+    }),
+  );
+  await page.route('**/preventivos/componentes/mesa/bandeja?*', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get('system')).toBe('');
+    return route.fulfill({
+      json: {
+        items:
+          params.get('view') === 'all'
+            ? [
+                {
+                  code: 'QA-01.N',
+                  description: 'PRODUCTO SIN CLASIFICAR',
+                  is_active: true,
+                  activity_version: null,
+                  classification_version: null,
+                  policy_version: null,
+                  destinations: [],
+                  dismissed: false,
+                },
+              ]
+            : [],
+        total: 1,
+        counts: { all: 1, suggested: 0, discarded: 0 },
+        offset: 0,
+        limit: 25,
+        batch_key: 'QA',
+      },
+    });
+  });
+  await page.goto(
+    '/app/catalogo/componentes/detalle?entity_component=ACEITE%20MOTOR&entity_system=',
+  );
+  const inbox = page.getByRole('complementary', { name: 'Sin clasificar', exact: true });
+  await inbox.getByRole('button', { name: 'Todos', exact: true }).click();
+  await expect(inbox.getByText('PRODUCTO SIN CLASIFICAR', { exact: true })).toBeVisible();
+  expect(writes).toHaveLength(0);
+});
+
 test('new component page flags mixed systems without exposing a shared editor', async ({
   page,
 }) => {
