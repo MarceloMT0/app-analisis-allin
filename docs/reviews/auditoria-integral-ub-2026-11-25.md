@@ -297,7 +297,8 @@ en `dcd23bc`, Crapper señaló 86 de 2.889 funciones, todas en web.
 De ellas, 82 tienen complejidad ciclomática de al menos 10.
 Mutator inventarió 15.726 candidatos. Las líneas de 7.629 registraron
 ejecución y las de 8.097 siguen sin cobertura registrada. Se
-conservaron las mismas ocho coincidencias de Dryer. La evidencia
+conservaron las mismas ocho coincidencias de Dryer. El inventario
+se reprodujo en `cbe8501` tras actualizar los smoke. La evidencia
 consolidada permanece en `data/local/ub-mode` e incluye un
 inventario por función, cobertura por archivo y resultados dirigidos.
 
@@ -316,6 +317,22 @@ La segunda ejecución completa de Python pasó 1.103 pruebas en
 salud de la sonda nativa ante errores transitorios. Ruff y Alembic
 volvieron a pasar. Se verificó que el diff acumulado conserva las
 migraciones, las referencias legacy y los datos fuera de Git.
+
+Los cinco smoke de la copia activa pasaron después de alinearlos
+con las rutas canónicas. Se comprobaron Programación, Alertas,
+Importaciones, Análisis, Ficha, Catálogo y Compatibilidad con la
+compilación web verificada. Los recorridos permitieron GET y HEAD.
+Compatibilidad permitió también el POST del simulador que calcula
+un resultado sin guardar cambios. Se conservaron los registros y
+las capturas fuera de Git.
+
+En la muestra adicional de 20 mutaciones del lector y los
+editores de Compatibilidad en `3584eb4` se detectaron 11 y
+sobrevivieron nueve. La prueba nueva recorre el catálogo y
+los alias mediante HTTP, verifica la identidad guardada y
+cubre cinco causas distintas de rechazo y el control de versión.
+Las ocho mutaciones dirigidas de esas condiciones quedaron
+detectadas.
 
 ## Correcciones comprobadas
 
