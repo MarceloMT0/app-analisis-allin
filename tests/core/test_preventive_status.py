@@ -63,6 +63,20 @@ def test_latest_reliable_source_date_requires_twenty_records_in_both_sources(
             "CRUCE_POSTERIOR_CORTE",
             10_000,
         ),
+        (
+            [(1, 0), (2, 100)],
+            MaintenanceEvent(date(2026, 1, 1), "MP1", "OT-D", "excel", 1),
+            date(2026, 1, 2),
+            "KM_INVALIDO",
+            0,
+        ),
+        (
+            [(1, 100), (2, -100)],
+            MaintenanceEvent(date(2026, 1, 1), "MP1", "OT-E", "excel", 1),
+            date(2026, 1, 2),
+            "KM_INVALIDO",
+            100,
+        ),
     ],
 )
 def test_preventive_review_preserves_anchor_for_invalid_comparisons(
@@ -85,6 +99,47 @@ def test_preventive_review_preserves_anchor_for_invalid_comparisons(
     assert result.last_maintenance_odometer_km == anchor
     assert result.last_work_order == event.work_order
     assert [reason.code for reason in result.issues] == [issue]
+
+
+def test_positive_equal_kilometres_and_a_seven_day_anchor_remain_valid():
+    result = calculate_preventive_status(
+        padron="500",
+        family="Familia A",
+        operational_status="OPERATIVO",
+        readings=[OdometerReading(date(2026, 1, 1), 1, 1)],
+        maintenance_events=[MaintenanceEvent(date(2026, 1, 8), "MP1", "OT-F", "excel", 1)],
+        plan=_plan(),
+        cutoff_date=date(2026, 1, 8),
+    )
+
+    assert result.base_state == "Al dia"
+    assert result.last_maintenance_odometer_km == result.current_odometer_km == 1
+    assert result.remaining_km == 10_000
+    assert result.issues == ()
+
+
+@pytest.mark.parametrize(
+    "source,message",
+    [
+        ("excel", "No existe kilometraje anterior o igual a la fecha del ultimo MP."),
+        ("app", "Todavia no existe kilometraje importado para la fecha del ultimo MP."),
+    ],
+)
+def test_missing_anchor_explains_the_source_requirements(source, message):
+    result = calculate_preventive_status(
+        padron="500",
+        family="Familia A",
+        operational_status="OPERATIVO",
+        readings=[],
+        maintenance_events=[MaintenanceEvent(date(2026, 1, 2), "MP1", "OT-G", source, 1)],
+        plan=_plan(),
+        cutoff_date=date(2026, 1, 2),
+    )
+
+    assert result.odometer_anchor_date is None
+    assert result.last_maintenance_odometer_km is None
+    assert result.issues[0].code == "KM_ANCLA_NO_DISPONIBLE"
+    assert result.issues[0].message == message
 
 
 def _plan():

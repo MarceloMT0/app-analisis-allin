@@ -322,19 +322,41 @@ def _odometer_at_event(
     return value
 
 
-def _maintenance_anchor(event: MaintenanceEvent, daily_history: list[tuple[date, float]]):
+@dataclass(frozen=True, slots=True)
+class _MaintenanceAnchor:
+    index: int
+    date: date
+    odometer: float
+    source: str
+
+
+def _maintenance_anchor(
+    event: MaintenanceEvent, daily_history: list[tuple[date, float]]
+) -> _MaintenanceAnchor | None:
     index = bisect_right(daily_history, event.performed_on, key=lambda reading: reading[0]) - 1
     if event.source == "app" and event.odometer_km is not None:
-        return index, event.performed_on, float(event.odometer_km), "Registrado en app"
+        return _MaintenanceAnchor(
+            index, event.performed_on, float(event.odometer_km), "Registrado en app"
+        )
     if index < 0:
-        return -1, None, None, None
+        return None
     reading_date, total = daily_history[index]
     gap_days = (event.performed_on - reading_date).days
     if event.source == "app":
         if gap_days:
-            return -1, None, None, None
-        return index, reading_date, total, "Importado para la fecha del MP"
-    return index, reading_date, total, "Exacta" if not gap_days else f"Anterior - {gap_days} dias"
+            return None
+        return _MaintenanceAnchor(index, reading_date, total, "Importado para la fecha del MP")
+    return _MaintenanceAnchor(
+        index, reading_date, total, "Exacta" if not gap_days else f"Anterior - {gap_days} dias"
+    )
+
+
+def _anchor_fields(anchor):
+    return {
+        "last_maintenance_odometer_km": anchor.odometer if anchor is not None else None,
+        "odometer_anchor_date": anchor.date if anchor is not None else None,
+        "odometer_anchor_source": anchor.source if anchor is not None else None,
+    }
 
 
 def overdue_special_progress(result):
@@ -459,16 +481,15 @@ def _special_target_state(remaining, due, daily_history, last_odometer_date, cut
 
 def _special_anchor(event, remaining, daily_history, current_odometer):
     if event is None or not remaining < 0:
-        return None, None, None
-    _, anchor_date, odometer, source = _maintenance_anchor(event, daily_history)
+        return None
+    anchor = _maintenance_anchor(event, daily_history)
     if (
-        anchor_date is not None
-        and odometer is not None
-        and 0 < odometer <= current_odometer
-        and (event.performed_on - anchor_date).days <= 7
+        anchor is not None
+        and 0 < anchor.odometer <= current_odometer
+        and (event.performed_on - anchor.date).days <= 7
     ):
-        return anchor_date, odometer, source
-    return None, None, None
+        return anchor
+    return None
 
 
 def _extraordinary_status(common, daily_history, due, latest_event, cutoff_date):
@@ -480,15 +501,11 @@ def _extraordinary_status(common, daily_history, due, latest_event, cutoff_date)
     base_state, display_state = _vehicle_states(
         common["operational_status"], base_state, display_state
     )
-    anchor_date, anchor_km, anchor_source = _special_anchor(
-        latest_event, remaining, daily_history, current
-    )
+    anchor = _special_anchor(latest_event, remaining, daily_history, current)
     return PreventiveStatus(
         **common,
         **_last_maintenance_fields(latest_event),
-        last_maintenance_odometer_km=anchor_km,
-        odometer_anchor_date=anchor_date,
-        odometer_anchor_source=anchor_source,
+        **_anchor_fields(anchor),
         next_maintenance_type=due.maintenance_type,
         interval_km=None,
         target_odometer_km=due.target_odometer_km,
@@ -525,28 +542,28 @@ def _ordinary_sequence_issues(event, sequence_rule, cutoff_date):
     return issues
 
 
-def _ordinary_anchor_issue(event, anchor_date, anchor_odometer, current_odometer):
-    if anchor_date is None or anchor_odometer is None:
+def _ordinary_anchor_issue(event, anchor, current_odometer):
+    if anchor is None:
         return PreventiveIssue(
             "KM_ANCLA_NO_DISPONIBLE",
             (
                 "Todavia no existe kilometraje importado para la fecha del ultimo MP."
-                if event.source == "app" and event.odometer_km is None
+                if event.source == "app"
                 else "No existe kilometraje anterior o igual a la fecha del ultimo MP."
             ),
         )
-    gap = (event.performed_on - anchor_date).days
+    gap = (event.performed_on - anchor.date).days
     if event.source != "app" and gap > 7:
         return PreventiveIssue(
             "KM_ANCLA_DESACTUALIZADO",
             f"La lectura anterior al ultimo MP tiene {gap} dias de diferencia.",
         )
-    if anchor_odometer <= 0 or current_odometer <= 0:
+    if anchor.odometer <= 0 or current_odometer <= 0:
         return PreventiveIssue(
             "KM_INVALIDO",
             "El kilometraje del ultimo MP o el kilometraje actual no es positivo.",
         )
-    if current_odometer < anchor_odometer:
+    if current_odometer < anchor.odometer:
         return PreventiveIssue(
             "KM_REGRESIVO",
             "El kilometraje actual es menor que el kilometraje registrado en el ultimo MP.",
@@ -600,28 +617,28 @@ def _ordinary_status(common, daily_history, event, sequence_rule, cutoff_date):
         }
     )
     current = common["current_odometer_km"]
-    index, anchor_date, anchor_odometer, anchor_source = _maintenance_anchor(event, daily_history)
-    anchor = {
-        "last_maintenance_odometer_km": anchor_odometer,
-        "odometer_anchor_date": anchor_date,
-        "odometer_anchor_source": anchor_source,
-    }
-    issue = _ordinary_anchor_issue(event, anchor_date, anchor_odometer, current)
+    anchor = _maintenance_anchor(event, daily_history)
+    issue = _ordinary_anchor_issue(event, anchor, current)
     if issue is not None:
         empty = _empty_status(**common, base_state="Revisar", issues=(*issues, issue))
-        return replace(empty, **anchor)
+        return replace(empty, **_anchor_fields(anchor))
 
-    target = anchor_odometer + sequence_rule.interval_km
+    target = anchor.odometer + sequence_rule.interval_km
     remaining = target - current
     base_state, display_state, crossing, remaining = _ordinary_target_state(
-        common, islice(daily_history, index + 1, None), target, remaining, cutoff_date, issues
+        common,
+        islice(daily_history, anchor.index + 1, None),
+        target,
+        remaining,
+        cutoff_date,
+        issues,
     )
     base_state, display_state = _vehicle_states(
         common["operational_status"], base_state, display_state
     )
     return PreventiveStatus(
         **common,
-        **anchor,
+        **_anchor_fields(anchor),
         target_odometer_km=target,
         remaining_km=remaining,
         base_state=base_state,
