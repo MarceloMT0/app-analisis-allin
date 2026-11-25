@@ -12,6 +12,24 @@ from test_compatibility_api import request
 BASE = "/analisis/panel"
 
 
+def test_monthly_summary_can_include_the_last_representable_month(db):
+    factory, _, batch = db
+    identity = seed(factory, batch, 2)
+    with factory.begin() as session:
+        rows = list(
+            session.scalars(select(DerivedAnalysisMovement).order_by(DerivedAnalysisMovement.id))
+        )
+        rows[0].movement_date, rows[0].movement_month = date(9999, 10, 1), "9999-10"
+        rows[1].movement_date, rows[1].movement_month = date(9999, 12, 31), "9999-12"
+    response = request("GET", BASE + "/resumen", params={"calculation_id": str(identity)})
+    assert response.status_code == 200, response.text
+    assert [(p["month"], p["outputs"]) for p in response.json()["evolution"]] == [
+        ("9999-10", 1),
+        ("9999-11", 0),
+        ("9999-12", 1),
+    ]
+
+
 def test_month_gaps_missing_costs_exact_scopes_and_server_top_ten(db):
     factory, _, batch = db
     identity = seed(factory, batch, 28)

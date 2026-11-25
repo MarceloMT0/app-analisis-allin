@@ -10,6 +10,7 @@ from allin_contracts.analysis import (
     AnalysisPanelRanking,
     AnalysisPanelSummary,
 )
+from allin_core.preventive_filters import PreventiveFilterState
 from allin_persistence import DerivedAnalysisMovement as Movement
 from allin_persistence import DerivedHistoricalLifeInterval as Interval
 from allin_persistence import DerivedPreventiveStatus as Preventive
@@ -45,6 +46,19 @@ def context(session, calculation_id):
     return run, dict(calculation_id=run.id, batch_key=batch.batch_key)
 
 
+def _validate_date_range(date_from, date_to):
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(422, "La fecha inicial no puede ser posterior a la final.")
+
+
+def _date_conditions(model, date_from, date_to):
+    _validate_date_range(date_from, date_to)
+    if date_from is not None:
+        yield model.movement_date >= date_from
+    if date_to is not None:
+        yield model.movement_date <= date_to
+
+
 def filters(
     session,
     run,
@@ -57,13 +71,8 @@ def filters(
     condition=None,
     model=Movement,
 ):
-    if date_from and date_to and date_from > date_to:
-        raise HTTPException(422, "La fecha inicial no puede ser posterior a la final.")
-    result = [model.calculation_run_id == product_run_id(session, run.id, "analysis")]
-    if date_from:
-        result.append(model.movement_date >= date_from)
-    if date_to:
-        result.append(model.movement_date <= date_to)
+    dates = list(_date_conditions(model, date_from, date_to))
+    result = [model.calculation_run_id == product_run_id(session, run.id, "analysis"), *dates]
     if family:
         result.append(model.family.in_(family))
     if padron:
@@ -82,6 +91,31 @@ def cost_fields(outputs, cost, priced):
         priced_outputs=int(priced),
         unpriced_outputs=int(outputs - priced),
     )
+
+
+def _monthly_evolution(first, last, date_from, date_to, points):
+    if first is None or last is None:
+        return []
+    start = max(first, date_from or first)
+    end = min(last, date_to or last)
+    if start > end:
+        return []
+    first_month = start.year * 12 + start.month - 1
+    last_month = end.year * 12 + end.month - 1
+    evolution = []
+    for index in range(first_month, last_month + 1):
+        year, month = divmod(index, 12)
+        key = f"{year:04d}-{month + 1:02d}"
+        point = points.get(key)
+        evolution.append(point if point is not None else dict(month=key, **cost_fields(0, 0, 0)))
+    return evolution
+
+
+def _ranked_group(row, dimension):
+    if dimension == "component":
+        return dict(component=row[0], system=row[1], **cost_fields(*row[2:5]))
+    identity = dict(padron=row[0], family=row[-1]) if dimension == "padron" else {dimension: row[0]}
+    return dict(**identity, **cost_fields(*row[1:4]))
 
 
 @router.get("/opciones", response_model=AnalysisPanelOptions)
@@ -272,17 +306,7 @@ def summary(
             source_base
         )
     ).one()
-    evolution = []
-    if first and last:
-        start = max(first, date_from or first)
-        end = min(last, date_to or last)
-        month = date(start.year, start.month, 1)
-        while start <= end and month <= end:
-            key = month.strftime("%Y-%m")
-            evolution.append(points.get(key, dict(month=key, **cost_fields(0, 0, 0))))
-            if month.year == 9999 and month.month == 12:
-                break
-            month = date(month.year + (month.month == 12), month.month % 12 + 1, 1)
+    evolution = _monthly_evolution(first, last, date_from, date_to, points)
     vehicles, codes, orders, latest = session.execute(
         select(
             func.count(func.distinct(func.nullif(Movement.padron, ""))),
@@ -373,20 +397,21 @@ def ranking(
     rows = session.execute(
         grouped.order_by((cost if metric == "cost" else n).desc(), *columns).limit(10)
     ).all()
-    items = []
-    for row in rows:
-        identity = (
-            dict(component=row[0], system=row[1])
-            if dimension == "component"
-            else dict(padron=row[0], family=row[-1])
-            if dimension == "padron"
-            else {dimension: row[0]}
-        )
-        count = 2 if dimension == "component" else 1
-        items.append(dict(**identity, **cost_fields(*row[count : count + 3])))
     return AnalysisPanelRanking(
-        **meta, items=items, unpriced_groups=missing, dimension=dimension, metric=metric
+        **meta,
+        items=[_ranked_group(row, dimension) for row in rows],
+        unpriced_groups=missing,
+        dimension=dimension,
+        metric=metric,
     )
+
+
+def _validate_card_scope(domain, component_scope, system):
+    scope_filter(Movement, component_scope)
+    if domain in ("preventive", "composition") and (component_scope or system is not None):
+        raise HTTPException(
+            422, "Esta tarjeta no admite filtros de componente, sistema o condición."
+        )
 
 
 @router.get("/tarjeta")
@@ -413,24 +438,12 @@ def card(
     run, meta = context(session, calculation_id)
     if horizon not in (30, 60, 90):
         raise HTTPException(422, "El horizonte debe ser 30, 60 o 90 días.")
-    if states and domain == "preventive":
-        from allin_core.preventive_filters import PreventiveFilterState
-
-        if not set(states).issubset({s.value for s in PreventiveFilterState}):
-            raise HTTPException(422, "Estado preventivo inválido.")
-    if condition and domain not in ("historical",):
+    if states and domain == "preventive" and not set(states).issubset(PreventiveFilterState):
+        raise HTTPException(422, "Estado preventivo inválido.")
+    if condition and domain != "historical":
         raise HTTPException(422, "Esta tarjeta no admite condición.")
-    if date_from and date_to and date_from > date_to:
-        raise HTTPException(422, "La fecha inicial no puede ser posterior a la final.")
-    scope_filter(
-        Movement, component_scope
-    )  # Validate even when the domain has no component filter.
-    if domain in ("preventive", "composition") and (
-        component_scope or system is not None or condition
-    ):
-        raise HTTPException(
-            422, "Esta tarjeta no admite filtros de componente, sistema o condición."
-        )
+    _validate_date_range(date_from, date_to)
+    _validate_card_scope(domain, component_scope, system)
     return {
         **meta,
         **aggregate_card(
