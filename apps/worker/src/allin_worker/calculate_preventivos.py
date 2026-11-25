@@ -1311,6 +1311,33 @@ def _demand_plan(phases, projection, rebuild):
     return phases.load("projection", rebuild=lambda: demand_projection(rebuild()))
 
 
+def _calculation_batch(session, batch_id):
+    batch = session.get(ImportBatch, batch_id) if batch_id else _latest_published_batch(session)
+    if batch is None or batch.status not in {"published", "staged"}:
+        raise ValueError("El lote solicitado no existe o no esta publicado.")
+    return batch
+
+
+def _load_order_review_index(batch):
+    from allin_imports.prepared_rows import read_source_index
+
+    entry = batch.manifest.get("review_indexes", {}).get("Salidas")
+    if entry is None:
+        return {}
+    spec = next(spec for spec in PREVENTIVOS_SOURCE_SPECS if spec.alias == "Salidas")
+    return read_source_index(Path(batch.source_path), spec, *entry).get("scopes", {})
+
+
+def _record_calculation_failure(session, run, error):
+    session.rollback()
+    failed_run = session.get(CalculationRun, run.id)
+    if failed_run is not None and failed_run.status == "calculating":
+        failed_run.status = "failed"
+        failed_run.failed_at = datetime.now(UTC)
+        failed_run.error_message = str(error)[:4_000]
+        session.commit()
+
+
 @contextmanager
 def _calculation_session(engine):
     try:
@@ -1331,9 +1358,7 @@ def calculate_preventivos(
     operations_cutoff_at = datetime.now(UTC)
 
     with _calculation_session(engine) as session:
-        batch = session.get(ImportBatch, batch_id) if batch_id else _latest_published_batch(session)
-        if batch is None or batch.status not in {"published", "staged"}:
-            raise ValueError("El lote solicitado no existe o no esta publicado.")
+        batch = _calculation_batch(session, batch_id)
         run = CalculationRun(
             batch_id=batch.id,
             calculation_type=CALCULATION_TYPE,
@@ -1363,16 +1388,7 @@ def calculate_preventivos(
             )
             phases = CachedPhases(session, run, force=force_full)
 
-            def load_order_index():
-                from allin_imports.prepared_rows import read_source_index
-
-                entry = batch.manifest.get("review_indexes", {}).get("Salidas")
-                if entry is None:
-                    return {}
-                spec = next(spec for spec in PREVENTIVOS_SOURCE_SPECS if spec.alias == "Salidas")
-                return read_source_index(Path(batch.source_path), spec, *entry).get("scopes", {})
-
-            reconciliation = OrderReconciliation(phases, load_order_index)
+            reconciliation = OrderReconciliation(phases, lambda: _load_order_review_index(batch))
             sequence_overrides = tuple(
                 CorePlanSequenceOverride(
                     family=row.family,
@@ -1477,15 +1493,11 @@ def calculate_preventivos(
                 cutoff,
             )
 
-            prepared_vehicle_sales = None
-
+            @cache
             def get_vehicle_sales():
-                nonlocal prepared_vehicle_sales
-                if prepared_vehicle_sales is None:
-                    prepared_vehicle_sales = timed_phase("prepare_vehicle_sales")(
-                        prepare_vehicle_sales
-                    )(get_sales(), fleet_identity, cutoff)
-                return prepared_vehicle_sales
+                return timed_phase("prepare_vehicle_sales")(prepare_vehicle_sales)(
+                    get_sales(), fleet_identity, cutoff
+                )
 
             component_context = _prepare_component_events(
                 phases,
@@ -1796,13 +1808,7 @@ def calculate_preventivos(
             phases.metrics["publication"] = {"ms": (perf_counter() - publish_started) * 1000}
             phases.report()
         except Exception as exc:
-            session.rollback()
-            failed_run = session.get(CalculationRun, run.id)
-            if failed_run is not None and failed_run.status == "calculating":
-                failed_run.status = "failed"
-                failed_run.failed_at = datetime.now(UTC)
-                failed_run.error_message = str(exc)[:4_000]
-                session.commit()
+            _record_calculation_failure(session, run, exc)
             raise
         finally:
             if phases is not None:
