@@ -1692,3 +1692,34 @@ test('Flota critical manual limit, empty filters and multi-family reset remain u
     page.getByRole('navigation', { name: 'Paginación de la comparación' }),
   ).toContainText('1–25 de 26');
 });
+
+test('Flota critical does not display a previous cohort while a different family loads', async ({
+  page,
+}) => {
+  await criticalFixture(page);
+  const started = deferResponse(),
+    finish = deferResponse();
+  await page.route('**/ficha/componentes/comparacion?*', async (route) => {
+    if (new URL(route.request().url()).searchParams.get('family') === 'B') {
+      started.resolve();
+      await finish.promise;
+    }
+    await route.fallback();
+  });
+  const selection = JSON.stringify({ component: 'FILTRO', system: 'MOTOR' });
+  const query = new URLSearchParams({ criticalCalculation: partsRun, critical: selection });
+  await page.goto('/app/flota/estado-piezas/criticos?' + query);
+  const initial = page.getByRole('button', { name: 'Padrón QA-001', exact: true });
+  await expect(initial).toBeVisible();
+  try {
+    await page.getByRole('button', { name: 'Familia de la comparación', exact: true }).click();
+    const families = page.getByRole('group', { name: 'Opciones de Familia' });
+    await families.getByRole('checkbox', { name: 'B', exact: true }).check();
+    await started.promise;
+    await expect(initial).toHaveCount(0);
+    await expect(families.getByRole('checkbox', { name: 'A', exact: true })).toBeVisible();
+  } finally {
+    finish.resolve();
+  }
+  await expect(page.getByRole('button', { name: 'Padrón QA-026', exact: true })).toBeVisible();
+});

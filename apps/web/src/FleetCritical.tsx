@@ -10,7 +10,7 @@ import {
   type FichaComponentPanel,
   type FichaCriticalComparison,
 } from './api';
-import { navigate, useLocation, useViewActive } from './navigation';
+import { useLocation, useQueryDraft, useViewActive } from './navigation';
 import { queryParams } from './queryFilters';
 import { searchHint } from './textSearch';
 import { Badge, Empty, ErrorBox } from './ui';
@@ -20,14 +20,23 @@ import { ComponentSheetDetail } from './ComponentEvidence';
 import { PartsLink } from './FleetPartsNavigation';
 import { usePublicationState } from './publicationState';
 import { fichaStateLabel } from './fichaLabels';
+import {
+  criticalComparisonScope,
+  criticalDetailQuery,
+  criticalPageSize as size,
+  type CriticalSelection as Selection,
+  updateCriticalQuery,
+} from './fleetCriticalQuery';
 import './styles/fleet-critical.css';
 
-type Selection = { component: string; system: string };
 const identity = (item: Selection) => JSON.stringify([item.component, item.system]);
-const size = 25;
 const offsetOf = (raw: string | null) =>
   Number.isFinite(Number(raw)) ? Math.max(0, Math.floor(Number(raw))) : 0;
 const km = (value: number | null | undefined) => (value == null ? '—' : `${kilometers(value)} km`);
+function applySearch(value: string) {
+  updateCriticalQuery({ query: value || null, criticalPickerOffset: null }, false);
+}
+
 function selections(values: string[]): Selection[] {
   const result = new Map<string, Selection>();
   for (const raw of values) {
@@ -70,7 +79,7 @@ export default function FleetCritical() {
   const offset = offsetOf(params.get('offset')),
     pickerOffset = offsetOf(params.get('criticalPickerOffset'));
   const expanded = params.getAll('criticalVehicle');
-  const [search, setSearch] = useState(query);
+  const [search, setSearch] = useQueryDraft(query, applySearch);
   const [pickerOpen, setPickerOpen] = useState(false);
   const pickerRoot = useRef<HTMLDivElement>(null);
   const pickerTrigger = useRef<HTMLButtonElement>(null);
@@ -93,34 +102,6 @@ export default function FleetCritical() {
     publication = usePublicationState();
   const resultsStart = useRef<HTMLDivElement>(null),
     pickerStart = useRef<HTMLDivElement>(null);
-  function update(patch: Record<string, string | string[] | null>, reset = true, push = false) {
-    const target = new URL(window.location.href);
-    if (reset)
-      for (const key of [
-        'offset',
-        'criticalVehicle',
-        'criticalPadron',
-        'criticalComponent',
-        'criticalSystem',
-      ])
-        target.searchParams.delete(key);
-    for (const [key, value] of Object.entries(patch)) {
-      target.searchParams.delete(key);
-      if (value != null)
-        for (const entry of Array.isArray(value) ? value : [value])
-          target.searchParams.append(key, entry);
-    }
-    navigate(target.pathname + target.search, false, !push);
-  }
-  useEffect(() => setSearch(query), [query]);
-  useEffect(() => {
-    if (search === query) return;
-    const timer = setTimeout(
-      () => update({ query: search || null, criticalPickerOffset: null }, false),
-      250,
-    );
-    return () => clearTimeout(timer);
-  }, [search, query]);
   const catalog = useQuery({
     queryKey: ['fleet-critical', 'catalog', calculation, query, systems, pickerOffset],
     enabled: !calculation || (pickerOpen && !planned),
@@ -142,47 +123,38 @@ export default function FleetCritical() {
   });
   useEffect(() => {
     if (!calculation && catalog.data?.calculation_id && !catalog.isPlaceholderData)
-      update({ criticalCalculation: catalog.data.calculation_id }, false);
+      updateCriticalQuery({ criticalCalculation: catalog.data.calculation_id }, false);
   }, [calculation, catalog.data?.calculation_id, catalog.isPlaceholderData]);
+  const scope = criticalComparisonScope({
+    calculation,
+    planned,
+    selected,
+    family,
+    operational,
+    sort,
+    states: included,
+  });
   const comparison = useQuery({
-    queryKey: [
-      'fleet-critical',
-      'comparison',
-      calculation,
-      planned,
-      selected,
-      included,
-      family,
-      operational,
-      sort,
-      offset,
-    ],
+    queryKey: ['fleet-critical', 'comparison', calculation, scope, offset],
     enabled: !!calculation && (planned || !!selected.length),
     staleTime: Infinity,
-    queryFn: ({ signal }) => {
-      const request = queryParams({
-        calculation_id: calculation,
-        family,
-        operational_status: operational,
-        sort,
-        offset: String(offset),
-        limit: String(size),
-      });
-      if (planned) request.set('scope', 'preventive_plan');
-      else
-        for (const item of selected) {
-          request.append('component', item.component);
-          request.append('system', item.system);
-        }
-      for (const value of included) request.append('states', value);
-      return appApi<FichaCriticalComparison>('/ficha/componentes/comparacion?' + request, {
-        signal,
-      });
+    queryFn: async ({ signal }) => {
+      const request = new URLSearchParams(scope);
+      request.set('offset', String(offset));
+      request.set('limit', String(size));
+      const data = await appApi<FichaCriticalComparison>(
+        '/ficha/componentes/comparacion?' + request,
+        {
+          signal,
+        },
+      );
+      return { scope, data };
     },
     placeholderData: (previous, prior) =>
       prior?.queryKey[2] === calculation ? previous : undefined,
   });
-  const data = comparison.data,
+  const data = comparison.data?.data,
+    results = comparison.data?.scope === scope ? data : undefined,
     busy = comparison.isFetching || comparison.isPlaceholderData;
   const catalogBusy = catalog.isFetching || catalog.isPlaceholderData || search !== query;
   const latest = publication.data?.publications.preventive_status?.calculation_id;
@@ -192,7 +164,8 @@ export default function FleetCritical() {
       const status = await publication.refetch(),
         id = status.data?.publications.preventive_status?.calculation_id;
       if (!active.current) return;
-      if (id && id !== calculation) update({ criticalCalculation: id, criticalPickerOffset: null });
+      if (id && id !== calculation)
+        updateCriticalQuery({ criticalCalculation: id, criticalPickerOffset: null });
       else await client.invalidateQueries({ queryKey: ['fleet-critical'] });
     } finally {
       setRefreshing(false);
@@ -201,7 +174,7 @@ export default function FleetCritical() {
   function toggle(item: Selection) {
     const exists = selected.some((value) => identity(value) === identity(item));
     if (!exists && selected.length >= 20) return;
-    update({
+    updateCriticalQuery({
       critical: (exists
         ? selected.filter((value) => identity(value) !== identity(item))
         : [...selected, item]
@@ -209,15 +182,13 @@ export default function FleetCritical() {
     });
   }
   function page(value: number, picker = false) {
-    update(
+    updateCriticalQuery(
       picker
         ? { criticalPickerOffset: String(value) }
         : {
             offset: String(value),
             criticalVehicle: null,
-            criticalPadron: null,
-            criticalComponent: null,
-            criticalSystem: null,
+            ...criticalDetailQuery,
           },
       false,
       true,
@@ -228,7 +199,7 @@ export default function FleetCritical() {
       target?.focus({ preventScroll: true });
     });
   }
-  const detailVehicle = data?.items.find(
+  const detailVehicle = results?.items.find(
     (vehicle) => vehicle.padron === params.get('criticalPadron'),
   );
   const detail = detailVehicle?.components.find(
@@ -348,14 +319,17 @@ export default function FleetCritical() {
                         }))}
                         selected={systems}
                         onChange={(value) =>
-                          update({ system: value, criticalPickerOffset: null }, false)
+                          updateCriticalQuery({ system: value, criticalPickerOffset: null }, false)
                         }
                       />
                       <button
                         className="text-button"
                         onClick={() => {
                           setSearch('');
-                          update({ query: null, system: null, criticalPickerOffset: null }, false);
+                          updateCriticalQuery(
+                            { query: null, system: null, criticalPickerOffset: null },
+                            false,
+                          );
                         }}
                       >
                         Limpiar búsqueda
@@ -429,7 +403,7 @@ export default function FleetCritical() {
             value={planned ? 'preventive_plan' : 'manual'}
             onChange={(event) => {
               closePicker();
-              update({
+              updateCriticalQuery({
                 criticalScope: event.target.value === 'preventive_plan' ? 'preventive_plan' : null,
               });
             }}
@@ -478,7 +452,7 @@ export default function FleetCritical() {
               emptyLabel="Todas"
               options={(data?.families || []).map((value) => ({ value, label: value }))}
               selected={family}
-              onChange={(value) => update({ family: value })}
+              onChange={(value) => updateCriticalQuery({ family: value })}
             />
             <MultiSelectFilter
               label="Estado operativo"
@@ -486,14 +460,14 @@ export default function FleetCritical() {
               emptyLabel="Todos"
               options={(data?.operational_statuses || []).map((value) => ({ value, label: value }))}
               selected={operational}
-              onChange={(value) => update({ operationalStatus: value })}
+              onChange={(value) => updateCriticalQuery({ operationalStatus: value })}
             />
             <label>
               Ordenar por
               <select
                 aria-label="Orden de la comparación"
                 value={sort}
-                onChange={(event) => update({ sort: event.target.value })}
+                onChange={(event) => updateCriticalQuery({ sort: event.target.value })}
               >
                 {(
                   data?.sort_options || [{ value: 'priority', label: 'Más componentes vencidos' }]
@@ -507,7 +481,12 @@ export default function FleetCritical() {
             <button
               className="text-button"
               onClick={() =>
-                update({ family: null, operationalStatus: null, sort: null, states: null })
+                updateCriticalQuery({
+                  family: null,
+                  operationalStatus: null,
+                  sort: null,
+                  states: null,
+                })
               }
             >
               Limpiar filtros
@@ -527,7 +506,7 @@ export default function FleetCritical() {
                     const next = included.includes(option.value)
                       ? included.filter((value) => value !== option.value)
                       : [...included, option.value];
-                    if (next.length) update({ states: next });
+                    if (next.length) updateCriticalQuery({ states: next });
                   }}
                 >
                   {option.label}
@@ -541,9 +520,9 @@ export default function FleetCritical() {
           <div ref={resultsStart} tabIndex={-1}>
             {comparison.error ? (
               <ErrorBox error={comparison.error} retry={() => void comparison.refetch()} />
-            ) : comparison.isPending ? (
+            ) : comparison.isPending || (!results && busy) ? (
               <Empty title="Comparando componentes…" />
-            ) : !data?.items.length ? (
+            ) : !results?.items.length ? (
               <Empty title="No hay buses con esta selección" />
             ) : (
               <div className="table-scroll">
@@ -561,7 +540,7 @@ export default function FleetCritical() {
                     </tr>
                   </thead>
                   <tbody>
-                    {data.items.map((vehicle) => {
+                    {results.items.map((vehicle) => {
                       const open = expanded.includes(vehicle.padron);
                       return (
                         <Fragment key={vehicle.padron}>
@@ -572,7 +551,7 @@ export default function FleetCritical() {
                               event.currentTarget
                                 .querySelector('button')
                                 ?.focus({ preventScroll: true });
-                              update(
+                              updateCriticalQuery(
                                 {
                                   criticalVehicle: open
                                     ? expanded.filter((value) => value !== vehicle.padron)
@@ -649,7 +628,7 @@ export default function FleetCritical() {
                             <td colSpan={4}>
                               <div className="critical-bus-actions">
                                 <span>
-                                  {vehicle.matched_count} de {data.selection_count} componentes
+                                  {vehicle.matched_count} de {results.selection_count} componentes
                                   relacionados
                                 </span>
                                 <PartsLink
@@ -685,7 +664,7 @@ export default function FleetCritical() {
                                         event.currentTarget
                                           .querySelector('button')
                                           ?.focus({ preventScroll: true });
-                                        update(
+                                        updateCriticalQuery(
                                           {
                                             criticalPadron: vehicle.padron,
                                             criticalComponent: item.component,
@@ -707,7 +686,7 @@ export default function FleetCritical() {
                                         <small>{item.system || 'Sin sistema'}</small>
                                         {item.progress.evidence?.codes.map((code) => (
                                           <span className="critical-product" key={code}>
-                                            {data.code_descriptions?.[code] ||
+                                            {results.code_descriptions?.[code] ||
                                               'Descripción no disponible'}
                                           </span>
                                         ))}
@@ -763,7 +742,7 @@ export default function FleetCritical() {
             limit={size}
             label="Paginación de la comparación"
             offset={offset}
-            total={data?.total || 0}
+            total={results?.total || 0}
             busy={busy}
             onChange={(value) => page(value)}
           />
@@ -776,9 +755,7 @@ export default function FleetCritical() {
           item={detail}
           calculationId={calculation}
           codeDescriptions={data?.code_descriptions}
-          onClose={() =>
-            update({ criticalPadron: null, criticalComponent: null, criticalSystem: null }, false)
-          }
+          onClose={() => updateCriticalQuery(criticalDetailQuery, false)}
           actions={
             <div className="parts-evidence-actions">
               <PartsLink
