@@ -694,3 +694,31 @@ def test_simultaneous_cold_reads_share_one_source_load(db):
         assert len(statements) == 1
     finally:
         event.remove(engine, "before_cursor_execute", record)
+
+
+def test_distance_read_evaluates_each_complete_bus_once_per_request(db, monkeypatch):
+    from allin_core.liquid_consumption import DailyDistanceIndex
+    from allin_persistence.liquid_distance_cache import DistanceReadCache
+
+    factory, _, batch = db
+    run = setup(factory, batch)
+    cache = DistanceReadCache()
+    vehicles = [{"padron": str(i)} for i in range(1, 5)]
+    end, coverage_start = date(2026, 10, 28), date(2026, 1, 1)
+    original = DailyDistanceIndex.window
+    evaluated = []
+
+    def count(index, end, coverage_start):
+        evaluated.append(len(index.days))
+        return original(index, end, coverage_start)
+
+    monkeypatch.setattr(DailyDistanceIndex, "window", count)
+    with factory() as session:
+        cold = cache.windows(session, run, vehicles, end, coverage_start)
+        cold_count = len(evaluated)
+        evaluated.clear()
+        warm = cache.windows(session, run, vehicles, end, coverage_start)
+
+    assert cold == warm
+    assert all(window["distance_km"] == 15000 for window in warm.values())
+    assert (cold_count, len(evaluated)) == (len(vehicles), len(vehicles))
