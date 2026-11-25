@@ -7,10 +7,10 @@ import {
   useSyncExternalStore,
   type SetStateAction,
 } from 'react';
-import { featureLocation, reorganizedLocation } from './reorganization';
+import { areas, featureLocation, reorganizedLocation } from './reorganization';
 import { hasDrafts, requestNavigation } from './navigationBlocker';
 import { applyViewQuery, type ViewQueryPatch } from './queryFilters';
-export { areas } from './reorganization';
+export { areas };
 
 export const modules = [
   {
@@ -104,16 +104,7 @@ function onPop(event: PopStateEvent) {
     return;
   }
   if (!permittedPop && hasDrafts()) {
-    const delta =
-      typeof event.state?.allinPosition === 'number' ? event.state.allinPosition - position : 0;
-    if (delta) {
-      restoring = { delta };
-      window.history.go(-delta);
-    } else {
-      const target = snapshot();
-      window.history.pushState(previousState, '', previousLocation);
-      requestNavigation(() => commit(target, true));
-    }
+    restoreCurrentEntry(event.state);
     return;
   }
   permittedPop = false;
@@ -121,6 +112,18 @@ function onPop(event: PopStateEvent) {
   previousLocation = snapshot();
   previousState = event.state;
   notify();
+}
+
+function restoreCurrentEntry(state: { allinPosition?: unknown } | null) {
+  const delta = typeof state?.allinPosition === 'number' ? state.allinPosition - position : 0;
+  if (delta) {
+    restoring = { delta };
+    window.history.go(-delta);
+  } else {
+    const target = snapshot();
+    window.history.pushState(previousState, '', previousLocation);
+    requestNavigation(() => commit(target, true));
+  }
 }
 function subscribe(listener: () => void) {
   if (!listeners.size) window.addEventListener('popstate', onPop);
@@ -179,86 +182,151 @@ export function backToQuery(fallback: string) {
   });
 }
 
+type FeatureRoute = ReturnType<typeof featureLocation>;
+type ModuleId = (typeof modules)[number]['id'];
+type ViewId = (typeof modules)[number]['views'][number][0];
+
+const areaViews = new Map(
+  areas.map(({ id, views }) => [
+    id,
+    views
+      .map(([label, href]) => ({ label, url: new URL(href, window.location.origin) }))
+      .sort((left, right) => Number(Boolean(right.url.search)) - Number(Boolean(left.url.search))),
+  ]),
+);
+
+function isHomePath(path: string) {
+  return path === '/' || path === '/app' || path === '/app/';
+}
+
+function fichaEntity(
+  view: ViewId | undefined,
+  segment: string | undefined,
+  params: URLSearchParams,
+) {
+  if (view === 'componentes' && segment === 'detalle') return params.get('entity_component') || '';
+  if (view !== 'vehiculos' || !segment) return '';
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return '';
+  }
+}
+
+function routeEntity(
+  module: ModuleId | undefined,
+  view: ViewId | undefined,
+  detail: string[],
+  params: URLSearchParams,
+) {
+  if (module === 'ficha') return fichaEntity(view, detail[0], params);
+  if (module === 'preventivos' && view !== 'importaciones') return params.get('vehicle') || '';
+  if (module === 'componentes')
+    return params.get('edit_code') || params.get('edit_component') || '';
+  return '';
+}
+
+function validDetailPath(
+  module: ModuleId | undefined,
+  view: ViewId | undefined,
+  detail: string[],
+  params: URLSearchParams,
+) {
+  if (!detail.length) return true;
+  if (module !== 'ficha') return false;
+  if (view === 'vehiculos') return detail.length === 1;
+  return (
+    view === 'componentes' &&
+    detail.join('/') === 'detalle' &&
+    params.has('entity_component') &&
+    params.has('entity_system')
+  );
+}
+
+function areaViewName(area: FeatureRoute['area'], actual: URL) {
+  if (!area) return undefined;
+  const view = actual.searchParams.get('view');
+  return areaViews
+    .get(area.id)
+    ?.find(
+      ({ url }) =>
+        url.pathname === actual.pathname && (!url.search || url.searchParams.get('view') === view),
+    )?.label;
+}
+
+function displayViewName(
+  adapted: FeatureRoute,
+  actual: URL,
+  view: readonly [ViewId, string] | undefined,
+) {
+  if (actual.pathname.startsWith('/app/flota/estado-piezas') && view?.[0] === 'componentes')
+    return 'Estado de piezas';
+  if (adapted.unclassified) return 'Por clasificar';
+  if (adapted.catalogDetail) return 'Componentes';
+  if (adapted.codeDetail) return 'Códigos ERP';
+  return areaViewName(adapted.area, actual) || view?.[1];
+}
+
+function routeListPath(adapted: FeatureRoute, actual: URL) {
+  if (adapted.catalogDetail) return '/app/catalogo/componentes';
+  if (adapted.codeDetail) return '/app/catalogo/codigos';
+  return actual.pathname;
+}
+
+function validEntity(adapted: FeatureRoute, detail: string[], entity: string) {
+  const requiresEntity = adapted.catalogDetail || adapted.codeDetail || detail.length > 0;
+  return !requiresEntity || Boolean(entity);
+}
+
+function matchedView(path: string) {
+  const [root, moduleId, viewId, ...detail] = path.split('/').filter(Boolean);
+  const module = modules.find((item) => item.id === moduleId);
+  const view = module?.views.find((item) => item[0] === viewId);
+  return { root, module, view, detail };
+}
+
+function routeIsValid(
+  url: URL,
+  match: ReturnType<typeof matchedView>,
+  adapted: FeatureRoute,
+  entity: string,
+) {
+  if (isHomePath(url.pathname)) return true;
+  const { root, module, view, detail } = match;
+  return (
+    root === 'app' &&
+    Boolean(module && view) &&
+    validDetailPath(module?.id, view?.[0], detail, url.searchParams) &&
+    validEntity(adapted, detail, entity)
+  );
+}
+
+function viewBase(match: ReturnType<typeof matchedView>) {
+  return match.module && match.view ? `/app/${match.module.id}/${match.view[0]}` : '/app';
+}
+
 export function resolveRoute(location: string) {
   const adapted = featureLocation(location);
   const url = new URL(adapted.location, window.location.origin);
   const actual = new URL(location, window.location.origin);
-  const parts = url.pathname.split('/').filter(Boolean);
-  const home = url.pathname === '/' || url.pathname === '/app' || url.pathname === '/app/';
-  const module = modules.find((item) => item.id === parts[1]);
-  const view = module?.views.find((item) => item[0] === parts[2]);
-  const detail = parts.slice(3);
-  const validDetail =
-    detail.length === 0 ||
-    (module?.id === 'ficha' &&
-      ((view?.[0] === 'vehiculos' && detail.length === 1) ||
-        (view?.[0] === 'componentes' &&
-          detail.join('/') === 'detalle' &&
-          url.searchParams.has('entity_component') &&
-          url.searchParams.has('entity_system'))));
-  let entity = '';
-  try {
-    entity =
-      module?.id === 'ficha' && view?.[0] === 'vehiculos' && detail[0]
-        ? decodeURIComponent(detail[0])
-        : module?.id === 'ficha' && view?.[0] === 'componentes' && detail[0] === 'detalle'
-          ? url.searchParams.get('entity_component') || ''
-          : module?.id === 'preventivos' && view?.[0] !== 'importaciones'
-            ? url.searchParams.get('vehicle') || ''
-            : module?.id === 'componentes'
-              ? url.searchParams.get('edit_code') || url.searchParams.get('edit_component') || ''
-              : '';
-  } catch {
-    /* invalid encoded identifier */
-  }
+  const match = matchedView(url.pathname);
+  const { module, view, detail } = match;
+  const entity = routeEntity(module?.id, view?.[0], detail, url.searchParams);
   return {
-    home,
+    home: isHomePath(url.pathname),
     module,
     view,
     entity,
     params: url.searchParams,
-    base: module && view ? `/app/${module.id}/${view[0]}` : '/app',
+    base: viewBase(match),
     area: adapted.area,
     catalogDetail: adapted.catalogDetail,
     codeDetail: adapted.codeDetail,
     unclassified: adapted.unclassified,
     actualParams: actual.searchParams,
-    listPath: adapted.catalogDetail
-      ? '/app/catalogo/componentes'
-      : adapted.codeDetail
-        ? '/app/catalogo/codigos'
-        : actual.pathname,
-    displayView:
-      actual.pathname.startsWith('/app/flota/estado-piezas') && view?.[0] === 'componentes'
-        ? 'Estado de piezas'
-        : adapted.unclassified
-          ? 'Por clasificar'
-          : adapted.catalogDetail
-            ? 'Componentes'
-            : adapted.codeDetail
-              ? 'Códigos ERP'
-              : [...(adapted.area?.views ?? [])]
-                  .sort(
-                    (left, right) => Number(right[1].includes('?')) - Number(left[1].includes('?')),
-                  )
-                  .find(([, href]) => {
-                    const candidate = new URL(href, window.location.origin);
-                    return (
-                      candidate.pathname === actual.pathname &&
-                      (!candidate.search ||
-                        candidate.searchParams.get('view') === actual.searchParams.get('view'))
-                    );
-                  })?.[0] || view?.[1],
-    valid:
-      home ||
-      (parts[0] === 'app' &&
-        Boolean(
-          module &&
-          view &&
-          validDetail &&
-          (!(adapted.catalogDetail || adapted.codeDetail) || entity),
-        ) &&
-        (!detail.length || Boolean(entity))),
+    listPath: routeListPath(adapted, actual),
+    displayView: displayViewName(adapted, actual, view),
+    valid: routeIsValid(url, match, adapted, entity),
   };
 }
 
@@ -296,8 +364,17 @@ export function catalogQueryLocation(route: ReturnType<typeof resolveRoute>) {
 function viewStorageKey(route: ReturnType<typeof resolveRoute>) {
   return `${route.listPath}:${route.actualParams.get('view') || ''}`;
 }
-function remember() {
-  const route = resolveRoute(snapshot());
+type ResolvedRoute = ReturnType<typeof resolveRoute>;
+
+const listEntityKeys = [
+  'entity_component',
+  'entity_system',
+  'vehicle',
+  'edit_code',
+  'edit_component',
+];
+
+function remember(route = resolveRoute(snapshot())) {
   if (
     !route.module ||
     !route.view ||
@@ -307,11 +384,7 @@ function remember() {
     return;
   const params = new URLSearchParams(window.location.search);
   for (const key of [
-    'entity_component',
-    'entity_system',
-    'vehicle',
-    'edit_code',
-    'edit_component',
+    ...listEntityKeys,
     'reviewCode',
     'reviewIssue',
     'reviewFamily',
@@ -333,55 +406,59 @@ function remember() {
     /* storage can be disabled */
   }
 }
+
+function canKeepCurrentList(current: ResolvedRoute, target: ResolvedRoute) {
+  return (
+    current.base === target.base &&
+    !current.entity &&
+    current.unclassified === target.unclassified &&
+    current.actualParams.get('view') === target.actualParams.get('view')
+  );
+}
+
+function restoreListQuery(url: URL, target: ResolvedRoute) {
+  try {
+    const saved = sessionStorage.getItem(`allin.navigation.v2:${viewStorageKey(target)}`);
+    const current = resolveRoute(snapshot());
+    if (saved !== null) {
+      const explicit = new URLSearchParams(url.search);
+      url.search = saved;
+      explicit.forEach((value, key) => url.searchParams.set(key, value));
+      if (url.pathname === '/app/ficha/vehiculos' && current.base !== url.pathname)
+        url.searchParams.delete('lista');
+    } else if (canKeepCurrentList(current, target)) {
+      const params = new URLSearchParams(window.location.search);
+      listEntityKeys.forEach((key) => params.delete(key));
+      url.search = params.toString();
+    }
+  } catch {
+    /* navigation works without storage */
+  }
+}
+
+function isListEntry(params: URLSearchParams) {
+  return [...params.keys()].every((key) => key === 'view' || key === 'lista');
+}
+
+function leaveView(destination: string, target: ResolvedRoute, replace: boolean) {
+  const path = snapshot();
+  const current = resolveRoute(path);
+  remember(current);
+  const origin = { path, focus: document.activeElement?.id || '' };
+  const carryOrigin = current.catalogDetail && target.catalogDetail;
+  commit(destination, replace, {
+    allinOrigin: carryOrigin ? window.history.state?.allinOrigin : origin,
+    allinFocus: undefined,
+  });
+}
+
 export function navigate(path: string, restore = true, replace = false, force = false) {
   const url = new URL(reorganizedLocation(path), window.location.origin);
   const targetRoute = resolveRoute(url.pathname + url.search);
-  const onlyStructural = [...url.searchParams.keys()].every(
-    (key) => key === 'view' || key === 'lista',
-  );
-  if (restore && (!url.search || onlyStructural)) {
-    try {
-      const saved = sessionStorage.getItem(`allin.navigation.v2:${viewStorageKey(targetRoute)}`);
-      if (saved !== null) {
-        const explicit = new URLSearchParams(url.search);
-        url.search = saved;
-        explicit.forEach((value, key) => url.searchParams.set(key, value));
-        if (
-          url.pathname === '/app/ficha/vehiculos' &&
-          resolveRoute(snapshot()).base !== url.pathname
-        )
-          url.searchParams.delete('lista');
-      } else if (
-        resolveRoute(snapshot()).base === targetRoute.base &&
-        !resolveRoute(snapshot()).entity &&
-        resolveRoute(snapshot()).unclassified === targetRoute.unclassified &&
-        resolveRoute(snapshot()).actualParams.get('view') === targetRoute.actualParams.get('view')
-      ) {
-        const params = new URLSearchParams(window.location.search);
-        for (const key of [
-          'entity_component',
-          'entity_system',
-          'vehicle',
-          'edit_code',
-          'edit_component',
-        ])
-          params.delete(key);
-        url.search = params.toString();
-      }
-    } catch {
-      /* navigation works without storage */
-    }
-  }
-  if (snapshot() === url.pathname + url.search) return;
-  requestNavigation(() => {
-    remember();
-    const origin = { path: snapshot(), focus: document.activeElement?.id || '' };
-    const carryOrigin = resolveRoute(snapshot()).catalogDetail && targetRoute.catalogDetail;
-    commit(url.pathname + url.search, replace, {
-      allinOrigin: carryOrigin ? window.history.state?.allinOrigin : origin,
-      allinFocus: undefined,
-    });
-  }, force);
+  if (restore && isListEntry(url.searchParams)) restoreListQuery(url, targetRoute);
+  const destination = url.pathname + url.search;
+  if (snapshot() !== destination)
+    requestNavigation(() => leaveView(destination, targetRoute, replace), force);
 }
 
 export function clearViewState(keys: string[]) {
@@ -428,27 +505,87 @@ export function useDetailQuery<T extends string | null>(key: string, initial: T,
   ] as const;
 }
 
+function criticalSelection(value: string) {
+  try {
+    const item: { component?: unknown; system?: unknown } | null = JSON.parse(value);
+    return typeof item?.component === 'string' && typeof item.system === 'string'
+      ? [{ component: item.component, system: item.system }]
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function readList(params: URLSearchParams, key: string) {
+  const values = params.getAll(key).filter(Boolean);
+  return key === 'critical' ? values.flatMap(criticalSelection) : values;
+}
+
 function read<T>(params: URLSearchParams, key: string, initial: T): T {
   if (!params.has(key)) return initial;
-  if (Array.isArray(initial)) {
-    const values = params.getAll(key).filter(Boolean);
-    if (key !== 'critical') return values as T;
-    return values.flatMap((value) => {
-      try {
-        const item = JSON.parse(value);
-        return item && typeof item.component === 'string' && typeof item.system === 'string'
-          ? [{ component: item.component, system: item.system }]
-          : [];
-      } catch {
-        return [];
-      }
-    }) as T;
-  }
+  if (Array.isArray(initial)) return readList(params, key) as T;
   if (typeof initial === 'number') {
     const value = Number(params.get(key));
     return (Number.isFinite(value) && value >= 0 ? value : initial) as T;
   }
   return params.get(key) as T;
+}
+
+const navigationEntities = new Set([
+  'vehicle',
+  'edit_code',
+  'edit_component',
+  'compatibilityCode',
+  'frequencyCode',
+  'frequencyFamily',
+]);
+const retainedOffsets = new Set([
+  'offset',
+  'section',
+  'codeTab',
+  'inboxQuery',
+  'inboxView',
+  'inboxOffset',
+]);
+
+function keepsEmptyList<T>(result: T, initial: T) {
+  return Array.isArray(result) && !result.length && Array.isArray(initial) && initial.length > 0;
+}
+
+function writeViewParameter<T>(
+  params: URLSearchParams,
+  key: string,
+  result: T,
+  initial: T,
+  defaults: string,
+) {
+  params.delete(key);
+  if (keepsEmptyList(result, initial)) {
+    params.append(key, '');
+    return;
+  }
+  if (result === null || result === '' || JSON.stringify(result) === defaults) return;
+  const values = Array.isArray(result) ? result : [result];
+  values.forEach((item) =>
+    params.append(key, typeof item === 'object' ? JSON.stringify(item) : String(item)),
+  );
+}
+
+function commitViewParameter<T>(
+  key: string,
+  initial: T,
+  defaults: string,
+  next: SetStateAction<T>,
+) {
+  const url = new URL(window.location.href);
+  const params = url.searchParams;
+  const result =
+    typeof next === 'function' ? (next as (previous: T) => T)(read(params, key, initial)) : next;
+  writeViewParameter(params, key, result, initial, defaults);
+  const entity = navigationEntities.has(key);
+  if (!entity && !retainedOffsets.has(key)) params.delete('offset');
+  if (entity) remember();
+  commit(url.pathname + url.search, !entity);
 }
 
 /** Query state survives reload, browser history and returning to a saved list. */
@@ -457,38 +594,5 @@ export function useViewState<T>(key: string, initial: T): [T, (value: SetStateAc
   const raw = new URL(location, window.location.origin).search;
   const defaults = JSON.stringify(initial);
   const value = useMemo(() => read(new URLSearchParams(raw), key, initial), [raw, key, defaults]);
-  function setValue(next: SetStateAction<T>) {
-    const url = new URL(window.location.href);
-    const previous = read(url.searchParams, key, initial);
-    const result = typeof next === 'function' ? (next as (previous: T) => T)(previous) : next;
-    url.searchParams.delete(key);
-    if (Array.isArray(result) && !result.length && Array.isArray(initial) && initial.length)
-      url.searchParams.append(key, '');
-    else if (result !== null && result !== '' && JSON.stringify(result) !== defaults) {
-      for (const item of Array.isArray(result) ? result : [result])
-        url.searchParams.append(
-          key,
-          typeof item === 'object' ? JSON.stringify(item) : String(item),
-        );
-    }
-    const entity = [
-      'vehicle',
-      'edit_code',
-      'edit_component',
-      'compatibilityCode',
-      'frequencyCode',
-      'frequencyFamily',
-    ].includes(key);
-    if (
-      key !== 'offset' &&
-      !entity &&
-      !['section', 'codeTab', 'inboxQuery', 'inboxView', 'inboxOffset'].includes(key)
-    )
-      url.searchParams.delete('offset');
-    if (entity) {
-      remember();
-      commit(url.pathname + url.search, false);
-    } else commit(url.pathname + url.search, true);
-  }
-  return [value, setValue];
+  return [value, (next) => commitViewParameter(key, initial, defaults, next)];
 }

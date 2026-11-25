@@ -86,6 +86,46 @@ const adapters: [string, string][] = [
   ['/app/datos/importaciones', '/app/preventivos/importaciones'],
   ['/app/alertas/criterios', '/app/alertas/configuracion'],
 ];
+const reverseAdapters = adapters
+  .map(([canonical, feature]) => [feature, canonical] as const)
+  .sort(([left], [right]) => right.length - left.length);
+const canonicalPrefixes = new Set(['/app/flota/vehiculos', '/app/flota/estado-piezas']);
+const featurePrefixes = new Set(['/app/ficha/vehiculos', '/app/ficha/componentes']);
+const outputFilters = [
+  ['family', 'outputsFamily'],
+  ['system', 'outputsSystem'],
+  ['component', 'outputsComponent'],
+  ['padron', 'outputsPadron'],
+  ['dateFrom', 'outputsFrom'],
+  ['dateTo', 'outputsTo'],
+] as const;
+const schedulePath = '/app/mantenimiento/programacion';
+const componentsPath = '/app/catalogo/componentes';
+const codesPath = '/app/catalogo/codigos';
+
+function remapPath(
+  path: string,
+  routes: readonly (readonly [string, string])[],
+  prefixes: ReadonlySet<string>,
+) {
+  const match = routes.find(
+    ([base]) => path === base || (prefixes.has(base) && path.startsWith(base + '/')),
+  );
+  return match ? match[1] + path.slice(match[0].length) : path;
+}
+
+function copyQueryValue(params: URLSearchParams, from: string, to: string) {
+  const value = params.get(from);
+  if (value) params.set(to, value);
+}
+
+function deleteQueryValues(params: URLSearchParams, keys: readonly string[]) {
+  keys.forEach((key) => params.delete(key));
+}
+
+function urlPath(url: URL) {
+  return url.pathname + url.search;
+}
 
 export function isReorganizedPath(path: string) {
   return (
@@ -94,212 +134,209 @@ export function isReorganizedPath(path: string) {
   );
 }
 
-export function featureLocation(location: string) {
-  const url = new URL(location, window.location.origin);
-  const original = url.pathname;
-  let catalogDetail = false,
-    codeDetail = false;
-  if (original === '/app/catalogo/componentes/detalle') {
-    catalogDetail = true;
+function decodedCode(path: string) {
+  try {
+    return decodeURIComponent(path.slice(path.lastIndexOf('/') + 1));
+  } catch {
+    return '';
+  }
+}
+
+function featureDetailPath(url: URL, catalogDetail: boolean, codeDetail: boolean) {
+  if (catalogDetail) {
     url.pathname = '/app/componentes/controlados';
     url.searchParams.set('edit_component', url.searchParams.get('entity_component') || '');
-  } else if (/^\/app\/catalogo\/codigos\/[^/]+$/.test(original)) {
-    codeDetail = true;
+  } else if (codeDetail) {
+    const code = decodedCode(url.pathname);
     url.pathname = '/app/componentes/codigos';
-    try {
-      url.searchParams.set('edit_code', decodeURIComponent(original.split('/').at(-1)!));
-    } catch {
-      url.searchParams.set('edit_code', '');
-    }
-  } else if (original === '/app/datos/salidas') {
+    url.searchParams.set('edit_code', code);
+  } else if (url.pathname === '/app/datos/salidas') {
     url.pathname =
       url.searchParams.get('view') === 'componente'
         ? '/app/analisis/por-componente'
         : '/app/analisis/resumen';
   } else {
-    const match = adapters.find(
-      ([path]) =>
-        original === path ||
-        (original.startsWith(path + '/') &&
-          ['/app/flota/vehiculos', '/app/flota/estado-piezas'].includes(path)),
-    );
-    if (match) url.pathname = match[1] + original.slice(match[0].length);
-    else {
-      const area = areas.find((a) => '/app/' + a.id === original);
-      if (area)
-        return featureLocation(
-          area.href +
-            (url.search ? (area.href.includes('?') ? '&' : '?') + url.search.slice(1) : ''),
-        );
-    }
+    url.pathname = remapPath(url.pathname, adapters, canonicalPrefixes);
   }
+}
+
+function applyCatalogScope(url: URL, original: string) {
   const unclassified = original === '/app/catalogo/por-clasificar';
-  if (original === '/app/catalogo/codigos' && url.searchParams.get('view') === 'revision')
+  if (original === codesPath && url.searchParams.get('view') === 'revision') {
     url.pathname = '/app/componentes/pendientes';
+  }
   if (unclassified) {
     url.searchParams.delete('status');
     url.searchParams.append('status', 'unclassified');
   }
-  const areaId = original === '/app' || original === '/' ? 'inicio' : original.split('/')[2];
+  return unclassified;
+}
+
+function areaEntry(href: string, search: string) {
+  if (!search) return href;
+  return href + (href.includes('?') ? '&' : '?') + search.slice(1);
+}
+
+function activeArea(path: string) {
+  const areaId = path === '/app' || path === '/' ? 'inicio' : path.split('/')[2];
+  return areas.find((area) => area.id === areaId);
+}
+
+export function featureLocation(location: string) {
+  const url = new URL(location, window.location.origin);
+  const original = url.pathname;
+  const area = areas.find((item) => `/app/${item.id}` === original);
+  if (area) return featureLocation(areaEntry(area.href, url.search));
+  const catalogDetail = original === `${componentsPath}/detalle`;
+  const codeDetail = /^\/app\/catalogo\/codigos\/[^/]+$/.test(original);
+  featureDetailPath(url, catalogDetail, codeDetail);
+  const unclassified = applyCatalogScope(url, original);
   return {
-    location: url.pathname + url.search,
-    area: areas.find((a) => a.id === areaId),
+    location: urlPath(url),
+    area: activeArea(original),
     catalogDetail,
     codeDetail,
     unclassified,
   };
 }
 
-export function reorganizedLocation(location: string) {
-  const origin = typeof window === 'undefined' ? 'http://127.0.0.1' : window.location.origin;
-  const url = new URL(location, origin);
-  url.searchParams.delete('layout');
-  // Old bookmarks remain useful, but never mount the retired summary or shell.
-  if (
+function isLegacySummary(url: URL) {
+  return (
     url.pathname === '/app/analisis/resumen' ||
     (url.pathname === '/app/datos/salidas' && url.searchParams.get('view') === 'resumen')
-  ) {
-    const filters = [
-      ['family', 'outputsFamily'],
-      ['system', 'outputsSystem'],
-      ['component', 'outputsComponent'],
-      ['padron', 'outputsPadron'],
-      ['dateFrom', 'outputsFrom'],
-      ['dateTo', 'outputsTo'],
-    ] as const;
-    const scoped = filters.some(([key]) => url.searchParams.has(key));
-    url.searchParams.delete('view');
-    if (scoped) {
-      url.pathname = '/app/datos/salidas';
-      url.searchParams.set('view', 'movimientos');
-      filters.forEach(([key, target]) => {
-        const values = url.searchParams.getAll(key);
-        url.searchParams.delete(key);
-        values.forEach((value) => url.searchParams.append(target, value));
-      });
-      const calculation = url.searchParams.get('analysisCalculation');
-      if (calculation) {
-        url.searchParams.set('outputsCalculation', calculation);
-        url.searchParams.delete('analysisCalculation');
-      }
-    } else {
-      url.pathname = '/app/datos/panel';
-      url.searchParams.set('period', 'all');
-      const metric = url.searchParams.get('rankingMetric');
-      if (metric === 'cost' || metric === 'outputs') {
-        url.searchParams.set('componentMetric', metric);
-        url.searchParams.set('vehicleMetric', metric);
-      }
-    }
-    return url.pathname + url.search;
+  );
+}
+
+function moveOutputFilters(params: URLSearchParams) {
+  for (const [key, target] of outputFilters) {
+    const values = params.getAll(key);
+    params.delete(key);
+    values.forEach((value) => params.append(target, value));
   }
-  if (url.pathname === '/app/preventivos/vehiculos') {
-    // A classic unfiltered query meant all buses, ordered by padrón.
-    if (!url.searchParams.has('states')) url.searchParams.set('states', '');
-    if (!url.searchParams.has('sort')) url.searchParams.set('sort', 'padron_asc');
-    const offset = url.searchParams.get('offset');
-    if (offset) url.searchParams.set('scheduleOffset', offset);
+  const calculation = params.get('analysisCalculation');
+  if (calculation) {
+    params.set('outputsCalculation', calculation);
+    params.delete('analysisCalculation');
   }
-  if (url.pathname === '/app/mantenimiento/programacion/prevision') {
-    url.pathname = '/app/mantenimiento/programacion';
-    const forecastTab = url.searchParams.get('forecastTab');
-    const demandTab = forecastTab !== 'vehicles';
-    url.searchParams.set('scheduleTab', demandTab ? 'demand' : 'buses');
-    const busOffset = url.searchParams.get('offset');
-    if (busOffset) url.searchParams.set('scheduleOffset', busOffset);
-    if (!demandTab) {
-      const view = url.searchParams.get('view');
-      if (view === 'review') url.searchParams.append('states', 'revisar');
-      else url.searchParams.set('schedulePeriod', '90');
-    } else {
-      const offset = url.searchParams.get('demandOffset');
-      if (offset) url.searchParams.set('demandProductOffset', offset);
+}
+
+function relocateSummary(url: URL) {
+  const params = url.searchParams;
+  const scoped = outputFilters.some(([key]) => params.has(key));
+  params.delete('view');
+  if (scoped) {
+    url.pathname = '/app/datos/salidas';
+    params.set('view', 'movimientos');
+    moveOutputFilters(params);
+  } else {
+    url.pathname = '/app/datos/panel';
+    params.set('period', 'all');
+    const metric = params.get('rankingMetric');
+    if (metric === 'cost' || metric === 'outputs') {
+      params.set('componentMetric', metric);
+      params.set('vehicleMetric', metric);
     }
-    for (const key of ['forecastTab', 'view', 'demandOffset', 'offset'])
-      url.searchParams.delete(key);
-    return url.pathname + url.search;
   }
-  if (url.pathname === '/app/proyeccion/preventiva') {
-    url.pathname = '/app/mantenimiento/programacion';
-    const demandTab = url.searchParams.get('forecastTab') === 'demand';
-    url.searchParams.set('scheduleTab', demandTab ? 'demand' : 'buses');
-    const calculation = url.searchParams.get('calculation_id');
-    if (calculation && !url.searchParams.has('scheduleCalculation'))
-      url.searchParams.set('scheduleCalculation', calculation);
-    const view = url.searchParams.get('view');
-    if (!demandTab && view === 'review') {
-      url.searchParams.delete('states');
-      url.searchParams.append('states', 'revisar');
-    } else if (!demandTab && view === 'upcoming') {
-      url.searchParams.set('schedulePeriod', '90');
-      url.searchParams.set('sort', 'projected_date_asc');
-    }
-    if (demandTab) {
-      const offset = url.searchParams.get('demandOffset');
-      if (offset) url.searchParams.set('demandProductOffset', offset);
-      const busOffset = url.searchParams.get('offset');
-      if (busOffset) url.searchParams.set('scheduleOffset', busOffset);
-    } else {
-      const offset = url.searchParams.get('offset');
-      if (offset) url.searchParams.set('scheduleOffset', offset);
-    }
-    for (const key of ['calculation_id', 'view', 'forecastTab', 'demandOffset'])
-      url.searchParams.delete(key);
-    if (demandTab) {
-      url.searchParams.delete('offset');
-    }
-    return url.pathname + url.search;
+}
+
+function setScheduleDefaults(params: URLSearchParams) {
+  if (!params.has('states')) params.set('states', '');
+  if (!params.has('sort')) params.set('sort', 'padron_asc');
+  copyQueryValue(params, 'offset', 'scheduleOffset');
+}
+
+function relocateForecast(url: URL) {
+  url.pathname = schedulePath;
+  const params = url.searchParams;
+  const demandTab = params.get('forecastTab') !== 'vehicles';
+  params.set('scheduleTab', demandTab ? 'demand' : 'buses');
+  copyQueryValue(params, 'offset', 'scheduleOffset');
+  if (demandTab) copyQueryValue(params, 'demandOffset', 'demandProductOffset');
+  else if (params.get('view') === 'review') params.append('states', 'revisar');
+  else params.set('schedulePeriod', '90');
+  deleteQueryValues(params, ['forecastTab', 'view', 'demandOffset', 'offset']);
+}
+
+function applyProjectionView(params: URLSearchParams) {
+  const view = params.get('view');
+  if (view === 'review') {
+    params.delete('states');
+    params.append('states', 'revisar');
+  } else if (view === 'upcoming') {
+    params.set('schedulePeriod', '90');
+    params.set('sort', 'projected_date_asc');
   }
-  // Canonical list bookmarks can also contain the former modal selection keys.
-  if (url.pathname === '/app/catalogo/componentes' && url.searchParams.get('edit_component')) {
-    url.pathname = '/app/catalogo/componentes/detalle';
-    url.searchParams.set('entity_component', url.searchParams.get('edit_component')!);
-    url.searchParams.delete('edit_component');
-  } else if (url.pathname === '/app/catalogo/codigos' && url.searchParams.get('edit_code')) {
-    url.pathname += '/' + encodeURIComponent(url.searchParams.get('edit_code')!);
-    url.searchParams.delete('edit_code');
+}
+
+function relocateProjection(url: URL) {
+  url.pathname = schedulePath;
+  const params = url.searchParams;
+  const demandTab = params.get('forecastTab') === 'demand';
+  params.set('scheduleTab', demandTab ? 'demand' : 'buses');
+  if (!params.has('scheduleCalculation')) {
+    copyQueryValue(params, 'calculation_id', 'scheduleCalculation');
   }
-  if (isReorganizedPath(url.pathname)) return url.pathname + url.search;
+  if (demandTab) copyQueryValue(params, 'demandOffset', 'demandProductOffset');
+  else applyProjectionView(params);
+  copyQueryValue(params, 'offset', 'scheduleOffset');
+  deleteQueryValues(params, ['calculation_id', 'view', 'forecastTab', 'demandOffset']);
+  if (demandTab) params.delete('offset');
+}
+
+function promoteCatalogDetails(url: URL, fromLegacy: boolean) {
+  const params = url.searchParams;
+  const component = (fromLegacy || url.pathname === componentsPath) && params.get('edit_component');
+  if (component) {
+    url.pathname = `${componentsPath}/detalle`;
+    params.set('entity_component', component);
+    params.delete('edit_component');
+    return;
+  }
+  const code = (fromLegacy || url.pathname === codesPath) && params.get('edit_code');
+  if (code) {
+    url.pathname = `${codesPath}/${encodeURIComponent(code)}`;
+    params.delete('edit_code');
+  }
+}
+
+function migrateFeaturePath(url: URL) {
   if (url.pathname === '/app/preventivos/alertas') {
     url.pathname = '/app/alertas/bandeja';
     url.searchParams.set('kind', 'overdue');
     url.searchParams.set('target', 'mp');
-  } else if (
-    url.pathname === '/app/analisis/resumen' ||
-    url.pathname === '/app/analisis/por-componente'
-  ) {
-    url.searchParams.set(
-      'view',
-      url.pathname.endsWith('/por-componente') ? 'componente' : 'resumen',
-    );
+  } else if (url.pathname === '/app/analisis/por-componente') {
     url.pathname = '/app/datos/salidas';
+    url.searchParams.set('view', 'componente');
   } else if (url.pathname === '/app/componentes/pendientes') {
-    url.pathname = '/app/catalogo/codigos';
+    url.pathname = codesPath;
     url.searchParams.set('view', 'revision');
   } else {
-    const match = [...adapters]
-      .sort((a, b) => b[1].length - a[1].length)
-      .find(
-        ([, path]) =>
-          url.pathname === path ||
-          (url.pathname.startsWith(path + '/') &&
-            ['/app/ficha/vehiculos', '/app/ficha/componentes'].includes(path)),
-      );
-    if (match) url.pathname = match[0] + url.pathname.slice(match[1].length);
+    url.pathname = remapPath(url.pathname, reverseAdapters, featurePrefixes);
   }
-  if (url.pathname.startsWith('/app/catalogo/')) {
-    const component = url.searchParams.get('edit_component');
-    const code = url.searchParams.get('edit_code');
-    if (component) {
-      url.pathname = '/app/catalogo/componentes/detalle';
-      url.searchParams.set('entity_component', component);
-      url.searchParams.delete('edit_component');
-    } else if (code) {
-      url.pathname = '/app/catalogo/codigos/' + encodeURIComponent(code);
-      url.searchParams.delete('edit_code');
-    }
+}
+
+export function reorganizedLocation(location: string) {
+  const origin = typeof window === 'undefined' ? 'http://127.0.0.1' : window.location.origin;
+  const url = new URL(location, origin);
+  url.searchParams.delete('layout');
+  if (isLegacySummary(url)) {
+    relocateSummary(url);
+    return urlPath(url);
   }
-  return url.pathname + url.search;
+  if (url.pathname === '/app/preventivos/vehiculos') setScheduleDefaults(url.searchParams);
+  if (url.pathname === `${schedulePath}/prevision`) {
+    relocateForecast(url);
+    return urlPath(url);
+  }
+  if (url.pathname === '/app/proyeccion/preventiva') {
+    relocateProjection(url);
+    return urlPath(url);
+  }
+  promoteCatalogDetails(url, false);
+  if (isReorganizedPath(url.pathname)) return urlPath(url);
+  migrateFeaturePath(url);
+  if (url.pathname.startsWith('/app/catalogo/')) promoteCatalogDetails(url, true);
+  return urlPath(url);
 }
 
 export function classicLocation(location: string) {
