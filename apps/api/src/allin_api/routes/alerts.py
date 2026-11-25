@@ -354,14 +354,18 @@ def _current_settings_simulation(session, actor, body):
     return simulation
 
 
+def _validate_simulation_scope(simulation, subject_id, expected_version):
+    if (
+        simulation.request.get("subject_id") != (str(subject_id) if subject_id else None)
+        or simulation.request.get("expected_version") != expected_version
+    ):
+        raise HTTPException(409, "La previsualización corresponde a otra configuración.")
+
+
 def _confirmed_settings(session, actor, body, subject_id):
     expected = body.thresholds.model_dump(mode="json") if body.thresholds else None
     simulation = _current_settings_simulation(session, actor, body)
-    if (
-        simulation.request.get("subject_id") != (str(subject_id) if subject_id else None)
-        or simulation.request.get("expected_version") != body.expected_version
-    ):
-        raise HTTPException(409, "La previsualización corresponde a otra configuración.")
+    _validate_simulation_scope(simulation, subject_id, body.expected_version)
     if expected is None:
         if not subject_id or not simulation.request.get("restore"):
             raise HTTPException(422, "Solo un componente puede restaurar el valor general.")
