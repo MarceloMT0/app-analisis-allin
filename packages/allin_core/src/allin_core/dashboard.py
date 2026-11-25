@@ -121,35 +121,61 @@ def recurrence(rows):
     return intervals
 
 
+_GROUPED_DIMENSIONS = {
+    "component": ("component", "system"),
+    "padron_component": ("padron", "component", "system"),
+    "code_unit": ("code", "unit"),
+}
+
+
+def _calendar_dimension(raw, field):
+    if not raw:
+        return "Sin fecha"
+    day = date.fromisoformat(str(raw)[:10])
+    if field == "month":
+        return day.strftime("%Y-%m")
+    if field == "week":
+        return str(day - timedelta(days=day.weekday()))
+    return str(day)
+
+
 def dimension(row, field):
     if field in ("month", "week", "day"):
-        raw = row.get("date")
-        if not raw:
-            return "Sin fecha"
-        day = date.fromisoformat(str(raw)[:10])
-        return (
-            day.strftime("%Y-%m")
-            if field == "month"
-            else str(day - timedelta(days=day.weekday()))
-            if field == "week"
-            else str(day)
-        )
-    if field in ("component", "padron_component", "code_unit"):
-        fields = (
-            ("component", "system")
-            if field == "component"
-            else ("padron", "component", "system")
-            if field == "padron_component"
-            else ("code", "unit")
-        )
+        return _calendar_dimension(row.get("date"), field)
+    fields = _GROUPED_DIMENSIONS.get(field)
+    if fields is not None:
         return tuple(str(row.get(k) or "") for k in fields)
-    return str(row.get(field) if row.get(field) is not None else "Sin dato")
+    value = row.get(field)
+    return str(value) if value is not None else "Sin dato"
 
 
 def label(key):
     return (
         " · ".join(v or "Sin sistema" for v in key) if isinstance(key, tuple) else key or "Sin dato"
     )
+
+
+_NUMERIC_MEASURES = {
+    "median": median,
+    "mean": mean,
+    "min": min,
+    "max": max,
+    "q1": lambda v: quantile(v, 0.25),
+    "q3": lambda v: quantile(v, 0.75),
+    "spread": lambda v: quantile(v, 0.75) - quantile(v, 0.25),
+}
+
+
+def _date_measure(rows, field, operation):
+    values = [r[field] for r in rows if r.get(field)]
+    if not values:
+        return None
+    return min(values) if operation == "min" else max(values)
+
+
+def _numeric_measure(rows, field, operation):
+    values = [value for row in rows if finite(value := row.get(field))]
+    return _NUMERIC_MEASURES.get(operation, sum)(values) if values else None
 
 
 def measure(rows, field, operation="sum"):
@@ -160,22 +186,8 @@ def measure(rows, field, operation="sum"):
     if field == "coverage":
         return sum(bool(r.get("evaluated")) for r in rows) / len(rows) * 100 if rows else None
     if field in ("date", "reading_date"):
-        values = [r[field] for r in rows if r.get(field)]
-        return (min(values) if operation == "min" else max(values)) if values else None
-    values = [r.get(field) for r in rows if finite(r.get(field))]
-    if not values:
-        return None
-    if operation in ("median", "mean", "min", "max", "q1", "q3", "spread"):
-        return {
-            "median": median,
-            "mean": mean,
-            "min": min,
-            "max": max,
-            "q1": lambda v: quantile(v, 0.25),
-            "q3": lambda v: quantile(v, 0.75),
-            "spread": lambda v: quantile(v, 0.75) - quantile(v, 0.25),
-        }[operation](values)
-    return sum(values)
+        return _date_measure(rows, field, operation)
+    return _numeric_measure(rows, field, operation)
 
 
 def filtered(rows, spec, filters):
@@ -209,38 +221,57 @@ def filtered(rows, spec, filters):
     ]
 
 
-def _validate_selection(spec, rows, filters, op, field):
-    if spec.get("single") or op == "single":
-        if spec.get("single_case"):
-            if not filters.get("case_id"):
-                raise MissingDashboardFacts(
-                    "Selecciona un caso para consultar su ventana sin sumar episodios superpuestos."
-                )
-        elif len(set(r.get("padron") for r in rows)) != 1:
-            raise MissingDashboardFacts("Selecciona un único padrón en los filtros globales.")
-    if spec.get("single_case") and not filters.get("case_id"):
+def _require_case_selection(filters, single):
+    if filters.get("case_id"):
+        return
+    if single:
         raise MissingDashboardFacts(
-            "Selecciona un caso en los filtros locales; sus ventanas no se suman."
+            "Selecciona un caso para consultar su ventana sin sumar episodios superpuestos."
         )
+    raise MissingDashboardFacts(
+        "Selecciona un caso en los filtros locales; sus ventanas no se suman."
+    )
+
+
+def _validate_selection(spec, rows, filters, op, field):
+    single = spec.get("single") or op == "single"
+    if spec.get("single_case"):
+        _require_case_selection(filters, single)
+    elif single and len({r.get("padron") for r in rows}) != 1:
+        raise MissingDashboardFacts("Selecciona un único padrón en los filtros globales.")
     if field in ("cost", "ot_cost") and spec["domain"] in ("cases", "liquids") and len(rows) > 1:
         raise MissingDashboardFacts(
             "El costo se consulta por caso para no duplicar ventanas superpuestas."
         )
 
 
+def _previous_period(rows, date_from, date_to):
+    if not date_from or not date_to:
+        raise MissingDashboardFacts("Selecciona un período con fechas para compararlo.")
+    begin, end = date.fromisoformat(date_from), date.fromisoformat(date_to)
+    start = str(begin - timedelta(days=(end - begin).days + 1))
+    return [r for r in rows if start <= str(r.get("date", "")) < date_from]
+
+
+def _rows_in_period(rows, date_from, date_to):
+    result = []
+    for row in rows:
+        day = str(row.get("date", ""))
+        if (not date_from or date_from <= day) and (not date_to or day <= date_to):
+            result.append(row)
+    return result
+
+
 def _select_period(spec, rows, op, date_from, date_to):
-    # Comparisons include the immediately preceding equally long calendar-day range.
-    previous = []
-    if op in ("comparison", "variation"):
-        if not date_from or not date_to:
-            raise MissingDashboardFacts("Selecciona un período con fechas para compararlo.")
-        begin, end = date.fromisoformat(date_from), date.fromisoformat(date_to)
-        start = str(begin - timedelta(days=(end - begin).days + 1))
-        previous = [r for r in rows if start <= str(r.get("date", "")) < date_from]
-    if date_from and spec["time"] == "period" and spec["domain"] not in ("cases", "liquids"):
-        rows = [r for r in rows if str(r.get("date", "")) >= date_from]
-    if date_to and spec["time"] == "period" and spec["domain"] not in ("cases", "liquids"):
-        rows = [r for r in rows if str(r.get("date", "")) <= date_to]
+    previous = (
+        _previous_period(rows, date_from, date_to) if op in ("comparison", "variation") else []
+    )
+    if (
+        (date_from or date_to)
+        and spec["time"] == "period"
+        and spec["domain"] not in ("cases", "liquids")
+    ):
+        rows = _rows_in_period(rows, date_from, date_to)
     return rows, previous
 
 
@@ -437,50 +468,51 @@ def _describe_date_scatter(result, rows, field):
     result["x_unit"] = "fecha"
 
 
+def _add_group_dimension(key, value):
+    return (*key, value) if isinstance(key, tuple) else (key, value)
+
+
+def _separate_group_dimensions(field, dim, split_condition):
+    return split_condition and dim != "condition", field == "quantity" and dim != "code_unit"
+
+
 def _group_current_rows(rows, field, dim, split_condition):
     grouped = defaultdict(list)
+    by_condition, by_unit = _separate_group_dimensions(field, dim, split_condition)
     for row in rows:
         key = dimension(row, dim) if dim else "Muestra"
-        if split_condition and dim != "condition":
-            key = (
-                (*key, str(row.get("condition") or "Sin condición"))
-                if isinstance(key, tuple)
-                else (key, str(row.get("condition") or "Sin condición"))
-            )
-        if field == "quantity" and dim != "code_unit":
-            fields = key if isinstance(key, tuple) else (label(key),)
-            key = (*fields, str(row.get("unit") or "Sin unidad"))
+        if by_condition:
+            key = _add_group_dimension(key, str(row.get("condition") or "Sin condición"))
+        if by_unit:
+            key = _add_group_dimension(key or "Sin dato", str(row.get("unit") or "Sin unidad"))
         grouped[key].append(row)
     return grouped
+
+
+def _add_latest_code(item, group, key):
+    latest = max(
+        group,
+        key=lambda row: (
+            str(row.get("date") or ""),
+            str(row.get("work_order") or ""),
+            str(row.get("description") or ""),
+        ),
+        default={},
+    )
+    item.update(
+        code=latest.get("code"), unit=latest.get("unit"), description=latest.get("description")
+    )
+    if latest.get("description"):
+        item["label"] = str(latest["description"]) + " · " + label(key)
 
 
 def _group_summary(group, key, field, op, dim):
     item = dict(label=label(key), value=measure(group, field, op), n=len(group))
     if field == "cost":
-        item.update(
-            priced=sum(r.get("cost") is not None for r in group),
-            unpriced=sum(r.get("cost") is None for r in group),
-        )
+        priced = sum(r.get("cost") is not None for r in group)
+        item.update(priced=priced, unpriced=len(group) - priced)
     if dim in ("code", "code_unit"):
-        latest = (
-            max(
-                group,
-                key=lambda r: (
-                    str(r.get("date") or ""),
-                    str(r.get("work_order") or ""),
-                    str(r.get("description") or ""),
-                ),
-            )
-            if group
-            else {}
-        )
-        item.update(
-            code=latest.get("code"),
-            unit=latest.get("unit"),
-            description=latest.get("description"),
-        )
-        if latest.get("description"):
-            item["label"] = str(latest["description"]) + " · " + label(key)
+        _add_latest_code(item, group, key)
     if dim == "component":
         item.update(component=key[0], system=key[1])
     elif dim == "padron":
@@ -488,17 +520,21 @@ def _group_summary(group, key, field, op, dim):
     return item
 
 
+def _group_range(group, field):
+    values = sorted({r[field] for r in group if finite(r.get(field))})
+    return {
+        "low": values[0] if values else None,
+        "high": values[-1] if values else None,
+        "values": values,
+        "value": values[0] if len(values) == 1 else None,
+    }
+
+
 def _add_group_statistics(item, group, visual, field, op, warnings):
     if visual == "box" or op == "statistics":
         item.update(statistics([r.get(field) for r in group]))
     if op == "range":
-        values = sorted({r[field] for r in group if finite(r.get(field))})
-        item.update(
-            low=min(values) if values else None,
-            high=max(values) if values else None,
-            values=values,
-        )
-        item["value"] = values[0] if len(values) == 1 else None
+        item.update(_group_range(group, field))
     if op == "support":
         # Display the count, not a new unapproved sufficiency threshold.
         item["value"] = len(group)
@@ -634,14 +670,10 @@ def _transform_grouped_values(result, output, op):
     return output
 
 
-def _describe_groups(result, rows, previous, spec, op, split_condition):
-    visual, field = spec["visual"], spec.get("measure", "count")
-    dim, series = spec.get("dimension"), spec.get("series")
+def _group_visual_rows(result, grouped, old_groups, spec, op):
+    visual = spec["visual"]
+    field, dim, series = spec.get("measure", "count"), spec.get("dimension"), spec.get("series")
     warnings = result["warnings"]
-    grouped = _group_current_rows(rows, field, dim, split_condition)
-    old_groups = defaultdict(list)
-    for row in previous:
-        old_groups[dimension(row, dim)].append(row)
     output = []
     for key in sorted(set(grouped) | set(old_groups), key=label):
         group = grouped[key]
@@ -654,9 +686,20 @@ def _describe_groups(result, rows, previous, spec, op, split_condition):
         if visual == "waterfall":
             _compare_group(item, old_groups[key], field)
         output.append(item)
+    return output
+
+
+def _describe_groups(result, rows, previous, spec, op, split_condition):
+    visual, field = spec["visual"], spec.get("measure", "count")
+    dim, series = spec.get("dimension"), spec.get("series")
+    grouped = _group_current_rows(rows, field, dim, split_condition)
+    old_groups = defaultdict(list)
+    for row in previous:
+        old_groups[dimension(row, dim)].append(row)
+    output = _group_visual_rows(result, grouped, old_groups, spec, op)
     _sort_groups(output, dim, op)
     if dim in ("month", "week", "day") and output and not series:
-        output = _fill_empty_periods(output, dim, field, warnings)
+        output = _fill_empty_periods(output, dim, field, result["warnings"])
     result["rows"] = _transform_grouped_values(result, output, op)
     if visual == "scatter":
         result["x_unit"] = UNITS.get(spec.get("x", "count"), "observaciones")

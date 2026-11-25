@@ -513,16 +513,21 @@ def _describe_backing(result, key, needs, support, records, matches):
         _describe_backing_statistics(result, key, support, records)
 
 
-def _select_backing(records, needs, filters, backing_unit):
+def _backing_needs_ids(needs, filters, backing_unit):
     unit = filters.get("unit")
     narrowed = any(filters.get(k) for k in ("origin", "code", "work_order", "query")) or (
         bool(unit) and not backing_unit
     )
+    return {r["support_id"] for r in needs} if narrowed else None
+
+
+def _select_backing(records, needs, filters, backing_unit):
+    unit = filters.get("unit")
+    ids = _backing_needs_ids(needs, filters, backing_unit)
     rows = (r for r in records if r["kind"] == "support")
-    if narrowed:
-        ids = {r["support_id"] for r in needs}
+    if ids is not None:
         rows = (r for r in rows if r["support_id"] in ids)
-    if unit and (backing_unit or not narrowed):
+    if unit and (backing_unit or ids is None):
         rows = (r for r in rows if r["unit"] == unit)
     return list(rows)
 
