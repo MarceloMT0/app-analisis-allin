@@ -52,9 +52,16 @@ pendientes están en la [memoria de rendimiento](../decisions/068-performance-pu
 
 ## Coincidencias en la historia de la base de datos
 
-Por decisión del responsable del proyecto, se conservan estas siete parejas tal
-como se aplicaron. La herramienta compara la estructura de las instrucciones
-y descarta nombres y valores literales al calcular la similitud.
+Se conservan los siete pares por decisión del responsable del proyecto. Cada
+archivo describe un paso para pasar la base de una versión a otra. Se parecen
+porque varias tablas se crean o se retiran con la misma secuencia de operaciones.
+Por ejemplo, las revisiones 0009 y 0010 quitan un índice y una tabla al volver
+atrás, pero cada una actúa sobre su propia tabla. Conservar estos archivos permite
+que una instalación nueva siga los mismos pasos que una instalación anterior.
+La comprobación de duplicados seguirá señalando esos siete parecidos.
+La comparación con el commit inicial confirmó que se conservaron todos los
+archivos de migración. Alembic comprobó el esquema de PostgreSQL local
+y no encontró cambios de estructura pendientes.
 
 | Revisiones de Alembic | Similitud | Qué hace cada revisión |
 | --- | ---: | --- |
