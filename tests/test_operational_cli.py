@@ -5,11 +5,24 @@ import shutil
 import subprocess
 import sys
 from contextlib import nullcontext
+from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 import httpx
 import pytest
+from allin_persistence import (
+    Actor,
+    CalculationRun,
+    CompatibilityPolicy,
+    CompatibilitySubject,
+    DerivedPreventiveStatus,
+    RecalculationJob,
+)
+from allin_persistence.alert_models import AlertTechnicalSnapshot
+from sqlalchemy import event, select
+from sqlalchemy.engine import make_url
 from test_compatibility_api import db as db
 
 
@@ -404,3 +417,150 @@ def test_retirement_cli_archives_before_applying_and_uses_the_same_actor(
             assert result["components_changed"] == 0
     with factory() as session:
         assert command.snapshot(session) == []
+
+
+def test_activate_alerts_keeps_the_lima_cutoff_and_reads_technical_catalog_once(load_cli, db):
+    command = load_cli("activate_operational_alerts")
+    factory, _, batch_id = db
+    now = datetime(2026, 11, 5, 3, 30, tzinfo=UTC)
+    actor_id = uuid4()
+    with factory.begin() as session:
+        editor = Actor(id=uuid4(), display_name="Autor del ejemplo")
+        subject = CompatibilitySubject(component="FILTRO", system="MOTOR")
+        session.add_all([editor, subject])
+        session.flush()
+        session.add(
+            CompatibilityPolicy(
+                code="TEST",
+                subject_id=subject.id,
+                reason="Example",
+                updated_by=editor.id,
+            )
+        )
+        runs = {}
+        for kind in ("preventive_status", "component_compatibility"):
+            run = CalculationRun(
+                batch_id=batch_id,
+                calculation_type=kind,
+                status="published",
+                rules_version="test",
+                operations_cutoff_at=now,
+                published_at=now,
+            )
+            session.add(run)
+            runs[kind] = run
+        session.flush()
+        technical_id = runs["component_compatibility"].id
+        session.add(
+            DerivedPreventiveStatus(
+                batch_id=batch_id,
+                calculation_run_id=runs["preventive_status"].id,
+                padron="1",
+                family="F",
+                operational_status="Operativo",
+                current_odometer_km=0,
+                last_maintenance_type="MP1",
+                next_maintenance_type="MP2",
+                base_state="Al día",
+                display_state="Al día",
+                issues=[],
+                vehicle_component_sheet={"cutoff_date": "2026-10-31"},
+            )
+        )
+
+    catalog_reads = []
+
+    def record_reads(_conn, _cursor, statement, _params, _context, _executemany):
+        if "from technical_values" in statement.lower():
+            catalog_reads.append(statement)
+
+    engine = factory.kw["bind"]
+    event.listen(engine, "before_cursor_execute", record_reads)
+    try:
+        with factory.begin() as session:
+            settings = command.activate(session, actor_id, now=now)
+            assert settings.compatibility_from == date(2026, 11, 5)
+            assert settings.repeated_from == date(2026, 10, 2)
+            assert command.activate(session, actor_id, now=now) is settings
+            snapshot = list(session.scalars(select(AlertTechnicalSnapshot)))
+            assert [(row.source_run_id, row.observed_through) for row in snapshot] == [
+                (technical_id, date(2026, 10, 31))
+            ]
+            assert [row.job_type for row in session.scalars(select(RecalculationJob))] == [
+                "operational_alerts"
+            ]
+    finally:
+        event.remove(engine, "before_cursor_execute", record_reads)
+    assert len(catalog_reads) == 1
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_activate_alerts_cli_commits_only_when_requested(load_cli, monkeypatch, apply):
+    import allin_api.config
+    import allin_api.database
+
+    command = load_cli("activate_operational_alerts")
+    actor = uuid4()
+    actions = []
+    session = SimpleNamespace(
+        bind=SimpleNamespace(url=make_url("postgresql://localhost:5434/allin_analisis")),
+        commit=lambda: actions.append("commit"),
+        rollback=lambda: actions.append("rollback"),
+    )
+
+    def activate(active_session, actor_id):
+        assert active_session is session and actor_id == actor
+        return SimpleNamespace(
+            compatibility_from=date(2026, 11, 5), repeated_from=date(2026, 10, 2)
+        )
+
+    monkeypatch.setattr(command, "activate", activate)
+    monkeypatch.setattr(
+        allin_api.config, "get_settings", lambda: SimpleNamespace(allin_local_user_id=actor)
+    )
+    monkeypatch.setattr(
+        allin_api.database, "get_session_factory", lambda: lambda: nullcontext(session)
+    )
+    monkeypatch.setattr(sys, "argv", ["activate.py", *(["--apply"] if apply else [])])
+    command.main()
+    assert actions == (["commit"] if apply else ["rollback"])
+
+
+def test_office_preparation_requires_maintenance_and_records_the_preserved_release(
+    load_cli, monkeypatch, tmp_path, capsys, db
+):
+    command = load_cli("prepare_version")
+    factory, url, _ = db
+    root = tmp_path / "office"
+    release = root / "releases/1.2.0"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "prepare_version.py",
+            "--root",
+            str(root),
+            "--release",
+            str(release),
+            "--version",
+            "1.2.0",
+            "--preserve-data",
+        ],
+    )
+    monkeypatch.setattr(command, "get_settings", lambda: SimpleNamespace(database_url=url))
+    monkeypatch.setattr(command, "build_engine", lambda _: factory.kw["bind"])
+    with pytest.raises(RuntimeError, match="mantenimiento activo"):
+        command.main()
+
+    (root / "shared/logs").mkdir(parents=True)
+    (root / "shared/maintenance.json").write_text("{}", encoding="utf-8")
+    command.main()
+    report = json.loads(
+        (root / "shared/logs/release-1.2.0-preparation.json").read_text(encoding="utf-8")
+    )
+    assert report["status"] == "prepared"
+    assert report["business_configuration"] == "preserved"
+    assert report["changes"] == []
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["job_id"] == report["job_id"]
+    assert "changes" not in printed
