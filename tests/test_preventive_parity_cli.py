@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -92,3 +93,58 @@ def test_parity_reports_differences_and_missing_vehicles(parity_command):
         {"padron": "805", "field": "ESTADO", "excel": "Revisar", "app": "Vencido"},
         {"padron": "805", "field": "ALERTA", "excel": "", "app": "Revisar kilometraje"},
     ]
+
+
+def test_next_mp_parity_pins_preventive_publication_after_alerts(db, tmp_path, monkeypatch, capsys):
+    from datetime import timedelta
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import check_next_mp_parity as command
+
+    factory, url, batch = db
+    now = datetime.now(UTC)
+    with factory.begin() as session:
+        for index, kind in enumerate(("preventive_status", "operational_alerts")):
+            run = CalculationRun(
+                batch_id=batch,
+                calculation_type=kind,
+                status="published",
+                rules_version="qa",
+                operations_cutoff_at=now,
+                published_at=now + timedelta(seconds=index),
+            )
+            session.add(run)
+            session.flush()
+            if kind == "preventive_status":
+                expected_id = str(run.id)
+                session.add(
+                    DerivedPreventiveStatus(
+                        calculation_run_id=run.id,
+                        batch_id=batch,
+                        padron="805",
+                        family="QA",
+                        operational_status="Operativo",
+                        current_odometer_km=50000,
+                        last_maintenance_type="MP1",
+                        next_maintenance_type="MP2",
+                        base_state="Vencido",
+                        display_state="Vencido",
+                        issues=[],
+                        next_maintenance_package={"changes": [], "tasks": [], "pending": []},
+                    )
+                )
+    reference_file = tmp_path / "reference.py"
+    reference_file.write_text("# synthetic reference", encoding="utf-8")
+    monkeypatch.setattr(command, "LEGACY_PATH", reference_file)
+    monkeypatch.setattr(command, "get_settings", lambda: SimpleNamespace(database_url=url))
+    monkeypatch.setattr(
+        command,
+        "load_reference",
+        lambda: SimpleNamespace(
+            build_preventive_tracking=lambda *args, **kwargs: {"Seguimiento Padron": [[], []]}
+        ),
+    )
+    command.main()
+    report = json.loads(capsys.readouterr().out)
+    assert report["calculation_id"] == expected_id
+    assert report["vehicles"] == 1
