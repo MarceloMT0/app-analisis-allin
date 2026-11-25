@@ -324,130 +324,126 @@ export const hasTopFilter = (id: Kind) =>
   ['bars', 'grouped', 'stacked', 'coverage', 'pareto', 'waterfall', 'diverging', 'line'].includes(
     catalog[id].visual || '',
   );
+export const hasProjectionScope = (id: Kind) =>
+  ['projection', 'demand', 'historical_demand', 'cross', 'cross_parts'].includes(sourceOf(id));
+
+export const hasCaseFilters = (id: Kind) => ['repeated', 'cases', 'liquids'].includes(sourceOf(id));
+
 const states = ['vencido', 'proximo', 'revisar', 'al_dia', 'sin_plan', 'sin_registro'];
+
+type FilterRule = {
+  error: string;
+  accepts: (id: Kind, value: unknown) => boolean;
+};
+
+function textWithin(value: unknown, limit: number): value is string {
+  return typeof value === 'string' && value.length <= limit;
+}
+
+function stringList(value: unknown, limit: number): value is string[] {
+  return Array.isArray(value) && value.every((item) => textWithin(item, limit));
+}
+
+function canFilterComponent(id: Kind, value: unknown) {
+  if (!hasComponent(id) || typeof value !== 'string') return false;
+  const pair: unknown = JSON.parse(value);
+  return stringList(pair, 300) && pair.length === 2 && pair[0].trim().length > 0;
+}
+
+function canFilterStates(id: Kind, value: unknown) {
+  if (!stringList(value, 100)) return false;
+  const source = sourceOf(id);
+  return (
+    source === 'parts' ||
+    (source === 'preventive' && value.every((state) => states.includes(state)))
+  );
+}
+
+function integerFilter(min: number, max: number): FilterRule {
+  return {
+    error: 'Página o caso inválido',
+    accepts: (id, value) =>
+      extended(id) &&
+      typeof value === 'number' &&
+      Number.isSafeInteger(value) &&
+      value >= min &&
+      value <= max,
+  };
+}
+
+const caseFilter: FilterRule = {
+  error: 'Tipo de caso inválido',
+  accepts: (id, value) => hasCaseFilters(id) && stringList(value, 100),
+};
+
+const searchFilter: FilterRule = {
+  error: 'Búsqueda inválida',
+  accepts: (id, value) => extended(id) && textWithin(value, 200),
+};
+
+const filterRules: Record<keyof CardFilter, FilterRule> = {
+  componentScope: { error: 'Componente inválido', accepts: canFilterComponent },
+  system: {
+    error: 'Sistema inválido',
+    accepts: (id, value) => hasComponent(id) && textWithin(value, 300),
+  },
+  condition: {
+    error: 'Condición inválida',
+    accepts: (id, value) => hasCondition(id) && textWithin(value, 100),
+  },
+  states: { error: 'Estado inválido', accepts: canFilterStates },
+  horizon: {
+    error: 'Horizonte inválido',
+    accepts: (id, value) =>
+      hasProjectionScope(id) && typeof value === 'number' && [30, 60, 90].includes(value),
+  },
+  unit: {
+    error: 'Unidad inválida',
+    accepts: (id, value) => hasUnit(id) && textWithin(value, 50),
+  },
+  origin: {
+    error: 'Origen inválido',
+    accepts: (id, value) =>
+      hasProjectionScope(id) &&
+      typeof value === 'string' &&
+      ['padron', 'flota', 'unresolved'].includes(value),
+  },
+  maintenance: {
+    error: 'MP inválido',
+    accepts: (id, value) => hasMaintenance(id) && textWithin(value, 200),
+  },
+  caseTypes: caseFilter,
+  severities: caseFilter,
+  offset: integerFilter(0, 1_000_000),
+  top: integerFilter(5, 30),
+  caseId: integerFilter(1, 1_000_000),
+  code: searchFilter,
+  workOrder: searchFilter,
+  query: searchFilter,
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validateCardFilter(id: Kind, input: Record<string, unknown>): CardFilter {
+  for (const [field, value] of Object.entries(input)) {
+    if (!Object.hasOwn(filterRules, field)) throw Error('Filtro inválido');
+    const rule = filterRules[field as keyof CardFilter];
+    if (!rule.accepts(id, value)) throw Error(rule.error);
+  }
+  return input as CardFilter;
+}
+
 export function parseCardFilters(raw: string | null): CardFilters {
   if (!raw) return {};
-  const value = JSON.parse(raw);
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('Filtros inválidos');
+  const value: unknown = JSON.parse(raw);
+  if (!isRecord(value)) throw Error('Filtros inválidos');
   const result: CardFilters = {};
   for (const [key, input] of Object.entries(value)) {
-    if (!kinds.includes(key as Kind) || !input || typeof input !== 'object' || Array.isArray(input))
-      throw Error('Tarjeta inválida');
-    const id = key as Kind,
-      filter = input as CardFilter;
-    if (
-      Object.keys(filter).some(
-        (k) =>
-          ![
-            'componentScope',
-            'system',
-            'condition',
-            'states',
-            'horizon',
-            'unit',
-            'origin',
-            'caseTypes',
-            'severities',
-            'offset',
-            'top',
-            'caseId',
-            'code',
-            'workOrder',
-            'query',
-            'maintenance',
-          ].includes(k),
-      )
-    )
-      throw Error('Filtro inválido');
-    if (filter.componentScope !== undefined) {
-      const pair = JSON.parse(filter.componentScope);
-      if (
-        !hasComponent(id) ||
-        !Array.isArray(pair) ||
-        pair.length !== 2 ||
-        pair.some((v) => typeof v !== 'string' || v.length > 300) ||
-        !pair[0].trim()
-      )
-        throw Error('Componente inválido');
-    }
-    if (
-      filter.system !== undefined &&
-      (!hasComponent(id) || typeof filter.system !== 'string' || filter.system.length > 300)
-    )
-      throw Error('Sistema inválido');
-    if (
-      filter.condition !== undefined &&
-      (!hasCondition(id) || typeof filter.condition !== 'string' || filter.condition.length > 100)
-    )
-      throw Error('Condición inválida');
-    if (
-      filter.states !== undefined &&
-      (!['preventive', 'parts'].includes(sourceOf(id)) ||
-        !Array.isArray(filter.states) ||
-        filter.states.some(
-          (s) =>
-            typeof s !== 'string' ||
-            s.length > 100 ||
-            (sourceOf(id) === 'preventive' && !states.includes(s)),
-        ))
-    )
-      throw Error('Estado inválido');
-    if (
-      filter.horizon !== undefined &&
-      (!['projection', 'demand', 'historical_demand', 'cross', 'cross_parts'].includes(
-        sourceOf(id),
-      ) ||
-        ![30, 60, 90].includes(filter.horizon))
-    )
-      throw Error('Horizonte inválido');
-    if (
-      filter.unit !== undefined &&
-      (!hasUnit(id) || typeof filter.unit !== 'string' || filter.unit.length > 50)
-    )
-      throw Error('Unidad inválida');
-    if (
-      filter.maintenance !== undefined &&
-      (!hasMaintenance(id) ||
-        typeof filter.maintenance !== 'string' ||
-        filter.maintenance.length > 200)
-    )
-      throw Error('MP inválido');
-    if (
-      filter.origin !== undefined &&
-      (!['projection', 'demand', 'historical_demand', 'cross', 'cross_parts'].includes(
-        sourceOf(id),
-      ) ||
-        !['padron', 'flota', 'unresolved'].includes(filter.origin))
-    )
-      throw Error('Origen inválido');
-    for (const key of ['caseTypes', 'severities'] as const) {
-      if (
-        filter[key] !== undefined &&
-        (!['repeated', 'cases', 'liquids'].includes(sourceOf(id)) ||
-          !Array.isArray(filter[key]) ||
-          filter[key]!.some((s) => typeof s !== 'string' || s.length > 100))
-      )
-        throw Error('Tipo de caso inválido');
-    }
-    for (const key of ['offset', 'top', 'caseId'] as const) {
-      const n = filter[key];
-      if (
-        n !== undefined &&
-        (!extended(id) ||
-          !Number.isSafeInteger(n) ||
-          n < (key === 'offset' ? 0 : key === 'top' ? 5 : 1) ||
-          n > (key === 'top' ? 30 : 1000000))
-      )
-        throw Error('Página o caso inválido');
-    }
-    for (const key of ['code', 'workOrder', 'query'] as const) {
-      if (
-        filter[key] !== undefined &&
-        (!extended(id) || typeof filter[key] !== 'string' || filter[key]!.length > 200)
-      )
-        throw Error('Búsqueda inválida');
-    }
-    result[id] = filter;
+    if (!Object.hasOwn(catalog, key) || !isRecord(input)) throw Error('Tarjeta inválida');
+    const id = key as Kind;
+    result[id] = validateCardFilter(id, input);
   }
   return result;
 }

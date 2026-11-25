@@ -5,8 +5,10 @@ import type { DashboardContext } from './AnalysisDashboardCard';
 import {
   catalog,
   extended,
+  hasCaseFilters,
   hasComponent,
   hasCondition,
+  hasProjectionScope,
   sourceOf,
   stateOptions,
   type CardFilter,
@@ -128,7 +130,7 @@ export function DashboardCardFilterFields({
           onChange={(states) => change({ states })}
         />
       )}
-      {['repeated', 'cases', 'liquids'].includes(source) && (
+      {hasCaseFilters(id) && (
         <>
           <MultiSelectFilter
             label="Tipo de caso"
@@ -146,7 +148,7 @@ export function DashboardCardFilterFields({
           />
         </>
       )}
-      {['projection', 'demand', 'historical_demand', 'cross', 'cross_parts'].includes(source) && (
+      {hasProjectionScope(id) && (
         <>
           <label>
             Horizonte
