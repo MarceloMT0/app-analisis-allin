@@ -70,6 +70,40 @@ def test_independent_policy_requires_compatibility_for_every_code():
         )
 
 
+def test_nonfinite_plan_frequency_is_a_gap_instead_of_a_seed():
+    plan = PlanSourceRow(
+        2,
+        {
+            "FAMILIA": "QA",
+            "CODIGO_PRODUCTO": "ALT.N",
+            "TIPOS_ACTIVIDAD": "CAMBIO",
+            "ACTIVO_PLAN": "SI",
+            "FRECUENCIA_KM": "Infinity",
+        },
+    )
+    master = PlanSourceRow(
+        3,
+        {
+            "Codigo Producto": "ALT.N",
+            "Componente Controlado": "Alternador",
+            "Sistema": "Eléctrico",
+            "Activo en Ficha": "SI",
+        },
+    )
+    assert infer_plan_component_frequencies([plan], [master]) == ()
+    result = build_component_catalog([plan], [master])[0]
+    assert result.frequency_km is None
+    assert [issue.kind for issue in result.observations] == ["frequency_missing"]
+
+
+@pytest.mark.parametrize("frequency", [float("inf"), float("nan")])
+def test_nonfinite_current_frequency_is_rejected(frequency):
+    with pytest.raises(ComponentOverrideConflict, match="kilómetros mayores que cero"):
+        apply_component_overrides(
+            [], [], frequencies=[ComponentFrequencyOverride("Alternador", "QA", frequency)]
+        )
+
+
 @pytest.mark.parametrize(
     ("options", "expected"),
     [

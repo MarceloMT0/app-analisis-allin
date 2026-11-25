@@ -14,6 +14,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import date
 from itertools import groupby
+from math import isfinite
 from operator import itemgetter
 from typing import Any
 
@@ -313,7 +314,7 @@ def _plan_change_frequencies(rows):
         code = upper_key(row.get("CODIGO_PRODUCTO"))
         frequency = num(row.get("FRECUENCIA_KM"))
         if family and code:
-            yield family, code, frequency if frequency > 0 else None
+            yield family, code, frequency if isfinite(frequency) and frequency > 0 else None
 
 
 def _uniform_component_frequency(values):
@@ -371,11 +372,12 @@ def resolve_component_frequency(
 
 
 def _master_record(source):
+    frequency = num(source.get("Frecuencia Km"))
     return {
         "code": upper_key(source.get("Codigo Producto")),
         "comp": key(source.get("Componente Controlado")),
         "sistema": key(source.get("Sistema")),
-        "freq": num(source.get("Frecuencia Km")),
+        "freq": frequency if isfinite(frequency) else 0.0,
         "min_qty": num(source.get("Cantidad Minima Cambio"), 1.0) or 1.0,
         "price": num(source.get("Precio Referencial"), 0.0),
         "currency": key(source.get("Moneda")),

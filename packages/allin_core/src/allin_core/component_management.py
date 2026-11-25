@@ -517,7 +517,7 @@ def _number(value: Any) -> float | None:
         number = float(str(value).replace("%", "").replace(",", ".").strip())
     except (TypeError, ValueError):
         return None
-    return number if number > 0 else None
+    return number if isfinite(number) and number > 0 else None
 
 
 def _classification_targets(
@@ -908,7 +908,12 @@ def apply_component_overrides(
     for override in frequencies:
         component = normalized_component(override.component)
         family = normalize_family(override.family)
-        if not component or not family or override.frequency_km <= 0:
+        if (
+            not component
+            or not family
+            or not isfinite(override.frequency_km)
+            or override.frequency_km <= 0
+        ):
             raise ComponentOverrideConflict(
                 "Toda frecuencia necesita componente, familia y kilómetros mayores que cero."
             )

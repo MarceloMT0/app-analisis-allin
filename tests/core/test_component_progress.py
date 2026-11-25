@@ -740,3 +740,14 @@ def test_family_frequency_uses_rounded_uniformity_only_for_the_component():
         ("DISTINTA", "OTHER.N"): 100.000004,
     }
     assert component == {("QA", "FILTRO"): near}
+
+
+def test_nonfinite_imported_frequency_never_reaches_erp_events():
+    sources = {
+        "Maestro": [master(**{"Frecuencia Km": "Infinity"}).values],
+        "PlanComponentes": [plan(FRECUENCIA_KM="Infinity").values],
+        "Salidas": [sale().values],
+    }
+    result = erp.build_salidas_eventos(sources, {"QA-1": ["QA-1", "", "", "QA"]}, {})
+    assert result[2][0][11:13] == ["", erp.TXT_SIN_FRECUENCIA]
+    assert result[3][("FILTRO", "MOTOR")][2] == 0
