@@ -172,9 +172,11 @@ test('detail search replaces the page query and keeps all selected families', as
 });
 
 test('inventory and review rows keep their evidence and contextual links', async ({ page }) => {
+  const inventoryReads: URLSearchParams[] = [];
   await page.route('**/stock/productos?**', (route) => {
     const params = new URL(route.request().url()).searchParams;
     if (params.get('view') !== 'inventory') return route.fallback();
+    inventoryReads.push(params);
     return route.fulfill({
       json: {
         items: [
@@ -192,8 +194,9 @@ test('inventory and review rows keep their evidence and contextual links', async
             has_demand: true,
             recent_movement: false,
           },
+          { ...product, code: 'C.N', description: 'PRODUCTO C', recent_movement: true },
         ],
-        total: 2,
+        total: 3,
         offset: 0,
         limit: 50,
       },
@@ -228,6 +231,9 @@ test('inventory and review rows keep their evidence and contextual links', async
   await expect(page.getByRole('row').filter({ hasText: 'PRODUCTO B' })).toContainText(
     'Sin salidas en 90 días',
   );
+  await expect(page.getByRole('row').filter({ hasText: 'PRODUCTO C' })).toContainText(
+    'Con salidas recientes',
+  );
   await page.getByRole('combobox', { name: 'Condición', exact: true }).selectOption('Nuevo');
   await page.getByRole('combobox', { name: 'Demanda', exact: true }).selectOption('no');
   await page.getByRole('checkbox', { name: 'Sin salidas en 90 días' }).check();
@@ -235,6 +241,15 @@ test('inventory and review rows keep their evidence and contextual links', async
   expect(filters.get('condition')).toBe('Nuevo');
   expect(filters.get('demand')).toBe('no');
   expect(filters.get('no_recent')).toBe('true');
+  await expect
+    .poll(() => Object.fromEntries(inventoryReads.at(-1) ?? []))
+    .toMatchObject({
+      calculation_id: a,
+      condition: 'Nuevo',
+      demand: 'no',
+      no_recent: 'true',
+      offset: '0',
+    });
   await tabs.getByRole('button', { name: 'Por revisar', exact: true }).click();
   await page.getByRole('combobox', { name: 'Motivo', exact: true }).selectOption('duplicate');
   await expect(page).toHaveURL(/[?&]reason=duplicate(?:&|$)/);
@@ -244,10 +259,25 @@ test('inventory and review rows keep their evidence and contextual links', async
   await review.getByText('Fila 7 · CENTRAL').click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   const bookmark = page.url();
+  const busLink = await review.getByRole('link', { name: 'Abrir bus' }).getAttribute('href');
+  const bus = new URL(busLink!, bookmark);
+  expect(bus.pathname).toBe('/app/flota/vehiculos/805');
+  expect(bus.searchParams.get('vehicleCalculation')).toBe(b);
+  expect(bus.searchParams.get('stockReturn')).toBe(
+    new URL(bookmark).pathname + new URL(bookmark).search,
+  );
   await review.getByRole('link', { name: 'Revisar código' }).click();
   await expect(page).toHaveURL(/\/app\/catalogo\/codigos\/P.N/);
   await page.getByRole('link', { name: 'Volver a Stock y cobertura' }).click();
   await expect(page).toHaveURL(bookmark);
+  await expect(review).toContainText('Posición ambigua');
+  await tabs.getByRole('button', { name: 'Existencias', exact: true }).click();
+  const withoutRecent = page.getByRole('checkbox', { name: 'Sin salidas en 90 días' });
+  await expect(withoutRecent).toBeChecked();
+  await withoutRecent.uncheck();
+  await expect(withoutRecent).not.toBeChecked();
+  expect(new URL(page.url()).searchParams.has('no_recent')).toBe(false);
+  await expect(inventory).toContainText('Inactivo o sin clasificación');
 });
 
 test('wildcard and location filters use the server and cleaning is atomic', async ({ page }) => {
