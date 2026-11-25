@@ -228,7 +228,16 @@ test('inventory and review rows keep their evidence and contextual links', async
   await expect(page.getByRole('row').filter({ hasText: 'PRODUCTO B' })).toContainText(
     'Sin salidas en 90 días',
   );
+  await page.getByRole('combobox', { name: 'Condición', exact: true }).selectOption('Nuevo');
+  await page.getByRole('combobox', { name: 'Demanda', exact: true }).selectOption('no');
+  await page.getByRole('checkbox', { name: 'Sin salidas en 90 días' }).check();
+  const filters = new URL(page.url()).searchParams;
+  expect(filters.get('condition')).toBe('Nuevo');
+  expect(filters.get('demand')).toBe('no');
+  expect(filters.get('no_recent')).toBe('true');
   await tabs.getByRole('button', { name: 'Por revisar', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Motivo', exact: true }).selectOption('duplicate');
+  await expect(page).toHaveURL(/[?&]reason=duplicate(?:&|$)/);
   const review = page.getByRole('row').filter({ hasText: 'Fila 7 · CENTRAL' });
   await expect(review).toContainText('Posición ambigua');
   await expect(page.getByText('Necesidad sin código')).toBeVisible();

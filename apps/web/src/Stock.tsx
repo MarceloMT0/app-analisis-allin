@@ -7,7 +7,6 @@ import type { ViewQueryPatch } from './queryFilters';
 import { canWrite } from './session';
 import { ErrorBox, Empty, Modal } from './ui';
 import { MultiSelectFilter } from './MultiSelectFilter';
-import { InterventionPicker } from './InterventionPicker';
 import { searchHint } from './textSearch';
 import { stockSiteLabel, stockSiteOptions } from './stockWarehouses';
 import {
@@ -20,6 +19,7 @@ import {
   stockNumber as numeric,
 } from './stockData';
 import { StockPager, StockResults } from './StockResults';
+import { StockFilters } from './StockFilters';
 import './styles/stock.css';
 
 const offset = (value: string | null) =>
@@ -306,125 +306,18 @@ export default function Stock() {
               </button>
             ))}
           </nav>
-          <div className="stock-section">
-            <div className="stock-filters">
-              <label className="stock-search">
-                Buscar producto, código o componente
-                <input
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  placeholder="Descripción o código…"
-                  title={searchHint}
-                />
-              </label>
-              <InterventionPicker
-                label="Componente controlado"
-                value={params.get('component_scope') || ''}
-                options={[
-                  { value: '', label: 'Todos los componentes' },
-                  ...options.data.components.map(([c, s]) => ({
-                    value: JSON.stringify([c, s]),
-                    label: c,
-                    detail: s || 'Sin sistema',
-                  })),
-                ]}
-                onChange={(v) => update({ component_scope: v }, true)}
-              />
-              <InterventionPicker
-                label="Sede"
-                value={site}
-                options={[{ value: '', label: 'Todas' }, ...siteOptions]}
-                onChange={(v) => update({ site: v, warehouse: null, sector: null }, true)}
-              />
-              <label>
-                Horizonte
-                <select value={period} onChange={(e) => update({ horizon: e.target.value }, true)}>
-                  {[30, 60, 90].map((v) => (
-                    <option key={v} value={v}>
-                      {v} días
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {tab === 'coverage' && (
-                <MultiSelectFilter
-                  label="Estado"
-                  emptyLabel="Todos"
-                  options={Object.entries(labels).map(([value, label]) => ({ value, label }))}
-                  selected={params.getAll('state')}
-                  onChange={(v) => update({ state: v }, true)}
-                />
-              )}
-              {tab === 'inventory' && (
-                <>
-                  <label>
-                    Condición
-                    <select
-                      value={params.get('condition') || ''}
-                      onChange={(e) => update({ condition: e.target.value }, true)}
-                    >
-                      {['', 'Nuevo', 'Reparado', 'Usado', 'Otra'].map((v) => (
-                        <option key={v} value={v}>
-                          {v || 'Todas'}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    Demanda
-                    <select
-                      value={params.get('demand') || ''}
-                      onChange={(e) => update({ demand: e.target.value }, true)}
-                    >
-                      <option value="">Todas</option>
-                      <option value="yes">Con demanda prevista</option>
-                      <option value="no">Sin demanda prevista</option>
-                    </select>
-                  </label>
-                  <label className="stock-check">
-                    <input
-                      type="checkbox"
-                      checked={params.get('no_recent') === 'true'}
-                      onChange={(e) =>
-                        update({ no_recent: e.target.checked ? 'true' : null }, true)
-                      }
-                    />{' '}
-                    Sin salidas en 90 días
-                  </label>
-                </>
-              )}
-              {tab === 'review' && (
-                <label>
-                  Motivo
-                  <select
-                    value={params.get('reason') || ''}
-                    onChange={(e) => update({ reason: e.target.value }, true)}
-                  >
-                    <option value="">Todos</option>
-                    {Object.entries(reasons).map(([v, label]) => (
-                      <option key={v} value={v}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              <label>
-                Ordenar
-                <select
-                  value={params.get('sort') || 'priority'}
-                  onChange={(e) => update({ sort: e.target.value }, true)}
-                >
-                  <option value="priority">Prioridad</option>
-                  <option value="description">Descripción</option>
-                  <option value="code">Código</option>
-                </select>
-              </label>
-              <button className="link-button" onClick={clear}>
-                Limpiar
-              </button>
-            </div>
-          </div>
+          <StockFilters
+            params={params}
+            tab={tab}
+            components={options.data.components}
+            siteOptions={siteOptions}
+            site={site}
+            period={period}
+            draft={draft}
+            onSearch={setDraft}
+            onChange={(values) => update(values, true)}
+            onClear={clear}
+          />
           {tab === 'coverage' &&
             (summary.isError ? (
               <ErrorBox error={summary.error} retry={() => void summary.refetch()} />
