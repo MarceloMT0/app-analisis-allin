@@ -4,12 +4,14 @@ from uuid import uuid4
 from allin_persistence import (
     AuditEvent,
     CalculationRun,
+    DerivedAnalysisMovement,
     DerivedRepeatedOutputCase,
     ImportBatch,
     RecalculationJob,
 )
 from allin_persistence.performance_models import CalculationProductReference
 from sqlalchemy import event, func, select
+from test_analysis_outputs import seed as seed_movements
 from test_compatibility_api import db as db
 from test_compatibility_api import request
 
@@ -76,6 +78,60 @@ def seed(factory, batch, count=63, *, status="published", kind="preventive_statu
             )
         session.commit()
     return identity
+
+
+def test_case_cost_uses_pinned_movements_for_the_selected_vehicle(db):
+    from allin_api.dashboard_data import fact_rows
+
+    factory, _, batch = db
+    calculation = seed(factory, batch, count=2)
+    source = seed_movements(factory, batch, count=6)
+    with factory.begin() as session:
+        session.add(
+            CalculationProductReference(
+                calculation_run_id=calculation,
+                product="analysis",
+                source_run_id=source,
+                signature="qa",
+            )
+        )
+        item = session.scalar(
+            select(DerivedAnalysisMovement).where(
+                DerivedAnalysisMovement.calculation_run_id == source,
+                DerivedAnalysisMovement.work_order == "OT-1",
+            )
+        )
+        item.code, item.estimated_cost = "OIL-1.N", 25
+        other = session.scalar(
+            select(DerivedAnalysisMovement).where(
+                DerivedAnalysisMovement.calculation_run_id == source,
+                DerivedAnalysisMovement.work_order == "OT-4",
+            )
+        )
+        other.work_order, other.estimated_cost = "OT-1", 50
+        case_id = session.scalar(
+            select(DerivedRepeatedOutputCase.id).where(
+                DerivedRepeatedOutputCase.calculation_run_id == calculation,
+                DerivedRepeatedOutputCase.padron == "805",
+            )
+        )
+    statements = []
+
+    def track(connection, cursor, statement, parameters, context, executemany):
+        if DerivedAnalysisMovement.__tablename__ in statement:
+            statements.append(statement)
+
+    engine = factory.kw["bind"]
+    event.listen(engine, "before_cursor_execute", track)
+    try:
+        with factory() as session:
+            run = session.get(CalculationRun, calculation)
+            rows = fact_rows(session, run, "cases", {"case_id": case_id}, None, None, None)
+    finally:
+        event.remove(engine, "before_cursor_execute", track)
+    assert [(row["padron"], row["cost"], row["ot_cost"]) for row in rows] == [("805", 25, 25)]
+    assert len(statements) == 1
+    assert DerivedRepeatedOutputCase.__tablename__ in statements[0]
 
 
 def test_priority_search_dates_paging_and_lazy_evidence_are_published_read_only(db):

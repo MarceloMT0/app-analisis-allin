@@ -80,17 +80,20 @@ def clean(value):
     return value
 
 
+def _component_scope_pair(filters):
+    from allin_contracts.analysis import AnalysisComponentScope
+
+    raw = filters.get("component_scope")
+    return AnalysisComponentScope.model_validate_json(raw).root if raw else None
+
+
 def scope_conditions(model, filters):
     conditions = []
     for key in ("family", "padron"):
         if filters.get(key):
             conditions.append(getattr(model, key).in_(filters[key]))
-    if filters.get("component_scope"):
-        from allin_contracts.analysis import AnalysisComponentScope
-
-        component, system = AnalysisComponentScope.model_validate_json(
-            filters["component_scope"]
-        ).root
+    if pair := _component_scope_pair(filters):
+        component, system = pair
         conditions.extend([model.component == component, model.system == system])
     if filters.get("system") is not None:
         conditions.append(model.system == filters["system"])
@@ -99,21 +102,24 @@ def scope_conditions(model, filters):
     return conditions
 
 
-def _fleet_filter(filters, *, component=True):
-    from allin_contracts.analysis import AnalysisComponentScope
+def _row_matches_component(row, pair, system):
+    current_system = row.get("system", "")
+    return (pair is None or (row.get("component"), current_system) == pair) and (
+        system is None or current_system == system
+    )
 
+
+def _fleet_filter(filters, *, component=True):
     families = frozenset(filters.get("family") or ())
     vehicles = frozenset(filters.get("padron") or ())
     system = filters.get("system") if component else None
-    scope = filters.get("component_scope") if component else None
-    pair = AnalysisComponentScope.model_validate_json(scope).root if scope else None
+    pair = _component_scope_pair(filters) if component else None
 
     def matches(row):
         return (
             (not families or row.get("family") in families)
             and (not vehicles or row.get("padron") in vehicles)
-            and (pair is None or (row.get("component"), row.get("system", "")) == pair)
-            and (system is None or row.get("system", "") == system)
+            and _row_matches_component(row, pair, system)
         )
 
     return matches
@@ -307,8 +313,7 @@ def _read_historical_life(session, run, filters, start, end):
     ]
 
 
-def _read_parts(session, run, filters):
-    matches = _fleet_filter(filters)
+def _part_publication(session, run, filters):
     p = Published.payload
     statement = select(p).where(
         Published.calculation_run_id == product_run_id(session, run.id, "ficha_queries"),
@@ -325,34 +330,47 @@ def _read_parts(session, run, filters):
         raise MissingDashboardFacts(
             "Esta publicación no tiene fichas preparadas. Actualiza los datos."
         )
+    return session.scalars(statement)
+
+
+def _part_row(source, item):
+    progress = item.get("progress") or {}
+    evidence = progress.get("evidence") or {}
+    state = item.get("state")
+    row = dict(
+        padron=source["padron"],
+        family=source.get("family", ""),
+        component=item["component"],
+        system=item.get("system", ""),
+        state=state,
+        date=evidence.get("date"),
+        work_order=evidence.get("work_order"),
+        code=" · ".join(evidence.get("codes", [])),
+        condition=evidence.get("condition", ""),
+        frequency=progress.get("frequency_km"),
+        frequency_source=progress.get("frequency_source"),
+        remaining=progress.get("remaining_km"),
+        percent=progress.get("percent"),
+        distance=progress.get("distance_km"),
+        overdue=state == "Vencido",
+        evaluable=state in ("Vigente", "Vencido", "Proximo", "Próximo"),
+    )
+    row["excess"] = (
+        max(0, -(row["remaining"] or 0)) if row["remaining"] is not None else None
+    )
+    return row
+
+
+def _read_parts(session, run, filters):
+    matches = _fleet_filter(filters)
+    states = frozenset(filters.get("states") or ())
     rows = []
-    for source in session.scalars(statement):
+    for source in _part_publication(session, run, filters):
         for item in source.get("sheet", {}).get("components", []):
-            progress = item.get("progress") or {}
-            evidence = progress.get("evidence") or {}
-            state = item.get("state")
-            row = dict(
-                padron=source["padron"],
-                family=source.get("family", ""),
-                component=item["component"],
-                system=item.get("system", ""),
-                state=state,
-                date=evidence.get("date"),
-                work_order=evidence.get("work_order"),
-                code=" · ".join(evidence.get("codes", [])),
-                condition=evidence.get("condition", ""),
-                frequency=progress.get("frequency_km"),
-                frequency_source=progress.get("frequency_source"),
-                remaining=progress.get("remaining_km"),
-                percent=progress.get("percent"),
-                distance=progress.get("distance_km"),
-                overdue=state == "Vencido",
-                evaluable=state in ("Vigente", "Vencido", "Proximo", "Próximo"),
-            )
-            row["excess"] = (
-                max(0, -(row["remaining"] or 0)) if row["remaining"] is not None else None
-            )
-            if matches(row) and (not filters.get("states") or state in filters["states"]):
+            if states and item.get("state") not in states:
+                continue
+            row = _part_row(source, item)
+            if matches(row):
                 rows.append(row)
     return rows
 
@@ -581,7 +599,7 @@ def _read_projected_demand(session, run, filters):
     return rows
 
 
-def _read_repeated_cases(session, run, domain, filters, start, end):
+def _repeated_case_predicates(session, run, domain, filters, start, end):
     predicate = [
         Case.calculation_run_id == product_run_id(session, run.id, "repeated"),
         *scope_conditions(Case, filters),
@@ -599,92 +617,118 @@ def _read_repeated_cases(session, run, domain, filters, start, end):
     for field in ("case_type", "severity"):
         if filters.get(field):
             predicate.append(getattr(Case, field).in_(filters[field]))
+    return predicate
+
+
+def _case_movement_costs(session, run, predicate):
     # Match each evidence event to frozen net movements once. Never sum costs
     # across overlapping cases; describe() requires a selected case for cost.
     cost_index, order_costs = {}, {}
     movement_source = product_run_id(session, run.id, "analysis")
-    if filters.get("case_id") or filters.get("need_case_cost"):
-        for r in session.execute(
-            select(
-                BaseMovement.id,
-                BaseMovement.padron,
-                BaseMovement.movement_date,
-                BaseMovement.work_order,
-                BaseMovement.code,
-                BaseMovement.estimated_cost,
-            ).where(BaseMovement.calculation_run_id == movement_source)
-        ):
-            order_costs.setdefault((r.padron, str(r.movement_date), r.work_order), []).append(
-                clean(r.estimated_cost)
-            )
-            cost_index.setdefault(
-                (r.padron, str(r.movement_date), r.work_order, r.code), []
-            ).append((r.id, clean(r.estimated_cost)))
-    result = []
-    for case in session.scalars(select(Case).where(*predicate)):
-        conditions = {e.get("condition") for e in case.events if e.get("condition")}
-        matched, complete = {}, bool(case.events)
-        for event in case.events:
-            for code in event.get("codes", []):
-                matches = cost_index.get(
-                    (case.padron, event.get("date"), event.get("work_order") or "", code), []
-                )
-                if not matches:
-                    complete = False
-                matched.update(matches)
-        complete = complete and bool(matched) and all(v is not None for v in matched.values())
-        last_order = (
-            order_costs.get(
-                (case.padron, str(case.end_date), case.events[-1].get("work_order") or ""), []
-            )
-            if case.events
-            else []
+    for r in session.execute(
+        select(
+            BaseMovement.id,
+            BaseMovement.padron,
+            BaseMovement.movement_date,
+            BaseMovement.work_order,
+            BaseMovement.code,
+            BaseMovement.estimated_cost,
+        ).where(
+            BaseMovement.calculation_run_id == movement_source,
+            BaseMovement.padron.in_(select(Case.padron).where(*predicate)),
         )
-        result.append(
-            dict(
-                ot_cost=sum(last_order)
-                if last_order and all(v is not None for v in last_order)
-                else None,
-                case=str(case.id),
-                date=str(case.end_date),
-                start=str(case.start_date),
-                padron=case.padron,
-                family=case.family,
-                component=case.component,
-                system=case.system,
-                case_type=case.case_type,
-                severity=case.severity,
-                reason=case.reason_code,
-                code=" · ".join(case.codes),
-                condition=next(iter(conditions)) if len(conditions) == 1 else "Mixto",
-                days=case.days_between,
-                distance=clean(case.km_between),
-                percent=clean(case.life_percent),
-                observed=clean(case.quantity_total),
-                limit=clean(case.effective_limit),
-                reference=clean(case.median_quantity),
-                ratio=float(case.quantity_total / case.median_quantity)
-                if case.quantity_total is not None and case.median_quantity
-                else None,
-                support=case.median_sample_count,
-                origin=case.median_scope,
-                unit=case.unit,
-                incomplete=case.incomplete,
-                events=case.events,
-                cost_complete=complete,
-                cost=sum(matched.values()) if complete else None,
-                multiplicity="Doble"
-                if case.event_count == 2
-                else "Triple"
-                if case.event_count == 3
-                else "Múltiple",
-            )
+    ):
+        order_costs.setdefault((r.padron, str(r.movement_date), r.work_order), []).append(
+            clean(r.estimated_cost)
         )
-    return result
+        cost_index.setdefault((r.padron, str(r.movement_date), r.work_order, r.code), []).append(
+            (r.id, clean(r.estimated_cost))
+        )
+    return cost_index, order_costs
 
 
-def _read_maintenance(session, run, domain, filters):
-    matches = _fleet_filter(filters)
+def _case_evidence_cost(case, cost_index):
+    matched = {}
+    for event in case.events:
+        for code in event.get("codes", []):
+            matches = cost_index.get(
+                (case.padron, event.get("date"), event.get("work_order") or "", code), []
+            )
+            if not matches:
+                return None
+            matched.update(matches)
+    if matched and None not in matched.values():
+        return sum(matched.values())
+    return None
+
+
+def _last_case_order_total(case, order_costs):
+    last_order = (
+        order_costs.get(
+            (case.padron, str(case.end_date), case.events[-1].get("work_order") or ""), []
+        )
+        if case.events
+        else []
+    )
+    order_total = sum(last_order) if last_order and all(v is not None for v in last_order) else None
+    return order_total
+
+
+def _repeated_case_row(case, cost_index, order_costs):
+    conditions = {event.get("condition") for event in case.events if event.get("condition")}
+    cost = _case_evidence_cost(case, cost_index) if cost_index else None
+    return dict(
+        ot_cost=_last_case_order_total(case, order_costs),
+        case=str(case.id),
+        date=str(case.end_date),
+        start=str(case.start_date),
+        padron=case.padron,
+        family=case.family,
+        component=case.component,
+        system=case.system,
+        case_type=case.case_type,
+        severity=case.severity,
+        reason=case.reason_code,
+        code=" · ".join(case.codes),
+        condition=next(iter(conditions)) if len(conditions) == 1 else "Mixto",
+        days=case.days_between,
+        distance=clean(case.km_between),
+        percent=clean(case.life_percent),
+        observed=clean(case.quantity_total),
+        limit=clean(case.effective_limit),
+        reference=clean(case.median_quantity),
+        ratio=float(case.quantity_total / case.median_quantity)
+        if case.quantity_total is not None and case.median_quantity
+        else None,
+        support=case.median_sample_count,
+        origin=case.median_scope,
+        unit=case.unit,
+        incomplete=case.incomplete,
+        events=case.events,
+        cost_complete=cost is not None,
+        cost=cost,
+        multiplicity="Doble"
+        if case.event_count == 2
+        else "Triple"
+        if case.event_count == 3
+        else "Múltiple",
+    )
+
+
+def _read_repeated_cases(session, run, domain, filters, start, end):
+    predicate = _repeated_case_predicates(session, run, domain, filters, start, end)
+    cost_index, order_costs = (
+        _case_movement_costs(session, run, predicate)
+        if filters.get("case_id") or filters.get("need_case_cost")
+        else ({}, {})
+    )
+    return [
+        _repeated_case_row(case, cost_index, order_costs)
+        for case in session.scalars(select(Case).where(*predicate))
+    ]
+
+
+def _maintenance_publication(session, run):
     ops = session.scalar(
         select(Snapshot.payload["operations"]).where(Snapshot.calculation_run_id == run.id)
     )
@@ -699,21 +743,27 @@ def _read_maintenance(session, run, domain, filters):
             )
         ).all()
     )
-    if domain == "interventions":
-        return [
-            {
-                **{
-                    k: r.get(k)
-                    for k in ("padron", "component", "system", "code", "quantity", "notes")
-                },
-                "date": r.get("performed_on"),
-                "family": families.get(r["padron"], ""),
-                "condition": "Nuevo" if r.get("condition") == "new" else "Reparado",
-                "state": "Activo" if r.get("is_active") else "Anulado",
-            }
-            for r in ops.get("operation_component_interventions", [])
-            if matches({**r, "family": families.get(r["padron"], "")})
-        ]
+    return ops, families
+
+
+def _intervention_rows(ops, families, matches):
+    return [
+        {
+            **{
+                k: r.get(k)
+                for k in ("padron", "component", "system", "code", "quantity", "notes")
+            },
+            "date": r.get("performed_on"),
+            "family": families.get(r["padron"], ""),
+            "condition": "Nuevo" if r.get("condition") == "new" else "Reparado",
+            "state": "Activo" if r.get("is_active") else "Anulado",
+        }
+        for r in ops.get("operation_component_interventions", [])
+        if matches({**r, "family": families.get(r["padron"], "")})
+    ]
+
+
+def _published_maintenance_records(session, run, ops, families):
     records = {}
     for r in session.scalars(
         select(ImportedMaintenance).where(ImportedMaintenance.batch_id == run.batch_id)
@@ -741,6 +791,33 @@ def _read_maintenance(session, run, domain, filters):
             origin="Checklist Allin",
             record_id=r["id"],
         )
+    return records
+
+
+def _checklist_row(record, item):
+    return {
+        **record,
+        **{
+            k: item.get(k)
+            for k in (
+                "component",
+                "system",
+                "code",
+                "description",
+                "completed",
+                "observation",
+            )
+        },
+        "result": "Realizado" if item["completed"] else "No realizado",
+    }
+
+
+def _read_maintenance(session, run, domain, filters):
+    matches = _fleet_filter(filters)
+    ops, families = _maintenance_publication(session, run)
+    if domain == "interventions":
+        return _intervention_rows(ops, families, matches)
+    records = _published_maintenance_records(session, run, ops, families)
     items = {}
     for item in ops.get("operation_maintenance_execution_items", []):
         items.setdefault(item["maintenance_record_id"], []).append(item)
@@ -758,26 +835,13 @@ def _read_maintenance(session, run, domain, filters):
         )
         if domain == "compliance_items":
             for item in checklist:
-                row = {
-                    **record,
-                    **{
-                        k: item.get(k)
-                        for k in (
-                            "component",
-                            "system",
-                            "code",
-                            "description",
-                            "completed",
-                            "observation",
-                        )
-                    },
-                    "result": "Realizado" if item["completed"] else "No realizado",
-                }
+                row = _checklist_row(record, item)
                 if matches(row):
                     result.append(row)
         else:
             result.append(record)
     return result
+
 
 
 def _read_publication(session, run, cutoff):
