@@ -28,8 +28,7 @@
   font-size: 13px;
   line-height: 1.5;
 }
-.page-title-icon,
-.visual-section-icon {
+.page-title-icon {
   display: grid;
   place-items: center;
   flex: 0 0 auto;
@@ -202,27 +201,6 @@ button.summary-item:focus-visible {
   background: var(--panel);
   border-color: var(--border);
   box-shadow: none;
-}
-.visual-section-heading {
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
-  margin-bottom: 18px;
-}
-.visual-section-icon {
-  width: 42px;
-  height: 42px;
-  border-radius: 10px;
-}
-.visual-section-heading h3 {
-  margin: 0 0 4px;
-  font-size: 18px;
-}
-.visual-section-heading p {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--muted);
 }
 .projection-vehicles details {
   padding: 14px 0;
@@ -457,12 +435,6 @@ button.summary-item:focus-visible {
   }
   .component-analysis-picker {
     padding: 16px;
-  }
-  .visual-section-heading {
-    gap: 10px;
-  }
-  .visual-section-heading h3 {
-    font-size: 17px;
   }
   .analysis-grid {
     gap: 14px;

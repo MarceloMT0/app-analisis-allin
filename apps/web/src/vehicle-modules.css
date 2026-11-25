@@ -74,31 +74,6 @@
 .ficha-modular-attention strong {
   color: var(--accent);
 }
-.ficha-modules-workspace {
-  padding: 24px 22px;
-}
-.ficha-modules-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 16px;
-}
-.ficha-modules-heading h2 {
-  font-size: 23px;
-  font-weight: 700;
-  margin: 0 0 4px;
-}
-.ficha-modules-heading p {
-  color: var(--muted);
-  margin: 0;
-  font-size: 14px;
-}
-.ficha-modules-heading .text-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 12px;
-}
 .ficha-module-tiles {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -199,83 +174,6 @@
   font-size: 13px;
   color: var(--muted);
 }
-.ficha-module-row {
-  display: grid;
-  grid-template-columns: minmax(160px, 1.4fr) minmax(90px, 0.7fr) 85px minmax(130px, 1fr) 95px 18px;
-  gap: 12px;
-  align-items: center;
-  width: 100%;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  background: white;
-  text-align: left;
-  padding: 16px;
-  color: var(--ink);
-}
-.ficha-module-row:last-child {
-  border-bottom: 0;
-}
-.ficha-module-row:hover {
-  background: #fafbf9;
-}
-.ficha-module-row-name,
-.ficha-module-row-progress,
-.ficha-module-row-record {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-.ficha-module-row-name strong {
-  font-size: 13px;
-}
-.ficha-module-row-name small,
-.ficha-module-row-progress small,
-.ficha-module-row-record small {
-  font-size: 11px;
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-.ficha-module-row-progress {
-  font-size: 12px;
-}
-.ficha-module-row-system {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-.ficha-module-row-system .ficha-asset-icon {
-  width: 18px;
-  color: var(--accent);
-}
-.ficha-module-row-record {
-  font-size: 12px;
-}
-.ficha-module-row > .ficha-asset-icon {
-  color: var(--muted);
-  width: 16px;
-}
-.ficha-modules-workspace .ficha-state-counters {
-  margin: 0 0 12px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  border: 0;
-}
-.ficha-modules-workspace .ficha-state-counters button {
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  flex: 0 1 auto;
-  padding: 6px 10px;
-  min-height: 36px;
-  gap: 8px;
-}
-.ficha-modules-workspace .ficha-component-filters {
-  padding: 0;
-}
 @media (min-width: 1650px) {
   .ficha-modular-metrics {
     grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -291,13 +189,6 @@
   }
   .ficha-module-tiles {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .ficha-module-row {
-    grid-template-columns: minmax(130px, 1.2fr) 80px minmax(110px, 1fr) 18px;
-  }
-  .ficha-module-row-system,
-  .ficha-module-row-record {
-    display: none;
   }
 }
 @media (max-width: 650px) {
@@ -319,9 +210,6 @@
   .ficha-modular-metrics strong {
     font-size: 18px;
   }
-  .ficha-modules-workspace {
-    padding: 20px 16px;
-  }
   .ficha-module-tiles {
     grid-template-columns: minmax(0, 1fr);
     gap: 10px;
@@ -332,28 +220,6 @@
   .ficha-module-symbol {
     width: 52px;
     height: 54px;
-  }
-  .ficha-module-row {
-    grid-template-columns: minmax(0, 1fr) 80px 16px;
-    padding: 14px;
-    gap: 8px;
-  }
-  .ficha-module-row-progress {
-    grid-column: 1/3;
-    grid-row: 2;
-  }
-  .ficha-module-row > .ficha-asset-icon {
-    grid-column: 3;
-    grid-row: 1;
-  }
-  .ficha-module-row .badge {
-    justify-self: end;
-  }
-  .ficha-modules-workspace .ficha-state-counters button {
-    font-size: 11px;
-  }
-  .ficha-modules-heading h2 {
-    font-size: 21px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

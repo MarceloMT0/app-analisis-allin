@@ -4632,25 +4632,6 @@ h1 {
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
-.ficha-mini-progress {
-  width: 100%;
-  height: 5px;
-  overflow: hidden;
-  border-radius: 5px;
-  background: #e5e9e3;
-}
-.ficha-mini-progress i {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: #77956c;
-}
-.ficha-mini-progress.state-vencido i {
-  background: #b93627;
-}
-.ficha-mini-progress.state-proximo i {
-  background: #d7762c;
-}
 .ficha-system-component-record {
   color: #43504c;
   font-size: 12px;

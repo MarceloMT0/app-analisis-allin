@@ -509,28 +509,10 @@
   gap: 14px;
   margin-top: 20px;
 }
-.cw-code-panel {
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: #fff;
-  overflow: hidden;
-}
-.cw-code-panel > header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 14px 16px;
-}
-.cw-code-panel h3,
 .cw-code-review h3 {
   font-size: 14px;
   font-weight: 650;
   margin: 0;
-}
-.cw-code-panel > header .text-button {
-  font-size: 12px;
 }
 .cw-code-review {
   padding: 14px 16px;
@@ -813,54 +795,4 @@
 }
 .technical-value-chips {
   align-self: center;
-}
-
-/* Minimums reuse the frequency hierarchy and inline editors. */
-.cw-current-config {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
-  gap: 24px;
-  margin: 0;
-  padding: 20px 24px;
-}
-.cw-current-config dt {
-  color: var(--muted);
-  font-size: 12px;
-  margin-bottom: 8px;
-}
-.cw-current-config dd {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-  font-size: 14px;
-  overflow-wrap: anywhere;
-}
-.cw-current-config small,
-.cw-current-family-frequency small {
-  color: var(--muted);
-  font-size: 12px;
-}
-.cw-current-families {
-  border-top: 1px solid var(--border);
-}
-.cw-current-families summary {
-  padding: 16px 24px;
-  cursor: pointer;
-  font-size: 13px;
-}
-.cw-current-family-frequency {
-  text-align: right;
-}
-@media (max-width: 620px) {
-  .cw-current-config {
-    grid-template-columns: 1fr;
-    gap: 20px;
-    padding: 16px;
-  }
-  .cw-current-families summary {
-    padding: 16px;
-  }
-  .cw-current-family-frequency {
-    text-align: left;
-  }
 }

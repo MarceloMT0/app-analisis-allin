@@ -489,28 +489,6 @@ export function CodeCompatibilitySummary({
   );
 }
 
-export function ComponentCompatibilityStatus({ panel }: { panel: CompatibilityPanel }) {
-  return (
-    <div className="technical-applicability">
-      <PublicationStatus value={panel.publication} />
-      {panel.proposals.length > 0 && (
-        <details>
-          <summary>Propuestas de aceite pendientes ({panel.proposals.length})</summary>
-          <ul>
-            {panel.proposals.map((p) => (
-              <li key={p.code}>
-                <strong>{p.code}</strong> · {p.grade || 'Viscosidad pendiente'} · {p.reason}
-                {p.description_changed ? ' · La descripción cambió' : ''}
-                <small>{p.descriptions.join(' / ')}</small>
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-    </div>
-  );
-}
-
 export function CodeCompatibilityDialog({
   component,
   system,

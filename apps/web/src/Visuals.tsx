@@ -90,25 +90,3 @@ export function SummaryStrip({ label, items }: { label: string; items: SummaryIt
     </div>
   );
 }
-
-export function SectionHeading({
-  icon: Icon,
-  title,
-  children,
-}: {
-  icon: LucideIcon;
-  title: string;
-  children?: ReactNode;
-}) {
-  return (
-    <div className="visual-section-heading">
-      <span className="visual-section-icon">
-        <Icon size={21} aria-hidden="true" />
-      </span>
-      <div>
-        <h3>{title}</h3>
-        {children && <p>{children}</p>}
-      </div>
-    </div>
-  );
-}

@@ -1,6 +1,6 @@
 import { kilometers } from './distanceFormat';
 import './styles/component-workspace.css';
-import { currentFrequency } from './CurrentCodeConfiguration';
+import { currentFrequency } from './currentFrequency';
 import { FilterToolbar } from './FilterToolbar';
 import { ComponentWorkspace } from './ComponentWorkspace';
 import { SummaryStrip } from './Visuals';
