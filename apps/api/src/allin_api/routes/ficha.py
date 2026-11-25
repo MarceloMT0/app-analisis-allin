@@ -546,6 +546,57 @@ def _component_code_slice(session, run, component, system, code, items):
     }
 
 
+def _prepared_detail_page(session, run, component, system, family, component_state, offset, limit):
+    key = identity(component, system)
+    statement = query_rows(run.id, "ficha-detail-row").where(
+        PublishedQueryData.identity >= key + "|", PublishedQueryData.identity < key + "~"
+    )
+    families = _exact_filter_keys(family)
+    states = _exact_filter_keys(component_state)
+    if families:
+        statement = statement.where(
+            func.upper(PublishedQueryData.payload["family"].as_string()).in_(families)
+        )
+    if states:
+        statement = statement.where(
+            func.upper(PublishedQueryData.payload["state"].as_string()).in_(states)
+        )
+    total = session.scalar(select(func.count()).select_from(statement.subquery()))
+    rows = session.scalars(
+        statement.order_by(PublishedQueryData.identity).offset(offset).limit(limit)
+    )
+    return [row.payload for row in rows], total
+
+
+def _legacy_detail_page(
+    session, batch, run, component, system, family, component_state, offset, limit
+):
+    detail = (
+        build_component_fleet_detail(
+            _fleet_source_rows(session, batch.id, run.id),
+            component=component,
+            system=system,
+        )
+        if run
+        else None
+    )
+    if detail is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Componente no encontrado en la ficha publicada.",
+        )
+    family_key = _exact_filter_keys(family)
+    state_key = _exact_filter_keys(component_state)
+    filtered = [
+        item
+        for item in detail["items"]
+        if (not family_key or (item["family"] or "").upper() in family_key)
+        and (not state_key or item["state"].upper() in state_key)
+    ]
+    metadata = {key: value for key, value in detail.items() if key != "items"}
+    return metadata, filtered[offset : offset + limit], len(filtered)
+
+
 @router.get("/componentes/detalle", response_model=FichaComponentDetailRead)
 def get_ficha_component(
     session: DatabaseSession,
@@ -567,76 +618,17 @@ def get_ficha_component(
         get_payload(session, run.id, "ficha-detail", identity(component, system)) if run else None
     )
     if prepared is not None:
-        key = identity(component, system)
-        statement = query_rows(run.id, "ficha-detail-row").where(
-            PublishedQueryData.identity >= key + "|", PublishedQueryData.identity < key + "~"
+        rows, total = _prepared_detail_page(
+            session, run, component, system, family, component_state, offset, limit
         )
-        families = [
-            normalize_identifier(v).upper() for v in family or [] if normalize_identifier(v)
-        ]
-        states = [
-            normalize_identifier(v).upper()
-            for v in component_state or []
-            if normalize_identifier(v)
-        ]
-        if families:
-            statement = statement.where(
-                func.upper(PublishedQueryData.payload["family"].as_string()).in_(families)
-            )
-        if states:
-            statement = statement.where(
-                func.upper(PublishedQueryData.payload["state"].as_string()).in_(states)
-            )
-        total = session.scalar(select(func.count()).select_from(statement.subquery()))
-        rows = session.scalars(
-            statement.order_by(PublishedQueryData.identity).offset(offset).limit(limit)
+    else:
+        prepared, rows, total = _legacy_detail_page(
+            session, batch, run, component, system, family, component_state, offset, limit
         )
-        return FichaComponentDetailRead(
-            **prepared,
-            **_component_code_slice(
-                session, run, component, system, code, [r.payload for r in rows]
-            ),
-            total=total,
-            offset=offset,
-            limit=limit,
-            batch_key=batch.batch_key,
-            calculated_at=run.published_at,
-            calculation_id=run.id,
-        )
-    detail = (
-        build_component_fleet_detail(
-            _fleet_source_rows(session, batch.id, run.id),
-            component=component,
-            system=system,
-        )
-        if run
-        else None
-    )
-    if detail is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Componente no encontrado en la ficha publicada.",
-        )
-    family_key = {
-        normalize_identifier(value).upper() for value in family or [] if normalize_identifier(value)
-    }
-    state_key = {
-        normalize_identifier(value).upper()
-        for value in component_state or []
-        if normalize_identifier(value)
-    }
-    filtered = [
-        item
-        for item in detail["items"]
-        if (not family_key or (item["family"] or "").upper() in family_key)
-        and (not state_key or item["state"].upper() in state_key)
-    ]
     return FichaComponentDetailRead(
-        **{key: value for key, value in detail.items() if key != "items"},
-        **_component_code_slice(
-            session, run, component, system, code, filtered[offset : offset + limit]
-        ),
-        total=len(filtered),
+        **prepared,
+        **_component_code_slice(session, run, component, system, code, rows),
+        total=total,
         offset=offset,
         limit=limit,
         batch_key=batch.batch_key,
