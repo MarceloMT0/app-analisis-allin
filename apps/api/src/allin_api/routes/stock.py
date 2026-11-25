@@ -1,6 +1,5 @@
 """Read only prepared stock facts; never evaluate compatibility or read raw ERP here."""
 
-import hashlib
 import json
 from typing import Annotated, Literal
 from uuid import UUID
@@ -9,8 +8,8 @@ from allin_persistence import AuditEvent, RecalculationJob
 from allin_persistence.office_models import StockSnapshot
 from allin_persistence.performance_models import PublishedQueryData
 from allin_persistence.publications import latest_run
-from allin_persistence.stock import stock_origin, stock_publication
-from allin_persistence.text_search import search_condition
+from allin_persistence.stock import stock_origin, stock_publication, stock_scope_key
+from allin_persistence.text_search import search_condition, search_fields_condition
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import and_, case, func, or_, select
 
@@ -25,6 +24,43 @@ def context(session, identity):
     if found is None:
         raise HTTPException(404, "La publicación de stock solicitada no está disponible.")
     return {"calculation_id": str(found[0].id), **found[1]}
+
+
+def _component_identity(raw):
+    if raw is None:
+        return None
+    try:
+        values = json.loads(raw)
+        if (
+            isinstance(values, list)
+            and len(values) == 2
+            and all(isinstance(value, str) and len(value) <= 300 for value in values)
+        ):
+            return values
+    except (ValueError, TypeError):
+        pass
+    raise HTTPException(422, "Componente/sistema debe contener dos cadenas exactas.")
+
+
+def _site_warehouses(metadata, site):
+    mapping = metadata.get("warehouse_sites")
+    if mapping is None:
+        raise HTTPException(409, "Sede no disponible en esta publicación de stock.")
+    if site == "__none__":
+        mapped = {warehouse for values in mapping.values() for warehouse in values}
+        return [warehouse for warehouse in metadata["warehouses"] if warehouse not in mapped]
+    if site not in mapping:
+        raise HTTPException(422, "Sede de stock no reconocida.")
+    return mapping[site]
+
+
+def _stock_location(metadata, site, warehouse):
+    if not site:
+        return warehouse, None
+    selected = _site_warehouses(metadata, site)
+    if warehouse and warehouse not in selected:
+        raise HTTPException(422, "El depósito no pertenece a la sede seleccionada.")
+    return warehouse or "@site:" + site, selected
 
 
 def filters(
@@ -45,46 +81,31 @@ def filters(
     reason: str = Query("", max_length=100),
     sort: Literal["priority", "description", "code"] = "priority",
 ):
-    component = None
     if horizon not in (30, 60, 90):
         raise HTTPException(422, "El horizonte debe ser 30, 60 o 90 días.")
-    if component_scope is not None:
-        try:
-            component = json.loads(component_scope)
-            if (
-                not isinstance(component, list)
-                or len(component) != 2
-                or not all(isinstance(x, str) and len(x) <= 300 for x in component)
-            ):
-                raise ValueError
-        except (ValueError, TypeError):
-            raise HTTPException(
-                422, "Componente/sistema debe contener dos cadenas exactas."
-            ) from None
+    component = _component_identity(component_scope)
     if sector and not warehouse:
         raise HTTPException(422, "Selecciona un depósito antes del sector.")
-    scope_warehouse = warehouse
-    site_warehouses = None
     metadata = context(session, calculation_id)
     origin = stock_origin(session, calculation_id)
-    if site:
-        mapping = metadata.get("warehouse_sites")
-        if mapping is None:
-            raise HTTPException(409, "Sede no disponible en esta publicación de stock.")
-        if site != "__none__" and site not in mapping:
-            raise HTTPException(422, "Sede de stock no reconocida.")
-        mapped = {w for values in mapping.values() for w in values}
-        site_warehouses = (
-            [w for w in metadata["warehouses"] if w not in mapped]
-            if site == "__none__"
-            else mapping[site]
-        )
-        if warehouse and warehouse not in site_warehouses:
-            raise HTTPException(422, "El depósito no pertenece a la sede seleccionada.")
-        scope_warehouse = warehouse or "@site:" + site
-    result = locals()
-    result.pop("session")
-    return result
+    scope_warehouse, site_warehouses = _stock_location(metadata, site, warehouse)
+    return {
+        "metadata": metadata,
+        "origin": origin,
+        "warehouse": warehouse,
+        "scope_warehouse": scope_warehouse,
+        "site_warehouses": site_warehouses,
+        "sector": sector,
+        "horizon": horizon,
+        "query": query,
+        "component": component,
+        "state": state,
+        "condition": condition,
+        "demand": demand,
+        "no_recent": no_recent,
+        "reason": reason,
+        "sort": sort,
+    }
 
 
 Filters = Annotated[dict, Depends(filters)]
@@ -100,10 +121,8 @@ def stock_review_scope_exists(metadata, warehouse, sector):
     )
 
 
-def statement(f, kind):
-    scope = hashlib.sha256(
-        json.dumps([f["scope_warehouse"], f["sector"]], ensure_ascii=False).encode()
-    ).hexdigest()[:24]
+def _published_stock_scope(f, kind):
+    scope = stock_scope_key(f["scope_warehouse"], f["sector"])
     prefix = f"{f['horizon']:03}|{scope}|"
     location = and_(P.kind == kind, P.identity >= prefix, P.identity < prefix + "~")
     if kind == "stock-review" and stock_review_scope_exists(
@@ -118,14 +137,27 @@ def statement(f, kind):
                 P.identity < horizon + "~",
             ),
         )
+    return location
+
+
+def _inventory_filters(stmt, f):
+    if f["condition"]:
+        stmt = stmt.where(P.payload["condition"].as_string() == f["condition"])
+    if f["demand"]:
+        stmt = stmt.where(P.payload["has_demand"].as_boolean() == (f["demand"] == "yes"))
+    if f["no_recent"]:
+        stmt = stmt.where(P.payload["recent_movement"].as_boolean().is_(False))
+    return stmt
+
+
+def statement(f, kind):
+    location = _published_stock_scope(f, kind)
     stmt = select(P).where(P.calculation_run_id == f["origin"], location)
     if f["query"].strip():
         stmt = stmt.where(
-            or_(
-                *(
-                    search_condition(P.payload[k].as_string(), f["query"])
-                    for k in ("description", "code", "component")
-                )
+            search_fields_condition(
+                (P.payload[key].as_string() for key in ("description", "code", "component")),
+                f["query"],
             )
         )
     if f["component"] is not None:
@@ -136,12 +168,7 @@ def statement(f, kind):
     if kind == "stock-product" and f["state"]:
         stmt = stmt.where(P.payload["state"].as_string().in_(f["state"]))
     if kind == "stock-inventory":
-        if f["condition"]:
-            stmt = stmt.where(P.payload["condition"].as_string() == f["condition"])
-        if f["demand"]:
-            stmt = stmt.where(P.payload["has_demand"].as_boolean() == (f["demand"] == "yes"))
-        if f["no_recent"]:
-            stmt = stmt.where(P.payload["recent_movement"].as_boolean().is_(False))
+        return _inventory_filters(stmt, f)
     if kind == "stock-review" and f["reason"]:
         stmt = stmt.where(P.payload["reason_code"].as_string() == f["reason"])
     return stmt
@@ -174,13 +201,14 @@ def options(session: DatabaseSession, calculation_id: UUID | None = None):
         if calculation_id or latest
         else {"calculation_id": None, "warehouses": [], "sectors": {}, "components": []}
     )
+    job_status = getattr(job, "status", "pending")
     return {
         **metadata,
         "latest_calculation_id": str(latest.id) if latest else None,
-        "status": "no_stock" if stock is None else job.status if job else "pending",
+        "status": "no_stock" if stock is None else job_status,
         "job_id": str(job.id) if job else None,
         "error": "No se pudo preparar la cobertura. Revisa la actualización."
-        if job and job.status == "failed"
+        if job_status == "failed"
         else None,
     }
 

@@ -17,6 +17,11 @@ from allin_persistence.products import product_run_id
 from allin_persistence.publications import latest_run
 
 
+def stock_scope_key(warehouse, sector):
+    encoded = json.dumps([warehouse, sector], ensure_ascii=False).encode()
+    return hashlib.sha256(encoded).hexdigest()[:24]
+
+
 def content_digest(value):
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()

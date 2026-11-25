@@ -1,8 +1,6 @@
 """Prepare stock coverage separately from the expensive preventive calculation."""
 
 import ast
-import hashlib
-import json
 import logging
 from datetime import UTC, date, datetime, timedelta
 from time import perf_counter
@@ -32,6 +30,7 @@ from allin_persistence.performance_models import (
 from allin_persistence.products import product_run_id
 from allin_persistence.published_queries import projection_query_origin
 from allin_persistence.stock import content_digest, coverage_signature, stock_origin
+from allin_persistence.stock import stock_scope_key as scope_key
 from pydantic import BaseModel
 from sqlalchemy import insert, select, text
 
@@ -82,12 +81,6 @@ def facts(session, run_id, product, kind):
             .order_by(PublishedQueryData.identity)
         )
     )
-
-
-def scope_key(warehouse, sector):
-    return hashlib.sha256(json.dumps([warehouse, sector], ensure_ascii=False).encode()).hexdigest()[
-        :24
-    ]
 
 
 def recent_codes(session, analysis_id, cutoff):
