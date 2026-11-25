@@ -66,6 +66,23 @@ def test_quantities_never_merge_different_units_and_unknown_cost_is_null():
         )
 
 
+@pytest.mark.parametrize(
+    ("values", "expected", "has_conflict"),
+    [([None], None, False), ([None, 0, 0], 0, False), ([0, 200], None, True)],
+)
+def test_single_vehicle_indicator_distinguishes_unknown_zero_and_conflicting_values(
+    values, expected, has_conflict
+):
+    resolved = describe(
+        CATALOG["doc_06_odometer"],
+        [dict(padron="800", odometer=value) for value in values],
+        {"padron": "800"},
+    )
+
+    assert resolved["value"] == expected
+    assert ("Hay varios valores; consulta su desglose." in resolved["warnings"]) == has_conflict
+
+
 def test_preventive_quantity_groups_keep_exact_component_system_for_navigation():
     card = CATALOG["doc_12_quantity_component"]
     output = describe(
