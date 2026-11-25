@@ -94,6 +94,15 @@ def test_partial_demand_never_reports_complete_coverage():
     assert result["review"][0]["reason_code"] == "partial"
 
 
+def test_zero_known_demand_is_skipped_but_unknown_additional_need_stays_visible():
+    rows = normalize_positions([position(100)], {})
+    complete = build_scope(rows, [need(0, additional=0)], {"kind": "all"})
+    partial = build_scope(rows, [need(0, additional=None)], {"kind": "all"})
+    assert complete["coverage"] == []
+    assert partial["coverage"][0]["state"] == "review"
+    assert partial["review"][0]["reason_code"] == "partial"
+
+
 def test_repaired_and_used_inventory_never_automatically_cover_new_product():
     rows = normalize_positions([position(6), position(4, code="P.R"), position(5, code="P.U")], {})
     result = build_scope(rows, [need()], {"kind": "all"})
@@ -146,6 +155,30 @@ def test_repaired_alternative_is_compatible_per_destination_and_not_allocated():
     assert alternatives[0]["code"] == "P.R" and alternatives[0]["compatible_buses"] == ["805"]
     assert alternatives[0]["stock"] == "4"
     assert result["coverage"][0]["shortage"] == "4"
+
+
+def test_compatible_stock_is_shared_but_converted_for_each_demand_unit():
+    catalog = {"P.R": {"is_active": True, "status": "correct", "effective_component": "C"}}
+    positions = normalize_positions([position("3.785411784", code="P.R", unit="L")], catalog)
+    needs = [need("1", unit="GLN"), need("1", unit="L")]
+    coverage = build_scope(positions, needs, {"kind": "all"})["coverage"]
+    policies = [
+        {
+            "code": "P.R",
+            "component": "C",
+            "system": "",
+            "active": True,
+            "alternatives": [[{"attribute": "padron", "values": ["805"]}]],
+        }
+    ]
+    profiles = {"805": {"fields": {"padron": {"state": "known", "value_id": "805"}}}}
+    alternatives = compatible_alternatives(
+        coverage, positions, needs, catalog, policies, profiles, True
+    )
+    assert [(row["target_unit"], Decimal(row["stock"])) for row in alternatives] == [
+        ("GLN", Decimal(1)),
+        ("L", Decimal("3.785411784")),
+    ]
 
 
 @pytest.mark.parametrize(
