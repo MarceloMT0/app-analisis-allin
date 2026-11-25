@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Info } from 'lucide-react';
 import { appApi, date } from './api';
 import { stockWarehouseLabel } from './stockWarehouses';
+import { publicationCoverageCalculation } from './publicationCoverage';
 import './styles/data-freshness.css';
 
 type Coverage = {
@@ -15,39 +16,9 @@ type Coverage = {
   stock_scope?: { kind: string; warehouse?: string } | null;
 };
 
-export function DataFreshness({
-  location,
-  latestCalculation,
-}: {
-  location: string;
-  latestCalculation: string | null;
-}) {
-  const params = new URL(location, window.location.origin).searchParams;
-  const pinned = [
-    'stockCalculation',
-    'analysisCalculation',
-    'partsCalculation',
-    'vehicleCalculation',
-    'criticalCalculation',
-    'historyCalculation',
-    'liquidCalculation',
-    'scheduleCalculation',
-    'alertsCalculation',
-    'mileageCalculation',
-    ...(new URL(location, window.location.origin).pathname === '/app/datos/salidas/repeticiones'
-      ? ['repeatedCalculation']
-      : []),
-    ...(new URL(location, window.location.origin).pathname === '/app/datos/salidas' &&
-    !['resumen', 'componente'].includes(params.get('view') || '')
-      ? ['outputsCalculation']
-      : []),
-  ]
-    .map((key) => params.get(key))
-    .find(Boolean);
-  const calculation = pinned || latestCalculation;
+function usePopover(location: string) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
-  const id = useId();
   useEffect(() => setOpen(false), [location]);
   useEffect(() => {
     if (!open) return;
@@ -57,7 +28,11 @@ export function DataFreshness({
     document.addEventListener('pointerdown', outside);
     return () => document.removeEventListener('pointerdown', outside);
   }, [open]);
-  const coverage = useQuery({
+  return { root, open, setOpen };
+}
+
+function useCoverage(calculation: string | null, open: boolean) {
+  return useQuery({
     queryKey: ['publication-coverage', calculation || 'latest'],
     enabled: open,
     staleTime: Infinity,
@@ -69,6 +44,81 @@ export function DataFreshness({
         { signal },
       ),
   });
+}
+
+function closeOnEscape(event: KeyboardEvent, close: () => void) {
+  if (event.key !== 'Escape') return;
+  event.preventDefault();
+  event.stopPropagation();
+  close();
+}
+
+function stockScope(scope: Coverage['stock_scope']) {
+  if (scope?.kind === 'all') return 'Todos los depósitos';
+  if (scope?.kind === 'warehouse') return stockWarehouseLabel(scope.warehouse || '');
+  return 'Parcial';
+}
+
+function StockDates({ coverage }: { coverage: Coverage }) {
+  if (!coverage.stock_captured_at) return null;
+  return (
+    <>
+      <div>
+        <dt>Stock capturado</dt>
+        <dd>
+          {new Date(coverage.stock_captured_at).toLocaleString('es-PE', {
+            timeZone: 'America/Lima',
+          })}
+        </dd>
+      </div>
+      <div>
+        <dt>Demanda al</dt>
+        <dd>{date(coverage.demand_cutoff)}</dd>
+      </div>
+      <div>
+        <dt>Alcance del stock</dt>
+        <dd>{stockScope(coverage.stock_scope)}</dd>
+      </div>
+    </>
+  );
+}
+
+function PublishedDates({ coverage }: { coverage: ReturnType<typeof useCoverage> }) {
+  if (coverage.isPending) return <p>Consultando fechas…</p>;
+  if (coverage.isError) return <p>Fechas no disponibles.</p>;
+  const data = coverage.data;
+  if (!data.calculation_id) return <p>Sin publicación disponible.</p>;
+  return (
+    <dl>
+      <StockDates coverage={data} />
+      <div>
+        <dt>Salidas hasta</dt>
+        <dd>{data.salidas_through ? date(data.salidas_through) : 'Sin fecha disponible'}</dd>
+      </div>
+      <div>
+        <dt>Kilometraje hasta</dt>
+        <dd>
+          {data.kilometraje_through ? date(data.kilometraje_through) : 'Sin fecha disponible'}
+        </dd>
+      </div>
+    </dl>
+  );
+}
+
+export function DataFreshness({
+  location,
+  latestCalculation,
+}: {
+  location: string;
+  latestCalculation: string | null;
+}) {
+  const calculation = publicationCoverageCalculation(
+    new URL(location, window.location.origin),
+    latestCalculation,
+  );
+  const { root, open, setOpen } = usePopover(location);
+  const id = useId();
+  const coverage = useCoverage(calculation, open);
   return (
     <div
       className="data-freshness"
@@ -83,13 +133,7 @@ export function DataFreshness({
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
       }}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          event.stopPropagation();
-          setOpen(false);
-        }
-      }}
+      onKeyDown={(event) => closeOnEscape(event, () => setOpen(false))}
     >
       <button
         className="data-freshness-trigger"
@@ -103,58 +147,7 @@ export function DataFreshness({
       {open && (
         <div className="data-freshness-tip" role="tooltip" id={id}>
           <strong>Últimos registros publicados</strong>
-          {coverage.isPending ? (
-            <p>Consultando fechas…</p>
-          ) : coverage.isError ? (
-            <p>Fechas no disponibles.</p>
-          ) : !coverage.data.calculation_id ? (
-            <p>Sin publicación disponible.</p>
-          ) : (
-            <dl>
-              {coverage.data.stock_captured_at && (
-                <>
-                  <div>
-                    <dt>Stock capturado</dt>
-                    <dd>
-                      {new Date(coverage.data.stock_captured_at).toLocaleString('es-PE', {
-                        timeZone: 'America/Lima',
-                      })}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Demanda al</dt>
-                    <dd>{date(coverage.data.demand_cutoff!)}</dd>
-                  </div>
-                  <div>
-                    <dt>Alcance del stock</dt>
-                    <dd>
-                      {coverage.data.stock_scope?.kind === 'all'
-                        ? 'Todos los depósitos'
-                        : coverage.data.stock_scope?.kind === 'warehouse'
-                          ? stockWarehouseLabel(coverage.data.stock_scope.warehouse || '')
-                          : 'Parcial'}
-                    </dd>
-                  </div>
-                </>
-              )}
-              <div>
-                <dt>Salidas hasta</dt>
-                <dd>
-                  {coverage.data.salidas_through
-                    ? date(coverage.data.salidas_through)
-                    : 'Sin fecha disponible'}
-                </dd>
-              </div>
-              <div>
-                <dt>Kilometraje hasta</dt>
-                <dd>
-                  {coverage.data.kilometraje_through
-                    ? date(coverage.data.kilometraje_through)
-                    : 'Sin fecha disponible'}
-                </dd>
-              </div>
-            </dl>
-          )}
+          <PublishedDates coverage={coverage} />
         </div>
       )}
     </div>

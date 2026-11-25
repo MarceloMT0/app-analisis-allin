@@ -1,6 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertCircle, X } from 'lucide-react';
-import { useRef, type ReactNode } from 'react';
+import { useRef, useState, type MouseEvent, type ReactNode } from 'react';
 
 const transientOrigins = new WeakMap<HTMLElement, HTMLElement | null>();
 
@@ -30,6 +30,34 @@ function restoreDialogFocus(event: Event, id: string | undefined, origin: HTMLEl
   const target = id ? document.getElementById(id) : null;
   if (target) target.focus();
   else if (origin?.isConnected) origin.focus();
+}
+
+function dialogLayer(index: number) {
+  if (!index) return {};
+  const overlay = 30 + index * 2;
+  return { overlay: { zIndex: overlay }, panel: { zIndex: overlay + 1 } };
+}
+
+function onBackdropClick(event: MouseEvent, dismiss: boolean, close: () => void) {
+  if (dismiss && event.button === 0 && !event.ctrlKey) close();
+}
+
+function preventDuplicateOutside(
+  event: { preventDefault: () => void; detail: { originalEvent: PointerEvent } },
+  dismiss: boolean,
+  backdrop: HTMLDivElement | null,
+) {
+  // The backdrop dispatches its own click.
+  if (!dismiss || !backdrop || event.detail.originalEvent.target === backdrop)
+    event.preventDefault();
+}
+
+function rememberTransientFocus(
+  node: HTMLElement | null,
+  transient: boolean,
+  origin: HTMLElement | null,
+) {
+  if (node && transient) transientOrigins.set(node, origin);
 }
 
 export function DetailTabs({
@@ -108,9 +136,10 @@ export function Modal({
   closeOnOutside?: boolean;
   returnFocusId?: string;
 }) {
-  const returnFocus = useRef(focusOrigin());
+  const [returnFocus] = useState(focusOrigin);
   const backdrop = useRef<HTMLDivElement>(null);
   const dismissOnBackdrop = closeOnOutside && !busy;
+  const layers = dialogLayer(layer);
   return (
     <Dialog.Root
       open={open}
@@ -122,32 +151,20 @@ export function Modal({
         <Dialog.Overlay
           ref={backdrop}
           className="overlay"
-          style={layer ? { zIndex: 30 + layer * 2 } : undefined}
-          onClick={(event) => {
-            if (dismissOnBackdrop && event.button === 0 && !event.ctrlKey) onClose();
-          }}
+          style={layers.overlay}
+          onClick={(event) => onBackdropClick(event, dismissOnBackdrop, onClose)}
         />
         <Dialog.Content
-          ref={(node) => {
-            if (node && transient) transientOrigins.set(node, returnFocus.current);
-          }}
+          ref={(node) => rememberTransientFocus(node, transient, returnFocus)}
           data-transient-dialog={transient ? '' : undefined}
           className={`dialog ${wide ? 'dialog-wide' : ''} ${className}`}
-          style={layer ? { zIndex: 31 + layer * 2 } : undefined}
-          onPointerDownOutside={(event) => {
-            // The backdrop handles its own clicks as soon as it mounts.
-            if (
-              !dismissOnBackdrop ||
-              !backdrop.current ||
-              event.detail.originalEvent.target === backdrop.current
-            )
-              event.preventDefault();
-          }}
+          style={layers.panel}
+          onPointerDownOutside={(event) =>
+            preventDuplicateOutside(event, dismissOnBackdrop, backdrop.current)
+          }
           onFocusOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={keepEscapeForPopover}
-          onCloseAutoFocus={(event) =>
-            restoreDialogFocus(event, returnFocusId, returnFocus.current)
-          }
+          onCloseAutoFocus={(event) => restoreDialogFocus(event, returnFocusId, returnFocus)}
         >
           <div className="dialog-heading">
             <div>
