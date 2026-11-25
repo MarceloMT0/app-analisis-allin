@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import asdict
 from decimal import Decimal
 from threading import Lock
@@ -441,25 +441,7 @@ def _cached_component_snapshot(
         return snapshot[1], snapshot[2]
 
 
-def _controlled_detail(
-    session: Session, batch: ImportBatch, component: str
-) -> ControlledComponentDetailRead:
-    selected = normalized_component(component)
-    groups, items = _cached_component_snapshot(session, batch)
-    group = next((value for value in groups if value.component == selected), None)
-    if group is None:
-        raise HTTPException(status_code=404, detail="Componente controlado no encontrado.")
-    code_items = [item for item in items if item.effective_component == selected]
-    available_families = sorted(
-        {
-            value
-            for value in session.scalars(
-                select(ImportedVehicle.family).where(ImportedVehicle.batch_id == batch.id)
-            )
-            if value
-        }
-    )
-    evidence = _erp_descriptions_for_codes(session, batch, {item.code for item in code_items})
+def _controlled_frequency_rows(session, selected, group, code_items):
     overrides = {
         normalize_family(row.family): row
         for row in session.scalars(
@@ -486,6 +468,60 @@ def _controlled_detail(
                 override_version=override.version if override else None,
             )
         )
+    return family_rows
+
+
+def _independent_policy_read(policy):
+    if policy is None:
+        return None
+    return IndependentComponentPolicyRead(
+        default_frequency_km=float(policy.default_frequency_km),
+        vary_by_code=policy.vary_by_code,
+        vary_by_family=policy.vary_by_family,
+        restrict_codes_by_family=policy.restrict_codes_by_family,
+        frequency_rules=policy.frequency_rules,
+        code_families=policy.code_families,
+        reason=policy.reason,
+        version=policy.version,
+    )
+
+
+def _output_quota_read(row):
+    quantity = float(row.quota_quantity) if row.quota_quantity is not None else None
+    return RepeatedOutputQuotaPolicyRead(
+        family=row.family,
+        policy_type=row.policy_type,
+        unit=row.unit,
+        quota_quantity=quantity,
+        window_km=float(row.window_km),
+        tolerance_percent=float(row.tolerance_percent),
+        minimum_samples=row.minimum_samples,
+        effective_limit=quantity,
+        reason=row.reason,
+        version=row.version,
+    )
+
+
+def _controlled_detail(
+    session: Session, batch: ImportBatch, component: str
+) -> ControlledComponentDetailRead:
+    selected = normalized_component(component)
+    groups, items = _cached_component_snapshot(session, batch)
+    group = next((value for value in groups if value.component == selected), None)
+    if group is None:
+        raise HTTPException(status_code=404, detail="Componente controlado no encontrado.")
+    code_items = [item for item in items if item.effective_component == selected]
+    available_families = sorted(
+        {
+            value
+            for value in session.scalars(
+                select(ImportedVehicle.family).where(ImportedVehicle.batch_id == batch.id)
+            )
+            if value
+        }
+    )
+    evidence = _erp_descriptions_for_codes(session, batch, {item.code for item in code_items})
+    frequencies = _controlled_frequency_rows(session, selected, group, code_items)
     policy = session.scalar(
         select(IndependentComponentPolicy).where(
             IndependentComponentPolicy.component == selected,
@@ -511,44 +547,113 @@ def _controlled_detail(
             )
             for item in sorted(code_items, key=lambda value: value.code)
         ],
-        frequencies=family_rows,
+        frequencies=frequencies,
         classification_versions={item.code: item.classification_version for item in code_items},
         is_in_plan=bool(group.families),
         available_families=available_families,
-        independent_policy=(
-            IndependentComponentPolicyRead(
-                default_frequency_km=float(policy.default_frequency_km),
-                vary_by_code=policy.vary_by_code,
-                vary_by_family=policy.vary_by_family,
-                restrict_codes_by_family=policy.restrict_codes_by_family,
-                frequency_rules=policy.frequency_rules,
-                code_families=policy.code_families,
-                reason=policy.reason,
-                version=policy.version,
-            )
-            if policy
-            else None
-        ),
-        output_quota_policies=[
-            RepeatedOutputQuotaPolicyRead(
-                family=row.family,
-                policy_type=row.policy_type,
-                unit=row.unit,
-                quota_quantity=(
-                    float(row.quota_quantity) if row.quota_quantity is not None else None
-                ),
-                window_km=float(row.window_km),
-                tolerance_percent=float(row.tolerance_percent),
-                minimum_samples=row.minimum_samples,
-                effective_limit=(
-                    float(row.quota_quantity) if row.quota_quantity is not None else None
-                ),
-                reason=row.reason,
-                version=row.version,
-            )
-            for row in quota_policies
-        ],
+        independent_policy=_independent_policy_read(policy),
+        output_quota_policies=[_output_quota_read(row) for row in quota_policies],
     )
+
+
+def _matching_catalog_erp_codes(session, batch, query):
+    from allin_persistence.erp_summary import ready
+    from allin_persistence.performance_models import ErpDescriptionSummary
+
+    if ready(session, batch.id):
+        return set(
+            session.scalars(
+                select(ErpDescriptionSummary.code)
+                .where(
+                    ErpDescriptionSummary.batch_id == batch.id,
+                    search_condition(ErpDescriptionSummary.description, query),
+                )
+                .distinct()
+            )
+        )
+    else:
+        source_code = ImportedSourceRow.payload["Codigo Producto"].as_string()
+        description = ImportedSourceRow.payload["Descripcion"].as_string()
+        return set(
+            session.scalars(
+                select(func.upper(func.trim(source_code)))
+                .where(
+                    ImportedSourceRow.batch_id == batch.id,
+                    ImportedSourceRow.source_alias == "Salidas",
+                    search_condition(description, query),
+                )
+                .distinct()
+            )
+        )
+
+
+def _selected_exact_values(values, normalize):
+    return {normalize(value) for value in values} if values and any(values) else set()
+
+
+def _family_matches(families, selected):
+    return not selected or any(normalize_family(value) in selected for value in families)
+
+
+def _catalog_exact_scope(items, components, systems, families, statuses):
+    components = _selected_exact_values(components, normalized_component)
+    systems = _selected_exact_values(systems, normalized_component)
+    families = _selected_exact_values(families, normalize_family)
+    statuses = set(statuses or ())
+    return [
+        item
+        for item in items
+        if (not components or item.effective_component in components)
+        and (not systems or item.effective_system in systems)
+        and _family_matches(item.families, families)
+        and (not statuses or item.status in statuses)
+    ]
+
+
+def _catalog_text_matches(session, batch, items, query):
+    matcher = text_search(query or "")
+    if matcher.unrestricted:
+        return items
+    erp_codes = _matching_catalog_erp_codes(session, batch, query)
+    matches = matcher.matches
+    return [
+        item
+        for item in items
+        if matches(item.code) or matches(item.erp_name) or item.code in erp_codes
+    ]
+
+
+_CATALOG_STATUS_PRIORITY = {
+    "conflict": 0,
+    "unclassified": 1,
+    "pending": 2,
+    "corrected": 3,
+    "correct": 4,
+}
+
+
+def _catalog_sort(items, sort):
+    if sort == "status":
+        return sorted(items, key=lambda item: (_CATALOG_STATUS_PRIORITY[item.status], item.code))
+    return sorted(items, key=lambda item: item.code, reverse=sort == "code_desc")
+
+
+def _catalog_dimensions(items, groups):
+    counts = Counter(item.status for item in items)
+    return {
+        "review_total": counts["pending"] + counts["conflict"] + counts["unclassified"],
+        "unclassified_total": counts["unclassified"],
+        "conflict_total": counts["conflict"],
+        "corrected_total": counts["corrected"],
+        "components": sorted(
+            {item.effective_component for item in items if item.effective_component}
+        ),
+        "systems": sorted({item.effective_system for item in items if item.effective_system}),
+        "families": sorted({family for item in items for family in item.families}),
+        "component_systems": {
+            group.component: list(group.systems) for group in groups if group.codes
+        },
+    }
 
 
 @router.get("", response_model=ComponentPanelRead)
@@ -576,109 +681,26 @@ def list_components(
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> ComponentPanelRead:
     batch = _latest_batch(session)
-    _, all_items = _cached_component_snapshot(session, batch)
+    groups, all_items = _cached_component_snapshot(session, batch)
     if activity != "all":
         all_items = tuple(item for item in all_items if item.is_active == (activity == "active"))
-    # A text search only needs matching ERP codes. Reading complete ERP evidence
-    # for every catalog code would load hundreds of thousands of movement rows.
-    matching_description_codes: set[str] = set()
-    matcher = text_search(query or "")
-    if not matcher.unrestricted:
-        from allin_persistence.erp_summary import ready
-        from allin_persistence.performance_models import ErpDescriptionSummary
-
-        if ready(session, batch.id):
-            matching_description_codes = set(
-                session.scalars(
-                    select(ErpDescriptionSummary.code)
-                    .where(
-                        ErpDescriptionSummary.batch_id == batch.id,
-                        search_condition(ErpDescriptionSummary.description, query),
-                    )
-                    .distinct()
-                )
-            )
-        else:
-            source_code = ImportedSourceRow.payload["Codigo Producto"].as_string()
-            description = ImportedSourceRow.payload["Descripcion"].as_string()
-            matching_description_codes = set(
-                session.scalars(
-                    select(func.upper(func.trim(source_code)))
-                    .where(
-                        ImportedSourceRow.batch_id == batch.id,
-                        ImportedSourceRow.source_alias == "Salidas",
-                        search_condition(description, query),
-                    )
-                    .distinct()
-                )
-            )
-    review_total = sum(item.status in {"pending", "conflict", "unclassified"} for item in all_items)
-    unclassified_total = sum(item.status == "unclassified" for item in all_items)
-    conflict_total = sum(item.status == "conflict" for item in all_items)
-    corrected_total = sum(item.status == "corrected" for item in all_items)
-    components = sorted(
-        {item.effective_component for item in all_items if item.effective_component}
-    )
-    systems = sorted({item.effective_system for item in all_items if item.effective_system})
-    families = sorted({value for item in all_items for value in item.families})
-
-    observation_total = sum(has_catalog_observations(item) for item in all_items)
-    filtered = [
-        item for item in all_items if not observations_only or has_catalog_observations(item)
-    ]
-    if not matcher.unrestricted:
-        matches = matcher.matches
-        filtered = [
-            item
-            for item in filtered
-            if matches(item.code)
-            or matches(item.erp_name)
-            or item.code in matching_description_codes
-        ]
-    if component and any(component):
-        selected = {normalized_component(value) for value in component}
-        filtered = [item for item in filtered if item.effective_component in selected]
-    if system and any(system):
-        selected = {normalized_component(value) for value in system}
-        filtered = [item for item in filtered if item.effective_system in selected]
-    if family and any(family):
-        selected = {normalize_family(value) for value in family}
-        filtered = [
-            item
-            for item in filtered
-            if any(normalize_family(value) in selected for value in item.families)
-        ]
-    if item_status and any(item_status):
-        filtered = [item for item in filtered if item.status in item_status]
-    priority = {"conflict": 0, "unclassified": 1, "pending": 2, "corrected": 3, "correct": 4}
-    if sort == "code_desc":
-        filtered.sort(key=lambda item: item.code, reverse=True)
-    elif sort == "status":
-        filtered.sort(key=lambda item: (priority[item.status], item.code))
-    else:
-        filtered.sort(key=lambda item: item.code)
-    total = len(filtered)
-    page = filtered[offset : offset + limit]
+        groups = build_controlled_component_groups(all_items)
+    observed = [item for item in all_items if has_catalog_observations(item)]
+    candidates = observed if observations_only else all_items
+    visible = _catalog_text_matches(session, batch, candidates, query)
+    filtered = _catalog_exact_scope(visible, component, system, family, item_status)
+    ordered = _catalog_sort(filtered, sort)
+    page = ordered[offset : offset + limit]
     evidence = _erp_descriptions_for_codes(session, batch, {item.code for item in page})
     return ComponentPanelRead(
         items=[_catalog_item_read(item, evidence.get(item.code, [])) for item in page],
-        total=total,
+        total=len(ordered),
         offset=offset,
         limit=limit,
-        review_total=review_total,
-        observation_total=observation_total,
-        unclassified_total=unclassified_total,
-        conflict_total=conflict_total,
-        corrected_total=corrected_total,
-        components=components,
-        component_systems={
-            group.component: list(group.systems)
-            for group in build_controlled_component_groups(all_items)
-        },
-        systems=systems,
-        families=families,
+        observation_total=len(observed),
         statuses=STATUS_OPTIONS,
         batch_key=batch.batch_key,
+        **_catalog_dimensions(all_items, groups),
     )
 
 
@@ -741,6 +763,46 @@ def component_history(
     ]
 
 
+def _family_plan_maintenance_types(activities, structure):
+    names = {mp for item in activities for mp in item.maintenance_types}
+    if structure:
+        names.update(
+            mp
+            for step in structure.sequence_steps
+            for mp in (step.current_maintenance, step.next_maintenance)
+        )
+        names.update(item.special_maintenance for item in structure.special_maintenances)
+    return sorted(names, key=lambda value: int(value.removeprefix("MP")))
+
+
+def _family_plan_activity_payloads(session, activities):
+    substitution_records = {
+        row.primary_code: row for row in session.scalars(select(PlanCodeSubstitution))
+    }
+    activity_payloads = [asdict(item) for item in activities]
+    inactive = inactive_codes(session)
+    for activity in activity_payloads:
+        for part in activity["parts"]:
+            record = substitution_records.get(part["code"])
+            if record:
+                part["associated_codes"] = record.substitute_codes
+                part["substitution_version"] = record.version
+            part["is_active"] = part["code"] not in inactive
+            part["inactive_associated_codes"] = [
+                code for code in part["associated_codes"] if code in inactive
+            ]
+    return activity_payloads
+
+
+def _family_plan_structure_payloads(structure):
+    if structure is None:
+        return [], []
+    return (
+        [asdict(item) for item in structure.sequence_steps],
+        [asdict(item) for item in structure.special_maintenances],
+    )
+
+
 @router.get("/planes", response_model=FamilyPlanPanelRead)
 def family_plan_components(
     session: DatabaseSession,
@@ -782,24 +844,7 @@ def family_plan_components(
         raise HTTPException(status_code=404, detail="Familia del plan no encontrada.")
     selected_activities = [item for item in activities if item.family == matching_family]
     structure = structure_by_family.get(matching_family)
-    maintenance_types = sorted(
-        {mp for item in selected_activities for mp in item.maintenance_types}
-        | (
-            {
-                mp
-                for step in structure.sequence_steps
-                for mp in (step.current_maintenance, step.next_maintenance)
-            }
-            if structure
-            else set()
-        )
-        | (
-            {item.special_maintenance for item in structure.special_maintenances}
-            if structure
-            else set()
-        ),
-        key=lambda value: int(value.removeprefix("MP")),
-    )
+    maintenance_types = _family_plan_maintenance_types(selected_activities, structure)
     vehicle_count = session.scalar(
         select(func.count())
         .select_from(ImportedVehicle)
@@ -808,49 +853,22 @@ def family_plan_components(
             func.upper(func.trim(ImportedVehicle.family)) == normalize_family(matching_family),
         )
     )
-    substitution_records = {
-        row.primary_code: row for row in session.scalars(select(PlanCodeSubstitution))
-    }
-    activity_payloads = [asdict(item) for item in selected_activities]
-    inactive = inactive_codes(session)
-    for activity in activity_payloads:
-        for part in activity["parts"]:
-            record = substitution_records.get(part["code"])
-            if record:
-                part["associated_codes"] = record.substitute_codes
-                part["substitution_version"] = record.version
-            part["is_active"] = part["code"] not in inactive
-            part["inactive_associated_codes"] = [
-                code for code in part["associated_codes"] if code in inactive
-            ]
+    activity_payloads = _family_plan_activity_payloads(session, selected_activities)
+    sequence_steps, special_maintenances = _family_plan_structure_payloads(structure)
     return FamilyPlanPanelRead(
         family=matching_family,
         families=families,
         maintenance_types=maintenance_types,
         vehicle_count=vehicle_count or 0,
-        sequence_steps=[asdict(item) for item in structure.sequence_steps] if structure else [],
-        special_maintenances=(
-            [asdict(item) for item in structure.special_maintenances] if structure else []
-        ),
+        sequence_steps=sequence_steps,
+        special_maintenances=special_maintenances,
         activities=activity_payloads,
         batch_key=batch.batch_key,
     )
 
 
-@router.post("/planes/sustitutos", response_model=PlanCodeSubstitutionRead)
-def save_plan_code_substitutes(
-    request: PlanCodeSubstitutionWrite,
-    session: DatabaseSession,
-) -> PlanCodeSubstitutionRead:
-    batch = _latest_batch(session)
-    items, _ = _catalog(session, batch)
-    primary = normalized_code(request.primary_code)
-    active_plan_codes = {item.code for item in items if item.plan_usages}
-    if primary not in active_plan_codes:
-        raise HTTPException(
-            status_code=404, detail="El código principal no está en el plan activo."
-        )
-    substitutes = [normalized_code(code) for code in request.substitute_codes]
+def _plan_substitute_codes(primary, values):
+    substitutes = [normalized_code(code) for code in values]
     if any(not code or code == primary for code in substitutes) or len(set(substitutes)) != len(
         substitutes
     ):
@@ -858,20 +876,10 @@ def save_plan_code_substitutes(
             status_code=422,
             detail="Los sustitutos deben ser códigos distintos del principal y entre sí.",
         )
-    actor = _ensure_actor(session)
-    session.refresh(actor, with_for_update=True)
-    record = session.scalar(
-        select(PlanCodeSubstitution).where(PlanCodeSubstitution.primary_code == primary)
-    )
-    added = set(substitutes) - set(record.substitute_codes if record else [])
-    if added & inactive_codes(session):
-        raise HTTPException(
-            422, "Un código inactivo no puede agregarse como sustituto. Reactívalo primero."
-        )
-    if (record.version if record else None) != request.expected_version:
-        raise HTTPException(
-            status_code=409, detail="Los sustitutos cambiaron. Vuelve a abrir el plan."
-        )
+    return substitutes
+
+
+def _write_plan_substitution(session, actor, record, primary, substitutes):
     previous = (
         {
             "primary_code": primary,
@@ -908,6 +916,38 @@ def save_plan_code_substitutes(
             },
         )
     )
+    return record
+
+
+@router.post("/planes/sustitutos", response_model=PlanCodeSubstitutionRead)
+def save_plan_code_substitutes(
+    request: PlanCodeSubstitutionWrite,
+    session: DatabaseSession,
+) -> PlanCodeSubstitutionRead:
+    batch = _latest_batch(session)
+    items, _ = _catalog(session, batch)
+    primary = normalized_code(request.primary_code)
+    active_plan_codes = {item.code for item in items if item.plan_usages}
+    if primary not in active_plan_codes:
+        raise HTTPException(
+            status_code=404, detail="El código principal no está en el plan activo."
+        )
+    substitutes = _plan_substitute_codes(primary, request.substitute_codes)
+    actor = _ensure_actor(session)
+    session.refresh(actor, with_for_update=True)
+    record = session.scalar(
+        select(PlanCodeSubstitution).where(PlanCodeSubstitution.primary_code == primary)
+    )
+    added = set(substitutes) - set(record.substitute_codes if record else [])
+    if added & inactive_codes(session):
+        raise HTTPException(
+            422, "Un código inactivo no puede agregarse como sustituto. Reactívalo primero."
+        )
+    if (record.version if record else None) != request.expected_version:
+        raise HTTPException(
+            status_code=409, detail="Los sustitutos cambiaron. Vuelve a abrir el plan."
+        )
+    record = _write_plan_substitution(session, actor, record, primary, substitutes)
     session.commit()
     return PlanCodeSubstitutionRead(
         primary_code=primary,
@@ -1077,6 +1117,32 @@ def restore_plan_sequence_interval(
     )
 
 
+def _controlled_group_filter(groups, query, system, family):
+    matcher = text_search(query or "")
+    systems = _selected_exact_values(system, normalized_component)
+    families = _selected_exact_values(family, normalize_family)
+    candidates = (
+        group
+        for group in groups
+        if (not systems or systems.intersection(group.systems))
+        and _family_matches(group.families, families)
+    )
+    if matcher.unrestricted:
+        return list(candidates)
+    matches = matcher.matches
+    return [
+        group
+        for group in candidates
+        if matches(group.component) or any(matches(code) for code in group.codes)
+    ]
+
+
+def _controlled_group_order(groups, sort):
+    if sort == "codes_desc":
+        return sorted(groups, key=lambda group: (-len(group.codes), group.component))
+    return sorted(groups, key=lambda group: group.component, reverse=sort == "component_desc")
+
+
 @router.get("/agrupados", response_model=ControlledComponentPanelRead)
 def list_controlled_components(
     session: DatabaseSession,
@@ -1095,40 +1161,16 @@ def list_controlled_components(
 ) -> ControlledComponentPanelRead:
     batch = _latest_batch(session)
     groups, _ = _cached_component_snapshot(session, batch)
-    systems = sorted({value for group in groups for value in group.systems})
-    families = sorted({value for group in groups for value in group.families})
-    filtered = list(groups)
-    if query and query.strip():
-        matches = text_search(query).matches
-        filtered = [
-            group
-            for group in filtered
-            if matches(group.component) or any(matches(code) for code in group.codes)
-        ]
-    if system and any(system):
-        selected_system = {normalized_component(value) for value in system}
-        filtered = [group for group in filtered if selected_system.intersection(group.systems)]
-    if family and any(family):
-        selected_family = {normalize_family(value) for value in family}
-        filtered = [
-            group
-            for group in filtered
-            if any(normalize_family(value) in selected_family for value in group.families)
-        ]
-    if sort == "component_desc":
-        filtered.sort(key=lambda value: value.component, reverse=True)
-    elif sort == "codes_desc":
-        filtered.sort(key=lambda value: (-len(value.codes), value.component))
-    else:
-        filtered.sort(key=lambda value: value.component)
-    total = len(filtered)
+    filtered = _controlled_group_order(
+        _controlled_group_filter(groups, query, system, family), sort
+    )
     return ControlledComponentPanelRead(
         items=filtered[offset : offset + limit],
-        total=total,
+        total=len(filtered),
         offset=offset,
         limit=limit,
-        systems=systems,
-        families=families,
+        systems=sorted({value for group in groups for value in group.systems}),
+        families=sorted({value for group in groups for value in group.families}),
         batch_key=batch.batch_key,
     )
 
@@ -1197,10 +1239,14 @@ def _validate_output_quota_version(record, expected_version):
 
 
 def _same_output_quota(record, values):
-    return record is not None and record.is_active and all(
-        getattr(record, key) == value
-        for key, value in values.items()
-        if key not in {"reason", "updated_by"}
+    return (
+        record is not None
+        and record.is_active
+        and all(
+            getattr(record, key) == value
+            for key, value in values.items()
+            if key not in {"reason", "updated_by"}
+        )
     )
 
 
@@ -1300,6 +1346,14 @@ def _set_classification_record(
     record = session.scalar(
         select(ComponentClassificationOverride).where(ComponentClassificationOverride.code == code)
     )
+    return _write_classification_record(
+        session, actor, record, code, component, system, equivalent_codes, reason
+    )
+
+
+def _write_classification_record(
+    session, actor, record, code, component, system, equivalent_codes, reason
+):
     previous = _classification_snapshot(record) if record else None
     if record is None:
         record = ComponentClassificationOverride(
@@ -1338,6 +1392,9 @@ def _set_classification_record(
     return record
 
 
+_UNVERSIONED_FREQUENCY = object()
+
+
 def _set_frequency_record(
     session: Session,
     actor: Actor,
@@ -1346,6 +1403,7 @@ def _set_frequency_record(
     family: str,
     frequency_km: float,
     reason: str,
+    expected_version=_UNVERSIONED_FREQUENCY,
 ) -> ComponentFrequencyOverride:
     record = session.scalar(
         select(ComponentFrequencyOverride).where(
@@ -1353,6 +1411,8 @@ def _set_frequency_record(
             ComponentFrequencyOverride.family == family,
         )
     )
+    if expected_version is not _UNVERSIONED_FREQUENCY:
+        _validate_code_frequency_version(record, expected_version)
     previous = _frequency_snapshot(record) if record else None
     if record is None:
         record = ComponentFrequencyOverride(
@@ -1386,6 +1446,14 @@ def _set_frequency_record(
         )
     )
     return record
+
+
+def _validate_code_frequency_version(record, expected_version):
+    if record and record.is_active and expected_version != record.version:
+        raise HTTPException(
+            status_code=409,
+            detail="La frecuencia cambió mientras la estabas revisando. Vuelve a abrirla.",
+        )
 
 
 def _deactivate_frequency_record(
@@ -1733,6 +1801,26 @@ def _reclassify_group_codes(
         )
 
 
+def _update_existing_group_frequencies(
+    session, actor, old_component, new_component, frequency_changes, old_frequencies, reason
+):
+    renamed = new_component != old_component
+    for family, record in old_frequencies.items():
+        change = frequency_changes.get(family)
+        if change is None and not renamed:
+            continue
+        _set_frequency_record(
+            session,
+            actor,
+            component=new_component,
+            family=family,
+            frequency_km=float(change.frequency_km if change else record.frequency_km),
+            reason=reason,
+        )
+        if renamed:
+            _deactivate_frequency_record(session, actor, record, reason)
+
+
 def _apply_group_frequencies(
     session, actor, request, old_component, new_component, frequency_changes
 ):
@@ -1752,21 +1840,15 @@ def _apply_group_frequencies(
                 status_code=409,
                 detail="Una frecuencia cambió. Vuelve a abrir el componente antes de guardar.",
             )
-    renamed = new_component != old_component
-    for family, record in old_frequencies.items():
-        change = frequency_changes.get(family)
-        if change is None and not renamed:
-            continue
-        _set_frequency_record(
-            session,
-            actor,
-            component=new_component,
-            family=family,
-            frequency_km=float(change.frequency_km if change else record.frequency_km),
-            reason=request.reason,
-        )
-        if renamed:
-            _deactivate_frequency_record(session, actor, record, request.reason)
+    _update_existing_group_frequencies(
+        session,
+        actor,
+        old_component,
+        new_component,
+        frequency_changes,
+        old_frequencies,
+        request.reason,
+    )
     for family, change in frequency_changes.items():
         if family in old_frequencies:
             continue
@@ -2059,28 +2141,7 @@ def code_classification_variants(
     )
 
 
-@router.post("/{code}/correccion", response_model=ComponentDetailRead)
-def save_component_correction(
-    code: str,
-    request: ComponentCorrectionWrite,
-    session: DatabaseSession,
-) -> ComponentDetailRead:
-    batch = _latest_batch(session)
-    normalized = normalized_code(code)
-    # Refuse accidental creation for a mistyped URL; equivalent codes may still be new.
-    _detail(session, batch, normalized)
-    component = normalized_component(request.component)
-    _, catalog_items = _cached_component_snapshot(session, batch)
-    try:
-        system = resolve_classification_system(component, request.system, catalog_items)
-    except ComponentOverrideConflict as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    actor = _ensure_actor(session)
-    equivalents = {
-        normalized_code(value)
-        for value in request.equivalent_codes
-        if normalized_code(value) and normalized_code(value) != normalized
-    }
+def _classification_for_code(session, normalized):
     _, _, classification_records = _active_rules(session)
     record = classification_records.get(normalized)
     if record is None:
@@ -2089,110 +2150,33 @@ def save_component_correction(
                 ComponentClassificationOverride.code == normalized
             )
         )
+    return record
+
+
+def _classification_equivalents(normalized, record, values):
+    equivalents = {
+        code for value in values if (code := normalized_code(value)) and code != normalized
+    }
     if record and record.code != normalized:
         equivalents.add(normalized)
         equivalents.discard(record.code)
-    equivalents = sorted(
-        {
-            value
-            for value in equivalents
-            if value and value != (record.code if record else normalized)
-        }
-    )
-    previous = _classification_snapshot(record) if record else None
+    return sorted(equivalents)
+
+
+def _correct_code_classification(session, actor, normalized, component, system, request):
+    record = _classification_for_code(session, normalized)
     if record and record.is_active and request.expected_version != record.version:
         raise HTTPException(
             status_code=409,
             detail="La clasificación cambió mientras la estabas revisando. Vuelve a abrirla.",
         )
-    if record is None:
-        record = ComponentClassificationOverride(
-            code=normalized,
-            component=component,
-            system=system,
-            equivalent_codes=equivalents,
-            reason=request.reason,
-            is_active=True,
-            created_by=actor.id,
-            updated_by=actor.id,
-        )
-        session.add(record)
-        session.flush()
-        action = "classification_created"
-    else:
-        record.component = component
-        record.system = system
-        record.equivalent_codes = equivalents
-        record.reason = request.reason
-        record.is_active = True
-        record.version += 1
-        record.updated_by = actor.id
-        session.flush()
-        action = "classification_updated"
-    session.add(
-        AuditEvent(
-            actor_id=actor.id,
-            entity_type="component_classification",
-            entity_id=str(record.id),
-            action=action,
-            previous_values=previous,
-            new_values=_classification_snapshot(record),
-        )
+    equivalents = _classification_equivalents(normalized, record, request.equivalent_codes)
+    return _write_classification_record(
+        session, actor, record, normalized, component, system, equivalents, request.reason
     )
 
-    if request.frequency:
-        family = normalize_family(request.frequency.family)
-        frequency = session.scalar(
-            select(ComponentFrequencyOverride).where(
-                ComponentFrequencyOverride.component == component,
-                ComponentFrequencyOverride.family == family,
-            )
-        )
-        previous_frequency = _frequency_snapshot(frequency) if frequency else None
-        if (
-            frequency
-            and frequency.is_active
-            and request.frequency.expected_version != frequency.version
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail="La frecuencia cambió mientras la estabas revisando. Vuelve a abrirla.",
-            )
-        if frequency is None:
-            frequency = ComponentFrequencyOverride(
-                component=component,
-                family=family,
-                frequency_km=Decimal(str(request.frequency.frequency_km)),
-                reason=request.frequency.reason,
-                is_active=True,
-                created_by=actor.id,
-                updated_by=actor.id,
-            )
-            session.add(frequency)
-            session.flush()
-            frequency_action = "frequency_created"
-        else:
-            frequency.frequency_km = Decimal(str(request.frequency.frequency_km))
-            frequency.reason = request.frequency.reason
-            frequency.is_active = True
-            frequency.version += 1
-            frequency.updated_by = actor.id
-            session.flush()
-            frequency_action = "frequency_updated"
-        session.add(
-            AuditEvent(
-                actor_id=actor.id,
-                entity_type="component_frequency",
-                entity_id=str(frequency.id),
-                action=frequency_action,
-                previous_values=previous_frequency,
-                new_values=_frequency_snapshot(frequency),
-            )
-        )
 
-    # Validate the complete effective rules before committing the operational layer.
-    session.flush()
-    _catalog(session, batch)
+def _correct_code_variant(session, batch, actor, request, component, system, normalized):
     if request.variant_assignment is not None:
         from allin_persistence.compatibility import assign_existing_code_variant
 
@@ -2211,13 +2195,80 @@ def save_component_correction(
             )
         except ValueError as exc:
             raise HTTPException(409 if "versión" in str(exc).lower() else 422, str(exc)) from exc
-    if request.recalculate:
-        _enqueue(session, batch, actor, str(record.id))
+
+
+def _enqueue_code_correction(session, batch, actor, record, recalculate, *, projection=True):
+    identity = str(record.id)
+    if recalculate:
+        _enqueue(session, batch, actor, identity)
     else:
-        _enqueue_compatibility(session, batch, actor, "component_correction", str(record.id))
-        _enqueue_projection(session, batch, actor, "component_correction", str(record.id))
+        _enqueue_compatibility(session, batch, actor, "component_correction", identity)
+        if projection:
+            _enqueue_projection(session, batch, actor, "component_correction", identity)
+
+
+@router.post("/{code}/correccion", response_model=ComponentDetailRead)
+def save_component_correction(
+    code: str,
+    request: ComponentCorrectionWrite,
+    session: DatabaseSession,
+) -> ComponentDetailRead:
+    batch = _latest_batch(session)
+    normalized = normalized_code(code)
+    # Refuse accidental creation for a mistyped URL; equivalent codes may still be new.
+    _detail(session, batch, normalized)
+    component = normalized_component(request.component)
+    _, catalog_items = _cached_component_snapshot(session, batch)
+    try:
+        system = resolve_classification_system(component, request.system, catalog_items)
+    except ComponentOverrideConflict as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    actor = _ensure_actor(session)
+    record = _correct_code_classification(session, actor, normalized, component, system, request)
+    frequency = request.frequency
+    if frequency:
+        _set_frequency_record(
+            session,
+            actor,
+            component=component,
+            family=normalize_family(frequency.family),
+            frequency_km=frequency.frequency_km,
+            reason=frequency.reason,
+            expected_version=frequency.expected_version,
+        )
+    # Validate the complete effective rules before committing the operational layer.
+    session.flush()
+    _catalog(session, batch)
+    _correct_code_variant(session, batch, actor, request, component, system, normalized)
+    _enqueue_code_correction(session, batch, actor, record, request.recalculate)
     session.commit()
     return _detail(session, batch, normalized)
+
+
+def _restore_frequency_value(session, record):
+    previous_frequency = None
+    for event in session.scalars(
+        select(AuditEvent)
+        .where(
+            AuditEvent.entity_type == "component_frequency",
+            AuditEvent.entity_id == str(record.id),
+        )
+        .order_by(AuditEvent.occurred_at.desc(), AuditEvent.id.desc())
+    ):
+        candidate = event.previous_values or {}
+        if candidate.get("active") and candidate.get("frequency_km"):
+            previous_frequency = candidate
+            break
+    if previous_frequency is None:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "La frecuencia inicial no puede eliminarse. "
+                "Edita el valor vigente si necesitas corregirla."
+            ),
+        )
+    record.frequency_km = Decimal(str(previous_frequency["frequency_km"]))
+    record.is_active = True
 
 
 @router.post("/correcciones/{kind}/{correction_id}/deshacer")
@@ -2229,45 +2280,22 @@ def undo_component_correction(
 ) -> dict[str, bool]:
     batch = _latest_batch(session)
     actor = _ensure_actor(session)
-    model = (
-        ComponentClassificationOverride if kind == "classification" else ComponentFrequencyOverride
+    classification = kind == "classification"
+    model, serialize = (
+        (ComponentClassificationOverride, _classification_snapshot)
+        if classification
+        else (ComponentFrequencyOverride, _frequency_snapshot)
     )
     record = session.get(model, correction_id)
     if record is None or not record.is_active:
         raise HTTPException(status_code=404, detail="La corrección ya no está activa.")
     if record.version != request.expected_version:
         raise HTTPException(status_code=409, detail="La corrección cambió. Actualiza el historial.")
-    snapshot = (
-        _classification_snapshot(record)
-        if kind == "classification"
-        else _frequency_snapshot(record)
-    )
-    if kind == "frequency":
-        previous_frequency = None
-        for event in session.scalars(
-            select(AuditEvent)
-            .where(
-                AuditEvent.entity_type == "component_frequency",
-                AuditEvent.entity_id == str(record.id),
-            )
-            .order_by(AuditEvent.occurred_at.desc(), AuditEvent.id.desc())
-        ):
-            candidate = event.previous_values or {}
-            if candidate.get("active") and candidate.get("frequency_km"):
-                previous_frequency = candidate
-                break
-        if previous_frequency is None:
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    "La frecuencia inicial no puede eliminarse. "
-                    "Edita el valor vigente si necesitas corregirla."
-                ),
-            )
-        record.frequency_km = Decimal(str(previous_frequency["frequency_km"]))
-        record.is_active = True
-    else:
+    snapshot = serialize(record)
+    if classification:
         record.is_active = False
+    else:
+        _restore_frequency_value(session, record)
     record.reason = request.reason
     record.version += 1
     record.updated_by = actor.id
@@ -2275,24 +2303,15 @@ def undo_component_correction(
     session.add(
         AuditEvent(
             actor_id=actor.id,
-            entity_type=(
-                "component_classification" if kind == "classification" else "component_frequency"
-            ),
+            entity_type=f"component_{kind}",
             entity_id=str(record.id),
             action=f"{kind}_reverted",
             previous_values=snapshot,
-            new_values=(
-                _classification_snapshot(record)
-                if kind == "classification"
-                else _frequency_snapshot(record)
-            ),
+            new_values=serialize(record),
         )
     )
-    if request.recalculate:
-        _enqueue(session, batch, actor, str(record.id))
-    else:
-        _enqueue_compatibility(session, batch, actor, "component_correction", str(record.id))
-        if kind == "classification":
-            _enqueue_projection(session, batch, actor, "component_correction", str(record.id))
+    _enqueue_code_correction(
+        session, batch, actor, record, request.recalculate, projection=classification
+    )
     session.commit()
     return {"ok": True}

@@ -639,6 +639,65 @@ def test_component_rename_preserves_subject_and_enqueues_compatibility(db):
         assert session.scalar(select(func.count()).select_from(RecalculationTrigger)) == 3
 
 
+def test_grouped_correction_detaches_one_equivalent_and_keeps_primary_classification(db):
+    path = "/preventivos/componentes"
+    classified = request(
+        "POST",
+        path + "/OIL15/correccion",
+        json={
+            "component": "ACEITE MOTOR",
+            "system": "MOTOR",
+            "equivalent_codes": ["OIL10"],
+            "frequency": {"family": "MISMA FAMILIA", "frequency_km": 16000},
+            "recalculate": False,
+        },
+    )
+    assert classified.status_code == 200, classified.text
+    group = request("GET", path + "/agrupados/detalle", params={"component": "ACEITE MOTOR"})
+    assert group.status_code == 200, group.text
+    body = group.json()
+    codes = body["group"]["codes"]
+    assert "OIL10" in codes
+    changed = request(
+        "POST",
+        path + "/agrupados/correccion",
+        json={
+            "current_component": "ACEITE MOTOR",
+            "component": "ACEITE MOTOR",
+            "system": "MOTOR",
+            "codes": [code for code in codes if code != "OIL10"],
+            "expected_codes": codes,
+            "classification_versions": body["classification_versions"],
+            "recalculate": False,
+        },
+    )
+    assert changed.status_code == 200, changed.text
+    assert sorted(changed.json()["group"]["codes"]) == ["OIL15", "OTHER"]
+    primary = request("GET", path + "/OIL15").json()
+    detached = request("GET", path + "/OIL10").json()
+    assert primary["classification_id"] == classified.json()["classification_id"]
+    assert detached["classification_id"] != primary["classification_id"]
+    assert primary["item"]["effective_component"] == "ACEITE MOTOR"
+    assert detached["item"]["effective_component"] == ""
+    body = changed.json()
+    renamed = request(
+        "POST",
+        path + "/agrupados/correccion",
+        json={
+            "current_component": "ACEITE MOTOR",
+            "component": "LUBRICACIÓN",
+            "system": "MOTOR",
+            "codes": body["group"]["codes"],
+            "expected_codes": body["group"]["codes"],
+            "classification_versions": body["classification_versions"],
+            "recalculate": False,
+        },
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["group"]["component"] == "LUBRICACIÓN"
+    assert renamed.json()["frequencies"][0]["frequency_km"] == 16000
+
+
 def test_consumption_removal_checks_the_whole_seen_version_set(db):
     base = "/preventivos/componentes/agrupados"
     detail = request("GET", base + "/detalle", params={"component": "ACEITE MOTOR"}).json()
