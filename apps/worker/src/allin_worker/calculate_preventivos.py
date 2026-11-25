@@ -910,6 +910,123 @@ def _prepare_component_views(
     return packages, sheets
 
 
+def _component_planning_inputs(session, batch_id, plan_settings, subjects):
+    from allin_core.component_plan import ComponentPlanSetting, apply_component_plan_settings
+
+    plan_rows = _package_rows(session, batch_id, "PlanComponentes")
+    master_rows = _package_rows(session, batch_id, "Maestro")
+    classifications = [
+        CoreComponentClassification(
+            code=row.code,
+            component=row.component,
+            system=row.system,
+            equivalent_codes=tuple(row.equivalent_codes),
+            version=row.version,
+        )
+        for row in session.scalars(
+            select(ComponentClassificationOverride)
+            .where(ComponentClassificationOverride.is_active.is_(True))
+            .order_by(ComponentClassificationOverride.code)
+        )
+    ]
+    _seed_current_plan_frequencies(session, plan_rows, master_rows, classifications)
+    plan_rows = apply_component_plan_settings(
+        plan_rows,
+        master_rows,
+        classifications,
+        (
+            ComponentPlanSetting(
+                row["id"],
+                *subjects[str(row["subject_id"])],
+                row["family"],
+                row["maintenance_type"],
+                row["mode"],
+                row["items"],
+            )
+            for row in plan_settings
+        ),
+    )
+    frequencies = [
+        CoreComponentFrequency(
+            component=row.component,
+            family=row.family,
+            frequency_km=float(row.frequency_km),
+            version=row.version,
+        )
+        for row in session.scalars(
+            select(ComponentFrequencyOverride)
+            .where(ComponentFrequencyOverride.is_active.is_(True))
+            .order_by(ComponentFrequencyOverride.component, ComponentFrequencyOverride.family)
+        )
+    ]
+    policies = active_independent_policies(session)
+    plan_rows, master_rows = apply_component_overrides(
+        plan_rows, master_rows, classifications, frequencies, require_current_frequencies=True
+    )
+    return plan_rows, master_rows, policies
+
+
+def _projection_catalog_inputs(session, batch_id):
+    from allin_core.component_management import apply_code_activity
+    from allin_persistence.code_activity import inactive_codes
+    from allin_persistence.compatibility import declarations, effective_catalog, profiles
+
+    catalog = effective_catalog(session, batch_id)
+    # Code lifecycle and Ficha tracking are separate controls.
+    active = apply_code_activity(
+        list(catalog.values()), {code: (False, 0) for code in inactive_codes(session)}
+    )
+    return catalog, {
+        "catalog": {item.code: item for item in active},
+        "technical_profiles": profiles(session, batch_id),
+        "policies": declarations(session, batch_id, catalog=catalog),
+    }
+
+
+def _freeze_frequency_context(phases, context, inputs, catalog, profiles):
+    from allin_persistence.compatibility import json_safe
+    from allin_persistence.performance_models import CalculationInputSnapshot
+
+    session, run = phases.session, phases.run
+    operations = inputs["operations"]
+    frequency_profiles = (
+        profiles
+        if any(
+            row.get("frequency_exceptions")
+            for row in operations.get("operation_component_workspace", [])
+        )
+        else {}
+    )
+    frequencies = operational_frequencies(
+        session,
+        run.batch_id,
+        run.operations_cutoff_at,
+        catalog=catalog,
+        technical_profiles=frequency_profiles,
+    )
+    inputs["frequency_profiles"] = frequency_profiles
+    inputs["operational_frequencies"] = [
+        {"key": list(key) if isinstance(key, tuple) else key, "value": value}
+        for key, value in frequencies.items()
+    ]
+    payload = json_safe(inputs)
+    session.add(
+        CalculationInputSnapshot(
+            calculation_run_id=run.id,
+            signature=hashlib.sha256(canonical(inputs)).hexdigest(),
+            payload=payload,
+        )
+    )
+    interventions = [
+        {**row, "odometer_km": float(row["odometer_km"]), "life_km": float(row["life_km"])}
+        for row in operations.get("operation_component_interventions", [])
+        if row["is_active"]
+    ]
+    return replace(
+        context, operational_frequencies=frequencies, interventions=interventions
+    ), payload
+
+
 def _analysis_frequency_inputs(frequencies):
     return {
         key: value[0]
@@ -995,8 +1112,7 @@ def calculate_preventivos(
 
         phases = None
         try:
-            from allin_persistence.compatibility import json_safe
-            from allin_persistence.performance_models import CalculationInputSnapshot
+            from allin_core.minimum_change import apply_component_minimums
 
             operations_cutoff_at, input_data = freeze_operational_inputs(
                 session, run, postgres=engine.dialect.name == "postgresql"
@@ -1087,101 +1203,17 @@ def calculate_preventivos(
             results = _prepare_states(
                 phases, vehicles, km_signatures, maintenance_events, plan, cutoff, get_readings
             )
-            plan_rows = _package_rows(session, batch.id, "PlanComponentes")
-            master_rows = _package_rows(session, batch.id, "Maestro")
-            component_classifications = [
-                CoreComponentClassification(
-                    code=row.code,
-                    component=row.component,
-                    system=row.system,
-                    equivalent_codes=tuple(row.equivalent_codes),
-                    version=row.version,
-                )
-                for row in session.scalars(
-                    select(ComponentClassificationOverride)
-                    .where(ComponentClassificationOverride.is_active.is_(True))
-                    .order_by(ComponentClassificationOverride.code)
-                )
-            ]
-            _seed_current_plan_frequencies(
+            plan_rows, master_rows, independent_policies = _component_planning_inputs(
                 session,
-                plan_rows,
-                master_rows,
-                component_classifications,
+                batch.id,
+                frozen_operations.get("operation_component_plan_settings", []),
+                operation_subjects,
             )
-            from allin_core.component_plan import (
-                ComponentPlanSetting,
-                apply_component_plan_settings,
-            )
-
-            plan_rows = apply_component_plan_settings(
-                plan_rows,
-                master_rows,
-                component_classifications,
-                (
-                    ComponentPlanSetting(
-                        row["id"],
-                        *operation_subjects[str(row["subject_id"])],
-                        row["family"],
-                        row["maintenance_type"],
-                        row["mode"],
-                        row["items"],
-                    )
-                    for row in frozen_operations.get("operation_component_plan_settings", [])
-                ),
-            )
-            component_frequencies = [
-                CoreComponentFrequency(
-                    component=row.component,
-                    family=row.family,
-                    frequency_km=float(row.frequency_km),
-                    version=row.version,
-                )
-                for row in session.scalars(
-                    select(ComponentFrequencyOverride)
-                    .where(ComponentFrequencyOverride.is_active.is_(True))
-                    .order_by(
-                        ComponentFrequencyOverride.component, ComponentFrequencyOverride.family
-                    )
-                )
-            ]
-            independent_policies = active_independent_policies(session)
-            plan_rows, master_rows = apply_component_overrides(
-                plan_rows,
-                master_rows,
-                component_classifications,
-                component_frequencies,
-                require_current_frequencies=True,
-            )
-            from allin_core.component_management import apply_code_activity
-            from allin_core.minimum_change import apply_component_minimums
-            from allin_persistence.code_activity import inactive_codes
-            from allin_persistence.compatibility import declarations as compatibility_declarations
-            from allin_persistence.compatibility import effective_catalog
-            from allin_persistence.compatibility import profiles as compatibility_profiles
-
-            operational_catalog = effective_catalog(session, batch.id)
-            inactive = inactive_codes(session)
-            # Activo en Ficha controls component tracking, never code lifecycle.
-            inactive_codes_for_projection = inactive
-            compatibility_catalog = {
-                item.code: item
-                for item in apply_code_activity(
-                    list(operational_catalog.values()),
-                    {code: (False, 0) for code in inactive_codes_for_projection},
-                )
-            }
-            # Freeze the target profiles and effective inherited/variant rules in the
-            # same calculation transaction; projection never consults a newer run.
-            technical_profiles_for_projection = compatibility_profiles(session, batch.id)
-            compatibility_policies = compatibility_declarations(
-                session, batch.id, catalog=operational_catalog
-            )
-            input_data["projection_selection_inputs"] = {
-                "catalog": compatibility_catalog,
-                "technical_profiles": technical_profiles_for_projection,
-                "policies": compatibility_policies,
-            }
+            operational_catalog, projection_inputs = _projection_catalog_inputs(session, batch.id)
+            input_data["projection_selection_inputs"] = projection_inputs
+            compatibility_catalog = projection_inputs["catalog"]
+            technical_profiles_for_projection = projection_inputs["technical_profiles"]
+            compatibility_policies = projection_inputs["policies"]
             configured_minimums = frozen_subject_values(
                 frozen_operations.get("operation_component_minimum_settings", []),
                 operation_subjects,
@@ -1295,44 +1327,14 @@ def calculate_preventivos(
             phases.metrics["events"].update(event_archive.timings)
             if event_counts.get("conserved"):
                 phases.metrics["events"].update(status="partial", reason="matching vehicle inputs")
-            frequency_profiles = (
-                technical_profiles_for_projection
-                if any(
-                    row.get("frequency_exceptions")
-                    for row in frozen_operations.get("operation_component_workspace", [])
-                )
-                else {}
-            )
-            current_frequencies = operational_frequencies(
-                session,
-                batch.id,
-                operations_cutoff_at,
-                catalog=operational_catalog,
-                technical_profiles=frequency_profiles,
-            )
-            input_data["frequency_profiles"] = frequency_profiles
-            input_data["operational_frequencies"] = [
-                {"key": list(key) if isinstance(key, tuple) else key, "value": value}
-                for key, value in current_frequencies.items()
-            ]
-            frozen_input_payload = json_safe(input_data)
-            session.add(
-                CalculationInputSnapshot(
-                    calculation_run_id=run.id,
-                    signature=hashlib.sha256(canonical(input_data)).hexdigest(),
-                    payload=frozen_input_payload,
-                )
-            )
-            interventions = [
-                {**r, "odometer_km": float(r["odometer_km"]), "life_km": float(r["life_km"])}
-                for r in frozen_operations.get("operation_component_interventions", [])
-                if r["is_active"]
-            ]
-            component_context = replace(
+            component_context, frozen_input_payload = _freeze_frequency_context(
+                phases,
                 component_context,
-                operational_frequencies=current_frequencies,
-                interventions=interventions,
+                input_data,
+                operational_catalog,
+                technical_profiles_for_projection,
             )
+            current_frequencies = component_context.operational_frequencies
 
             analysis_counts = {}
             analysis_block_keys = {}
