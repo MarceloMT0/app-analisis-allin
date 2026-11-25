@@ -414,195 +414,300 @@ def _copy_site_evidence(session, run_id, previous, domain, destination, padrones
     return count
 
 
-def prepare_sites(session, run, movements=(), *, index=None, copied_blocks=None):
-    """Caller owns transaction. Reused source products remain immutable."""
-    session.flush()
-    source = product_run_id(session, run.id, "analysis")
-    source_sites = publication_sites(session, source) if source != run.id else {}
-    site_domains = {}
-    for domain in ("historical", "repeated"):
-        origin = product_run_id(session, run.id, domain)
-        site_domains[domain] = origin
+_SITE_DOMAINS = ("historical", "repeated")
+
+
+def _site_references(session, run_ids, products):
+    if not run_ids:
+        return {}
+    references = CalculationProductReference
+    return {
+        (run_id, product): origin
+        for run_id, product, origin in session.execute(
+            select(
+                references.calculation_run_id, references.product, references.source_run_id
+            ).where(
+                references.calculation_run_id.in_(run_ids),
+                references.product.in_(products),
+            )
+        )
+    }
+
+
+def _site_markers(session, origins):
+    if not origins:
+        return {}
+    return dict(
+        session.execute(
+            select(Published.calculation_run_id, Published.payload).where(
+                Published.calculation_run_id.in_(origins),
+                Published.kind == "sites-ready",
+                Published.identity == "",
+            )
+        ).all()
+    )
+
+
+def _reuse_site_domains(session, run_id):
+    current = _site_references(session, {run_id}, ("analysis", *_SITE_DOMAINS))
+    source = current.get((run_id, "analysis"), run_id)
+    domains = {domain: current.get((run_id, domain), run_id) for domain in _SITE_DOMAINS}
+    previous = set(domains.values()) - {run_id}
+    origin_refs = _site_references(
+        session, previous, ("analysis", "historical_sites", "repeated_sites")
+    )
+    markers = _site_markers(session, previous | ({source} - {run_id}))
+    remaining = {}
+    for domain, origin in domains.items():
         if (
-            origin == run.id
-            or product_run_id(session, origin, "analysis") != source
-            or _site_metadata(session, origin).get("evidence_version") != PREPARATION_VERSION
+            origin == run_id
+            or origin_refs.get((origin, "analysis"), origin) != source
+            or markers.get(origin, {}).get("evidence_version") != PREPARATION_VERSION
         ):
+            remaining[domain] = origin
             continue
+        product = f"{domain}_sites"
         session.add(
             CalculationProductReference(
-                calculation_run_id=run.id,
-                product=f"{domain}_sites",
-                source_run_id=product_run_id(session, origin, f"{domain}_sites"),
+                calculation_run_id=run_id,
+                product=product,
+                source_run_id=origin_refs.get((origin, product), origin),
                 signature=PREPARATION_VERSION,
             )
         )
-        del site_domains[domain]
+    return source, markers.get(source, {}), remaining
 
-    matched_started = perf_counter()
-    copied = {}
-    if copied_blocks and site_domains and session.get_bind().dialect.name == "postgresql":
-        previous = copied_blocks["analysis_origin"]
-        if _site_metadata(session, previous).get("evidence_version") == PREPARATION_VERSION:
-            for domain, destination in site_domains.items():
-                copied[domain] = _copy_site_evidence(
-                    session, run.id, previous, domain, destination, copied_blocks["padrones"]
-                )
 
-    matched_ms = (perf_counter() - matched_started) * 1000
-    if index is None:
-        index = defaultdict(set)
-        if source == run.id and movements:
-            rows = session.execute(
-                select(Movement.id, *MOVEMENT_KEY).where(Movement.calculation_run_id == source)
-            )
-            write_attributions(
-                session,
-                source,
-                rows,
-                {movement_key(m): m.site_slices for m in movements},
-                index,
-            )
-        elif site_domains or source_sites.get("version") != VERSION:
-            for day, order, padron, code, component, system, site in session.execute(
-                select(
-                    Movement.movement_date,
-                    Movement.work_order,
-                    Movement.padron,
-                    Movement.code,
-                    Movement.component,
-                    Movement.system,
-                    Attribution.site,
-                )
-                .join(Attribution, Attribution.movement_id == Movement.id)
-                .where(Attribution.calculation_run_id == source)
-                .distinct()
-                .execution_options(yield_per=5000)
-            ):
-                index[evidence_key(day, order, padron, code, component, system)].add(site)
-
-    def event_sites(day, ot, padron, codes, component, system):
-        return sorted(
-            {
-                s
-                for code in codes
-                for order in ot.split(" | ")
-                for s in index.get(
-                    (
-                        str(day),
-                        order,
-                        padron,
-                        code,
-                        component.strip().upper(),
-                        system.strip().upper(),
-                    ),
-                    (),
-                )
-            }
+def _copy_unchanged_evidence(session, run_id, domains, blocks, *, postgres):
+    if not blocks or not domains or not postgres:
+        return {}
+    previous = blocks["analysis_origin"]
+    if _site_metadata(session, previous).get("evidence_version") != PREPARATION_VERSION:
+        return {}
+    return {
+        domain: _copy_site_evidence(
+            session, run_id, previous, domain, destination, blocks["padrones"]
         )
+        for domain, destination in domains.items()
+    }
 
-    evidence_started = perf_counter()
-    published_columns = ("calculation_run_id", "kind", "identity", "payload")
-    membership_columns = ("calculation_run_id", "domain", "identity", "site")
-    postgres = session.get_bind().dialect.name == "postgresql"
-    batch_size = 8_000 if postgres else ATTRIBUTION_BATCH
-    memberships = []
-    evidence = []
-    count = 0
-    write_ms = 0.0
 
-    def flush_evidence():
-        nonlocal write_ms
-        started = perf_counter()
-        if evidence:
-            if postgres:
-                copy_table_rows(session, Published.__table__, published_columns, evidence)
-                if memberships:
-                    copy_table_rows(session, Membership.__table__, membership_columns, memberships)
-            else:
-                if memberships:
-                    session.execute(insert(Membership), memberships)
-                session.execute(insert(Published), evidence)
-            evidence.clear()
-            memberships.clear()
-            write_ms += (perf_counter() - started) * 1000
-
-    def save(domain, identity, payload):
-        nonlocal count
-        count += 1
-        for site in payload["sites"]:
-            memberships.append(
-                dict(calculation_run_id=run.id, domain=domain, identity=str(identity), site=site)
+def _site_evidence_index(session, run_id, source, movements, index, *, needs_evidence):
+    if index is not None:
+        return index
+    index = defaultdict(set)
+    if source == run_id and movements:
+        rows = session.execute(
+            select(Movement.id, *MOVEMENT_KEY).where(Movement.calculation_run_id == source)
+        )
+        write_attributions(
+            session,
+            source,
+            rows,
+            {movement_key(movement): movement.site_slices for movement in movements},
+            index,
+        )
+    elif needs_evidence:
+        rows = session.execute(
+            select(
+                Movement.movement_date,
+                Movement.work_order,
+                Movement.padron,
+                Movement.code,
+                Movement.component,
+                Movement.system,
+                Attribution.site,
             )
-        evidence.append(
+            .join(Attribution, Attribution.movement_id == Movement.id)
+            .where(Attribution.calculation_run_id == source)
+            .distinct()
+            .execution_options(yield_per=5000)
+        )
+        for day, order, padron, code, component, system, site in rows:
+            index[evidence_key(day, order, padron, code, component, system)].add(site)
+    return index
+
+
+def _event_sites(index, day, ot, padron, codes, component, system):
+    return sorted(
+        {
+            site
+            for code in codes
+            for order in ot.split(" | ")
+            for site in index.get(
+                (str(day), order, padron, code, component.strip().upper(), system.strip().upper()),
+                (),
+            )
+        }
+    )
+
+
+class _SiteEvidenceWriter:
+    def __init__(self, session, run_id, *, postgres):
+        self.session = session
+        self.run_id = run_id
+        self.postgres = postgres
+        self.batch_size = 8_000 if postgres else ATTRIBUTION_BATCH
+        self.memberships = []
+        self.evidence = []
+        self.count = 0
+        self.write_ms = 0.0
+
+    def flush(self):
+        if not self.evidence:
+            return
+        started = perf_counter()
+        if self.postgres:
+            copy_table_rows(
+                self.session,
+                Published.__table__,
+                ("calculation_run_id", "kind", "identity", "payload"),
+                self.evidence,
+            )
+            if self.memberships:
+                copy_table_rows(
+                    self.session,
+                    Membership.__table__,
+                    ("calculation_run_id", "domain", "identity", "site"),
+                    self.memberships,
+                )
+        else:
+            if self.memberships:
+                self.session.execute(insert(Membership), self.memberships)
+            self.session.execute(insert(Published), self.evidence)
+        self.evidence.clear()
+        self.memberships.clear()
+        self.write_ms += (perf_counter() - started) * 1000
+
+    def save(self, domain, identity, payload):
+        self.count += 1
+        for site in payload["sites"]:
+            self.memberships.append(
+                dict(
+                    calculation_run_id=self.run_id, domain=domain, identity=str(identity), site=site
+                )
+            )
+        self.evidence.append(
             dict(
-                calculation_run_id=run.id,
+                calculation_run_id=self.run_id,
                 kind="site-evidence",
                 identity=f"{domain}|{identity}",
                 payload=payload,
             )
         )
+        if len(self.evidence) >= self.batch_size:
+            self.flush()
 
-        if len(evidence) >= batch_size:
-            flush_evidence()
 
-    def remaining(domain, model, *columns):
-        if domain not in site_domains:
-            return ()
-        query = select(model.id, model.padron, model.component, model.system, *columns).where(
-            model.calculation_run_id == site_domains[domain]
-        )
-        if copied.get(domain):
-            query = query.outerjoin(
-                Published,
-                (Published.calculation_run_id == run.id)
-                & (Published.kind == "site-evidence")
-                & (Published.identity == literal(f"{domain}|") + cast(model.id, String)),
-            ).where(Published.identity.is_(None))
-        return session.execute(query.execution_options(yield_per=1000))
+def _remaining_site_rows(session, run_id, domain, destination, copied, model, *columns):
+    if destination is None:
+        return ()
+    query = select(model.id, model.padron, model.component, model.system, *columns).where(
+        model.calculation_run_id == destination
+    )
+    if copied:
+        query = query.outerjoin(
+            Published,
+            (Published.calculation_run_id == run_id)
+            & (Published.kind == "site-evidence")
+            & (Published.identity == literal(f"{domain}|") + cast(model.id, String)),
+        ).where(Published.identity.is_(None))
+    return session.execute(query.execution_options(yield_per=1000))
 
-    for row in remaining("repeated", Repeated, Repeated.events):
+
+def _write_repeated_sites(writer, index, destination, copied):
+    rows = _remaining_site_rows(
+        writer.session, writer.run_id, "repeated", destination, copied, Repeated, Repeated.events
+    )
+    for row in rows:
         events = [
             {
-                **e,
-                "sites": event_sites(
-                    e["date"], e["work_order"], row.padron, e["codes"], row.component, row.system
+                **entry,
+                "sites": _event_sites(
+                    index,
+                    entry["date"],
+                    entry["work_order"],
+                    row.padron,
+                    entry["codes"],
+                    row.component,
+                    row.system,
                 ),
             }
-            for e in row.events
+            for entry in row.events
         ]
-        save(
+        writer.save(
             "repeated",
             row.id,
-            dict(sites=sorted({s for e in events for s in e["sites"]}), events=events),
+            dict(
+                sites=sorted({site for entry in events for site in entry["sites"]}), events=events
+            ),
         )
-    for row in remaining(
-        "historical", Interval, Interval.start_date, Interval.end_date, Interval.evidence
-    ):
-        e = row.evidence
-        start = event_sites(
+
+
+def _write_historical_sites(writer, index, destination, copied):
+    rows = _remaining_site_rows(
+        writer.session,
+        writer.run_id,
+        "historical",
+        destination,
+        copied,
+        Interval,
+        Interval.start_date,
+        Interval.end_date,
+        Interval.evidence,
+    )
+    for row in rows:
+        evidence = row.evidence
+        start = _event_sites(
+            index,
             row.start_date,
-            e.get("start_work_order", ""),
+            evidence.get("start_work_order", ""),
             row.padron,
-            e.get("start_codes", []),
+            evidence.get("start_codes", []),
             row.component,
             row.system,
         )
-        end = event_sites(
+        end = _event_sites(
+            index,
             row.end_date,
-            e.get("end_work_order", ""),
+            evidence.get("end_work_order", ""),
             row.padron,
-            e.get("end_codes", []),
+            evidence.get("end_codes", []),
             row.component,
             row.system,
         )
-        save(
+        writer.save(
             "historical",
             row.id,
             dict(sites=sorted(set(start + end)), start_sites=start, end_sites=end),
         )
-    flush_evidence()
-    prepare_ms = (perf_counter() - evidence_started) * 1000 - write_ms
+
+
+def prepare_sites(session, run, movements=(), *, index=None, copied_blocks=None):
+    """Caller owns transaction. Reused source products remain immutable."""
+    session.flush()
+    source, source_sites, domains = _reuse_site_domains(session, run.id)
+    postgres = session.get_bind().dialect.name == "postgresql"
+    matched_started = perf_counter()
+    copied = _copy_unchanged_evidence(session, run.id, domains, copied_blocks, postgres=postgres)
+    matched_ms = (perf_counter() - matched_started) * 1000
+
+    inherited_sites = source_sites.get("version") == VERSION
+    index = _site_evidence_index(
+        session,
+        run.id,
+        source,
+        movements,
+        index,
+        needs_evidence=bool(domains) or not inherited_sites,
+    )
+
+    evidence_started = perf_counter()
+    writer = _SiteEvidenceWriter(session, run.id, postgres=postgres)
+    _write_repeated_sites(writer, index, domains.get("repeated"), copied.get("repeated"))
+    _write_historical_sites(writer, index, domains.get("historical"), copied.get("historical"))
+    writer.flush()
+    prepare_ms = (perf_counter() - evidence_started) * 1000 - writer.write_ms
     session.add(
         Published(
             calculation_run_id=run.id,
@@ -614,23 +719,23 @@ def prepare_sites(session, run, movements=(), *, index=None, copied_blocks=None)
                 sites_available=True,
                 sites=(
                     source_sites["sites"]
-                    if source_sites.get("version") == VERSION
-                    else site_options(s for values in index.values() for s in values)
+                    if inherited_sites
+                    else site_options(site for values in index.values() for site in values)
                 ),
                 warehouse_sites=SITE_WAREHOUSES,
             ),
         )
     )
-    reused_domains = 2 - len(site_domains)
+    reused_domains = len(_SITE_DOMAINS) - len(domains)
     return {
-        "rebuilt_evidence": count,
+        "rebuilt_evidence": writer.count,
         "copied_evidence": copied,
         "match_and_copy_evidence_ms": matched_ms,
         "prepare_evidence_ms": prepare_ms,
-        "write_evidence_ms": write_ms,
+        "write_evidence_ms": writer.write_ms,
         "reused_domains": reused_domains,
         "status": "reused"
-        if reused_domains == 2
+        if reused_domains == len(_SITE_DOMAINS)
         else "partial"
         if reused_domains or any(copied.values())
         else "calculated",
