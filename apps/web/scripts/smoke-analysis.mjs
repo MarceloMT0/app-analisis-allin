@@ -36,7 +36,11 @@ try {
   ).toBeVisible();
   await page.screenshot({ path: 'test-results/local-analysis-general-line.png', fullPage: true });
 
-  await openView(page, 'Salidas por componente');
+  await openView(page, 'Datos', 'Salidas ERP');
+  await page
+    .getByRole('navigation', { name: 'Consultas de salidas', exact: true })
+    .getByRole('link', { name: 'Por componente', exact: true })
+    .click();
   await expect(
     page.getByRole('heading', { name: 'Selecciona qué componente quieres analizar' }),
   ).toBeVisible();

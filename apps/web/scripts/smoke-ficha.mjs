@@ -40,7 +40,7 @@ try {
   const componentPanel = await componentResponse.json();
   expect(componentPanel.items.length).toBeGreaterThan(0);
   const component = componentPanel.items[0];
-  await openView(page, 'Componentes en flota');
+  await openView(page, 'Flota', 'Estado de piezas');
   await page.getByLabel('Buscar ficha por componente').fill(component.component);
   await page.locator('.ficha-component-card').first().click();
   await expect(
@@ -54,7 +54,7 @@ try {
 
   await page.getByRole('button', { name: 'Volver a componentes' }).click();
   await page.getByLabel('Buscar ficha por componente').fill('');
-  await openView(page, 'Componentes críticos');
+  await openView(page, 'Flota', 'Comparar críticos');
   const criticalOptions = page.getByRole('checkbox');
   await expect(criticalOptions.first()).toBeVisible();
   expect(await criticalOptions.count()).toBeGreaterThanOrEqual(2);

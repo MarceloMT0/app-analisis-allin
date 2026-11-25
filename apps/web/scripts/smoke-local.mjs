@@ -23,9 +23,9 @@ try {
   await expect(page.getByText('Historial de mantenimientos', { exact: true })).toBeVisible();
   await page.screenshot({ path: 'test-results/local-detail.png' });
   await page.keyboard.press('Escape');
-  await openView(page, 'Alertas');
+  await openView(page, 'Alertas', 'Bandeja');
   await expect(page.locator('.alert-card').first()).toBeVisible();
-  await openView(page, 'Importar archivos');
+  await openView(page, 'Datos', 'Importaciones');
   await expect(page.getByText('Publicado', { exact: true }).first()).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Actualizar desde Excel' })).toBeVisible();
   await expect(page.getByLabel('Elegir Excel actualizados')).toBeVisible();

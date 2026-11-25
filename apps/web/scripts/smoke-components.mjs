@@ -27,7 +27,7 @@ try {
   await expect(
     page.getByRole('heading', { name: 'Componentes controlados', exact: true, level: 1 }),
   ).toBeVisible();
-  await openView(page, 'Planes por familia');
+  await openView(page, 'Mantenimiento', 'Planes preventivos');
   await expect(page.getByRole('heading', { name: 'Cómo avanza el plan' })).toBeVisible();
   await expect(page.getByText('15,000 km').first()).toBeVisible();
   await page.screenshot({ path: 'test-results/local-family-plan.png', fullPage: true });
@@ -35,7 +35,7 @@ try {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: 'test-results/local-family-plan-mobile.png', fullPage: true });
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await openView(page, 'Códigos ERP');
+  await openView(page, 'Catálogo', 'Códigos ERP');
   await page.getByLabel('Buscar componente por código o descripción ERP').fill('2801.0011.N');
   await expect(page.getByText('2801.0011.N', { exact: true })).toBeVisible({ timeout: 30_000 });
   await page.screenshot({ path: 'test-results/local-components-catalog.png' });
@@ -61,7 +61,7 @@ try {
   expect(groupedResponse.ok()).toBeTruthy();
   const grouped = await groupedResponse.json();
   expect(grouped.items.some((value) => value.component === 'ACEITE MOTOR')).toBeTruthy();
-  await openView(page, 'Componentes controlados');
+  await openView(page, 'Catálogo', 'Componentes');
   await page.getByLabel('Buscar componente controlado o código').fill('ACEITE MOTOR');
   await page.getByRole('button', { name: 'Abrir componente ACEITE MOTOR', exact: true }).click();
   const groupedDialog = page.getByRole('dialog');
