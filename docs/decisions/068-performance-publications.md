@@ -483,10 +483,30 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   de sus propios indicadores para paginar. Las pruebas comprueban una segunda
   aplicación sobre la misma configuración y el total del detalle publicado.
 
+- **Tarjeta de demanda proyectada.** La tarjeta agrupa las necesidades resueltas
+  y pendientes en una lectura para obtener precios, cantidades y ausencias. Antes
+  recorría tres veces la selección. Con tablas temporales de PostgreSQL, 5.000
+  necesidades y 1.000 pendientes, el resultado coincidió en cuatro filtros.
+  En seis pares de ensayos, la mediana de la tarjeta para toda la muestra pasó
+  de 56,69 a 35,96 ms. Una selección sin coincidencias pasó de 44,00 a 26,70 ms.
+
 - **Estado de fuentes de oficina.** Consultar las tres fuentes automáticas pasó
   de seis viajes a la base a uno. Cada fuente conserva su captura más reciente
   y su última captura exitosa. La respuesta consulta solo los campos visibles
   y evita cargar los manifiestos y las rutas de los paquetes.
+
+- **Distancias de Líquidos.** En cuatro vehículos, tanto en frío como con datos
+  en caché, se pasó de ocho evaluaciones del índice diario a cuatro. Tres
+  consultas sucesivas de detalle y flota requirieron tres copias en lugar de
+  cuatro. Todas se hicieron fuera del bloqueo que comparten las otras solicitudes.
+  Las pruebas también modificaron una respuesta para verificar que la siguiente
+  conservaba sus valores originales.
+
+- **Comparación de vehículos en Líquidos, por medir.** Se recorren los vehículos
+  para escoger las referencias de cada padrón. En nueve ensayos con cinco familias,
+  las medianas fueron 2,39 ms para 100 vehículos, 21,18 ms para 300 y 185,63 ms
+  para 900. Medir si agrupar las referencias por familia y flota permite conservar
+  los empates, el redondeo y la exclusión del propio padrón con menos recorridos.
 
 - **Escritura y lectura de compatibilidad.** Guardar una regla pasó de dos lecturas
   del catálogo técnico a una. Una variante con dos asignaciones pasó de cuatro a una.

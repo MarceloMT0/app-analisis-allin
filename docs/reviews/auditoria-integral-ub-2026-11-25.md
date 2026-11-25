@@ -15,25 +15,39 @@ versionados. El inventario inicial de Mutator identificó 17.275 lugares posible
 en 362 archivos. El inventario cuenta candidatos. Cada prueba de mutación
 efectivamente ejecutada se registra por separado.
 
-| Medida | Referencia | Primer corte | Segundo corte, `7b552d0` |
-| --- | ---: | ---: | ---: |
-| Funciones medidas por Crapper | 1.396 | 1.441 | 1.580 |
-| Funciones con complejidad ciclomática de 10 o más | 338 | 354 | 336 |
-| Funciones con CRAP de 10 o más | 442, provisional | 426 | 410 |
-| Pares señalados por Dryer desde 0,80 | 39 | 9 | 9 |
-| Pruebas Python en una copia estable | — | 749 aprobadas | 784 aprobadas |
-| Pruebas Playwright con instrumentación de navegador habilitada | — | 290 aprobadas | 297 aprobadas |
+| Medida | Referencia | Primer corte | Segundo corte, `7b552d0` | Tercer corte, `b9cd4ce` |
+| --- | ---: | ---: | ---: | ---: |
+| Funciones medidas por Crapper | 1.396 | 1.441 | 1.580 | 1.698 |
+| Funciones con complejidad ciclomática de 10 o más | 338 | 354 | 336 | 299 |
+| Funciones con CRAP de 10 o más | 442, provisional | 426 | 410 | 382 |
+| Pares señalados por Dryer desde 0,80 | 39 | 9 | 9 | 7 |
+| Pruebas Python en una copia estable | — | 749 aprobadas | 784 aprobadas | 835 aprobadas |
+| Pruebas Playwright con instrumentación de navegador habilitada | — | 290 aprobadas | 297 aprobadas | 300 aprobadas de 301 |
 
 La cobertura Python procede de cinco grupos disjuntos y la de la web de cada
 página de cada prueba Playwright. La primera medición de CRAP usó una cobertura
 parcial recogida durante cambios. La resta entre columnas no mide por sí sola
 la mejora. Una extracción puede reducir la complejidad máxima y dejar varias
-funciones por encima del umbral. Ambos cortes son intermedios. El segundo se
+funciones por encima del umbral. Los tres cortes son intermedios. El segundo se
 obtuvo de los archivos del commit, con los procesos de prueba aislados del
 árbol en edición. De 16.838 sitios de mutación, 6.489 coincidían con líneas
 marcadas como ejecutadas en LCOV. Este cruce no prueba que una prueba detecte
 un cambio de comportamiento. El LCOV de navegador registra las líneas de inicio
 de las instrucciones instrumentadas.
+
+En el tercer corte, Dryer señaló exclusivamente los siete pares de migraciones
+históricas que se detallan más abajo. En el navegador falló el cierre del detalle
+de Trabajos al pulsar fuera del diálogo inmediatamente después de abrirlo con el
+teclado. El fallo se reprodujo una vez en seis intentos aislados y luego de
+forma determinista al detener el reloj del navegador tras abrir el diálogo.
+La corrección en `9cde0d1` pasó 20 repeticiones normales y 20 instrumentadas.
+Mutator inventarió 16.761 sitios en este corte.
+
+En búsqueda se compararon 42 casos compartidos y cuatro casos de columnas y
+JSON con PostgreSQL 17.11. Los 46 coincidieron. Una comprobación adicional
+identificó una diferencia fuera de esos ejemplos. Con la configuración local,
+buscar «STRASSE» coincide con «straße» en Python y SQLite, mientras que PostgreSQL
+distingue esas dos formas.
 
 ## Correcciones comprobadas
 
