@@ -41,6 +41,60 @@ test('old demand bookmark opens demand and preserves its independent page', asyn
   );
 });
 
+test('updating demand retries the visible reader for the same pinned publication', async ({
+  page,
+}) => {
+  const calculation_id = '00000000-0000-4000-8000-000000000001';
+  await page.route('**/preventivos/publicaciones/estado', (route) =>
+    route.fulfill({
+      json: {
+        batch_key: 'QA',
+        active: false,
+        revisions: {},
+        import: null,
+        publications: { preventive_status: { calculation_id, status: 'updated' } },
+      },
+    }),
+  );
+  let unavailable = true;
+  await page.route('**/proyeccion/preventiva/demanda?*', (route) => {
+    expect(new URL(route.request().url()).searchParams.get('calculation_id')).toBe(calculation_id);
+    if (unavailable)
+      return route.fulfill({
+        status: 503,
+        json: { detail: 'Demanda temporalmente no disponible' },
+      });
+    return route.fulfill({
+      json: {
+        calculation_id,
+        items: [
+          {
+            code: 'QA.N',
+            description: 'PRODUCTO DE PRUEBA',
+            unit: 'UN',
+            quantity: 1,
+            buses: 1,
+            events: 1,
+            known_cost: 0,
+            missing_price_events: 0,
+          },
+        ],
+        total: 1,
+        offset: 0,
+        limit: 50,
+      },
+    });
+  });
+  await page.goto(
+    `/app/mantenimiento/programacion?scheduleTab=demand&scheduleCalculation=${calculation_id}`,
+  );
+  await expect(page.getByRole('alert')).toContainText('Demanda temporalmente no disponible');
+  unavailable = false;
+  await page.getByRole('button', { name: 'Actualizar datos', exact: true }).click();
+  await expect(page.getByText('PRODUCTO DE PRUEBA', { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp('scheduleCalculation=' + calculation_id));
+});
+
 test('a module download failure preserves navigation and offers recovery', async ({ page }) => {
   await page.route('**/src/MaintenanceSchedule.tsx*', (route) => route.abort());
   await page.goto('/app/proyeccion/preventiva');

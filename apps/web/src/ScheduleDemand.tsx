@@ -6,6 +6,7 @@ import { navigate, useViewState } from './navigation';
 import { ErrorBox, Empty } from './ui';
 import { FilterToolbar } from './FilterToolbar';
 import { searchHint } from './textSearch';
+import { scheduleDemandKey } from './scheduleDemandQuery';
 
 type Product = {
   code: string;
@@ -97,7 +98,7 @@ export function ScheduleDemand({
   }, [query]);
 
   const products = useQuery({
-    queryKey: ['schedule-demand-products', calculationId, period, search, productOffset],
+    queryKey: [...scheduleDemandKey(calculationId), 'products', period, search, productOffset],
     queryFn: ({ signal }) => {
       const params = new URLSearchParams({
         calculation_id: calculationId,
@@ -108,11 +109,11 @@ export function ScheduleDemand({
       });
       return appApi<Page<Product>>(`${base}/demanda?${params}`, { signal });
     },
-    enabled: Boolean(calculationId),
+    enabled: view === 'products' && Boolean(calculationId),
     staleTime: Infinity,
   });
   const unresolved = useQuery({
-    queryKey: ['schedule-demand-unresolved', calculationId, period, search, unresolvedOffset],
+    queryKey: [...scheduleDemandKey(calculationId), 'unresolved', period, search, unresolvedOffset],
     queryFn: ({ signal }) => {
       const params = new URLSearchParams({
         calculation_id: calculationId,
@@ -134,8 +135,8 @@ export function ScheduleDemand({
   }
   const breakdown = useQuery({
     queryKey: [
-      'schedule-demand-breakdown',
-      calculationId,
+      ...scheduleDemandKey(calculationId),
+      'breakdown',
       period,
       selected?.code,
       selected?.unit,
@@ -152,7 +153,7 @@ export function ScheduleDemand({
       });
       return appApi<Page<Need>>(`${base}/demanda/necesidades?${params}`, { signal });
     },
-    enabled: Boolean(selected && calculationId),
+    enabled: view === 'products' && Boolean(selected && calculationId),
     staleTime: Infinity,
   });
 

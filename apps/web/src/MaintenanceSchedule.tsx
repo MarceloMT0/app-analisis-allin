@@ -19,6 +19,7 @@ import { FilterToolbar } from './FilterToolbar';
 import { Badge, Empty, ErrorBox } from './ui';
 import { searchHint } from './textSearch';
 import { usePublicationState } from './publicationState';
+import { scheduleDemandKey } from './scheduleDemandQuery';
 import './styles/maintenance-schedule.css';
 
 const attention = ['vencido', 'proximo', 'revisar'];
@@ -153,9 +154,11 @@ export function MaintenanceSchedule({
               }
               if (fresh && calculation !== fresh) {
                 loadLatest();
-                void queryClient.invalidateQueries({ queryKey: ['schedule-demand'] });
               } else if (scheduleTab === 'buses') void panel.refetch();
-              else void queryClient.invalidateQueries({ queryKey: ['schedule-demand'] });
+              else
+                void queryClient.invalidateQueries({
+                  queryKey: scheduleDemandKey(resolvedCalculation),
+                });
             }}
             disabled={panel.isFetching}
           >
