@@ -953,11 +953,7 @@ def _sequence_snapshot(row: PlanSequenceIntervalOverride) -> dict:
     }
 
 
-@router.post("/planes/secuencia/intervalo", response_model=FamilyPlanSequenceStepRead)
-def save_plan_sequence_interval(
-    request: PlanSequenceIntervalWrite,
-    session: DatabaseSession,
-) -> FamilyPlanSequenceStepRead:
+def _sequence_change_context(session, request, *, active_only=False):
     batch = _latest_batch(session)
     family = normalize_family(request.family)
     current = normalize_maintenance_type(request.current_maintenance)
@@ -965,19 +961,51 @@ def save_plan_sequence_interval(
     imported = _imported_sequence_step(session, batch, family, current, next_maintenance)
     if imported is None:
         raise HTTPException(status_code=404, detail="El tramo ya no existe en el plan importado.")
-    record = session.scalar(
-        select(PlanSequenceIntervalOverride).where(
-            PlanSequenceIntervalOverride.family == family,
-            PlanSequenceIntervalOverride.current_maintenance == current,
-        )
+    statement = select(PlanSequenceIntervalOverride).where(
+        PlanSequenceIntervalOverride.family == family,
+        PlanSequenceIntervalOverride.current_maintenance == current,
     )
-    if record and record.is_active and request.expected_version != record.version:
+    if active_only:
+        statement = statement.where(PlanSequenceIntervalOverride.is_active.is_(True))
+    return batch, family, current, next_maintenance, imported, session.scalar(statement)
+
+
+def _validate_sequence_version(record, expected_version):
+    active = record is not None and record.is_active
+    if active and expected_version != record.version:
         raise HTTPException(
             status_code=409,
             detail="El kilometraje cambió mientras lo editabas. Vuelve a abrirlo.",
         )
-    if not (record and record.is_active) and request.expected_version is not None:
+    if not active and expected_version is not None:
         raise HTTPException(status_code=409, detail="El kilometraje ya fue restaurado.")
+
+
+def _audit_sequence_change(session, batch, actor, record, action, previous, recalculate):
+    session.add(
+        AuditEvent(
+            actor_id=actor.id,
+            entity_type="plan_sequence_interval",
+            entity_id=str(record.id),
+            action=action,
+            previous_values=previous,
+            new_values=_sequence_snapshot(record),
+        )
+    )
+    if recalculate:
+        _enqueue(session, batch, actor, str(record.id), "plan_sequence_interval")
+    session.commit()
+
+
+@router.post("/planes/secuencia/intervalo", response_model=FamilyPlanSequenceStepRead)
+def save_plan_sequence_interval(
+    request: PlanSequenceIntervalWrite,
+    session: DatabaseSession,
+) -> FamilyPlanSequenceStepRead:
+    batch, family, current, next_maintenance, imported, record = _sequence_change_context(
+        session, request
+    )
+    _validate_sequence_version(record, request.expected_version)
     if request.interval_km == imported.imported_interval_km:
         raise HTTPException(
             status_code=422,
@@ -1008,19 +1036,7 @@ def save_plan_sequence_interval(
         record.updated_by = actor.id
         session.flush()
         action = "sequence_interval_updated"
-    session.add(
-        AuditEvent(
-            actor_id=actor.id,
-            entity_type="plan_sequence_interval",
-            entity_id=str(record.id),
-            action=action,
-            previous_values=previous,
-            new_values=_sequence_snapshot(record),
-        )
-    )
-    if request.recalculate:
-        _enqueue(session, batch, actor, str(record.id), "plan_sequence_interval")
-    session.commit()
+    _audit_sequence_change(session, batch, actor, record, action, previous, request.recalculate)
     return FamilyPlanSequenceStepRead(
         current_maintenance=current,
         next_maintenance=next_maintenance,
@@ -1035,19 +1051,8 @@ def restore_plan_sequence_interval(
     request: PlanSequenceIntervalRestoreWrite,
     session: DatabaseSession,
 ) -> FamilyPlanSequenceStepRead:
-    batch = _latest_batch(session)
-    family = normalize_family(request.family)
-    current = normalize_maintenance_type(request.current_maintenance)
-    next_maintenance = normalize_maintenance_type(request.next_maintenance)
-    imported = _imported_sequence_step(session, batch, family, current, next_maintenance)
-    if imported is None:
-        raise HTTPException(status_code=404, detail="El tramo ya no existe en el plan importado.")
-    record = session.scalar(
-        select(PlanSequenceIntervalOverride).where(
-            PlanSequenceIntervalOverride.family == family,
-            PlanSequenceIntervalOverride.current_maintenance == current,
-            PlanSequenceIntervalOverride.is_active.is_(True),
-        )
+    batch, _, current, next_maintenance, imported, record = _sequence_change_context(
+        session, request, active_only=True
     )
     if record is None:
         raise HTTPException(status_code=404, detail="El valor ya usa el plan original.")
@@ -1060,19 +1065,9 @@ def restore_plan_sequence_interval(
     record.version += 1
     record.updated_by = actor.id
     session.flush()
-    session.add(
-        AuditEvent(
-            actor_id=actor.id,
-            entity_type="plan_sequence_interval",
-            entity_id=str(record.id),
-            action="sequence_interval_restored",
-            previous_values=previous,
-            new_values=_sequence_snapshot(record),
-        )
+    _audit_sequence_change(
+        session, batch, actor, record, "sequence_interval_restored", previous, request.recalculate
     )
-    if request.recalculate:
-        _enqueue(session, batch, actor, str(record.id), "plan_sequence_interval")
-    session.commit()
     return FamilyPlanSequenceStepRead(
         current_maintenance=current,
         next_maintenance=next_maintenance,
@@ -1193,6 +1188,22 @@ def _output_quota_snapshot(row: RepeatedOutputQuotaPolicy) -> dict:
     }
 
 
+def _validate_output_quota_version(record, expected_version):
+    if record is not None and record.is_active:
+        if record.version != expected_version:
+            raise HTTPException(409, "La regla cambió. Vuelve a abrir el componente.")
+    elif expected_version is not None:
+        raise HTTPException(409, "La regla fue eliminada. Vuelve a abrir el componente.")
+
+
+def _same_output_quota(record, values):
+    return record is not None and record.is_active and all(
+        getattr(record, key) == value
+        for key, value in values.items()
+        if key not in {"reason", "updated_by"}
+    )
+
+
 def _set_output_quota_record(
     session: Session,
     actor: Actor,
@@ -1215,14 +1226,7 @@ def _set_output_quota_record(
             RepeatedOutputQuotaPolicy.family == family,
         )
     )
-    if record and record.is_active and record.version != expected_version:
-        raise HTTPException(
-            status_code=409, detail="La regla cambió. Vuelve a abrir el componente."
-        )
-    if not (record and record.is_active) and expected_version is not None:
-        raise HTTPException(
-            status_code=409, detail="La regla fue eliminada. Vuelve a abrir el componente."
-        )
+    _validate_output_quota_version(record, expected_version)
     previous = _output_quota_snapshot(record) if record else None
     values = {
         "component": component,
@@ -1237,15 +1241,7 @@ def _set_output_quota_record(
         "is_active": True,
         "updated_by": actor.id,
     }
-    if (
-        record
-        and record.is_active
-        and all(
-            getattr(record, key) == value
-            for key, value in values.items()
-            if key not in {"reason", "updated_by"}
-        )
-    ):
+    if _same_output_quota(record, values):
         return record
     if record is None:
         record = RepeatedOutputQuotaPolicy(created_by=actor.id, **values)
