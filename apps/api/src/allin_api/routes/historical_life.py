@@ -45,14 +45,16 @@ def _historical_publication(session, calculation_id):
     return batch, run, origin, marker
 
 
+def _group_dimension(value, selected, *, exact):
+    if exact:
+        return value == selected
+    return bool(value) and (not selected or value == selected)
+
+
 def _matches_group(row, family, code, group_by):
-    if (family and row["family"] != family) or (code and row["code"] != code):
-        return False
-    if group_by == "family":
-        return bool(row["family"]) and row["code"] == code
-    if group_by == "code":
-        return bool(row["code"]) and row["family"] == family
-    return bool(row["family"] and row["code"])
+    return _group_dimension(row["family"], family, exact=group_by == "code") and _group_dimension(
+        row["code"], code, exact=group_by == "family"
+    )
 
 
 def _group_items(summaries, family, code, condition, group_by):

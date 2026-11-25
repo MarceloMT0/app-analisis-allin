@@ -272,6 +272,18 @@ def save_component_plan(payload: ComponentPlanWrite, session: DatabaseSession):
         _error(exc)
 
 
+def _plan_addition_activity(item, key, scope):
+    if item.activity_source == "existing":
+        existing = scope.activities.get(key[1:])
+        if not existing:
+            raise ValueError("La actividad ya no está disponible. Actualiza el plan.")
+        return existing.activity, existing.activity_type
+    activity_types = key[2]
+    if len(activity_types) != 1 or "|" in item.activity_type or activity_types == ("SIN TIPO",):
+        raise ValueError("Indica un tipo de actividad por entrada.")
+    return item.activity, activity_types[0]
+
+
 def _plan_additions(items, scope):
     additions = {}
     for item in items:
@@ -279,19 +291,7 @@ def _plan_additions(items, scope):
         code, _, activity_types = key
         if code not in scope.codes:
             raise ValueError("Selecciona un código del componente y sistema.")
-        if item.activity_source == "existing":
-            existing = scope.activities.get(key[1:])
-            if not existing:
-                raise ValueError("La actividad ya no está disponible. Actualiza el plan.")
-            activity, activity_type = existing.activity, existing.activity_type
-        else:
-            if (
-                len(activity_types) != 1
-                or "|" in item.activity_type
-                or activity_types == ("SIN TIPO",)
-            ):
-                raise ValueError("Indica un tipo de actividad por entrada.")
-            activity, activity_type = item.activity, activity_types[0]
+        activity, activity_type = _plan_addition_activity(item, key, scope)
         if "CAMBIO" in activity_types and item.quantity is None:
             raise ValueError("Indica la cantidad de repuestos para el cambio.")
         if key in additions:

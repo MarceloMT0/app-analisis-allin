@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections import defaultdict
 from datetime import date
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -37,27 +38,34 @@ def read(row):
 
 def targets(session, batch, items):
     catalog = _cached_component_snapshot(session, batch)[1]
+    codes_by_scope = defaultdict(set)
+    active_codes = set()
+    for row in catalog:
+        codes_by_scope[row.effective_component, row.effective_system].add(row.code)
+        if row.is_active:
+            active_codes.add(row.code)
     selected = {}
     for item in items:
         key = (item.component.strip().upper(), item.system.strip().upper())
         if key in selected:
             raise HTTPException(422, "Un componente no puede repetirse.")
-        codes = {r.code for r in catalog if (r.effective_component, r.effective_system) == key}
-        if not codes or (item.code and item.code.strip().upper() not in codes):
-            raise HTTPException(
-                422, "El componente, sistema o código ya no corresponde al catálogo."
-            )
-        if item.code and not any(
-            r.code == item.code.strip().upper() and r.is_active for r in catalog
-        ):
-            raise HTTPException(422, "El producto instalado está retirado. Selecciona uno activo.")
+        code = _target_code(item.code, codes_by_scope.get(key), active_codes)
         selected[key] = {
             **item.model_dump(),
             "component": key[0],
             "system": key[1],
-            "code": item.code.strip().upper(),
+            "code": code,
         }
     return selected
+
+
+def _target_code(raw_code, codes, active_codes):
+    code = raw_code.strip().upper()
+    if not codes or (raw_code and code not in codes):
+        raise HTTPException(422, "El componente, sistema o código ya no corresponde al catálogo.")
+    if raw_code and code not in active_codes:
+        raise HTTPException(422, "El producto instalado está retirado. Selecciona uno activo.")
+    return code
 
 
 def queue(session, batch, actor, identity):
