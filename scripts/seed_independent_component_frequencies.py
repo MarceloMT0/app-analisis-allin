@@ -6,8 +6,6 @@ imported row or workbook and never overwrites an existing operational policy.
 
 from __future__ import annotations
 
-import argparse
-import json
 from collections import defaultdict
 from dataclasses import asdict
 from decimal import Decimal
@@ -43,6 +41,7 @@ from allin_persistence.component_catalog import independent_policy_snapshot as _
 from allin_persistence.component_catalog import plan_source_rows as _source_rows
 from allin_persistence.job_queue import enqueue_job
 from allin_persistence.publications import latest_batch
+from allin_worker.policy_seed import run_policy_seed
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -207,16 +206,11 @@ def run(*, apply: bool) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Inicializa controles fuera del plan usando Frecuencia Km del Maestro."
+    run_policy_seed(
+        run,
+        "Inicializa controles fuera del plan usando Frecuencia Km del Maestro.",
+        "Guarda las propuestas, audita y solicita un solo recalculo.",
     )
-    parser.add_argument(
-        "--apply",
-        action="store_true",
-        help="Guarda las propuestas, audita y solicita un solo recalculo.",
-    )
-    args = parser.parse_args()
-    print(json.dumps(run(apply=args.apply), indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":

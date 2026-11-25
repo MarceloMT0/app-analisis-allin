@@ -7,8 +7,6 @@ remain untouched.
 
 from __future__ import annotations
 
-import argparse
-import json
 from collections import defaultdict
 
 from allin_api.config import get_settings
@@ -25,6 +23,7 @@ from allin_persistence.component_workspace import workspace_consumption
 from allin_persistence.job_queue import enqueue_job
 from allin_persistence.products import product_run_id
 from allin_persistence.publications import latest_run
+from allin_worker.policy_seed import run_policy_seed
 from sqlalchemy import func, select
 
 LIQUID_COMPONENTS = {
@@ -166,16 +165,11 @@ def run(*, apply: bool) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Inicializa políticas automáticas para líquidos confirmados."
+    run_policy_seed(
+        run,
+        "Inicializa políticas automáticas para líquidos confirmados.",
+        "Guarda las políticas, audita y solicita un solo recálculo.",
     )
-    parser.add_argument(
-        "--apply",
-        action="store_true",
-        help="Guarda las políticas, audita y solicita un solo recálculo.",
-    )
-    args = parser.parse_args()
-    print(json.dumps(run(apply=args.apply), indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":
