@@ -11,7 +11,7 @@ from allin_persistence import (
     ImportedSourceRow,
 )
 from allin_persistence.interventions import ComponentIntervention
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from test_compatibility_api import db as db
 from test_compatibility_api import request
 
@@ -188,6 +188,9 @@ def test_odometer_reference_uses_only_readings_through_work_date(db):
         ).status_code
         == 422
     )
+    response = request("GET", BASE + "/referencias/1")
+    assert response.status_code == 200, response.text
+    assert response.json() == {"calculation_id": None, "components": []}
 
 
 def setup(factory, batch):
@@ -257,6 +260,13 @@ def test_campaign_execution_defaults_idempotence_and_audited_cancellation(db):
     assert preview.status_code == 200, preview.text
     assert [r["repair_km"] for r in preview.json()["items"]] == [7500, 15000]
     assert [r["new_km"] for r in preview.json()["items"]] == [15000, 30000]
+    reference = request("GET", BASE + "/referencias/1")
+    assert reference.status_code == 200, reference.text
+    assert reference.json()["calculation_id"] == preview.json()["calculation_id"]
+    assert reference.json()["components"][0]["progress"]["frequency_km"] == 15000
+    missing = request("GET", BASE + "/referencias/3")
+    assert missing.status_code == 200, missing.text
+    assert missing.json()["components"] == []
     with factory() as session:
         assert session.scalar(select(func.count()).select_from(ComponentIntervention)) == 0
     campaign = request(
@@ -286,8 +296,20 @@ def test_campaign_execution_defaults_idempotence_and_audited_cancellation(db):
             {"padron": p, "performed_on": "2026-10-01", "odometer_km": 10000} for p in ["1", "2"]
         ],
     }
-    saved = request("POST", BASE, json=body)
+    publication_queries = []
+
+    def record_query(connection, cursor, statement, parameters, context, executemany):
+        if "ORDER BY calculation_runs.published_at DESC" in statement:
+            publication_queries.append(statement)
+
+    engine = factory.kw["bind"]
+    event.listen(engine, "before_cursor_execute", record_query)
+    try:
+        saved = request("POST", BASE, json=body)
+    finally:
+        event.remove(engine, "before_cursor_execute", record_query)
     assert saved.status_code == 201, saved.text
+    assert len(publication_queries) == 1
     rows = saved.json()["items"]
     assert [r["life_km"] for r in rows] == [7500, 10000, 15000, 10000]
     assert [r["quantity"] for r in rows] == [6, 1, 6, 1]
