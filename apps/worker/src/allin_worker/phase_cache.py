@@ -13,6 +13,7 @@ from dataclasses import fields, is_dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from functools import lru_cache, wraps
+from json.encoder import encode_basestring
 from pathlib import Path
 from time import perf_counter
 from uuid import UUID
@@ -137,6 +138,25 @@ def registry():
     return result
 
 
+def _canonical_map_key(item):
+    key, _ = item
+    if isinstance(key, str):
+        return encode_basestring(key)
+    return json.dumps(key, ensure_ascii=False, sort_keys=True)
+
+
+def _encode_sequence(value):
+    if type(value) is HistoricalLifeEvent:
+        # Keep the canonical tuple format so existing phase and chain keys still match.
+        return {
+            "@": "tuple",
+            "items": [item if type(item) in _JSON_SCALAR_TYPES else encode(item) for item in value],
+        }
+    if isinstance(value, tuple):
+        return {"@": "tuple", "items": [encode(item) for item in value]}
+    return {"@": "set", "items": [encode(item) for item in sorted(value, key=repr)]}
+
+
 def encode(value):
     if is_dataclass(value) and not isinstance(value, type):
         return {
@@ -146,22 +166,10 @@ def encode(value):
         }
     if isinstance(value, dict):
         items = [(encode(k), encode(v)) for k, v in value.items()]
-        items.sort(key=lambda item: json.dumps(item[0], ensure_ascii=False, sort_keys=True))
+        items.sort(key=_canonical_map_key)
         return {"@": "map", "items": items}
     if isinstance(value, (tuple, set, frozenset)):
-        if type(value) is HistoricalLifeEvent:
-            # Keep the canonical tuple format so existing phase and chain keys still match.
-            return {
-                "@": "tuple",
-                "items": [
-                    item if type(item) in _JSON_SCALAR_TYPES else encode(item) for item in value
-                ],
-            }
-        values = sorted(value, key=repr) if isinstance(value, (set, frozenset)) else value
-        return {
-            "@": "tuple" if isinstance(value, tuple) else "set",
-            "items": [encode(v) for v in values],
-        }
+        return _encode_sequence(value)
     if isinstance(value, list):
         return [encode(v) for v in value]
     if isinstance(value, (date, datetime, Decimal, UUID)):
