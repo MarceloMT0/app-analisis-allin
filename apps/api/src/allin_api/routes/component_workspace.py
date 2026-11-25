@@ -1,5 +1,6 @@
 """Thin workspace reads and audited operations; business resolution lives in core."""
 
+from collections import defaultdict
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated
@@ -73,15 +74,14 @@ def _component_scope(session, batch, component, system):
     if system is None and len(group.systems) > 1:
         raise HTTPException(422, "Selecciona el sistema del componente.")
     system = normalized(system) if system is not None else group.system
-    matching = [
-        (normalized(item.effective_system), item)
-        for item in items
-        if normalized(item.effective_component) == component_key
-    ]
-    valid_systems = {system_key for system_key, _ in matching} or set(group.systems)
+    by_system = defaultdict(dict)
+    for item in items:
+        if normalized(item.effective_component) == component_key:
+            by_system[normalized(item.effective_system)][item.code] = item
+    valid_systems = by_system.keys() if by_system else group.systems
     if system not in valid_systems:
         raise HTTPException(409, "El sistema cambió. Actualiza el componente.")
-    return {item.code: item for system_key, item in matching if system_key == system}
+    return by_system.get(system, {})
 
 
 
@@ -408,21 +408,31 @@ def _inbox_suggestions(session, batch, catalog, settings, variants, query, view)
     return items, counts
 
 
-def _legacy_frequencies(detail):
-    legacy = uniform_frequency(
-        [f.frequency_km if not f.conflicting else None for f in detail.frequencies]
-    )
+def _legacy_component_frequency(detail):
     if not detail.is_in_plan and detail.independent_policy:
-        legacy = detail.independent_policy.default_frequency_km
-    legacy_codes = {}
+        return detail.independent_policy.default_frequency_km
+    return uniform_frequency(
+        [row.frequency_km if not row.conflicting else None for row in detail.frequencies]
+    )
+
+
+def _legacy_code_frequency_rules(policy):
     code_rules = {}
-    policy = detail.independent_policy
     if policy and policy.vary_by_code and not policy.vary_by_family:
         for rule in policy.frequency_rules:
             code_rules.setdefault(rule.code, rule.frequency_km)
+    return code_rules
+
+
+def _legacy_frequencies(detail):
+    legacy = _legacy_component_frequency(detail)
+    code_rules = _legacy_code_frequency_rules(detail.independent_policy)
+    legacy_codes = {}
     for code in detail.codes:
-        values = [u.frequency_km for u in code.item.plan_usages if "CAMBIO" in u.activity_types]
-        fallback = uniform_frequency(values) if detail.is_in_plan else legacy
+        fallback = legacy
+        if detail.is_in_plan:
+            values = [u.frequency_km for u in code.item.plan_usages if "CAMBIO" in u.activity_types]
+            fallback = uniform_frequency(values)
         legacy_codes[code.item.code] = code_rules.get(code.item.code, fallback)
     return legacy, legacy_codes
 
