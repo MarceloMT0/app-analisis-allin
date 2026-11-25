@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from contextlib import ExitStack
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -10,11 +11,11 @@ from typing import Any
 from allin_api.config import get_settings
 from allin_core import normalize_identifier
 from allin_persistence import (
-    CalculationRun,
     DerivedPreventiveStatus,
     build_engine,
     build_session_factory,
 )
+from allin_persistence.publications import latest_run
 from openpyxl import load_workbook
 from sqlalchemy import select
 
@@ -37,7 +38,7 @@ FIELD_MAP = {
 
 
 def _normalized(value: Any) -> Any:
-    if value is None or value == "":
+    if value is None:
         return ""
     if isinstance(value, datetime):
         return value.date().isoformat()
@@ -65,22 +66,12 @@ def _excel_rows(workbook_path: Path) -> dict[str, dict[str, Any]]:
         workbook.close()
 
 
-def check_parity(workbook_path: Path) -> dict[str, Any]:
-    settings = get_settings()
-    engine = build_engine(settings.database_url)
-    session_factory = build_session_factory(engine)
-    excel_rows = _excel_rows(workbook_path)
-
-    with session_factory() as session:
-        run = session.scalar(
-            select(CalculationRun)
-            .where(
-                CalculationRun.calculation_type == "preventive_status",
-                CalculationRun.status == "published",
-            )
-            .order_by(CalculationRun.published_at.desc())
-            .limit(1)
-        )
+def _published_rows(database_url):
+    with ExitStack() as resources:
+        engine = build_engine(database_url)
+        resources.callback(engine.dispose)
+        session = resources.enter_context(build_session_factory(engine)())
+        run = latest_run(session, "preventive_status")
         if run is None:
             raise ValueError("No existe un calculo preventivo publicado.")
         calculated_rows = {
@@ -91,48 +82,43 @@ def check_parity(workbook_path: Path) -> dict[str, Any]:
                 )
             )
         }
+        return str(run.id), calculated_rows
 
-        differences: list[dict[str, Any]] = []
-        for padron in sorted(set(excel_rows) & set(calculated_rows)):
-            excel_row = excel_rows[padron]
-            calculated = calculated_rows[padron]
-            for excel_field, calculated_field in FIELD_MAP.items():
-                expected = _normalized(excel_row.get(excel_field))
-                actual = _normalized(getattr(calculated, calculated_field))
-                if expected != actual:
-                    differences.append(
-                        {
-                            "padron": padron,
-                            "field": excel_field,
-                            "excel": expected,
-                            "app": actual,
-                        }
-                    )
-            expected_alert = _normalized(excel_row.get("ALERTA"))
-            actual_alert = " | ".join(issue["message"] for issue in calculated.issues)
-            if expected_alert != actual_alert:
-                differences.append(
-                    {
-                        "padron": padron,
-                        "field": "ALERTA",
-                        "excel": expected_alert,
-                        "app": actual_alert,
-                    }
-                )
 
-        report = {
-            "workbook": str(workbook_path),
-            "calculation_run_id": str(run.id),
-            "excel_rows": len(excel_rows),
-            "app_rows": len(calculated_rows),
-            "missing_in_app": sorted(set(excel_rows) - set(calculated_rows)),
-            "missing_in_excel": sorted(set(calculated_rows) - set(excel_rows)),
-            "difference_count": len(differences),
-            "differences": differences[:100],
-            "truncated": len(differences) > 100,
-        }
-    engine.dispose()
-    return report
+def _differences(excel_rows, calculated_rows):
+    for padron in sorted(excel_rows.keys() & calculated_rows.keys()):
+        excel, calculated = excel_rows[padron], calculated_rows[padron]
+        for excel_field, calculated_field in FIELD_MAP.items():
+            expected = _normalized(excel.get(excel_field))
+            actual = _normalized(getattr(calculated, calculated_field))
+            if expected != actual:
+                yield {"padron": padron, "field": excel_field, "excel": expected, "app": actual}
+        expected_alert = _normalized(excel.get("ALERTA"))
+        actual_alert = " | ".join(issue["message"] for issue in calculated.issues)
+        if expected_alert != actual_alert:
+            yield {
+                "padron": padron,
+                "field": "ALERTA",
+                "excel": expected_alert,
+                "app": actual_alert,
+            }
+
+
+def check_parity(workbook_path: Path) -> dict[str, Any]:
+    excel_rows = _excel_rows(workbook_path)
+    run_id, calculated_rows = _published_rows(get_settings().database_url)
+    differences = list(_differences(excel_rows, calculated_rows))
+    return {
+        "workbook": str(workbook_path),
+        "calculation_run_id": run_id,
+        "excel_rows": len(excel_rows),
+        "app_rows": len(calculated_rows),
+        "missing_in_app": sorted(excel_rows.keys() - calculated_rows.keys()),
+        "missing_in_excel": sorted(calculated_rows.keys() - excel_rows.keys()),
+        "difference_count": len(differences),
+        "differences": differences[:100],
+        "truncated": len(differences) > 100,
+    }
 
 
 def main() -> None:
