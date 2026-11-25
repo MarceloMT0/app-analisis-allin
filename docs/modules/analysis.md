@@ -372,9 +372,10 @@ Con comodín, cada código y cada valor de la evidencia se compara por separado.
 Por ejemplo, `OT-12*` encuentra una OT que empieza por ese texto y `*.N` un
 código que termina en `.N`. El total y los conteos por tipo incluyen todas
 las coincidencias antes de paginar.
-Para verificar esta búsqueda, usar PostgreSQL también con descripciones como
-`válvula` y cantidades como `0.000001`. SQLite, usado en las pruebas, difiere
-al convertir minúsculas acentuadas a mayúsculas y al representar números pequeños.
+La búsqueda en las evidencias JSON compara valores escalares, incluidas las
+descripciones acentuadas y las cantidades pequeñas. El adaptador de pruebas de
+SQLite usa la misma normalización textual y la representación decimal de JSONB.
+Los casos de equivalencia incluyen `válvula` y `0.000001` en PostgreSQL.
 `repeatedCalculation` fija panel, detalle y cobertura. Sigue la referencia al producto
 `repeated`, incluso si procede de otra ejecución/lote. La caché respeta el UUID
 solicitado, sin consultar primero la última publicación para reemplazarlo.

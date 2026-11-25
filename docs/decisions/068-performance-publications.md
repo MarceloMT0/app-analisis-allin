@@ -410,12 +410,66 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   una sola vez. Una consulta vacía o formada solo por asteriscos omite el filtro textual.
   La regresión cubre páginas de un elemento con cero, una y tres coincidencias.
 
-- **Pendiente — búsqueda de componentes en Ficha (2026-11-25).** Cuando una
-  publicación carece del índice preparado, el filtro en memoria de
-  `/ficha/componentes` consulta la caché de `text_search` por cada componente
-  con el mismo texto. Medir ese recorrido con y sin recuperar el patrón antes
-  del bucle, incluida una búsqueda vacía. Contrastar los elementos, el orden
-  y el total antes de decidir si el ahorro justifica el cambio.
+- **Búsqueda de componentes en Ficha (2026-11-25).** En publicaciones sin
+  índice preparado, la API prepara el patrón una vez y omite el recorrido
+  textual cuando la consulta admite todos los elementos. En 2.500 filas
+  sintéticas coincidieron el contenido y el orden. Las medianas del filtro
+  pasaron de 2,367 a 0,007 ms sin texto, de 2,962 a 2,645 ms con texto literal
+  y de 7,764 a 7,704 ms con comodín.
+
+- **Conciliación de Salidas.** El núcleo indexa los movimientos de cada orden
+  para consumir las anulaciones en el orden operativo. Coincidieron las
+  cantidades, las unidades, los empates y la evidencia en 2.000 comparaciones
+  sintéticas. Para una orden con 2.000 salidas y 2.000 anulaciones la mediana
+  pasó de 495,7 a 16,0 ms. La medida corresponde a la conciliación aislada.
+
+- **Preparación al arrancar.** El manifiesto poda las carpetas de dependencias
+  antes de enumerar sus hijos y comparte la lista de fuentes entre las huellas.
+  Un recorrido local de 501 archivos pasó de 1,21 a 0,028 s. La regresión de
+  preparación comprueba que editar un contrato JSON compartido invalida el build.
+
+- **Panel y Análisis.** La API prepara por petición los conjuntos de familias,
+  padrones y pares componente/sistema. Las pruebas del Panel conservan el caso
+  de filtro solo por padrón. La web reutiliza los formateadores PEN para las
+  dos precisiones ya visibles. Los ensayos de navegador cubren el detalle de
+  componentes y evolución. Queda sin medir el ahorro de tiempo de estas dos mejoras.
+
+- **Consultas de Stock y Movimientos por medir.** El refresco de Stock vuelve
+  a leer opciones para detectar una publicación. Contar las lecturas por
+  minuto con la pestaña abierta y contrastarlas con consultar el estado de
+  publicación. Movimientos puede repetir la página al fijar en la URL la
+  publicación que acaba de recibir. Contrastar las peticiones de entrada y
+  retroceso antes de reutilizar la respuesta. En el worker, medir cuántas
+  veces inventario y cobertura piden el mismo saldo por alcance, código y unidad.
+
+- **Sondeo de oficina.** El sincronizador une la captura con el trabajo y solo
+  lee los registros que necesitan actualizarse. Con 22 capturas sintéticas,
+  23 consultas y 22 capturas materializadas pasaron a una consulta y dos
+  capturas materializadas. Coincidieron las fechas, la publicación y el mensaje
+  de error. El presupuesto se verificó con SQLite y PostgreSQL 17.
+  La bandeja aún consulta por separado los directorios procesados. Queda por
+  medir el sondeo de directorios con historial grande.
+
+- **Estado de Alertas por medir.** Contar ejecuciones fallidas
+  creadas al aplazar un trabajo por dependencias y contrastarlas con fallos
+  efectivos antes de cambiar su registro.
+
+- **Demanda histórica en Panel.** El núcleo prepara una vez los apoyos de las
+  cohortes y consulta sus exposiciones solo para los indicadores que las usan.
+  Con 800 cohortes y ocho exposiciones por cohorte, el indicador de kilometraje
+  pasó de 254,31 a 3,71 ms. Coincidieron las 720 consultas de las 24 tarjetas.
+
+- **Avance por componente.** La lectura elegible se busca desde la más reciente
+  hasta el corte. Cien avances con 20.000 lecturas por bus pasaron de 109,62 a
+  2,64 ms en seis pares sintéticos. Hubo equivalencia en 1.500 combinaciones
+  de ERP, confirmaciones e intervenciones.
+
+- **Compatibilidad.** El total de la página se obtiene del conteo por estado.
+  Los filtros de motor, caja y chasis se aplican en la consulta de perfiles,
+  incluida la explicación de códigos sin regla. Las variantes recuperan su
+  sujeto y palabras clave en la misma consulta. Pasaron las 40 pruebas de
+  compatibilidad y mesa con la comprobación de filtro de caja para un código
+  sin regla. Queda por medir la latencia con el volumen operativo.
 
 - **Recorrido desde el último MP (2026-11-24).** La publicación preventiva
   registra el kilometraje aplicable al último MP también ante un extraordinario

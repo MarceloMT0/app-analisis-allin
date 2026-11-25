@@ -1,0 +1,63 @@
+# Auditoría integral de Allin · 25 de noviembre de 2026
+
+La revisión parte de `ac8fcd5` y se integra en `codex/auditoria-integral-ub`.
+La publicación conjunta queda pendiente hasta el cierre. El historial de commits
+de la rama registra las correcciones y sus comprobaciones. Las mediciones, las
+copias instrumentadas y las trazas permanecen en el almacenamiento local.
+
+## Alcance y medición
+
+Se inventariaron la web, API, worker, cuatro paquetes Python, migraciones y
+scripts operativos. Crapper y Mutator analizaron Python y TypeScript/JavaScript.
+Los 28 archivos PowerShell pasaron el análisis sintáctico de PowerShell.
+Los ensayos funcionales usaron datos sintéticos y los recursos de paridad
+versionados. El inventario inicial de Mutator identificó 17.275 lugares posibles
+en 362 archivos. El inventario cuenta candidatos. Cada prueba de mutación
+efectivamente ejecutada se registra por separado.
+
+| Medida | Referencia | Primera verificación conjunta |
+| --- | ---: | ---: |
+| Funciones medidas por Crapper | 1.396 | 1.441 |
+| Funciones con complejidad ciclomática de 10 o más | 338 | 354 |
+| Funciones con CRAP de 10 o más | 442, provisional | 426 |
+| Pares señalados por Dryer desde 0,80 | 39 | 9 |
+| Pruebas Python en una copia estable | — | 749 aprobadas |
+| Pruebas de navegador con instrumentación de líneas | — | 290 aprobadas |
+
+La cobertura Python procede de cinco grupos disjuntos y la de la web de cada
+página de cada prueba Playwright. La primera medición de CRAP usó una cobertura
+parcial recogida durante cambios. La resta entre columnas no mide por sí sola
+la mejora. Una extracción puede reducir la complejidad máxima y dejar varias
+funciones por encima del umbral. La tabla corresponde a una instantánea
+intermedia, anterior a las últimas correcciones de Catálogo, Preventivos y sondeo.
+
+## Correcciones comprobadas
+
+| Superficie | Problema o cambio | Evidencia |
+| --- | --- | --- |
+| Ficha, Panel y demás lectores | Los lectores fijados y el estado de publicación reconocen únicamente resultados publicados con fecha. Los filtros de la flota se preparan una vez por petición. | Pruebas HTTP de cobertura, detalle fijado, filtros y totales. |
+| Catálogo y compatibilidad | La corrección agrupada separa la validación de los códigos, la reasignación de equivalencias, las frecuencias, los cupos, las variantes y la auditoría. Se conserva la transacción original. | 66 pruebas de los módulos de componentes, preventivos y compatibilidad. |
+| Publicaciones y cola | El worker registra la publicación y la finalización del trabajo en la misma transacción. Centraliza la toma del trabajo y recupera interrupciones respetando solicitudes posteriores. | PostgreSQL 17 con recálculo parcial y completo, pruebas de la cola y mutación dirigida. |
+| Importación | Los manifiestos rechazan entradas duplicadas. Capturas simultáneas con el mismo recibo reutilizan el paquete. El normalizador reconoce identificadores y cantidades no finitas en la frontera de entrada. | Pruebas de manifiestos, revisiones de Excel y escritura y lectura de filas preparadas. |
+| Reglas de negocio | La conciliación indexa las anulaciones. Las tarjetas conservan las identidades de componente, sistema y padrón. | 2.000 comparaciones de conciliación y 1.464 casos de Panel. CRAP 6 para ambas funciones de entrada. |
+| Navegador | Cancelar restaura filtros de tarjetas. Cambiar de publicación mantiene las filas vinculadas a la consulta activa. Los retornos contextuales y la paginación tienen una sola implementación. | Suite completa de 290 pruebas antes de la corrección del sondeo. El sondeo que se detenía tras un 503 se comprobó con 23 pruebas focales. |
+| Arranque y scripts | Los contratos JSON compartidos invalidan el build web. El inicializador de líquidos sigue el origen publicado de movimientos incluso tras publicar Alertas. | La prueba del inicializador cubre vista previa, aplicación, segunda aplicación y trazabilidad del trabajo solicitado. |
+
+Las cifras de rendimiento, el tamaño de las muestras y las oportunidades
+pendientes están en la [memoria de rendimiento](../decisions/068-performance-publications.md#registro-de-optimizaciones-y-oportunidades).
+
+## Coincidencias en la historia de la base de datos
+
+Por decisión del responsable del proyecto, se conservan estas siete parejas tal
+como se aplicaron. La herramienta compara la estructura de las instrucciones
+y descarta nombres y valores literales al calcular la similitud.
+
+| Revisiones de Alembic | Similitud | Qué hace cada revisión |
+| --- | ---: | --- |
+| 0004 y 0008 | 1,00 | Al retroceder, quitan columnas diferentes de la tabla de estado preventivo. Un grupo guarda el paquete del próximo MP y el otro la Ficha del vehículo. |
+| 0009 y 0010 | 1,00 | Al retroceder, cada una quita el índice y la tabla que creó. Una corresponde a intervalos de secuencia y la otra a políticas de componentes independientes. |
+| 0007 y 0010 | 0,87 | Crean tablas operativas con sus índices. La primera guarda clasificaciones y frecuencias. La segunda guarda controles independientes. |
+| 0031 y 0032 | 0,87 | Al retroceder, quitan índices y tablas propios de dos áreas diferentes, cuentas y sesiones de oficina por un lado y capturas de fuentes por el otro. |
+| 0023 y 0029 | 0,84 | La primera crea los ajustes de la mesa de componentes. La segunda crea los mínimos heredados. Ambas registran al actor que actualiza los ajustes. |
+| 0007 y 0009 | 0,81 | Crean registros editables con índices de actividad. La primera gestiona clasificaciones y frecuencias y la segunda los intervalos entre mantenimientos. |
+| 0011 y 0012 | 0,81 | Al retroceder, la primera retira los movimientos de Análisis. La segunda retira los casos repetidos, sus políticas y las columnas que añadió a movimientos. |

@@ -244,6 +244,9 @@ instalado. Esta seleccion es explicita: el calculo no decide que algo es liquido
 palabras como aceite.
 La inicializacion controlada de los componentes liquidos ya confirmados se puede previsualizar y
 aplicar con `scripts/seed_liquid_analysis_policies.py`; nunca modifica Excel y audita cada alta.
+La previsualización lee el producto de movimientos del último cálculo preventivo
+publicado, también cuando el recálculo parcial reutiliza movimientos anteriores.
+Aplicar las propuestas registra el disparador en la cola de recálculo.
 El control general de **Líquidos** se aplica a todas las familias, incluidas las que se
 incorporen después, y desplaza las configuraciones anteriores por familia. Salidas
 repetidas convierte litros y galones reconocidos a la unidad configurada para calcular
