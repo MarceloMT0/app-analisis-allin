@@ -403,6 +403,13 @@ el índice disperso y los hechos publicados. Sumar cero a una fecha ausente es
 equivalente a omitirla en el acumulado. Versionar el lector separa el resultado
 sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura.
 
+- **Pendiente — búsqueda de componentes en Ficha (2026-11-25).** Cuando una
+  publicación carece del índice preparado, el filtro en memoria de
+  `/ficha/componentes` consulta la caché de `text_search` por cada componente
+  con el mismo texto. Medir ese recorrido con y sin recuperar el patrón antes
+  del bucle, incluida una búsqueda vacía. Contrastar los elementos, el orden
+  y el total antes de decidir si el ahorro justifica el cambio.
+
 - **Recorrido desde el último MP (2026-11-24).** La publicación preventiva
   registra el kilometraje aplicable al último MP también ante un extraordinario
   vencido. El núcleo reutiliza la búsqueda binaria sobre el historial diario que

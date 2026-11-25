@@ -3,8 +3,12 @@ from pathlib import Path
 
 import pytest
 from allin_core.text_search import text_search
-from allin_persistence.text_search import search_array_condition, search_condition
-from sqlalchemy import JSON, create_engine, literal, select
+from allin_persistence.text_search import (
+    search_array_condition,
+    search_condition,
+    search_fields_condition,
+)
+from sqlalchemy import JSON, String, create_engine, literal, select
 from sqlalchemy.orm import Session
 
 CASES = json.loads((Path(__file__).parents[1] / "fixtures/text-search.json").read_text("utf-8"))
@@ -32,6 +36,34 @@ def test_exact_identifiers_are_unchanged_and_patterns_match_individual_fields():
 
 def test_repeated_wildcards_do_not_use_backtracking():
     assert not text_search("*A" * 200 + "*B").matches("A" * 10000)
+
+
+@pytest.mark.parametrize(
+    ("fields", "query", "expected"),
+    [
+        ((None, "ACEITE", "MOTOR"), "aceite motor", True),
+        (("ACEITE", "MOTOR", None), "aceite motor", True),
+        (("ACEITE", None, "MOTOR"), "aceite  motor", True),
+        (("ACEITE", None, "MOTOR"), "aceite motor", False),
+        (("ACEITE", "MOTOR", None), "aceite aceite", False),
+        ((None, "ACEITE", "MOTOR"), "aceite*motor", False),
+        ((None, "ACEITE", "MOTOR"), "mot*", True),
+    ],
+)
+def test_joined_search_matches_core_when_a_field_is_missing(fields, query, expected):
+    assert text_search(query).matches_fields(fields, joined=True) is expected
+    columns = [literal(value, type_=String) for value in fields]
+    with create_engine("sqlite://").connect() as connection:
+        condition = search_fields_condition(columns, query, joined=True)
+        statement = select(literal(True)).where(condition)
+        assert bool(connection.scalar(statement)) is expected
+
+
+def test_search_fields_keeps_words_in_separate_fields_by_default():
+    columns = [literal("ACEITE"), literal("MOTOR")]
+    with create_engine("sqlite://").connect() as connection:
+        condition = search_fields_condition(columns, "aceite motor")
+        assert connection.scalar(select(literal(True)).where(condition)) is None
 
 
 def test_json_codes_match_one_element_without_crossing_array_boundaries():

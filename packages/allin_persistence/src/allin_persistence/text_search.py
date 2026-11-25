@@ -17,9 +17,9 @@ def search_condition(column, query: str, *, exact: bool = False):
 def search_fields_condition(columns, query: str, *, joined: bool = False):
     columns = tuple(columns)
     if joined and not text_search(query).wildcard:
-        expression = columns[0]
+        expression = func.coalesce(columns[0], "")
         for column in columns[1:]:
-            expression = expression + " " + column
+            expression = expression + " " + func.coalesce(column, "")
         return search_condition(expression, query)
     return or_(*(search_condition(column, query) for column in columns))
 
