@@ -127,7 +127,39 @@ def _vehicle_summary(
     )
 
 
-def preventive_publication(session: DatabaseSession, calculation_id: UUID | None = None):
+def vehicles_with_status(batch_id, run):
+    return (
+        select(ImportedVehicle, DerivedPreventiveStatus)
+        .outerjoin(
+            DerivedPreventiveStatus,
+            (DerivedPreventiveStatus.padron == ImportedVehicle.padron)
+            & (DerivedPreventiveStatus.calculation_run_id == (run.id if run else None)),
+        )
+        .where(ImportedVehicle.batch_id == batch_id)
+    )
+
+
+def vehicle_with_status(session, batch, run, padron):
+    row = session.execute(
+        vehicles_with_status(batch.id, run).where(ImportedVehicle.padron == padron)
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Padron no encontrado.")
+    return row
+
+
+def fleet_options(session, batch_id, column):
+    return list(
+        session.scalars(
+            select(column)
+            .where(ImportedVehicle.batch_id == batch_id, column != "")
+            .distinct()
+            .order_by(column)
+        )
+    )
+
+
+def vehicle_publication(session: DatabaseSession, calculation_id: UUID | None = None):
     if calculation_id is None:
         batch = _latest_batch(session)
         return batch, _latest_calculation_run(session, batch.id)
@@ -301,17 +333,7 @@ def search_padrones(
 ) -> list[VehicleSummary]:
     batch = _latest_batch(session)
     run = _latest_calculation_run(session, batch.id)
-    statement = (
-        select(ImportedVehicle, DerivedPreventiveStatus)
-        .outerjoin(
-            DerivedPreventiveStatus,
-            (
-                (DerivedPreventiveStatus.padron == ImportedVehicle.padron)
-                & (DerivedPreventiveStatus.calculation_run_id == (run.id if run else UUID(int=0)))
-            ),
-        )
-        .where(ImportedVehicle.batch_id == batch.id)
-    )
+    statement = vehicles_with_status(batch.id, run)
     if query:
         statement = statement.where(
             or_(
@@ -402,24 +424,9 @@ def get_padron_detail(
     padron: str, session: DatabaseSession, calculation_id: UUID | None = None
 ) -> PadronDetail:
     normalized_padron = normalize_identifier(padron)
-    batch, calculation_run = preventive_publication(session, calculation_id)
-    vehicle = session.scalar(
-        select(ImportedVehicle).where(
-            ImportedVehicle.batch_id == batch.id,
-            ImportedVehicle.padron == normalized_padron,
-        )
-    )
-    if vehicle is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Padron no encontrado.")
-    calculated_status = (
-        session.scalar(
-            select(DerivedPreventiveStatus).where(
-                DerivedPreventiveStatus.calculation_run_id == calculation_run.id,
-                DerivedPreventiveStatus.padron == normalized_padron,
-            )
-        )
-        if calculation_run
-        else None
+    batch, calculation_run = vehicle_publication(session, calculation_id)
+    vehicle, calculated_status = vehicle_with_status(
+        session, batch, calculation_run, normalized_padron
     )
 
     odometer_total, last_odometer_date = session.execute(

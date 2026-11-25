@@ -16,7 +16,6 @@ from allin_core.preventive_status import normalize_family
 from allin_persistence import (
     DerivedHistoricalLifeInterval,
     DerivedHistoricalLifeSnapshot,
-    ImportBatch,
 )
 from allin_persistence.products import product_run_id
 from allin_persistence.publications import published_run
@@ -24,20 +23,13 @@ from allin_persistence.sites import evidence_map, participation
 from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import func, select
 
-from allin_api.routes.preventivos import DatabaseSession, _latest_batch, _latest_calculation_run
+from allin_api.routes.preventivos import DatabaseSession, vehicle_publication
 
 router = APIRouter(prefix="/analisis/vida-historica", tags=["analisis"])
 
 
 def _historical_publication(session, calculation_id):
-    if calculation_id is not None:
-        run = published_run(session, calculation_id, "preventive_status")
-        if run is None:
-            raise HTTPException(404, "La publicación solicitada no está disponible.")
-        batch = session.get(ImportBatch, run.batch_id)
-    else:
-        batch = _latest_batch(session)
-        run = _latest_calculation_run(session, batch.id)
+    batch, run = vehicle_publication(session, calculation_id)
     if run is None or run.published_at is None:
         raise HTTPException(503, "No hay cálculo publicado.")
     origin = product_run_id(session, run.id, "historical")

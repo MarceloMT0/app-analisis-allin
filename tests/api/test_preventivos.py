@@ -165,6 +165,43 @@ def test_detail_exposes_only_published_package_and_its_provenance(session_factor
     assert detail.json()["next_maintenance_package"] is None
 
 
+@pytest.mark.parametrize("area", ["preventivos", "ficha"])
+def test_vehicle_detail_reads_identity_and_status_in_one_query(session_factory, area):
+    with session_factory.begin() as session:
+        batch = session.scalar(select(ImportBatch))
+        run = CalculationRun(
+            batch_id=batch.id,
+            calculation_type="preventive_status",
+            status="published",
+            rules_version="qa",
+            operations_cutoff_at=datetime.now(UTC),
+            published_at=datetime.now(UTC),
+        )
+        session.add(run)
+        session.flush()
+        run_id = str(run.id)
+        engine = session.get_bind()
+    reads = []
+
+    def track(connection, cursor, statement, parameters, context, executemany):
+        if (
+            ImportedVehicle.__tablename__ in statement
+            or DerivedPreventiveStatus.__tablename__ in statement
+        ):
+            reads.append(statement)
+
+    event.listen(engine, "before_cursor_execute", track)
+    try:
+        response = asyncio.run(
+            _request("GET", f"/{area}/padrones/500", params={"calculation_id": run_id})
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", track)
+    assert response.status_code == 200, response.text
+    assert response.json()["vehicle"]["padron"] == "500"
+    assert len(reads) == 1
+
+
 def test_search_detail_and_register_maintenance(session_factory) -> None:
     search = asyncio.run(_request("GET", "/preventivos/padrones", params={"query": "ABC"}))
     assert search.status_code == 200

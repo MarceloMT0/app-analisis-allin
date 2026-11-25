@@ -31,7 +31,9 @@ from sqlalchemy.orm import load_only
 from allin_api.routes.preventivos import (
     DatabaseSession,
     _vehicle_summary,
-    preventive_publication,
+    fleet_options,
+    vehicle_publication,
+    vehicles_with_status,
 )
 
 router = APIRouter(prefix="/preventivos", tags=["preventivos"])
@@ -193,7 +195,7 @@ def panel(
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
 ) -> PanelRead:
-    batch, run = preventive_publication(session, calculation_id)
+    batch, run = vehicle_publication(session, calculation_id)
     run_id = run.id if run else UUID(int=0)
     if period_days not in (None, 30, 60, 90):
         raise HTTPException(422, "El período debe ser 30, 60 o 90 días.")
@@ -214,15 +216,7 @@ def panel(
             .distinct()
         )
     )
-    statement = (
-        select(ImportedVehicle, DerivedPreventiveStatus)
-        .outerjoin(
-            DerivedPreventiveStatus,
-            (DerivedPreventiveStatus.padron == ImportedVehicle.padron)
-            & (DerivedPreventiveStatus.calculation_run_id == run_id),
-        )
-        .where(ImportedVehicle.batch_id == batch.id)
-    )
+    statement = vehicles_with_status(batch.id, run)
     projection_run_id = projection_query_origin(session, run_id) if run else run_id
     projection_summary = session.execute(
         select(PublishedQueryData.payload["cutoff_date"].as_string()).where(
@@ -317,18 +311,7 @@ def panel(
         or 0,
         offset=offset,
         limit=limit,
-        families=list(
-            session.scalars(
-                select(ImportedVehicle.family)
-                .where(
-                    ImportedVehicle.batch_id == batch.id,
-                    ImportedVehicle.family.is_not(None),
-                    ImportedVehicle.family != "",
-                )
-                .distinct()
-                .order_by(ImportedVehicle.family)
-            )
-        ),
+        families=fleet_options(session, batch.id, ImportedVehicle.family),
         states=published_states,
         state_options=[
             {"value": value, "label": label} for value, label in STATE_FILTER_LABELS.items()
