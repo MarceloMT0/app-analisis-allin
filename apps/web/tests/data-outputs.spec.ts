@@ -113,6 +113,8 @@ async function fixture(page: Page) {
         limit,
         options: {
           families: ['AG', 'VW'],
+          sites: [{ value: 'CENTRAL', label: 'CENTRAL' }],
+          sites_available: true,
           systems: ['MOTOR'],
           components: ['ACEITE MOTOR', 'FILTRO ACEITE'],
           padrones: ['805', '814'],
@@ -405,4 +407,68 @@ test('local consultation links keep their own queries and work without storage',
   await component.click();
   await expect(component).toHaveAttribute('aria-current', 'page');
   expect(new URL(page.url()).searchParams.has('outputsOffset')).toBe(false);
+});
+
+test('movement bookmark validation preserves exact blank filters and rejects invalid reads', async ({
+  page,
+}) => {
+  const { reads } = await fixture(page);
+  await page.goto(`${root}&outputsCalculation=removed&output=-1`);
+  await expect(
+    page.getByText('La versión indicada no es válida. Abre la versión actual.'),
+  ).toBeVisible();
+  await expect(page.getByText('El identificador de la salida no es válido.')).toBeVisible();
+  expect(reads.filter((url) => url.pathname === '/analisis/movimientos')).toHaveLength(0);
+
+  await page.goto(`${root}&outputsCalculation=${A}&outputsFrom=2026-10-28&outputsTo=2026-10-01`);
+  await expect(page.getByText('Revisa el período:', { exact: false })).toBeVisible();
+  expect(reads.filter((url) => url.pathname === '/analisis/movimientos')).toHaveLength(0);
+
+  await page.goto(`${root}&outputsCalculation=${A}&outputsExactSystem=&outputsCondition=NUEVO`);
+  const system = page.getByRole('button', { name: 'Sistema: Sin sistema ×', exact: true });
+  await expect(system).toBeVisible();
+  await expect
+    .poll(() =>
+      reads
+        .find((url) => url.pathname === '/analisis/movimientos')
+        ?.searchParams.get('exact_system'),
+    )
+    .toBe('');
+  await system.click();
+  await expect(system).toHaveCount(0);
+  expect(new URL(page.url()).searchParams.get('outputsCondition')).toBe('NUEVO');
+  expect(new URL(page.url()).searchParams.has('outputsExactSystem')).toBe(false);
+  await page.getByRole('button', { name: 'NUEVO ×', exact: true }).click();
+  expect(new URL(page.url()).searchParams.has('outputsCondition')).toBe(false);
+});
+
+test('out-of-range movements can reset the page and use exact advanced selections', async ({
+  page,
+}) => {
+  const { reads } = await fixture(page);
+  await page.goto(`${root}&outputsCalculation=${A}&outputsOffset=125`);
+  const pages = page.getByRole('navigation', { name: 'Páginas de salidas' });
+  await expect(pages).toContainText('0 resultados');
+  await expect(page.getByText('Esta página no tiene movimientos', { exact: true })).toBeVisible();
+  await pages.getByRole('button', { name: 'Primera página', exact: true }).click();
+  await expect(pages).toContainText('1–25 de 63');
+  expect(new URL(page.url()).searchParams.has('outputsOffset')).toBe(false);
+  await page.getByRole('button', { name: 'Más filtros', exact: true }).click();
+  await page.getByRole('button', { name: 'Sede de la salida', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'CENTRAL', exact: true }).check();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Sistema', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'MOTOR', exact: true }).check();
+  await page.keyboard.press('Escape');
+  await page
+    .getByRole('combobox', { name: 'Ordenar salidas', exact: true })
+    .selectOption('date_asc');
+  await expect
+    .poll(() => {
+      const params = reads
+        .filter((url) => url.pathname === '/analisis/movimientos')
+        .at(-1)?.searchParams;
+      return [params?.get('site'), params?.get('system'), params?.get('sort')];
+    })
+    .toEqual(['CENTRAL', 'MOTOR', 'date_asc']);
 });
