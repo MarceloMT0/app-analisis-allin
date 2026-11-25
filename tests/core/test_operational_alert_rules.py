@@ -164,6 +164,8 @@ def test_repeated_exact_boundaries_grouping_and_quality():
     case.update(case_type="QUOTA_EXCEEDED", quota_quantity=6, quantity_total=12, unit="UN")
     assert repeated_observation(case, "subject", config())["condition_state"] == "detected"
     assert repeated_observation(case, "subject", config())["metrics"]["ratio"] == 2
+    case["quantity_total"] = 6
+    assert repeated_observation(case, "subject", config())["condition_state"] == "not_detected"
     case["quantity_total"] = None
     missing = repeated_observation(case, "subject", config())
     assert missing["condition_state"] == "indeterminate" and missing["metrics"]["ratio"] == 0
@@ -243,8 +245,28 @@ def test_temporal_compatibility_never_uses_future_profile_or_policy():
     movement["movement_date"] = "2026-11-04"
     detected = incompatibility_observation(movement, timeline, "s", config())
     assert detected["condition_state"] == "detected"
+    assert detected["metrics"]["ratio"] == 1
     assert detected["metrics"]["allowed_configurations"] == ["Motor: Cummins registrado"]
     assert detected["metrics"]["excluded_configurations"] == []
+    movement["quantity"] = 0
+    assert incompatibility_observation(movement, timeline, "s", config())["condition_state"] == (
+        "not_detected"
+    )
+    movement["quantity"] = 1
+    exclusion_profile = deepcopy(profiles)
+    exclusion_profile["1"]["fields"]["padron"] = {"state": "known", "value_id": "1", "value": "1"}
+    exclusion_policy = {**policies[0], "exclusions": [[{"attribute": "padron", "values": ["1"]}]]}
+    excluded_timeline = advance_timeline(
+        None,
+        exclusion_profile,
+        [exclusion_policy],
+        date(2026, 11, 4),
+        date(2026, 11, 3),
+        date(2026, 11, 3),
+    )
+    excluded = incompatibility_observation(movement, excluded_timeline, "s", config())
+    assert excluded["metrics"]["state"] == "not_applicable"
+    assert excluded["metrics"]["attributes"]["padron"]["label"] == "Padrón"
     profiles["1"]["fields"]["engine_make"] = {
         "state": "known",
         "value_id": "CUMMINS",
@@ -273,8 +295,28 @@ def test_episodes_do_not_reopen_just_because_a_calculation_repeats():
     old["condition_state"] = "indeterminate"
     assert not new_episode("liquid", old, current, "2026-11-03", "2026-11-04")
     old["condition_state"] = "not_detected"
+    assert not new_episode("liquid", old, current, "2026-11-03", "2026-11-03")
     assert new_episode("liquid", old, current, "2026-11-03", "2026-11-04")
     assert not new_episode("repeated", old, current, "2026-11-03", "2026-11-04")
+
+
+def test_policy_history_changes_only_on_a_new_rule_and_closes_the_previous_day():
+    activation = date(2026, 11, 4)
+    policy = {"code": "A", "active": True, "subject_id": "s", "alternatives": [], "exclusions": []}
+    original = advance_timeline(None, {}, [policy], activation, activation, activation)
+    next_day = date(2026, 11, 5)
+    repeated = advance_timeline(
+        original, {}, [{**policy, "version": 2}], activation, next_day, next_day
+    )
+    assert len(repeated["policies"]["A"]) == 1
+    removed = advance_timeline(repeated, {}, [], activation, next_day, next_day)
+    timeline = removed["policies"]["A"]
+    assert timeline[0]["through"] == "2026-11-05"
+    assert timeline[1]["from"] == "2026-11-06"
+    assert temporal_value(timeline, next_day) == policy
+    assert temporal_value(timeline, date(2026, 11, 6)) is None
+    observed_again = advance_timeline(removed, {}, [], activation, next_day, date(2026, 11, 6))
+    assert observed_again["policies"]["A"] == timeline
 
 
 def test_technical_correction_starts_on_next_full_lima_day():

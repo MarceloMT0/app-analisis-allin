@@ -68,15 +68,34 @@ def _published_scopes(session, run, catalog, fleet):
             scopes[(item.effective_component, item.effective_system)].add(
                 normalize_family(usage.family)
             )
-    if run:
-        for row in session.scalars(
-            select(DerivedPreventiveStatus).where(
-                DerivedPreventiveStatus.calculation_run_id == run.id
-            )
-        ):
-            for item in (row.vehicle_component_sheet or {}).get("components", []):
-                scopes[(item["component"], item["system"])].add(fleet.get(row.padron, ""))
+    if run is None:
+        return scopes
+    rows = session.execute(
+        select(
+            DerivedPreventiveStatus.padron,
+            DerivedPreventiveStatus.vehicle_component_sheet["components"],
+        ).where(DerivedPreventiveStatus.calculation_run_id == run.id)
+    )
+    for padron, components in rows:
+        for item in components or ():
+            scopes[(item["component"], item["system"])].add(fleet.get(padron, ""))
     return scopes
+
+
+def _initial_frequency(component, codes, families, base_frequency, policy):
+    values = {
+        family: {code: base_frequency(family, code, component) for code in codes}
+        for family in sorted(families - {""})
+    }
+    general, exceptions = adapt_frequencies(values)
+    if exceptions:
+        raise ValueError(
+            "La adaptación histórica requeriría excepciones por familia retiradas. "
+            "Define una frecuencia general, por variante o por código."
+        )
+    if general is None and policy is not None:
+        return policy.default_frequency_km
+    return general
 
 
 def _adapt_subject(
@@ -94,19 +113,9 @@ def _adapt_subject(
         session.flush()
     # Only initialize frequencies for subjects without an explicit default.
     if row.default_frequency_km is None:
-        values = {
-            family: {code: base_frequency(family, code, target[0]) for code in codes}
-            for family in sorted(families - {""})
-        }
-        general, exceptions = adapt_frequencies(values)
-        if exceptions:
-            raise ValueError(
-                "La adaptación histórica requeriría excepciones por familia retiradas. "
-                "Define una frecuencia general, por variante o por código."
-            )
-        if general is None and policy is not None:
-            general = policy.default_frequency_km
-        row.default_frequency_km = general
+        row.default_frequency_km = _initial_frequency(
+            target[0], codes, families, base_frequency, policy
+        )
     row.version += 1
     row.updated_by = actor.id
     session.flush()

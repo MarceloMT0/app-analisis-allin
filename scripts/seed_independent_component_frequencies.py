@@ -76,6 +76,43 @@ def _effective_rules(
     return classifications, frequencies
 
 
+def _master_frequency_index(effective_master):
+    master_frequencies: dict[str, dict[str, list[float | None]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    for source in effective_master:
+        row = source.values
+        if not is_active(row.get("Activo en Ficha")):
+            continue
+        component = normalized_component(row.get("Componente Controlado"))
+        code = normalized_code(row.get("Codigo Producto"))
+        if not component or not code:
+            continue
+        parsed = parse_decimal(row.get("Frecuencia Km"))
+        master_frequencies[component][code].append(float(parsed) if parsed is not None else None)
+    return master_frequencies
+
+
+def _select_outside_policies(outside_groups, master_frequencies, existing):
+    proposals = []
+    skipped_without_frequency = 0
+    skipped_existing = 0
+    for group in outside_groups:
+        if group.component in existing:
+            skipped_existing += 1
+            continue
+        policy = infer_independent_policy_from_master(
+            group.component,
+            group.codes,
+            master_frequencies.get(group.component, {}),
+        )
+        if policy is None:
+            skipped_without_frequency += 1
+            continue
+        proposals.append(policy)
+    return proposals, len(outside_groups), skipped_without_frequency, skipped_existing
+
+
 def _policy_proposals(session: Session, batch: ImportBatch):
     plan_rows = _source_rows(session, batch.id, "PlanComponentes")
     master_rows = _source_rows(session, batch.id, "Maestro")
@@ -95,38 +132,58 @@ def _policy_proposals(session: Session, batch: ImportBatch):
         classifications,
         frequencies,
     )
-    master_frequencies: dict[str, dict[str, list[float | None]]] = defaultdict(
-        lambda: defaultdict(list)
-    )
-    for source in effective_master:
-        row = source.values
-        if not is_active(row.get("Activo en Ficha")):
-            continue
-        component = normalized_component(row.get("Componente Controlado"))
-        code = normalized_code(row.get("Codigo Producto"))
-        if not component or not code:
-            continue
-        parsed = parse_decimal(row.get("Frecuencia Km"))
-        master_frequencies[component][code].append(float(parsed) if parsed is not None else None)
-
     existing = set(session.scalars(select(IndependentComponentPolicy.component)))
-    proposals = []
-    skipped_without_frequency = 0
-    skipped_existing = 0
-    for group in outside_groups:
-        if group.component in existing:
-            skipped_existing += 1
-            continue
-        policy = infer_independent_policy_from_master(
-            group.component,
-            group.codes,
-            master_frequencies.get(group.component, {}),
+    return _select_outside_policies(
+        outside_groups, _master_frequency_index(effective_master), existing
+    )
+
+
+def _record_policies(session, batch, proposals, settings):
+    actor = session.get(Actor, settings.allin_local_user_id)
+    if actor is None:
+        actor = Actor(
+            id=settings.allin_local_user_id,
+            display_name=settings.allin_local_user_name,
         )
-        if policy is None:
-            skipped_without_frequency += 1
-            continue
-        proposals.append(policy)
-    return proposals, len(outside_groups), skipped_without_frequency, skipped_existing
+        session.add(actor)
+        session.flush()
+    reason = normalize_identifier(
+        f"Inicialización desde Frecuencia Km del Maestro, lote {batch.batch_key}."
+    )
+    for policy in proposals:
+        rules = [asdict(rule) for rule in policy.frequency_rules]
+        record = IndependentComponentPolicy(
+            component=policy.component,
+            default_frequency_km=Decimal(str(policy.default_frequency_km)),
+            vary_by_code=policy.vary_by_code,
+            vary_by_family=False,
+            restrict_codes_by_family=False,
+            frequency_rules=rules,
+            code_families=[],
+            reason=reason,
+            created_by=actor.id,
+            updated_by=actor.id,
+        )
+        session.add(record)
+        session.flush()
+        session.add(
+            AuditEvent(
+                actor_id=actor.id,
+                entity_type="independent_component_policy",
+                entity_id=str(record.id),
+                action="independent_policy_seeded_from_master",
+                previous_values=None,
+                new_values=_snapshot(record),
+            )
+        )
+    enqueue_job(
+        session,
+        batch.id,
+        actor.id,
+        "preventive_status",
+        "independent_component_policy_seed",
+        batch.batch_key,
+    )
 
 
 def run(*, apply: bool) -> dict:
@@ -153,52 +210,7 @@ def run(*, apply: bool) -> dict:
             }
             if not apply or not proposals:
                 return summary
-
-            actor = session.get(Actor, settings.allin_local_user_id)
-            if actor is None:
-                actor = Actor(
-                    id=settings.allin_local_user_id,
-                    display_name=settings.allin_local_user_name,
-                )
-                session.add(actor)
-                session.flush()
-            reason = normalize_identifier(
-                f"Inicialización desde Frecuencia Km del Maestro, lote {batch.batch_key}."
-            )
-            for policy in proposals:
-                rules = [asdict(rule) for rule in policy.frequency_rules]
-                record = IndependentComponentPolicy(
-                    component=policy.component,
-                    default_frequency_km=Decimal(str(policy.default_frequency_km)),
-                    vary_by_code=policy.vary_by_code,
-                    vary_by_family=False,
-                    restrict_codes_by_family=False,
-                    frequency_rules=rules,
-                    code_families=[],
-                    reason=reason,
-                    created_by=actor.id,
-                    updated_by=actor.id,
-                )
-                session.add(record)
-                session.flush()
-                session.add(
-                    AuditEvent(
-                        actor_id=actor.id,
-                        entity_type="independent_component_policy",
-                        entity_id=str(record.id),
-                        action="independent_policy_seeded_from_master",
-                        previous_values=None,
-                        new_values=_snapshot(record),
-                    )
-                )
-            enqueue_job(
-                session,
-                batch.id,
-                actor.id,
-                "preventive_status",
-                "independent_component_policy_seed",
-                batch.batch_key,
-            )
+            _record_policies(session, batch, proposals, settings)
             session.commit()
             summary["created"] = len(proposals)
             return summary

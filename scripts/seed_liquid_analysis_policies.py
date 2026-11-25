@@ -37,6 +37,113 @@ LIQUID_COMPONENTS = {
 LIQUID_UNITS = {"GLN", "LTR"}
 
 
+def _liquid_candidates(session, run_id):
+    counts = session.execute(
+        select(
+            DerivedAnalysisMovement.component,
+            DerivedAnalysisMovement.family,
+            DerivedAnalysisMovement.unit,
+            func.count(),
+        )
+        .where(
+            DerivedAnalysisMovement.calculation_run_id
+            == product_run_id(session, run_id, "analysis"),
+            DerivedAnalysisMovement.component.in_(LIQUID_COMPONENTS),
+            DerivedAnalysisMovement.unit.in_(LIQUID_UNITS),
+        )
+        .group_by(
+            DerivedAnalysisMovement.component,
+            DerivedAnalysisMovement.family,
+            DerivedAnalysisMovement.unit,
+        )
+    ).all()
+    candidates: dict[tuple[str, str], list[tuple[str, int]]] = defaultdict(list)
+    for component, family, unit, count in counts:
+        candidates[(component, family)].append((unit, int(count)))
+    return candidates
+
+
+def _liquid_proposals(session, candidates):
+    existing = {
+        (row.component, row.family) for row in session.scalars(select(RepeatedOutputQuotaPolicy))
+    }
+    general_controls = workspace_consumption(session)
+    proposals = [
+        {
+            "component": component,
+            "family": family,
+            "unit": min(values, key=lambda value: (-value[1], value[0]))[0],
+            "evidence_count": sum(value[1] for value in values),
+        }
+        for (component, family), values in sorted(candidates.items())
+        if component not in general_controls and (component, family) not in existing
+    ]
+    return proposals
+
+
+def _record_policies(session, batch, proposals, settings):
+    actor = session.get(Actor, settings.allin_local_user_id)
+    if actor is None:
+        actor = Actor(
+            id=settings.allin_local_user_id,
+            display_name=settings.allin_local_user_name,
+        )
+        session.add(actor)
+        session.flush()
+    reason = (
+        "Inicialización del análisis automático de líquidos: mediana de otros "
+        "buses de la familia o flota, ventana de 15.000 km, margen de 20 % "
+        "y mínimo de 10 buses."
+    )
+    for proposal in proposals:
+        record = RepeatedOutputQuotaPolicy(
+            component=proposal["component"],
+            family=proposal["family"],
+            policy_type="liquid",
+            unit=proposal["unit"],
+            quota_quantity=None,
+            window_km=15_000,
+            tolerance_percent=20,
+            minimum_samples=10,
+            reason=reason,
+            created_by=actor.id,
+            updated_by=actor.id,
+        )
+        session.add(record)
+        session.flush()
+        session.add(
+            AuditEvent(
+                actor_id=actor.id,
+                entity_type="repeated_output_quota",
+                entity_id=str(record.id),
+                action="liquid_policy_seeded_from_history",
+                previous_values=None,
+                new_values={
+                    "component": record.component,
+                    "family": record.family,
+                    "policy_type": record.policy_type,
+                    "unit": record.unit,
+                    "quota_quantity": None,
+                    "window_km": 15_000,
+                    "tolerance_percent": 20,
+                    "minimum_samples": 10,
+                    "evidence_count": proposal["evidence_count"],
+                    "reason": reason,
+                    "active": True,
+                    "version": 1,
+                },
+            )
+        )
+    enqueue_job(
+        session,
+        batch.id,
+        actor.id,
+        "preventive_status",
+        "liquid_policy_seed",
+        batch.batch_key,
+    )
+
+
 def run(*, apply: bool) -> dict:
     settings = get_settings()
     engine = build_engine(settings.database_url)
@@ -48,45 +155,8 @@ def run(*, apply: bool) -> dict:
             batch = session.get(ImportBatch, run_row.batch_id)
             if batch is None:
                 raise RuntimeError("El cálculo publicado no tiene un lote válido.")
-
-            counts = session.execute(
-                select(
-                    DerivedAnalysisMovement.component,
-                    DerivedAnalysisMovement.family,
-                    DerivedAnalysisMovement.unit,
-                    func.count(),
-                )
-                .where(
-                    DerivedAnalysisMovement.calculation_run_id
-                    == product_run_id(session, run_row.id, "analysis"),
-                    DerivedAnalysisMovement.component.in_(LIQUID_COMPONENTS),
-                    DerivedAnalysisMovement.unit.in_(LIQUID_UNITS),
-                )
-                .group_by(
-                    DerivedAnalysisMovement.component,
-                    DerivedAnalysisMovement.family,
-                    DerivedAnalysisMovement.unit,
-                )
-            ).all()
-            candidates: dict[tuple[str, str], list[tuple[str, int]]] = defaultdict(list)
-            for component, family, unit, count in counts:
-                candidates[(component, family)].append((unit, int(count)))
-
-            existing = {
-                (row.component, row.family)
-                for row in session.scalars(select(RepeatedOutputQuotaPolicy))
-            }
-            general_controls = workspace_consumption(session)
-            proposals = [
-                {
-                    "component": component,
-                    "family": family,
-                    "unit": sorted(values, key=lambda value: (-value[1], value[0]))[0][0],
-                    "evidence_count": sum(value[1] for value in values),
-                }
-                for (component, family), values in sorted(candidates.items())
-                if component not in general_controls and (component, family) not in existing
-            ]
+            candidates = _liquid_candidates(session, run_row.id)
+            proposals = _liquid_proposals(session, candidates)
             summary = {
                 "mode": "apply" if apply else "preview",
                 "batch_key": batch.batch_key,
@@ -97,67 +167,7 @@ def run(*, apply: bool) -> dict:
             }
             if not apply or not proposals:
                 return summary
-
-            actor = session.get(Actor, settings.allin_local_user_id)
-            if actor is None:
-                actor = Actor(
-                    id=settings.allin_local_user_id,
-                    display_name=settings.allin_local_user_name,
-                )
-                session.add(actor)
-                session.flush()
-            reason = (
-                "Inicialización del análisis automático de líquidos: mediana de otros "
-                "buses de la familia o flota, ventana de 15.000 km, margen de 20 % "
-                "y mínimo de 10 buses."
-            )
-            for proposal in proposals:
-                record = RepeatedOutputQuotaPolicy(
-                    component=proposal["component"],
-                    family=proposal["family"],
-                    policy_type="liquid",
-                    unit=proposal["unit"],
-                    quota_quantity=None,
-                    window_km=15_000,
-                    tolerance_percent=20,
-                    minimum_samples=10,
-                    reason=reason,
-                    created_by=actor.id,
-                    updated_by=actor.id,
-                )
-                session.add(record)
-                session.flush()
-                session.add(
-                    AuditEvent(
-                        actor_id=actor.id,
-                        entity_type="repeated_output_quota",
-                        entity_id=str(record.id),
-                        action="liquid_policy_seeded_from_history",
-                        previous_values=None,
-                        new_values={
-                            "component": record.component,
-                            "family": record.family,
-                            "policy_type": record.policy_type,
-                            "unit": record.unit,
-                            "quota_quantity": None,
-                            "window_km": 15_000,
-                            "tolerance_percent": 20,
-                            "minimum_samples": 10,
-                            "evidence_count": proposal["evidence_count"],
-                            "reason": reason,
-                            "active": True,
-                            "version": 1,
-                        },
-                    )
-                )
-            enqueue_job(
-                session,
-                batch.id,
-                actor.id,
-                "preventive_status",
-                "liquid_policy_seed",
-                batch.batch_key,
-            )
+            _record_policies(session, batch, proposals, settings)
             session.commit()
             summary["created"] = len(proposals)
             return summary
