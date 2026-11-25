@@ -224,168 +224,9 @@ def _severity(life_percent: float | None) -> str:
     return "medium"
 
 
-def _fixed_quota_cases(
-    events: list[RepeatedOutputEvent], policy: OutputQuotaPolicy
-) -> list[RepeatedOutputCase]:
-    if policy.quota_quantity is None:
-        raise ValueError("Los cupos de unidades instaladas requieren una cantidad positiva.")
-    cases: list[RepeatedOutputCase] = []
-    by_vehicle: dict[tuple[str, str], list[RepeatedOutputEvent]] = defaultdict(list)
-    for event in events:
-        by_vehicle[(event.padron, event.component)].append(event)
-    for vehicle_events in by_vehicle.values():
-        vehicle_events.sort(key=lambda item: (item.movement_date, item.work_order))
-        active: RepeatedOutputCase | None = None
-        previous_valid: RepeatedOutputEvent | None = None
-        for current in vehicle_events:
-            window_km = current.frequency_km or policy.window_km
-            if current.odometer_km is None or current.odometer_km <= 0 or window_km <= 0:
-                cases.append(
-                    _quality_case(
-                        current,
-                        "REVIEW",
-                        "MISSING_ODOMETER",
-                        "Falta kilometraje o frecuencia para evaluar el cupo.",
-                    )
-                )
-                active = None
-                previous_valid = None
-                continue
-            window = [
-                item
-                for item in vehicle_events
-                if item.odometer_km is not None
-                and 0 <= current.odometer_km - item.odometer_km < window_km
-                and (item.movement_date, item.work_order)
-                <= (current.movement_date, current.work_order)
-            ]
-            valid = [
-                item
-                for item in window
-                if item.unit == _normalized(policy.unit) and item.quantity is not None
-            ]
-            invalid = [item for item in window if item not in valid]
-            total = sum(item.quantity or 0 for item in valid)
-            exceeded = total > policy.quota_quantity
-            if exceeded:
-                all_events = {item.key: item for item in (active.events if active else [])}
-                all_events.update({item.key: item for item in window})
-                if active is None:
-                    active = RepeatedOutputCase(
-                        case_key=f"QUOTA|{policy.policy_type}|{current.key}",
-                        case_type="QUOTA_EXCEEDED",
-                        reason_code="INSTALLED_UNIT_QUOTA_EXCEEDED",
-                        severity="high",
-                        padron=current.padron,
-                        family=current.family,
-                        component=current.component,
-                        system=current.system,
-                        start_date=current.movement_date,
-                        end_date=current.movement_date,
-                        start_km=current.odometer_km,
-                        end_km=current.odometer_km,
-                        quantity_total=total,
-                        unit=_normalized(policy.unit),
-                        event_count=len(all_events),
-                        codes=tuple(
-                            sorted({code for item in all_events.values() for code in item.codes})
-                        ),
-                        quota_quantity=policy.quota_quantity,
-                        tolerance_percent=0,
-                        effective_limit=policy.quota_quantity,
-                        window_km=window_km,
-                        excess_quantity=total - policy.quota_quantity,
-                        usage_percent=(total / policy.quota_quantity * 100),
-                        incomplete=bool(invalid),
-                        issues=(
-                            [
-                                "Hay salidas sin kilometraje, cantidad o con otra "
-                                "unidad dentro de la ventana."
-                            ]
-                            if invalid
-                            else []
-                        ),
-                        events=list(all_events.values()),
-                    )
-                    cases.append(active)
-                else:
-                    active.end_date = current.movement_date
-                    active.end_km = current.odometer_km
-                    active.quantity_total = total
-                    active.event_count = len(all_events)
-                    active.codes = tuple(
-                        sorted({code for item in all_events.values() for code in item.codes})
-                    )
-                    active.excess_quantity = total - policy.quota_quantity
-                    active.usage_percent = total / policy.quota_quantity * 100
-                    active.incomplete = active.incomplete or bool(invalid)
-                    active.events = list(all_events.values())
-            else:
-                active = None
-                if invalid:
-                    review = _quality_case(
-                        current,
-                        "REVIEW",
-                        "QUOTA_NOT_EVALUABLE",
-                        "El cupo no puede declararse normal porque hay cantidades "
-                        "o unidades no comparables.",
-                    )
-                    review.events = window
-                    review.event_count = len(window)
-                    review.quantity_total = total
-                    review.quota_quantity = policy.quota_quantity
-                    review.tolerance_percent = 0
-                    review.effective_limit = policy.quota_quantity
-                    review.window_km = window_km
-                    cases.append(review)
-                elif (
-                    previous_valid is not None
-                    and (current.movement_date - previous_valid.movement_date).days <= 20
-                    and current.odometer_km >= previous_valid.odometer_km
-                    and current.unit == _normalized(policy.unit)
-                    and current.quantity is not None
-                ):
-                    previous = previous_valid
-                    cases.append(
-                        RepeatedOutputCase(
-                            case_key=f"CLOSE|{previous.key}|{current.key}",
-                            case_type="CLOSE_OUTPUT",
-                            reason_code="INSTALLED_UNITS_WITHIN_20_DAYS",
-                            severity="review",
-                            padron=current.padron,
-                            family=current.family,
-                            component=current.component,
-                            system=current.system,
-                            start_date=previous.movement_date,
-                            end_date=current.movement_date,
-                            start_km=previous.odometer_km,
-                            end_km=current.odometer_km,
-                            quantity_total=previous.quantity + current.quantity,
-                            unit=current.unit,
-                            event_count=2,
-                            codes=tuple(sorted(set(previous.codes + current.codes))),
-                            days_between=(current.movement_date - previous.movement_date).days,
-                            km_between=current.odometer_km - previous.odometer_km,
-                            quota_quantity=policy.quota_quantity,
-                            tolerance_percent=0,
-                            effective_limit=policy.quota_quantity,
-                            window_km=window_km,
-                            events=[previous, current],
-                        )
-                    )
-            previous_valid = (
-                current
-                if current.unit == _normalized(policy.unit) and current.quantity is not None
-                else None
-            )
-    return cases
-
-
-class _LiquidWindows:
-    def __init__(self, events, quantities, window_km):
+class _OdometerWindows:
+    def __init__(self, events):
         self.events = events
-        self.quantities = quantities
-        self.window_km = window_km
         points = sorted(
             (event.odometer_km, ordinal)
             for ordinal, event in enumerate(events)
@@ -394,23 +235,222 @@ class _LiquidWindows:
         self.km = [point[0] for point in points]
         self.ordinals = [point[1] for point in points]
 
-    def at(self, current):
+    def through(self, current, window_km):
         """Retain chronological evidence and the strict lower kilometre boundary."""
-        valid, invalid = [], []
         current_km = current.odometer_km
-        if current_km is None or not isfinite(current_km) or not self.window_km > 0:
-            return valid, invalid
+        if current_km is None or not isfinite(current_km) or not window_km > 0:
+            return
         end = bisect_right(self.km, current_km)
         # Compare differences directly to preserve the floating-point boundary.
-        start = bisect_right(self.km, -self.window_km, hi=end, key=lambda km: km - current_km)
+        start = bisect_right(self.km, -window_km, hi=end, key=lambda km: km - current_km)
         cutoff = current.movement_date, current.work_order
         for ordinal in sorted(self.ordinals[start:end]):
             item = self.events[ordinal]
             if (item.movement_date, item.work_order) <= cutoff:
-                if id(item) in self.quantities:
-                    valid.append(item)
-                else:
-                    invalid.append(item)
+                yield item
+
+
+def _quota_comparable(event, unit):
+    return event.unit == unit and event.quantity is not None
+
+
+def _new_exceeded_case(current, policy, unit, window_km, incomplete):
+    issues = (
+        ["Hay salidas sin kilometraje, cantidad o con otra unidad dentro de la ventana."]
+        if incomplete
+        else []
+    )
+    return RepeatedOutputCase(
+        case_key=f"QUOTA|{policy.policy_type}|{current.key}",
+        case_type="QUOTA_EXCEEDED",
+        reason_code="INSTALLED_UNIT_QUOTA_EXCEEDED",
+        severity="high",
+        padron=current.padron,
+        family=current.family,
+        component=current.component,
+        system=current.system,
+        start_date=current.movement_date,
+        end_date=current.movement_date,
+        start_km=current.odometer_km,
+        end_km=current.odometer_km,
+        quantity_total=None,
+        unit=unit,
+        event_count=0,
+        codes=(),
+        quota_quantity=policy.quota_quantity,
+        tolerance_percent=0,
+        effective_limit=policy.quota_quantity,
+        window_km=window_km,
+        issues=issues,
+    )
+
+
+class _ExceededQuotaEpisode:
+    def __init__(self, current, policy, unit, window_km, incomplete):
+        self.case = _new_exceeded_case(current, policy, unit, window_km, incomplete)
+        self.evidence = {}
+
+    def add(self, current, window, total, incomplete):
+        self.evidence.update((event.key, event) for event in window)
+        self.case.end_date = current.movement_date
+        self.case.end_km = current.odometer_km
+        self.case.quantity_total = total
+        self.case.excess_quantity = total - self.case.quota_quantity
+        self.case.usage_percent = total / self.case.quota_quantity * 100
+        self.case.incomplete |= incomplete
+
+    def finish(self):
+        events = list(self.evidence.values())
+        self.case.events = events
+        self.case.event_count = len(events)
+        self.case.codes = tuple(sorted({code for event in events for code in event.codes}))
+        return self.case
+
+
+def _quota_not_evaluable(current, window, total, quota, window_km):
+    review = _quality_case(
+        current,
+        "REVIEW",
+        "QUOTA_NOT_EVALUABLE",
+        "El cupo no puede declararse normal porque hay cantidades o unidades no comparables.",
+    )
+    review.events = window
+    review.event_count = len(window)
+    review.quantity_total = total
+    review.quota_quantity = quota
+    review.tolerance_percent = 0
+    review.effective_limit = quota
+    review.window_km = window_km
+    return review
+
+
+def _nearby_installed_case(previous, current, quota, window_km):
+    days = (current.movement_date - previous.movement_date).days
+    if days > 20 or not current.odometer_km >= previous.odometer_km:
+        return None
+    return RepeatedOutputCase(
+        case_key=f"CLOSE|{previous.key}|{current.key}",
+        case_type="CLOSE_OUTPUT",
+        reason_code="INSTALLED_UNITS_WITHIN_20_DAYS",
+        severity="review",
+        padron=current.padron,
+        family=current.family,
+        component=current.component,
+        system=current.system,
+        start_date=previous.movement_date,
+        end_date=current.movement_date,
+        start_km=previous.odometer_km,
+        end_km=current.odometer_km,
+        quantity_total=previous.quantity + current.quantity,
+        unit=current.unit,
+        event_count=2,
+        codes=tuple(sorted(set(previous.codes + current.codes))),
+        days_between=days,
+        km_between=current.odometer_km - previous.odometer_km,
+        quota_quantity=quota,
+        tolerance_percent=0,
+        effective_limit=quota,
+        window_km=window_km,
+        events=[previous, current],
+    )
+
+
+def _usable_quota_distance(current, window_km):
+    return current.odometer_km is not None and not (current.odometer_km <= 0 or window_km <= 0)
+
+
+class _VehicleQuotaHistory:
+    def __init__(self, events, policy, unit):
+        events.sort(key=lambda event: (event.movement_date, event.work_order))
+        self.events = events
+        self.windows = _OdometerWindows(events)
+        self.policy = policy
+        self.unit = unit
+        self.active = None
+        self.previous = None
+
+    def _finish_episode(self):
+        if self.active is not None:
+            yield self.active.finish()
+            self.active = None
+
+    def _below_limit(self, current, window, total, incomplete, current_valid, window_km):
+        quota = self.policy.quota_quantity
+        if incomplete:
+            return _quota_not_evaluable(current, window, total, quota, window_km)
+        if self.previous is not None and current_valid:
+            return _nearby_installed_case(self.previous, current, quota, window_km)
+        return None
+
+    def _measure(self, current, window_km):
+        window = list(self.windows.through(current, window_km))
+        valid = [event for event in window if _quota_comparable(event, self.unit)]
+        total = sum(event.quantity or 0 for event in valid)
+        incomplete = len(valid) != len(window)
+        return window, total, incomplete
+
+    def _evaluate(self, current, window_km):
+        window, total, incomplete = self._measure(current, window_km)
+        current_valid = _quota_comparable(current, self.unit)
+        if total > self.policy.quota_quantity:
+            if self.active is None:
+                self.active = _ExceededQuotaEpisode(
+                    current, self.policy, self.unit, window_km, incomplete
+                )
+            self.active.add(current, window, total, incomplete)
+        else:
+            yield from self._finish_episode()
+            case = self._below_limit(current, window, total, incomplete, current_valid, window_km)
+            if case is not None:
+                yield case
+        self.previous = current if current_valid else None
+
+    def cases(self):
+        for current in self.events:
+            window_km = current.frequency_km or self.policy.window_km
+            if _usable_quota_distance(current, window_km):
+                yield from self._evaluate(current, window_km)
+            else:
+                yield from self._finish_episode()
+                yield _quality_case(
+                    current,
+                    "REVIEW",
+                    "MISSING_ODOMETER",
+                    "Falta kilometraje o frecuencia para evaluar el cupo.",
+                )
+                self.previous = None
+        yield from self._finish_episode()
+
+
+def _fixed_quota_cases(
+    events: list[RepeatedOutputEvent], policy: OutputQuotaPolicy
+) -> list[RepeatedOutputCase]:
+    if policy.quota_quantity is None:
+        raise ValueError("Los cupos de unidades instaladas requieren una cantidad positiva.")
+    by_vehicle: dict[tuple[str, str], list[RepeatedOutputEvent]] = defaultdict(list)
+    for event in events:
+        by_vehicle[(event.padron, event.component)].append(event)
+    unit = _normalized(policy.unit)
+    return [
+        case
+        for group in by_vehicle.values()
+        for case in _VehicleQuotaHistory(group, policy, unit).cases()
+    ]
+
+
+class _LiquidWindows(_OdometerWindows):
+    def __init__(self, events, quantities, window_km):
+        super().__init__(events)
+        self.quantities = quantities
+        self.window_km = window_km
+
+    def at(self, current):
+        valid, invalid = [], []
+        for item in self.through(current, self.window_km):
+            if id(item) in self.quantities:
+                valid.append(item)
+            else:
+                invalid.append(item)
         return valid, invalid
 
 

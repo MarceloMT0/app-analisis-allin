@@ -145,6 +145,72 @@ def test_installed_units_use_capacity_and_report_close_output_without_ordinary_r
     assert quota.quantity_total == 5
 
 
+def test_installed_unit_window_excludes_threshold_and_later_work_orders():
+    moves = [
+        movement(0, component="RESORTE", quantity=4, odometer=1_000),
+        movement(0, component="RESORTE", quantity=2, odometer=20_000, work_order="OT-IGNORE"),
+        movement(1, component="RESORTE", quantity=3, odometer=11_000, work_order="OT-A"),
+        movement(1, component="RESORTE", quantity=2, odometer=11_000, work_order="OT-B"),
+        movement(1, component="RESORTE", quantity=1, odometer=10_000, work_order="OT-C"),
+    ]
+    quotas = [
+        case
+        for case in build_repeated_output_cases(moves, [policy("installed_units")])
+        if case.case_type == "QUOTA_EXCEEDED"
+    ]
+    assert len(quotas) == 1
+    assert quotas[0].case_key.endswith("OT-B|564|RESORTE|GENERAL")
+    assert quotas[0].quantity_total == 5
+    assert [event.work_order for event in quotas[0].events] == ["OT-A", "OT-B", "OT-0", "OT-C"]
+    assert quotas[0].end_km == 10_000
+
+
+def test_installed_units_keep_only_relevant_unit_and_odometer_quality_evidence():
+    moves = [
+        movement(0, component="RESORTE", quantity=3, odometer=5_000),
+        movement(1, component="RESORTE", quantity=9, unit="PZA", odometer=5_500),
+        movement(2, component="RESORTE", quantity=2, odometer=6_000),
+        movement(3, component="RESORTE", quantity=1, odometer=None),
+    ]
+    cases = build_repeated_output_cases(moves, [policy("installed_units")])
+    by_reason = {case.reason_code: case for case in cases}
+    assert set(by_reason) == {
+        "QUOTA_NOT_EVALUABLE",
+        "INSTALLED_UNIT_QUOTA_EXCEEDED",
+        "MISSING_ODOMETER",
+    }
+    assert [event.work_order for event in by_reason["QUOTA_NOT_EVALUABLE"].events] == [
+        "OT-0",
+        "OT-1",
+    ]
+    quota = by_reason["INSTALLED_UNIT_QUOTA_EXCEEDED"]
+    assert quota.incomplete
+    assert quota.quantity_total == 5
+    assert [event.work_order for event in quota.events] == ["OT-0", "OT-1", "OT-2"]
+
+
+def test_installed_unit_quota_ends_one_episode_before_starting_another():
+    moves = [
+        movement(0, component="RESORTE", quantity=4, odometer=1_000),
+        movement(1, component="RESORTE", quantity=2, odometer=1_500),
+        movement(25, component="RESORTE", quantity=4, odometer=20_000),
+        movement(26, component="RESORTE", quantity=1, odometer=20_500),
+    ]
+    quotas = [
+        case
+        for case in build_repeated_output_cases(moves, [policy("installed_units")])
+        if case.case_type == "QUOTA_EXCEEDED"
+    ]
+    assert [(case.end_date, case.quantity_total) for case in quotas] == [
+        (moves[3].movement_date, 5),
+        (moves[1].movement_date, 6),
+    ]
+    assert [[event.work_order for event in case.events] for case in quotas] == [
+        ["OT-25", "OT-26"],
+        ["OT-0", "OT-1"],
+    ]
+
+
 def test_liquid_uses_ten_other_buses_and_one_case_per_alerted_ot() -> None:
     baseline = [
         movement(
