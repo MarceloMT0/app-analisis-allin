@@ -38,6 +38,16 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
       },
     }),
   );
+  await page.route('**/analisis/sedes?**', (route) =>
+    route.fulfill({
+      json: {
+        sites: [
+          { value: 'CENTRAL', label: 'CENTRAL' },
+          { value: '__none__', label: 'Sin sede' },
+        ],
+      },
+    }),
+  );
   await page.route('**/ficha/consumo-liquidos/**', async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname.endsWith('/opciones')) {
@@ -51,11 +61,14 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
           families: ['FAMILIA A'],
           liquids: [
             { id: 'oil', component: 'ACEITE MOTOR', system: 'MOTOR', units: ['GLN', 'LTR'] },
+            { id: 'other', component: 'OTRO LÍQUIDO', system: 'MOTOR', units: ['GLN'] },
           ],
         },
       });
     }
     expect(url.searchParams.get('calculation_id')).toBe('qa');
+    if (url.pathname.includes('/recientes/'))
+      return route.fulfill({ status: 503, json: { detail: 'Salidas recientes no disponibles' } });
     if (url.pathname.endsWith('/ranking')) {
       if (rankingUnavailable)
         return route.fulfill({ status: 503, json: { detail: 'Ranking no disponible' } });
@@ -186,6 +199,16 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
   await expect(
     workspace.getByRole('button', { name: 'Abrir consumo del padrón 101', exact: true }),
   ).toBeFocused();
+  await workspace.getByRole('button', { name: 'Abrir consumo del padrón 101' }).click();
+  await dialog.getByRole('button', { name: 'Ver salidas recientes' }).click();
+  await expect(page).toHaveURL(/[?&]recentVehicle=101(?:&|$)/);
+  await expect(page).not.toHaveURL(/[?&]vehicle=/);
+  await expect(
+    workspace.getByRole('button', { name: 'Salidas recientes', exact: true }),
+  ).toBeFocused();
+  await page.goBack();
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
   const pager = workspace.getByRole('navigation', { name: 'Páginas del consumo' });
   await pager.getByRole('button', { name: 'Siguiente', exact: true }).click();
   await expect(page).toHaveURL(/[?&]offset=25(?:&|$)/);
@@ -226,6 +249,28 @@ test('ranking, lazy monthly history, ERP evidence and mobile layout', async ({ p
   await page.reload();
   await expect(order).toHaveValue('asc');
   await expect(low).toBeVisible();
+  await workspace.getByRole('button', { name: /^Filtros/ }).click();
+  await workspace.getByLabel('Líquido').selectOption('other');
+  await expect(page).toHaveURL(/[?&]liquid=other(?:&|$)/);
+  await workspace.getByLabel('Hasta', { exact: true }).fill('2026-10-20');
+  await expect(page).toHaveURL(/[?&]until=2026-10-20(?:&|$)/);
+  await workspace.getByRole('button', { name: /^Quitar Hasta:/ }).click();
+  await expect(workspace.getByLabel('Hasta', { exact: true })).toHaveValue('2026-10-28');
+  await workspace.getByRole('button', { name: 'Sede de la salida', exact: true }).click();
+  await workspace.getByRole('checkbox', { name: 'Sin sede', exact: true }).check();
+  await expect(workspace.getByText(/Ventanas con salidas en Sin sede/)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await workspace.getByRole('button', { name: 'Familia', exact: true }).click();
+  await workspace.getByRole('checkbox', { name: 'FAMILIA A', exact: true }).check();
+  await expect(workspace.getByRole('button', { name: 'Quitar Familia: FAMILIA A' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await workspace.getByRole('button', { name: 'Limpiar', exact: true }).click();
+  await expect(page).not.toHaveURL(/[?&](site|family|until|query)=/);
+  await expect(page).toHaveURL(/[?&]liquid=other(?:&|$)/);
+  await workspace.getByLabel('Hasta', { exact: true }).fill('2026-11-02');
+  await expect(workspace.getByRole('alert')).toContainText(
+    'Selecciona una fecha dentro de la cobertura disponible',
+  );
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
@@ -307,16 +352,22 @@ test('recent outputs open the ranking before filtered detail and work orders', a
           coverage_start: '2026-01-01',
           coverage_end: '2026-11-17',
           families: ['FAMILIA A'],
-          liquids: [{ id: 'oil', component: 'ACEITE MOTOR', system: 'MOTOR', units: ['GLN'] }],
+          liquids: [
+            { id: 'oil', component: 'ACEITE MOTOR', system: 'MOTOR', units: ['GLN'] },
+            { id: 'other', component: 'OTRO LÍQUIDO', system: 'MOTOR', units: ['GLN'] },
+          ],
         },
       });
     }
     expect(url.searchParams.get('calculation_id')).toBe('qa');
     if (url.pathname.endsWith('/recientes/ranking')) {
       const bus = { padron: '566', family: 'FAMILIA A', quantity: 8, rank: 2 };
-      const items =
-        url.searchParams.get('query') === '5*6'
-          ? [bus]
+      const filtered = url.searchParams.get('query') === '5*6';
+      const offset = Number(url.searchParams.get('offset'));
+      const items = filtered
+        ? [bus]
+        : offset
+          ? [{ ...bus, padron: '130', quantity: 5, rank: 3 }]
           : [{ ...bus, padron: '107', quantity: 10, rank: 1 }, bus];
       return route.fulfill({
         json: {
@@ -324,9 +375,9 @@ test('recent outputs open the ranking before filtered detail and work orders', a
           date_from: '2026-11-04',
           date_to: '2026-11-17',
           items,
-          total: items.length,
-          offset: 0,
-          limit: 25,
+          total: filtered ? 1 : 3,
+          offset,
+          limit: 2,
         },
       });
     }
@@ -390,6 +441,15 @@ test('recent outputs open the ranking before filtered detail and work orders', a
   await expect(rows.first()).toHaveAccessibleName('Abrir salidas del padrón 107');
   await expect(rows).toHaveCount(2);
   expect(comparisonReads).toBe(0);
+  const pages = recent.getByRole('navigation', {
+    name: 'Páginas del ranking de salidas recientes',
+  });
+  await pages.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await expect(page).toHaveURL(/[?&]recentOffset=2(?:&|$)/);
+  await expect(rows.first()).toHaveAccessibleName('Abrir salidas del padrón 130');
+  await recent.getByRole('combobox', { name: /^Líquido/ }).selectOption('other');
+  await expect(page).not.toHaveURL(/[?&]recentOffset=/);
+  await expect(rows.first()).toHaveAccessibleName('Abrir salidas del padrón 107');
   const search = recent.getByRole('searchbox', { name: 'Buscar padrón', exact: true });
   await search.fill('5*6');
   await expect(rows).toHaveCount(1);

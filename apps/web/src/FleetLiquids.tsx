@@ -1,39 +1,20 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CalendarDays, Droplets, RefreshCw, Search } from 'lucide-react';
+import { Droplets, RefreshCw } from 'lucide-react';
 import { appApi, date } from './api';
-import { navigateViewQuery, useLocation, useQueryDraft, useViewActive } from './navigation';
+import { useLocation, useQueryDraft, useViewActive } from './navigation';
 import { queryParams, sameReadScope, type ViewQueryPatch } from './queryFilters';
 import { usePublicationState } from './publicationState';
-import { FilterToolbar } from './FilterToolbar';
-import { SiteFilter } from './SiteFilter';
-import { MultiSelectFilter } from './MultiSelectFilter';
 import { Empty, ErrorBox } from './ui';
-import { LiquidDetail, type LiquidDetailState } from './LiquidConsumption';
+import { FleetLiquidFilters } from './FleetLiquidFilters';
+import { FleetLiquidDetail, FleetLiquidRecent } from './FleetLiquidPanels';
+import { liquidOffset, readLiquidDate, updateLiquidQuery } from './fleetLiquidNavigation';
 import { FleetLiquidRanking } from './FleetLiquidRanking';
-import { LiquidRecentOutputs } from './LiquidRecentOutputs';
 import type { LiquidOptions, LiquidRanking } from './liquidConsumptionApi';
-import { searchHint } from './textSearch';
 import './styles/fleet-liquids.css';
 
-const offsetOf = (raw: string | null) =>
-  Number.isFinite(Number(raw)) ? Math.max(0, Math.floor(Number(raw))) : 0;
-const detailKeys = [
-  'vehicle',
-  'liquidMonths',
-  'liquidOutputs',
-  'liquidOutputOffset',
-  'liquidOutputFrom',
-  'liquidOutputTo',
-];
-const rankingKeys = ['offset', ...detailKeys];
-
-function update(patch: ViewQueryPatch, reset = true, push = false) {
-  navigateViewQuery(patch, reset ? rankingKeys : [], !push);
-}
-
 function applySearch(value: string) {
-  update({ query: value || null });
+  updateLiquidQuery({ query: value || null });
 }
 
 export default function FleetLiquids() {
@@ -44,10 +25,11 @@ export default function FleetLiquids() {
     liquidId = params.get('liquid') || '',
     recent = params.get('liquidView') === 'recent',
     until = params.get('until') || '',
+    sites = params.getAll('site'),
     families = params.getAll('family').filter(Boolean),
     view = params.get('view') === 'review' ? 'review' : 'comparable',
     sort = params.get('sort') === 'asc' ? 'asc' : 'desc',
-    offset = offsetOf(params.get('offset')),
+    offset = liquidOffset(params.get('offset')),
     query = params.get('query') || '',
     padron = params.get('vehicle') || '';
   const [search, setSearch] = useQueryDraft(query, applySearch);
@@ -80,14 +62,9 @@ export default function FleetLiquids() {
       patch.liquidCalculation = metadata.calculation_id;
     }
     if (!liquidId && liquid) patch.liquid = liquid.id;
-    if (Object.keys(patch).length) update(patch, false);
+    if (Object.keys(patch).length) updateLiquidQuery(patch, false);
   }, [metadata, calculation, liquidId, liquid?.id, client, options.dataUpdatedAt]);
-  const end = until || metadata?.coverage_end || '';
-  const validDate = Boolean(
-    end &&
-    (!metadata?.coverage_start || end >= metadata.coverage_start) &&
-    (!metadata?.coverage_end || end <= metadata.coverage_end),
-  );
+  const { end, validDate } = readLiquidDate(until, metadata);
   const ready = Boolean(metadata?.available && liquid && validDate);
   const base = {
     calculation_id: metadata?.calculation_id || '',
@@ -97,7 +74,7 @@ export default function FleetLiquids() {
   };
   const request = queryParams({
     ...base,
-    site: params.getAll('site'),
+    site: sites,
     family: families,
     view,
     sort: view === 'comparable' && sort === 'asc' ? sort : '',
@@ -133,10 +110,10 @@ export default function FleetLiquids() {
         if (recent) await client.invalidateQueries({ queryKey: ['liquid-recent', calculation] });
         else {
           if (ready) await ranking.refetch();
-          if (active.current) update({ offset: null });
+          if (active.current) updateLiquidQuery({ offset: null });
         }
       } else
-        update({
+        updateLiquidQuery({
           liquidCalculation: next.calculation_id,
           liquid:
             next.liquids.find((item) => item.id === liquidId)?.id ||
@@ -153,33 +130,6 @@ export default function FleetLiquids() {
     }
   }
   const selected = data?.items.find((item) => item.padron === padron);
-  const detailState: LiquidDetailState = {
-    months: [3, 6, 12].includes(Number(params.get('liquidMonths')))
-      ? Number(params.get('liquidMonths'))
-      : 6,
-    outputs: params.get('liquidOutputs') === '1',
-    offset: offsetOf(params.get('liquidOutputOffset')),
-    from: params.get('liquidOutputFrom') || '',
-    to: params.get('liquidOutputTo') || '',
-  };
-  function detailChange(patch: Partial<LiquidDetailState>) {
-    const keys = {
-      months: 'liquidMonths',
-      outputs: 'liquidOutputs',
-      offset: 'liquidOutputOffset',
-      from: 'liquidOutputFrom',
-      to: 'liquidOutputTo',
-    };
-    update(
-      Object.fromEntries(
-        Object.entries(patch).map(([key, value]) => [
-          keys[key as keyof LiquidDetailState],
-          typeof value === 'boolean' ? (value ? '1' : null) : value ? String(value) : null,
-        ]),
-      ),
-      false,
-    );
-  }
   return (
     <section className="fleet-liquids" aria-label="Consumo de líquidos">
       <header className="fleet-liquid-heading">
@@ -223,7 +173,7 @@ export default function FleetLiquids() {
           <button
             type="button"
             aria-pressed={!recent}
-            onClick={() => update({ liquidView: null }, false, true)}
+            onClick={() => updateLiquidQuery({ liquidView: null }, false, true)}
           >
             Últimos 15.000 km
           </button>
@@ -232,7 +182,11 @@ export default function FleetLiquids() {
             id="liquid-recent-view"
             aria-pressed={recent}
             onClick={() =>
-              update({ liquidView: 'recent', recentVehicle: null, recentDay: null }, false, true)
+              updateLiquidQuery(
+                { liquidView: 'recent', recentVehicle: null, recentDay: null },
+                false,
+                true,
+              )
             }
           >
             Salidas recientes
@@ -240,138 +194,22 @@ export default function FleetLiquids() {
         </div>
       )}
       {metadata?.available && recent && (
-        <LiquidRecentOutputs
-          metadata={metadata}
-          liquidId={liquid?.id || ''}
-          padron={params.get('recentVehicle') || ''}
-          days={params.get('recentDays') === '7' ? '7' : '14'}
-          selectedDate={params.get('recentDay') || ''}
-          filter={params.get('recentQuery') || ''}
-          offset={offsetOf(params.get('recentOffset'))}
-          onLiquid={(value) =>
-            update(
-              {
-                liquid: value,
-                recentDay: null,
-                recentOffset: null,
-                ...Object.fromEntries(detailKeys.map((key) => [key, null])),
-              },
-              false,
-            )
-          }
-          onPadron={(value) =>
-            update({ recentVehicle: value || null, recentDay: null }, false, true)
-          }
-          onDays={(value) =>
-            update(
-              { recentDays: value === '14' ? null : value, recentDay: null, recentOffset: null },
-              false,
-            )
-          }
-          onDay={(value) => update({ recentDay: value }, false)}
-          onFilter={(value) => update({ recentQuery: value || null, recentOffset: null }, false)}
-          onPage={(value) => update({ recentOffset: value ? String(value) : null }, false)}
-        />
+        <FleetLiquidRecent metadata={metadata} liquidId={liquid?.id || ''} params={params} />
       )}
       {metadata?.available && !recent && (
         <>
-          <div className="fleet-liquid-controls">
-            {!!params.getAll('site').length && (
-              <p className="notice">
-                Ventanas con salidas en{' '}
-                {params
-                  .getAll('site')
-                  .map((s) => (s === '__none__' ? 'Sin sede' : s))
-                  .join(', ')}
-                . Recorrido y comparativos globales conservados.
-              </p>
-            )}
-            <FilterToolbar
-              className="fleet-liquid-filters"
-              additionalSelections={
-                until
-                  ? [
-                      {
-                        key: 'until',
-                        label: 'Hasta',
-                        value: date(until),
-                        remove: () => update({ until: null }),
-                      },
-                    ]
-                  : []
-              }
-            >
-              <label>
-                <span className="fleet-liquid-label">
-                  <Droplets size={16} aria-hidden="true" />
-                  Líquido
-                </span>
-                <select
-                  value={liquid?.id || ''}
-                  onChange={(event) => update({ liquid: event.target.value })}
-                >
-                  <option value="" disabled>
-                    Seleccionar líquido
-                  </option>
-                  {metadata.liquids.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.component} · {item.system}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                <span className="fleet-liquid-label">
-                  <CalendarDays size={16} aria-hidden="true" />
-                  Hasta
-                </span>
-                <input
-                  type="date"
-                  value={end}
-                  min={metadata.coverage_start || undefined}
-                  max={metadata.coverage_end || undefined}
-                  onChange={(event) => update({ until: event.target.value || null })}
-                />
-              </label>
-              <SiteFilter
-                calculation={calculation}
-                selected={params.getAll('site')}
-                onChange={(v) => update({ site: v })}
-              />
-              <MultiSelectFilter
-                label="Familia"
-                emptyLabel="Todas las familias"
-                options={metadata.families.map((value) => ({ value, label: value }))}
-                selected={families}
-                onChange={(values) => update({ family: values })}
-              />
-              <label className="search-field">
-                <span>Buscar bus</span>
-                <div className="search-input">
-                  <Search size={17} aria-hidden="true" />
-                  <input
-                    value={search}
-                    maxLength={100}
-                    onChange={(event) => setSearch(event.target.value)}
-                    placeholder="Padrón o familia…"
-                    title={searchHint}
-                  />
-                </div>
-              </label>
-              <button
-                className="text-button"
-                disabled={
-                  !params.getAll('site').length && !until && !families.length && !query && !offset
-                }
-                onClick={() => {
-                  setSearch('');
-                  update({ site: null, until: null, family: null, query: null });
-                }}
-              >
-                Limpiar
-              </button>
-            </FilterToolbar>
-          </div>
+          <FleetLiquidFilters
+            metadata={metadata}
+            calculation={calculation}
+            liquid={liquid?.id || ''}
+            until={until}
+            end={end}
+            sites={sites}
+            families={families}
+            search={search}
+            onSearch={setSearch}
+            canClear={[sites.length, until, families.length, query, offset].some(Boolean)}
+          />
           {!liquid && (
             <Empty
               title={
@@ -397,42 +235,22 @@ export default function FleetLiquids() {
               view={view}
               sort={sort}
               blocked={blocked}
-              onView={(value) => update({ view: value })}
-              onSort={(value) => update({ sort: value === 'asc' ? 'asc' : null })}
-              onOpen={(padron) => update({ vehicle: padron }, false, true)}
-              onPage={(value) => update({ offset: String(value) })}
+              onView={(value) => updateLiquidQuery({ view: value })}
+              onSort={(value) => updateLiquidQuery({ sort: value === 'asc' ? 'asc' : null })}
+              onOpen={(padron) => updateLiquidQuery({ vehicle: padron }, false, true)}
+              onPage={(value) => updateLiquidQuery({ offset: String(value) })}
             />
           )}
           {padron && ready && !blocked && (
-            <LiquidDetail
+            <FleetLiquidDetail
               key={`${metadata.calculation_id}-${liquid?.id}-${padron}-${end}`}
+              params={params}
               padron={padron}
-              sites={params.getAll('site')}
+              sites={sites}
               base={base}
-              start={selected?.window_start || end}
-              onClose={() =>
-                update(Object.fromEntries(detailKeys.map((key) => [key, null])), false)
-              }
+              end={end}
               row={selected}
               component={liquid?.component}
-              state={detailState}
-              onStateChange={detailChange}
-              returnFocusId={selected ? 'liquid-bus-' + encodeURIComponent(padron) : undefined}
-              onRecent={() => {
-                update(
-                  {
-                    liquidView: 'recent',
-                    recentVehicle: padron,
-                    recentDay: null,
-                    ...Object.fromEntries(detailKeys.map((key) => [key, null])),
-                  },
-                  false,
-                  true,
-                );
-                window.requestAnimationFrame(() =>
-                  document.getElementById('liquid-recent-view')?.focus(),
-                );
-              }}
             />
           )}
         </>
