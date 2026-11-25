@@ -1,76 +1,97 @@
 import type { CatalogObservation, ComponentItem } from './api';
 
+type ReviewSection = 'productos' | 'frecuencias';
+type ReviewRule = { section: ReviewSection; action?: string; technical?: true };
+type ReviewItem = Pick<ComponentItem, 'code' | 'effective_component' | 'effective_system'>;
+
+const reviewFrequency: ReviewRule = {
+  section: 'frecuencias',
+  action: 'Revisar frecuencia vigente',
+};
+const reviewCompatibility: ReviewRule = {
+  section: 'productos',
+  action: 'Revisar regla de compatibilidad',
+};
+const reviewRules = new Map<CatalogObservation['kind'], ReviewRule>([
+  ['association_conflict', reviewCompatibility],
+  ['configuration_conflict', reviewCompatibility],
+  ['compatibility_missing_data', { section: 'productos', technical: true }],
+  ['frequency_current_missing', reviewFrequency],
+  ['frequency_current_conflict', reviewFrequency],
+  ['frequency_technical_missing', { ...reviewFrequency, technical: true }],
+]);
+
 export function observationReturn(value: string | null): string | null {
   return value?.startsWith('/app/') && !value.includes('://') && !value.includes('\\')
     ? value
     : null;
 }
-export function observationAction(observation: CatalogObservation) {
-  if (
-    (observation.kind === 'compatibility_missing_data' ||
-      observation.kind === 'frequency_technical_missing') &&
-    observation.padrons?.length
-  )
-    return 'Revisar datos técnicos';
-  if (observation.kind === 'association_conflict' || observation.kind === 'configuration_conflict')
-    return 'Revisar regla de compatibilidad';
-  if (
-    observation.kind === 'frequency_current_missing' ||
-    observation.kind === 'frequency_current_conflict' ||
-    observation.kind === 'frequency_technical_missing'
-  )
-    return 'Revisar frecuencia vigente';
-  return observation.kind.startsWith('frequency_') && observation.family
-    ? 'Ver problema en el plan'
-    : 'Revisar clasificación';
+
+function technicalReviewPadron(observation: CatalogObservation, rule?: ReviewRule) {
+  return rule?.technical ? observation.padrons?.[0] : undefined;
 }
-export function observationLocation(
-  item: ComponentItem,
-  observation: CatalogObservation,
-  origin: string,
-) {
+
+function planReviewFamily(observation: CatalogObservation) {
+  return observation.kind.startsWith('frequency_') ? observation.family : '';
+}
+
+export function observationAction(observation: CatalogObservation) {
+  const rule = reviewRules.get(observation.kind);
+  if (technicalReviewPadron(observation, rule) !== undefined) return 'Revisar datos técnicos';
+  if (rule?.action) return rule.action;
+  return planReviewFamily(observation) ? 'Ver problema en el plan' : 'Revisar clasificación';
+}
+
+function reviewParameters(code: string, observation: CatalogObservation, origin: string) {
   const params = new URLSearchParams({
-    reviewCode: item.code,
+    reviewCode: code,
     reviewIssue: observation.kind,
     reviewReturn: origin,
   });
   if (observation.family) params.set('reviewFamily', observation.family);
   if (observation.activity) params.set('reviewActivity', observation.activity);
-  if (
-    (observation.kind === 'compatibility_missing_data' ||
-      observation.kind === 'frequency_technical_missing') &&
-    observation.padrons?.length
-  ) {
+  return params;
+}
+
+function componentReviewLocation(
+  item: ReviewItem,
+  section: ReviewSection,
+  params: URLSearchParams,
+) {
+  if (!item.effective_component || !item.effective_system) return null;
+  params.set('entity_component', item.effective_component);
+  params.set('entity_system', item.effective_system);
+  params.set('section', section);
+  params.set(section === 'frecuencias' ? 'frequencyCode' : 'compatibilityCode', item.code);
+  return `/app/catalogo/componentes/detalle?${params}`;
+}
+
+function planReviewLocation(observation: CatalogObservation, params: URLSearchParams) {
+  const family = planReviewFamily(observation);
+  if (!family) return null;
+  params.set('planFamily', family);
+  if (observation.activity)
+    params.set('activity', observation.activity.trim().toLocaleUpperCase('es'));
+  return `/app/mantenimiento/planes?${params}`;
+}
+
+export function observationLocation(
+  item: ReviewItem,
+  observation: CatalogObservation,
+  origin: string,
+) {
+  const params = reviewParameters(item.code, observation, origin);
+  const rule = reviewRules.get(observation.kind);
+  const padron = technicalReviewPadron(observation, rule);
+  if (padron !== undefined) {
     params.set('vehicleSection', 'technical');
-    params.set('reviewPadron', observation.padrons[0]);
-    return `/app/flota/vehiculos/${encodeURIComponent(observation.padrons[0])}?${params}`;
+    params.set('reviewPadron', padron);
+    return `/app/flota/vehiculos/${encodeURIComponent(padron)}?${params}`;
   }
-  const operationalFrequency = [
-    'frequency_current_missing',
-    'frequency_current_conflict',
-    'frequency_technical_missing',
-  ].includes(observation.kind);
-  if (
-    (operationalFrequency ||
-      ['association_conflict', 'configuration_conflict', 'compatibility_missing_data'].includes(
-        observation.kind,
-      )) &&
-    item.effective_component &&
-    item.effective_system
-  ) {
-    params.set('entity_component', item.effective_component);
-    params.set('entity_system', item.effective_system);
-    params.set('section', operationalFrequency ? 'frecuencias' : 'productos');
-    if (operationalFrequency) {
-      params.set('frequencyCode', item.code);
-    } else params.set('compatibilityCode', item.code);
-    return `/app/catalogo/componentes/detalle?${params}`;
-  }
-  if (observation.kind.startsWith('frequency_') && observation.family) {
-    params.set('planFamily', observation.family);
-    if (observation.activity)
-      params.set('activity', observation.activity.trim().toLocaleUpperCase('es'));
-    return `/app/mantenimiento/planes?${params}`;
-  }
-  return `/app/catalogo/codigos/${encodeURIComponent(item.code)}?${params}`;
+  const component = rule && componentReviewLocation(item, rule.section, params);
+  return (
+    component ||
+    planReviewLocation(observation, params) ||
+    `/app/catalogo/codigos/${encodeURIComponent(item.code)}?${params}`
+  );
 }
