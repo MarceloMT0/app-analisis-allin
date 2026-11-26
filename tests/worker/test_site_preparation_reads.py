@@ -4,7 +4,12 @@ from allin_core.sites import VERSION
 from allin_persistence import Base, CalculationRun, ImportBatch
 from allin_persistence.performance_models import CalculationProductReference, PublishedQueryData
 from allin_persistence.products import product_run_id
-from allin_persistence.sites import PREPARATION_VERSION, prepare_sites, publication_sites
+from allin_persistence.sites import (
+    PREPARATION_VERSION,
+    evidence_map,
+    prepare_sites,
+    publication_sites,
+)
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
@@ -90,5 +95,27 @@ def _verify_shared_site_provenance(session, expected_reads):
     session.flush()
     assert product_run_id(session, current, "historical_sites") == evidence
     assert product_run_id(session, current, "repeated_sites") == evidence
-    assert publication_sites(session, current)["sites"] == sites
+    catalog = publication_sites(session, current)
+    assert catalog["sites"] == sites
+    assert catalog["sites_available"] is True
+    assert "evidence_version" not in catalog
     assert len(reads) == expected_reads
+
+    session.add_all(
+        PublishedQueryData(
+            calculation_run_id=run,
+            kind=kind,
+            identity=key,
+            payload={"sites": names},
+        )
+        for run, kind, key, names in [
+            (evidence, "site-evidence", "historical|10", ["COGORNO"]),
+            (evidence, "site-evidence", "historical|11", ["BERLIN"]),
+            (evidence, "site-evidence", "repeated|10", ["CANTA"]),
+            (current, "site-evidence", "historical|10", ["MANCHAY"]),
+            (evidence, "other", "historical|10", ["CAMIONETA"]),
+        ]
+    )
+    assert evidence_map(session, current, "historical", [10, 99]) == {"10": {"sites": ["COGORNO"]}}
+    assert evidence_map(session, current, "repeated", [10]) == {"10": {"sites": ["CANTA"]}}
+    assert evidence_map(session, current, "historical", []) == {}

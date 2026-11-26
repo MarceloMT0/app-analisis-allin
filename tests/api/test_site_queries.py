@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+import pytest
 from allin_persistence import DerivedAnalysisMovement
 from allin_persistence.models import DerivedAnalysisSite
 from allin_persistence.performance_models import PublishedQueryData
@@ -124,7 +125,7 @@ def test_old_publication_does_not_fall_back_or_claim_missing_site(db):
     )
 
 
-def test_worker_publication_keeps_mixed_cases_and_interval_boundaries(db):
+def test_worker_publication_keeps_mixed_cases_and_interval_boundaries(db, monkeypatch):
     from dataclasses import fields
     from datetime import date
 
@@ -134,8 +135,8 @@ def test_worker_publication_keeps_mixed_cases_and_interval_boundaries(db):
         CalculationRun,
         DerivedHistoricalLifeInterval,
         DerivedRepeatedOutputCase,
+        sites,
     )
-    from allin_persistence.sites import prepare_sites
     from allin_worker.calculate_preventivos import _repeated_case_row
 
     factory, _, batch = db
@@ -201,7 +202,25 @@ def test_worker_publication_keeps_mixed_cases_and_interval_boundaries(db):
                 },
             )
         )
-        prepare_sites(session, session.get(CalculationRun, run_id), movements)
+        # Force the boundary with two evidence records and a deterministic clock.
+        monkeypatch.setattr(sites, "ATTRIBUTION_BATCH", 1)
+        ticks = iter([100.000, 100.003, 100.005, 100.006, 100.007, 100.010, 100.012, 100.020])
+        monkeypatch.setattr(sites, "perf_counter", lambda: next(ticks))
+        stored_batches = []
+        execute = session.execute
+
+        def record_batches(statement, params=None, **options):
+            if isinstance(params, list) and params and params[0].get("kind") == "site-evidence":
+                stored_batches.append(len(params))
+            return execute(statement, params, **options)
+
+        monkeypatch.setattr(session, "execute", record_batches)
+        metrics = sites.prepare_sites(session, session.get(CalculationRun, run_id), movements)
+        assert stored_batches == [1, 1]
+        assert metrics["rebuilt_evidence"] == 2
+        assert metrics["match_and_copy_evidence_ms"] == pytest.approx(3)
+        assert metrics["write_evidence_ms"] == pytest.approx(3)
+        assert metrics["prepare_evidence_ms"] == pytest.approx(12)
         session.commit()
     p = {"calculation_id": str(run_id), "site": ["COGORNO"]}
     response = request("GET", "/analisis/salidas-repetidas", params=p)

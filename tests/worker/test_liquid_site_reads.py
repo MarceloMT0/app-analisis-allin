@@ -79,17 +79,20 @@ def _verify_liquid_site_read_budget(session, expected_rows):
                 ("100", date(2026, 1, 20), date(2026, 1, 25)),
                 ("200", date(2026, 1, 20), date(2026, 1, 25)),
                 ("300", None, date(2026, 1, 25)),
+                ("300", date(2026, 1, 1), None),
             ],
             start=1,
         )
     ]
     execute = session.execute
     materialized = []
+    query_bounds = []
 
     def count_rows(statement, *args, **kwargs):
         result = execute(statement, *args, **kwargs)
         if LiquidOutputEvidence.__tablename__ not in str(statement):
             return result
+        query_bounds.append(list(statement.compile().params.values()))
         rows = result.all()
         materialized.append(len(rows))
         return iter(rows)
@@ -98,3 +101,5 @@ def _verify_liquid_site_read_budget(session, expected_rows):
         actual = select_liquid_windows(session, run_id, run_id, "motor", windows, ["BERLIN"])
     assert actual == [{**windows[0], "sites": ["BERLIN", "COGORNO"]}]
     assert materialized == [expected_rows]
+    (bounds,) = query_bounds
+    assert None not in bounds
