@@ -8,7 +8,7 @@ const location = new URL('http://127.0.0.1/app');
 const stored = new Map<string, string>();
 const history = {
   state: null as Record<string, unknown> | null,
-  replaceState(state: Record<string, unknown>, _title: string, target?: string) {
+  replaceState(state: Record<string, unknown> | null, _title: string, target?: string) {
     this.state = state;
     if (target) location.href = new URL(target, location.origin).href;
   },
@@ -166,7 +166,7 @@ test('same-view navigation keeps existing filters with no saved history and work
 test('a catalog detail opened without a prior browser entry can switch components', () => {
   const { navigate } = routing;
   navigate('/app/catalogo/componentes/detalle?entity_component=QA&entity_system=MOTOR', false);
-  history.state = null;
+  history.replaceState(null, '');
   navigate('/app/catalogo/componentes/detalle?entity_component=QB&entity_system=AIRE', false);
   expect(location.search).toBe('?entity_component=QB&entity_system=AIRE');
   expect(history.state?.allinOrigin).toBeUndefined();
