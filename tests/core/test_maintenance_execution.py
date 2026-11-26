@@ -7,6 +7,8 @@ def test_execution_checklist_requires_every_unique_plan_row_and_notes_exceptions
 
     with pytest.raises(InvalidMaintenanceChecklist, match="cambió"):
         validate_maintenance_checklist([10, 11], [(10, True, None)])
+    with pytest.raises(InvalidMaintenanceChecklist, match="cambió"):
+        validate_maintenance_checklist([10, 11], [(10, True, None), (12, True, None)])
     with pytest.raises(InvalidMaintenanceChecklist, match="repetidos"):
         validate_maintenance_checklist([10, 11], [(10, True, None), (10, True, None)])
     with pytest.raises(InvalidMaintenanceChecklist, match="observación"):

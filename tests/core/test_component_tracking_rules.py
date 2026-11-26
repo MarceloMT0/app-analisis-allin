@@ -35,3 +35,11 @@ def test_explicit_tracking_wins_per_exact_scope_without_changing_historical_rows
     }
     assert len(historical_master_rows(rows)) == 3
     assert rows == original
+
+
+def test_tracking_requires_a_component_and_allows_an_empty_system():
+    classified = {"Componente Controlado": "Filtro", "Sistema": "", "Activo en Ficha": "SI"}
+    unclassified = {"Componente Controlado": "", "Sistema": "MOTOR", "Activo en Ficha": "SI"}
+
+    assert tracked_scopes([classified, unclassified]) == {("FILTRO", "")}
+    assert historical_master_rows([classified, unclassified]) == [classified]

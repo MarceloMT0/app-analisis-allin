@@ -550,12 +550,22 @@ def test_projection_uses_liters_and_skips_zero_master_price_for_the_first_verifi
     assert line["estimated_cost"] == 0.95
 
 
-def test_projection_shows_missing_mp_as_root_issue():
+@pytest.mark.parametrize(
+    "missing_fields",
+    [
+        {"target_odometer_km": None, "remaining_km": None},
+        {"target_odometer_km": None},
+        {"remaining_km": None},
+    ],
+)
+def test_projection_shows_missing_mp_as_root_issue(missing_fields):
     package, master = sources()
-    missing = replace(status(), target_odometer_km=None, remaining_km=None)
+    missing = replace(status(), **missing_fields)
     result = project(package, master, statuses=[missing])
-    assert result["vehicles"][0]["issues"] == ["MP_NO_PROYECTABLE"]
-    assert not result["demand"]
+    vehicle = result["vehicles"][0]
+    assert vehicle["projected_date"] is None
+    assert vehicle["issues"] == ["MP_NO_PROYECTABLE"]
+    assert vehicle["lines"] == result["needs"] == result["demand"] == []
 
 
 def test_projection_keeps_the_date_when_the_next_mp_has_no_component_package():

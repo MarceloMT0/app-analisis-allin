@@ -645,6 +645,30 @@ def test_latest_due_extraordinary_target_wins_and_higher_mp_breaks_a_tie() -> No
     assert at_500k.target_odometer_km == 480_000
 
 
+def test_imported_extraordinary_order_does_not_rank_mp_zero_as_mp_one():
+    rule = {
+        "FAMILIA": "Familia A",
+        "MP_BASE": "MP2",
+        "MP_ESPECIAL": "MP0",
+        "KM_HITO_ESPECIAL": 80_000,
+        "MULTIPLO_REPETICION_KM": 0,
+        "TOLERANCIA_KM": 0,
+        "ACTIVO": "SI",
+    }
+    plan = build_preventive_plan(
+        [],
+        [
+            rule,
+            {**rule, "MP_BASE": "MP3"},
+            {**rule, "MP_BASE": "MP3", "MP_ESPECIAL": "MP1"},
+        ],
+    )
+
+    assert resolve_special_maintenance(plan, "FAMILIA A", "MP3", 80_000) == "MP1"
+    due = due_special_maintenance(plan, "Familia A", 80_000)
+    assert due is not None and due.maintenance_type == "MP1"
+
+
 def test_special_execution_clears_older_milestones_and_ordinary_cycle_continues() -> None:
     plan = build_preventive_plan(
         [
