@@ -242,6 +242,8 @@ def test_priority_search_dates_paging_and_lazy_evidence_are_published_read_only(
         ]
         assert len(case_counts) == 1
         assert all(not item["events"] for item in first["items"])
+        assert not any("derived_repeated_output_cases.events" in sql.lower() for sql in queries)
+        assert request("GET", BASE, params={**params, "limit": 0}).status_code == 422
         rows = (
             first["items"]
             + request("GET", BASE, params={**params, "offset": 25}).json()["items"]
