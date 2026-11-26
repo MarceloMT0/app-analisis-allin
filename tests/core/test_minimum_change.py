@@ -1,5 +1,10 @@
 import pytest
-from allin_core.minimum_change import apply_component_minimums, resolve_component_minimum
+from allin_core.minimum_change import (
+    MINIMUM_FIELD,
+    apply_component_minimums,
+    imported_component_minimums,
+    resolve_component_minimum,
+)
 from test_component_progress import context, master, progress, sale
 
 
@@ -29,3 +34,16 @@ def test_default_and_imported_minimum():
     assert resolve_component_minimum(None, []) == (1, "default")
     assert resolve_component_minimum(None, [1, 2]) == (2, "excel")
     assert resolve_component_minimum(0.5, [1, 2]) == (0.5, "component")
+
+
+def test_imported_minimum_requires_positive_finite_values_for_a_classified_component():
+    small = master(2, **{MINIMUM_FIELD: "0,5"})
+    zero = master(3, **{MINIMUM_FIELD: 0})
+    invalid = master(4, **{MINIMUM_FIELD: float("inf")})
+    unclassified = master(5, **{"Componente Controlado": "", MINIMUM_FIELD: 9})
+    rows = [small, zero, invalid, unclassified]
+
+    assert imported_component_minimums(rows) == {("FILTRO", "MOTOR"): (0.5,)}
+    effective = apply_component_minimums(rows, {})
+    assert [row.values[MINIMUM_FIELD] for row in effective] == [0.5, 0.5, 0.5, 9]
+    assert effective[-1] is unclassified
