@@ -481,7 +481,16 @@ código, descripción y componente, antes de contar y paginar. Pasaron ocho
 pruebas HTTP. Mutator detectó los siete sitios pendientes seleccionados de
 la versión anterior y la variante del ajuste. La función quedó en CRAP 7,0957.
 La comparación de OpenAPI entre `0f0186b` y `f7d336c` conservó las 137 rutas y
-sus esquemas.
+sus esquemas. Coincidieron las 144 respuestas de la matriz HTTP sintética
+de Análisis, Ficha, Preventivos y Stock.
+
+Un enlace histórico del Panel podía enviar un alcance de componente al
+Historial preventivo, que responde con 422. Cambiar un filtro de una
+tarjeta también podía borrar el alcance compartido. En `3e7886a` cada
+lector compatible hereda el marcador sin expandirlo en la URL. Los
+filtros explícitos y el borrador conservan el alcance de las otras
+tarjetas al cambiar de vista o guardar. Pasaron diez pruebas de Node
+y dos de Chromium, con seis variantes de Mutator detectadas.
 
 Dryer señaló once pares en `1598282`. Siete corresponden a las migraciones
 históricas descritas más abajo. Tres pares coinciden en forma y responden a
