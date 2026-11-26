@@ -88,3 +88,43 @@ test('un reintento de carga sin respuesta pide revisar la ejecución y evita ree
   );
   expect(writes).toBe(1);
 });
+
+test('la oficina verifica la ejecución después de un reintento confirmado', async ({ page }) => {
+  let writes = 0;
+  let reads = 0;
+  await page.route('**/auth/me', (route) =>
+    route.fulfill({ json: { enabled: true, role: 'admin', username: 'QA', csrf_token: 'qa' } }),
+  );
+  await page.route('**/system/sources', (route) => route.fulfill({ json: [] }));
+  await page.route('**/system/ingestions', (route) => {
+    reads++;
+    return route.fulfill({
+      json: [
+        {
+          id: 'qa-review',
+          source: 'stock',
+          status: writes ? 'loading' : 'review_required',
+          target_day: '2026-11-25',
+          error: writes ? null : 'Error sintético al leer la fuente',
+        },
+      ],
+    });
+  });
+  await page.route('**/system/ingestions/qa-review/retry', (route) => {
+    expect(route.request().headers()['x-allin-csrf']).toBe('qa');
+    writes++;
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto('/app');
+  const toolbar = page.getByLabel('Sesión de oficina');
+  await toolbar.getByText('Actualización de datos', { exact: true }).click();
+  const retry = toolbar.getByRole('button', { name: 'Reintentar carga' });
+  await expect(retry).toBeEnabled();
+  await expect(toolbar.getByText(/Error sintético al leer la fuente/)).toBeVisible();
+  const before = reads;
+  await retry.click();
+  await expect(retry).toHaveCount(0);
+  await expect(toolbar.getByText(/2026-11-25.*Recalculando/)).toBeVisible();
+  expect(writes).toBe(1);
+  expect(reads).toBe(before + 1);
+});
