@@ -127,10 +127,15 @@ def _unique_mode(counts: Counter[str]) -> str:
     return leading[0][0]
 
 
+def bounded_period_start(end: date, days: int) -> date:
+    """Calculate the inclusive start of a window without leaving the calendar."""
+    return date.fromordinal(max(date.min.toordinal(), end.toordinal() - (days - 1)))
+
+
 def period_start(end: date, days: int) -> date:
     if not 1 <= days <= 365:
         raise ValueError("El periodo debe tener entre 1 y 365 días.")
-    return end - timedelta(days=days - 1)
+    return bounded_period_start(end, days)
 
 
 def month_periods(end: date, months: int = 6) -> list[tuple[date, date]]:
@@ -138,8 +143,9 @@ def month_periods(end: date, months: int = 6) -> list[tuple[date, date]]:
         raise ValueError("El histórico admite 3, 6 o 12 meses.")
     result = []
     ordinal = end.year * 12 + end.month - 1
-    for offset in range(months - 1, -1, -1):
-        year, month0 = divmod(ordinal - offset, 12)
+    first = max(date.min.year * 12, ordinal - months + 1)
+    for period in range(first, ordinal + 1):
+        year, month0 = divmod(period, 12)
         month = month0 + 1
         result.append(
             (date(year, month, 1), min(end, date(year, month, calendar.monthrange(year, month)[1])))

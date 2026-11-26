@@ -5,7 +5,7 @@ from datetime import timedelta
 from itertools import groupby
 from threading import Lock
 
-from allin_core.liquid_consumption import RATE_DISTANCE_KM, DailyDistanceIndex
+from allin_core.liquid_consumption import RATE_DISTANCE_KM, DailyDistanceIndex, bounded_period_start
 from sqlalchemy import Date, String, column, select, values
 
 from allin_persistence.liquid_models import LiquidDailyDistance as Distance
@@ -24,7 +24,7 @@ def _requested_ranges(buses, windows, pending, end, coverage_start, span):
     for padron in pending:
         index = buses[padron]
         if index.loaded_from is None:
-            lower = max(coverage_start, end - timedelta(days=INITIAL_SPAN_DAYS - 1))
+            lower = max(coverage_start, bounded_period_start(end, INITIAL_SPAN_DAYS))
             yield padron, lower, end
         elif end > index.loaded_to:
             yield padron, index.loaded_to + timedelta(days=1), end
@@ -32,7 +32,7 @@ def _requested_ranges(buses, windows, pending, end, coverage_start, span):
             window = _window_once(buses, windows, padron, end, coverage_start)
             if window["observed_distance_km"] < RATE_DISTANCE_KM:
                 upper = index.loaded_from - timedelta(days=1)
-                lower = max(coverage_start, min(end, upper) - timedelta(days=span - 1))
+                lower = max(coverage_start, bounded_period_start(min(end, upper), span))
                 yield padron, lower, upper
 
 

@@ -185,6 +185,19 @@ def test_calendar_boundaries_and_partial_month():
     assert month_periods(date(2026, 1, 2), 3)[0][0] == date(2025, 11, 1)
 
 
+def test_monthly_liquid_history_keeps_only_representable_calendar_months():
+    end = date(1, 2, 3)
+
+    assert month_periods(end, 3) == [
+        (date(1, 1, 1), date(1, 1, 31)),
+        (date(1, 2, 1), end),
+    ]
+
+
+def test_recent_liquid_period_starts_on_the_first_representable_day():
+    assert period_start(date(1, 1, 3), 7) == date.min
+
+
 @pytest.mark.parametrize(
     ("days", "start"),
     [(1, END), (7, START), (365, END - timedelta(days=364))],

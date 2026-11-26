@@ -20,7 +20,7 @@ PREFIX = "/ficha/consumo-liquidos"
 KEY = "ACEITE MOTOR\0MOTOR"
 
 
-def setup(factory, batch):
+def setup(factory, batch, *, first_day=date(2026, 1, 1), last_day=date(2026, 10, 28)):
     with factory() as session:
         now = datetime.now(UTC)
         run = CalculationRun(
@@ -33,9 +33,10 @@ def setup(factory, batch):
         )
         session.add(run)
         session.flush()
+        recent_days = min(7, (last_day - first_day).days + 1)
         facts = {
-            "coverage_start": date(2026, 1, 1),
-            "coverage_end": date(2026, 10, 28),
+            "coverage_start": first_day,
+            "coverage_end": last_day,
             "liquids": {
                 KEY: {
                     "component": "ACEITE MOTOR",
@@ -54,18 +55,18 @@ def setup(factory, batch):
             "distances": [
                 {
                     "padron": str(i),
-                    "day": date(2026, 10, 22) + timedelta(days=d),
+                    "day": last_day - timedelta(days=offset),
                     "distance_km": 2500,
                     "invalid_count": 0,
                 }
                 for i in range(1, 5)
-                for d in range(7)
+                for offset in range(recent_days - 1, -1, -1)
             ],
             "quantities": [
                 {
                     "liquid_key": KEY,
                     "padron": "1",
-                    "day": date(2026, 10, 28),
+                    "day": last_day,
                     "unit": "GLN",
                     "quantity": 7,
                     "issue": "",
@@ -75,7 +76,7 @@ def setup(factory, batch):
                 {
                     "liquid_key": KEY,
                     "padron": "1",
-                    "day": date(2026, 10, 28),
+                    "day": last_day,
                     "unit": "GLN",
                     "quantity": 7,
                     "source_row": 2,
@@ -91,6 +92,90 @@ def setup(factory, batch):
         publish_facts(session, run.id, facts)
         session.commit()
         return run.id
+
+
+@pytest.mark.parametrize(
+    ("last_day", "first_recent"),
+    [
+        (date(1, 1, 3), "0001-01-01"),
+        (date(2026, 10, 28), "2026-10-22"),
+        (date.max, "9999-12-25"),
+    ],
+)
+def test_recent_liquid_reader_respects_the_representable_calendar(db, last_day, first_recent):
+    factory, _, batch = db
+    run = setup(factory, batch, first_day=date(last_day.year, 1, 1), last_day=last_day)
+    response = request(
+        "GET",
+        PREFIX + "/recientes/padrones/1",
+        params={"calculation_id": str(run), "liquid_id": liquid_id(KEY), "days": "7"},
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["date_from"] == first_recent and result["date_to"] == last_day.isoformat()
+    assert result["items"][0]["day"] == first_recent
+    assert result["items"][-1]["day"] == last_day.isoformat()
+    assert result["total"]["quantity"] == 7
+
+
+@pytest.mark.parametrize(
+    ("last_day", "starts"),
+    [
+        (date(1, 1, 3), ["0001-01-01"]),
+        (date(2026, 10, 28), ["2026-08-01", "2026-09-01", "2026-10-01"]),
+        (date.max, ["9999-10-01", "9999-11-01", "9999-12-01"]),
+    ],
+)
+def test_monthly_liquid_reader_respects_the_representable_calendar(db, last_day, starts):
+    factory, _, batch = db
+    run = setup(factory, batch, first_day=date(last_day.year, 1, 1), last_day=last_day)
+    response = request(
+        "GET",
+        PREFIX + "/padrones/1",
+        params={
+            "calculation_id": str(run),
+            "liquid_id": liquid_id(KEY),
+            "date_to": str(last_day),
+            "months": 3,
+        },
+    )
+
+    assert response.status_code == 200
+    items = response.json()["items"]
+    assert [item["date_from"] for item in items] == starts
+    assert items[-1]["date_to"] == last_day.isoformat()
+    assert items[-1]["consumption"]["quantity"] == 7
+
+
+def test_liquid_distance_read_can_expand_into_the_first_calendar_month(db):
+    factory, _, batch = db
+    last_day = date(1, 7, 5)
+    run = setup(factory, batch, first_day=date.min, last_day=last_day)
+    with factory.begin() as session:
+        session.execute(
+            update(LiquidDailyDistance)
+            .where(LiquidDailyDistance.calculation_run_id == run)
+            .values(distance_km=1)
+        )
+
+    response = request(
+        "GET",
+        PREFIX + "/ranking",
+        params={
+            "calculation_id": str(run),
+            "liquid_id": liquid_id(KEY),
+            "date_to": str(last_day),
+            "view": "review",
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["date_to"] == last_day.isoformat()
+    assert result["review_count"] == 4
+    assert {row["distance_km"] for row in result["items"]} == {7}
+    assert all(row["issues"] == ["Historial inferior a 15.000 km"] for row in result["items"])
 
 
 def test_period_queries_references_pagination_and_provenance(db):
