@@ -313,6 +313,35 @@ def test_projection_keeps_the_last_day_of_each_period_and_counts_only_inside_hor
         assert [need["padron"] for need in unresolved] == (["568"] if period >= 60 else [])
 
 
+def test_projection_prioritizes_the_code_with_more_demand_events():
+    package, master = sources()
+    selected = selection()
+    selected["catalog"]["B.N"] = SimpleNamespace(
+        **{**vars(selected["catalog"]["A.N"]), "code": "B.N"}
+    )
+    selected["compatibility_policies"].append(
+        {**selected["compatibility_policies"][0], "code": "B.N"}
+    )
+    cutoff = date(2026, 3, 3)
+    selected["movements"] = [
+        movement(movement_date=cutoff),
+        movement(padron="566", code="B.N", movement_date=cutoff - timedelta(days=1)),
+    ]
+    buses = ("564", "565", "566")
+    selected["technical_profiles"].update(
+        {bus: selected["technical_profiles"]["564"] for bus in buses[1:]}
+    )
+    result = build_preventive_projection(
+        [replace(status(bus), remaining_km=0) for bus in buses],
+        {bus: package["564"] for bus in buses},
+        {},
+        master,
+        cutoff,
+        **selected,
+    )
+    assert [(item["code"], item["events"]) for item in result["demand"]] == [("A.N", 2), ("B.N", 1)]
+
+
 def test_projection_skips_repaired_and_incompatible_recent_output():
     package, master = sources()
     selected = selection()
@@ -428,9 +457,23 @@ def test_projection_keeps_suggested_code_pending_when_unit_is_not_verifiable():
     line = result["vehicles"][0]["lines"][0]
     assert line["code"] == "A.N"
     assert line["quantity"] is None
+    assert line["unit"] == "CAJA"
     assert "UNIDAD_NO_CONVERTIBLE" in line["issues"]
     assert result["demand"] == []
     assert result["unresolved"][0]["code"] == "A.N"
+
+
+@pytest.mark.parametrize("quantity", [0, -0.5])
+def test_projection_preserves_nonpositive_plan_quantities_only_as_context(quantity):
+    package, master = sources()
+    package["564"]["changes"][0]["quantity"] = quantity
+    result = project(package, master)
+    (line,) = result["unresolved"]
+    assert line["code"] == "A.N"
+    assert line["planned_quantity"] == quantity
+    assert line["quantity"] is None and line["estimated_cost"] is None
+    assert line["issues"] == ["CANTIDAD_NO_VALIDA"]
+    assert result["demand"] == []
 
 
 @pytest.mark.parametrize("units", [("",), ("UN", "GLN")], ids=["vacía", "mezclada"])
