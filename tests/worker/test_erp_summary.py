@@ -115,6 +115,8 @@ def test_erp_reader_distinguishes_pending_evidence_and_prefers_dates_to_missing_
                         "Descripcion": "Z PRIMER DÍA",
                         "Fecha Movimiento": "0001-01-01",
                     },
+                    {"Codigo Producto": "A.N", "Descripcion": "MÁS FRECUENTE"},
+                    {"Codigo Producto": "A.N", "Descripcion": "MÁS FRECUENTE"},
                     {"Codigo Producto": "", "Descripcion": "SIN CÓDIGO"},
                     {"Codigo Producto": "B.N"},
                 ],
@@ -132,6 +134,11 @@ def test_erp_reader_distinguishes_pending_evidence_and_prefers_dates_to_missing_
             assert evidence_for_codes(session, batch.id, ["A.N"]) == {
                 "A.N": [
                     {
+                        "description": "MÁS FRECUENTE",
+                        "movement_count": 2,
+                        "last_movement_date": None,
+                    },
+                    {
                         "description": "Z PRIMER DÍA",
                         "movement_count": 1,
                         "last_movement_date": date.min,
@@ -140,10 +147,10 @@ def test_erp_reader_distinguishes_pending_evidence_and_prefers_dates_to_missing_
                 ]
             }
             assert raw_descriptions(session, batch.id, ["A.N", "B.N"]) == {
-                "A.N": ["A SIN FECHA", "Z PRIMER DÍA"],
+                "A.N": ["A SIN FECHA", "MÁS FRECUENTE", "Z PRIMER DÍA"],
                 "B.N": [],
             }
-            assert session.get(ErpCodeSummary, (batch.id, "A.N")).movement_count == 2
+            assert session.get(ErpCodeSummary, (batch.id, "A.N")).movement_count == 4
             assert session.get(ErpCodeSummary, (batch.id, "B.N")).movement_count == 1
             assert evidence_for_codes(session, batch.id, []) == {}
             assert batch.manifest["erp_sources"]["dates"] == {"0001-01-01": 1}
