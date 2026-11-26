@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import zlib
 from dataclasses import fields
 from datetime import date
 
@@ -32,8 +33,16 @@ def encode_intervals(intervals):
 
 
 def decode_intervals(payload):
+    try:
+        rows = json.loads(gzip.decompress(payload))
+    except zlib.error as error:
+        raise gzip.BadGzipFile("Invalid DEFLATE stream in historical chain") from error
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("A stored historical chain must include intervals")
     result = []
-    for row in json.loads(gzip.decompress(payload)):
+    for row in rows:
+        if not isinstance(row, list):
+            raise ValueError("Invalid interval in historical chain")
         for i in DATE_FIELDS:
             row[i] = date.fromisoformat(row[i])
         result.append(HistoricalLifeInterval(*row))
