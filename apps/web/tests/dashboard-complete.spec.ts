@@ -566,7 +566,7 @@ test('case selection resets pagination after the case scope changes and keeps th
       calculation_id: calculation,
       family: 'VW',
       padron: '805',
-      exact_system: '',
+      system: '',
       offset: '0',
       severity: 'Alta',
       include_events: 'false',
