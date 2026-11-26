@@ -28,6 +28,12 @@ def test_stock_accepts_the_legacy_frozen_catalog_representation():
         stock.catalog_snapshot({"LEGACY": "OtherConstructor()"})
 
 
+@pytest.mark.parametrize("frozen", ["1", "namespace.ComponentCatalogItem()"])
+def test_stock_rejects_invalid_legacy_catalog_representations(frozen):
+    with pytest.raises(ValueError, match="Catálogo congelado"):
+        stock.catalog_snapshot({"LEGACY": frozen})
+
+
 def test_stock_prepares_each_location_once_for_all_three_horizons(db, monkeypatch):
     factory, _, batch = db
     calls = Counter()
