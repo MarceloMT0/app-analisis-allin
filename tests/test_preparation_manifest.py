@@ -2,12 +2,13 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 
 @pytest.fixture
-def prepared_project(tmp_path, monkeypatch):
+def unrecorded_project(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location(
         "preparation", Path(__file__).parents[1] / "scripts/preparation.py"
     )
@@ -29,8 +30,81 @@ def prepared_project(tmp_path, monkeypatch):
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("initial")
+    return preparation
+
+
+@pytest.fixture
+def prepared_project(unrecorded_project):
+    preparation = unrecorded_project
     preparation.MANIFEST.write_text(json.dumps(preparation.current()))
     return preparation
+
+
+def test_preparation_records_build_sources_and_only_shared_json(unrecorded_project, tmp_path):
+    preparation = unrecorded_project
+    excluded = (
+        tmp_path / "apps/api/src/api_contract.json",
+        tmp_path / "packages/allin_contracts/src/allin_contracts/implementation.py",
+    )
+    for path in excluded:
+        path.write_text("outside the web build", encoding="utf-8")
+    manifest = preparation.current()
+    assert manifest["version"] == 1
+    assert manifest["web_sources_hash"] == preparation.web_sources_hash()
+    assert manifest["source_hash"] == preparation.digest(preparation.sources())
+    assert manifest["web_lock"] == preparation.digest([tmp_path / "apps/web/package-lock.json"])
+    assert manifest["assets_hash"] == preparation.digest([tmp_path / "apps/web/dist/index.html"])
+    for path in excluded:
+        path.write_text("changes only the complete project hash", encoding="utf-8")
+    assert preparation.current()["web_sources_hash"] == manifest["web_sources_hash"]
+    assert preparation.current()["source_hash"] != manifest["source_hash"]
+
+
+def test_preparation_schema_checks_exact_heads_and_disposes_the_engine(
+    unrecorded_project, tmp_path, monkeypatch
+):
+    from contextlib import nullcontext
+
+    from alembic.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+
+    disposed = []
+    connection = object()
+    current_heads = ["b", "a"]
+    engine = SimpleNamespace(
+        connect=lambda: nullcontext(connection), dispose=lambda: disposed.append(True)
+    )
+
+    def context(opened):
+        assert opened is connection
+        return SimpleNamespace(get_current_heads=lambda: current_heads)
+
+    def script(config):
+        assert config.config_file_name == str(tmp_path / "alembic.ini")
+        return SimpleNamespace(get_heads=lambda: ["a", "b"])
+
+    monkeypatch.setattr(
+        "allin_api.config.get_settings", lambda: SimpleNamespace(database_url="fixture")
+    )
+    monkeypatch.setattr("allin_persistence.build_engine", lambda _: engine)
+    monkeypatch.setattr(MigrationContext, "configure", context)
+    monkeypatch.setattr(ScriptDirectory, "from_config", script)
+
+    assert unrecorded_project.schema_current()
+    current_heads.pop()
+    assert not unrecorded_project.schema_current()
+    assert disposed == [True, True]
+
+
+def test_preparation_creates_nested_manifest_and_requires_the_entry_asset(
+    unrecorded_project, tmp_path, monkeypatch
+):
+    preparation = unrecorded_project
+    monkeypatch.setattr(preparation, "MANIFEST", tmp_path / "nested" / "sub" / "manifest.json")
+    preparation._record_manifest()
+    assert preparation._stored_manifest() == preparation.current()
+    (tmp_path / "apps/web/dist/index.html").unlink()
+    assert preparation._web_current(preparation.current()) is False
 
 
 def test_web_preparation_ignores_api_and_tests_but_detects_assets(
