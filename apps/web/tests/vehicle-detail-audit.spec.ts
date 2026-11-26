@@ -73,12 +73,63 @@ test('scheduled vehicle replaces its pending notice with a retryable error and t
   const dialog = page.getByRole('dialog', { name: 'Padrón QA-001', exact: true });
   const loading = dialog.getByText('Cargando vehículo…', { exact: true });
   await expect(loading).toBeVisible();
+  await expect(dialog).toHaveAccessibleDescription('Consultando información del vehículo');
   pending.resolve();
   await expect(dialog.getByText('El padrón no está disponible.')).toBeVisible();
   await expect(loading).toHaveCount(0);
   available = true;
   await dialog.getByRole('button', { name: 'Reintentar', exact: true }).click();
   await expect(dialog.getByRole('heading', { name: 'Historial de mantenimientos' })).toBeVisible();
+  await expect(dialog).toHaveAccessibleDescription('FAMILIA QA');
+});
+
+test('a maintenance transition protects an edited reason and locks the action after a conflict', async ({
+  page,
+}) => {
+  const data = await detailFixture(page, 'qa-run');
+  data.maintenance_history.push({
+    id: 'qa-mp',
+    source: 'app',
+    performed_on: '2026-11-01',
+    maintenance_type: 'MP2',
+    work_order: null,
+    odometer_km: null,
+    notes: null,
+    status: 'confirmed',
+    version: 5,
+    allowed_statuses: ['voided'],
+  });
+  const writes: unknown[] = [];
+  await page.route('**/preventivos/mantenimientos/qa-mp/estado', (route) => {
+    expect(route.request().method()).toBe('PATCH');
+    writes.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: { detail: 'El MP cambió en otra sesión.' } });
+  });
+  await page.goto(
+    '/app/mantenimiento/programacion?scheduleCalculation=qa-run&vehicle=QA-001&scheduleDetailTab=history',
+  );
+  const vehicle = page.getByRole('dialog', { name: 'Padrón QA-001', exact: true });
+  const open = vehicle.getByRole('button', { name: 'Anular', exact: true });
+  const transition = page.getByRole('dialog', { name: 'Anular MP2', exact: true });
+  const guard = page.getByRole('dialog', { name: 'Cambios sin guardar', exact: true });
+  const cancel = transition.getByRole('button', { name: 'Cancelar', exact: true });
+  await open.click();
+  await expect(transition.getByText(/OT sin número/)).toBeVisible();
+  await cancel.click();
+  await expect(transition).toHaveCount(0);
+  await expect(guard).toHaveCount(0);
+
+  await open.click();
+  const reason = transition.getByLabel('Motivo u observación');
+  await reason.fill('Revisión QA');
+  await cancel.click();
+  await guard.getByRole('button', { name: 'Seguir editando', exact: true }).click();
+  await expect(reason).toHaveValue('Revisión QA');
+  const submit = transition.getByRole('button', { name: 'Anular MP', exact: true });
+  await submit.click();
+  await expect(transition.getByRole('alert')).toContainText('El MP cambió en otra sesión.');
+  await expect(submit).toBeDisabled();
+  expect(writes).toEqual([{ status: 'voided', expected_version: 5, reason: 'Revisión QA' }]);
 });
 
 test('vehicle projection explains a missing publication without requesting projected products', async ({

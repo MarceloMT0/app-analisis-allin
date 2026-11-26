@@ -1,10 +1,12 @@
 import { expect, test } from './officeFixture';
+import { deferResponse } from './navigationHelpers';
 import type { Panel } from '../src/api';
 
 test('typing from a later schedule page reads only the new search on its first page', async ({
   page,
 }) => {
   const reads: { query: string | null; offset: string | null }[] = [];
+  const searched = deferResponse();
   const calculation = 'qa-run';
   await page.route('**/preventivos/publicaciones/estado', (route) =>
     route.fulfill({
@@ -17,7 +19,7 @@ test('typing from a later schedule page reads only the new search on its first p
       },
     }),
   );
-  await page.route('**/preventivos/panel?*', (route) => {
+  await page.route('**/preventivos/panel?*', async (route) => {
     const params = new URL(route.request().url()).searchParams;
     const query = params.get('query');
     const offset = params.get('offset');
@@ -52,12 +54,21 @@ test('typing from a later schedule page reads only the new search on its first p
       running_jobs: 0,
       latest_job_status: null,
     };
+    if (query) await searched.promise;
     return route.fulfill({ json: data });
   });
   await page.goto('/app/mantenimiento/programacion?scheduleCalculation=qa-run&scheduleOffset=25');
   await expect(page.getByText('26–40 de 40')).toBeVisible();
   const before = reads.length;
   await page.getByRole('textbox', { name: 'Buscar por padrón o placa' }).fill('QA*');
+  try {
+    await expect.poll(() => reads.at(-1)?.query).toBe('QA*');
+    await expect(
+      page.getByRole('button', { name: 'Actualizar datos', exact: true }),
+    ).toBeDisabled();
+  } finally {
+    searched.resolve();
+  }
   await expect(page.getByText('1–1 de 1', { exact: true })).toBeVisible();
   expect(reads.slice(before)).toEqual([{ query: 'QA*', offset: '0' }]);
   expect(new URL(page.url()).searchParams.get('query')).toBe('QA*');

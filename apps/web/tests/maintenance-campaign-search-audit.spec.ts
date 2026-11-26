@@ -56,3 +56,56 @@ for (const scenario of scenarios) {
     expect(new URL(page.url()).searchParams.has(scenario.offset)).toBe(false);
   });
 }
+
+test('saving the same campaign preserves its bus tab and page', async ({ page }) => {
+  let campaign = {
+    id: identity,
+    name: 'Campaña QA',
+    notes: '',
+    items: [
+      {
+        component: 'FILTRO QA',
+        system: 'MOTOR',
+        code: '',
+        condition: 'repair',
+        quantity: 1,
+        life_km: null,
+        notes: '',
+      },
+    ],
+    version: 5,
+  };
+  await page.route('**/ficha/intervenciones/opciones', (route) =>
+    route.fulfill({
+      json: { components: [{ component: 'FILTRO QA', system: 'MOTOR', codes: [] }], vehicles: [] },
+    }),
+  );
+  await page.route(`**/ficha/intervenciones/campanas/${identity}`, (route) => {
+    if (route.request().method() === 'GET')
+      return route.fulfill({
+        json: { campaign, bus_total: 40, active_records: 0, code_descriptions: {} },
+      });
+    expect(route.request().method()).toBe('PUT');
+    const body = route.request().postDataJSON();
+    expect(body.expected_version).toBe(5);
+    campaign = { ...campaign, name: body.name, version: 6 };
+    return route.fulfill({ json: campaign });
+  });
+  await page.route(`**/ficha/intervenciones/campanas/${identity}/buses?*`, (route) =>
+    route.fulfill({ json: { items: [], total: 40 } }),
+  );
+  await page.goto(
+    `/app/mantenimiento/campanas?campaign=${identity}&campaignTab=buses&campaignBusOffset=25`,
+  );
+  await page.getByRole('button', { name: 'Editar campaña', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: 'Editar campaña', exact: true });
+  await editor.getByLabel('Nombre de la campaña').fill('Campaña revisada');
+  await editor.getByRole('button', { name: 'Guardar campaña', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Campaña revisada', exact: true })).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Buses', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await expect(page.getByText('26–40 de 40', { exact: true })).toBeVisible();
+});

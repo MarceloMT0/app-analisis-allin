@@ -4,6 +4,17 @@ test('typing from a later work page does not reread the first page of the old se
   page,
 }) => {
   const reads: { query: string | null; offset: string | null }[] = [];
+  await page.route('**/preventivos/publicaciones/estado', (route) =>
+    route.fulfill({
+      json: {
+        batch_key: 'QA',
+        active: true,
+        publications: {},
+        revisions: {},
+        import: null,
+      },
+    }),
+  );
   await page.route('**/ficha/intervenciones?*', (route) => {
     expect(route.request().method()).toBe('GET');
     const params = new URL(route.request().url()).searchParams;
@@ -15,6 +26,7 @@ test('typing from a later work page does not reread the first page of the old se
     });
   });
   await page.goto('/app/mantenimiento/trabajos?workOffset=25');
+  await expect(page.getByText('Actualizando vencimientos…', { exact: true })).toBeVisible();
   await expect(page.getByText('26–40 de 40', { exact: true })).toBeVisible();
   const before = reads.length;
   await page.getByPlaceholder('Padrón, componente u observación…').fill('QA*');

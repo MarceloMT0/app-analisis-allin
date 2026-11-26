@@ -1,4 +1,5 @@
 import { expect, test, type Page } from './officeFixture';
+import { deferResponse } from './navigationHelpers';
 import type { MaintenancePlan } from '../src/api';
 
 async function openRegistration(page: Page) {
@@ -95,14 +96,23 @@ test('MP registration uses the default plan response and submits the selected pl
 test('MP registration reports a failed plan read without retries or an enabled submit', async ({
   page,
 }) => {
+  const pending = deferResponse();
   let reads = 0;
-  await page.route('**/preventivos/padrones/QA-001/plan-mantenimiento*', (route) => {
+  await page.route('**/preventivos/padrones/QA-001/plan-mantenimiento*', async (route) => {
     reads++;
+    await pending.promise;
     return route.fulfill({ status: 503, json: { detail: 'Plan temporalmente no disponible.' } });
   });
   const dialog = await openRegistration(page);
   await dialog.getByLabel('Padrón', { exact: true }).fill('QA-001');
+  const loading = dialog.getByText('Cargando plan de la familia…', { exact: true });
+  try {
+    await expect(loading).toBeVisible();
+  } finally {
+    pending.resolve();
+  }
   await expect(dialog.getByRole('alert')).toContainText('Plan temporalmente no disponible.');
+  await expect(loading).toHaveCount(0);
   await expect(dialog.getByRole('button', { name: 'Guardar y confirmar MP' })).toBeDisabled();
   expect(reads).toBe(1);
 });

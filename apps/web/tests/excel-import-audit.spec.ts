@@ -13,6 +13,31 @@ const job = {
 };
 const files = { file_names: [file], max_file_bytes: 64 * 1024 * 1024 };
 
+test('Excel locks refresh while a catalog read is in flight', async ({ page }) => {
+  const refreshed = deferResponse();
+  let holdRefresh = false;
+  let refreshReads = 0;
+  await page.route('**/preventivos/importaciones/excel', async (route) => {
+    if (holdRefresh) {
+      refreshReads++;
+      await refreshed.promise;
+    }
+    return route.fulfill({ json: { ...files, jobs: [] } });
+  });
+  await page.goto('/app/datos/importaciones');
+  const refresh = page.getByRole('button', { name: 'Actualizar estado', exact: true });
+  await expect(refresh).toBeEnabled();
+  holdRefresh = true;
+  try {
+    await refresh.click();
+    await expect.poll(() => refreshReads).toBe(1);
+    await expect(refresh).toBeDisabled();
+  } finally {
+    refreshed.resolve();
+  }
+  await expect(refresh).toBeEnabled();
+});
+
 test('Excel confirmation stays locked until its readback removes the old ready job', async ({
   page,
 }) => {
