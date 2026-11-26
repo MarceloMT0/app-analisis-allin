@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import {
   activeImport,
   completedImport,
@@ -7,7 +9,7 @@ import {
   type ImportCatalog,
   type ImportJob,
 } from '../src/ExcelImportContract';
-import { checkExcelSelection } from '../src/ExcelImportOperations';
+import { checkExcelSelection, useExcelImportOperations } from '../src/ExcelImportOperations';
 
 const mileage = 'BD_Kilometraje_Allin.xlsx';
 const movements = 'BD_SalidasERP.xlsx';
@@ -71,4 +73,59 @@ test('import progress follows the persisted status and resets for new selections
   }
   expect(excelImportStep('completed', true)).toBe(0);
   expect(excelImportStep('unchanged', true)).toBe(0);
+});
+
+test('import commands require write access and the catalog or job needed by that command', async () => {
+  type Commands = ReturnType<typeof useExcelImportOperations>;
+  type Context = Pick<Parameters<typeof useExcelImportOperations>[0], 'data' | 'job' | 'writable'>;
+  const selected = [workbook(mileage), workbook(movements)];
+  const ready = { ...job, status: 'ready' } as const;
+  const requests: { path: string; method: string | undefined }[] = [];
+  let readbacks = 0;
+  const fetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    requests.push({ path: String(url), method: options?.method });
+    return Response.json(ready);
+  };
+
+  function commandsFor(overrides: Partial<Context>, selection = selected) {
+    let commands: Commands | undefined;
+    function Probe() {
+      const rendered = useExcelImportOperations({
+        data: catalog,
+        job: ready,
+        writable: true,
+        ...overrides,
+        refresh: async () => {
+          readbacks++;
+        },
+      });
+      if (selection.length > 0 && rendered.files.length === 0) rendered.selectFiles(selection);
+      commands = rendered;
+      return null;
+    }
+    renderToStaticMarkup(createElement(Probe));
+    if (!commands) throw new Error('Import commands did not render.');
+    expect(commands.files).toEqual(selection);
+    return commands;
+  }
+
+  try {
+    const locked = commandsFor({ writable: false });
+    await locked.upload();
+    await locked.action('confirmar', true);
+    await commandsFor({ data: undefined }).upload();
+    await commandsFor({}, []).upload();
+    await commandsFor({ job: undefined }).action('descartar', false);
+    expect(requests).toEqual([]);
+    expect(readbacks).toBe(0);
+
+    await commandsFor({}).action('confirmar', true);
+    expect(requests).toEqual([
+      { path: '/preventivos/importaciones/excel/qa/confirmar', method: 'POST' },
+    ]);
+    expect(readbacks).toBe(1);
+  } finally {
+    globalThis.fetch = fetch;
+  }
 });
