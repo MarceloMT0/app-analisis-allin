@@ -1,5 +1,5 @@
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import httpx
@@ -8,6 +8,7 @@ from allin_api.database import get_session
 from allin_api.main import app
 from allin_core.compatibility import evaluate
 from allin_persistence import (
+    Actor,
     Base,
     CalculationRun,
     CompatibilityPolicy,
@@ -368,6 +369,43 @@ def test_component_context_filters_system_and_undefined_codes(db):
     assert undefined["items"] == []
 
 
+def test_compatibility_results_pages_undeclared_codes_with_published_exclusions(db):
+    factory, url, batch = db
+    seed_oils(url, apply=True)
+    run = calculate_compatibility(url, batch).calculation_run_id
+    with factory.begin() as session:
+        profile = session.get(DerivedTechnicalProfile, (run, "1"))
+        engine = profile.payload["fields"]["engine_make"]["value_id"]
+        exclusions = [[{"attribute": "engine_make", "values": [engine]}]]
+        rows = session.scalars(
+            select(DerivedCompatibility).where(DerivedCompatibility.calculation_run_id == run)
+        )
+        for row in rows:
+            row.policy_snapshot_id = None
+            row.payload = {**row.payload, "declared_policy": {"exclusions": exclusions}}
+
+    def page(**params):
+        response = request(
+            "GET",
+            PREFIX + "/resultados",
+            params={"component": "ACEITE MOTOR", "system": "MOTOR", "code": "other", **params},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    second = page(offset=1, limit=1)
+    assert second["total"] == 7
+    assert second["counts"] == {"not_applicable": 2, "undefined": 5}
+    assert [item["padron"] for item in second["items"]] == ["2"]
+    assert second["items"][0]["code"] == "OTHER"
+    assert second["items"][0]["state"] == "not_applicable"
+    assert page(state="undefined", limit=1)["items"][0]["padron"] == "3"
+    exact = page(state="not_applicable", padron="1", engine=engine)
+    assert exact["total"] == 1 and exact["counts"] == {"not_applicable": 1}
+    assert [item["padron"] for item in exact["items"]] == ["1"]
+    assert page(state="undefined", padron="1")["items"] == []
+
+
 def test_simulation_multiple_motors_and_gearboxes_without_writes(db):
     factory, url, batch = db
     seed_oils(url, apply=True)
@@ -439,6 +477,82 @@ def test_failed_publication_keeps_last_valid_run(db, monkeypatch):
         runs = list(session.scalars(select(CalculationRun)))
         assert sorted(r.status for r in runs) == ["failed", "published"]
         assert next(r.id for r in runs if r.status == "published") == first.calculation_run_id
+
+
+def test_compatibility_publication_keeps_the_current_result_and_scopes_job_states(db):
+    factory, _, batch = db
+    now = datetime.now(UTC)
+    old, actor, run = uuid4(), uuid4(), uuid4()
+    live_job, pinned_job, current_job = uuid4(), uuid4(), uuid4()
+
+    def job(identity, source, *, mode="pinned", status="pending", kind="component_compatibility"):
+        return RecalculationJob(
+            id=identity,
+            batch_id=source,
+            job_type=kind,
+            status=status,
+            requested_by=actor,
+            target_mode=mode,
+            requested_at=now + timedelta(minutes=1 if source == batch else 0),
+        )
+
+    with factory.begin() as session:
+        session.add(Actor(id=actor, display_name="Fixture"))
+        session.add(
+            ImportBatch(
+                id=old,
+                batch_key="OLDER",
+                source_path="synthetic",
+                status="published",
+                manifest={},
+                source_created_at=now - timedelta(days=1),
+                published_at=now - timedelta(days=1),
+            )
+        )
+        session.add(
+            CalculationRun(
+                id=run,
+                batch_id=batch,
+                calculation_type="component_compatibility",
+                status="published",
+                rules_version="fixture",
+                operations_cutoff_at=now,
+                published_at=now,
+            )
+        )
+        session.add_all(
+            [
+                job(pinned_job, old),
+                job(live_job, old, mode="live", status="completed"),
+                job(current_job, batch, status="completed"),
+                job(uuid4(), batch, kind="stock_coverage", status="running"),
+            ]
+        )
+
+    def publication(status):
+        response = request("GET", PREFIX + "/configuracion")
+        assert response.status_code == 200, response.text
+        current = response.json()["publication"]
+        assert current["status"] == status
+        assert current["batch_key"] == "QA" and current["calculation_id"] == str(run)
+        assert current["rules_version"] == "fixture" and current["calculated_at"] is not None
+
+    publication("updated")
+    with factory.begin() as session:
+        session.get(RecalculationJob, live_job).status = "pending"
+    publication("pending")
+    with factory.begin() as session:
+        pinned = session.get(RecalculationJob, pinned_job)
+        pinned.effective_batch_id = batch
+        pinned.status = "running"
+    publication("calculating")
+    with factory.begin() as session:
+        session.get(RecalculationJob, live_job).status = "failed"
+        session.get(RecalculationJob, pinned_job).status = "completed"
+    publication("updated")
+    with factory.begin() as session:
+        session.get(RecalculationJob, current_job).status = "failed"
+    publication("failed")
 
 
 def test_bulk_conflict_rolls_back_all_codes(db):
