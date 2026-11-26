@@ -394,6 +394,14 @@ exacta, 327 supervivientes, 797 con comprobación parcial y 12 por confirmar.
 Los resultados incluyen ejecuciones aisladas de pruebas de reglas del núcleo
 con las fuentes fijadas y la línea base validada contra pytest. Solo se
 contaron como detecciones las variantes que hicieron fallar esas pruebas.
+Se comprobó que algunos casos importaban las reglas vía reexportaciones
+del paquete. El ejecutor aislado ahora comprueba que cada reexportación
+apunta al código mutado. Las copias físicas de control concordaron con pytest.
+Con este ajuste Estado preventivo detectó 138 de 140 variantes en 42
+casos, y Salidas repetidas detectó 111 de 122 en 40 casos. Se comprobaron
+siete equivalencias en Salidas repetidas y se conservaron cuatro muestras
+pendientes. La tanda de otros siete módulos aprobó sus 116 pruebas y
+detectó 260 de 400 variantes ejecutadas.
 
 En `865f0dd`, Crapper mantuvo las 3.942 funciones por debajo de 10,
 incluidos los procesos hijos del verificador de paridad. Mutator inventarió
@@ -413,6 +421,18 @@ La tanda posterior del worker ejecutó 140 variantes. Detectó 88 y registró
 captura avanzaba cero días. El ensayo con SQLite verificó que la lectura
 original avanza hasta el día posterior al cierre y que la variante queda
 en el primer día.
+Las pruebas posteriores cubrieron reutilización de lotes, estados finales,
+despacho de la cola y recálculo de un vehículo con kilometraje nuevo.
+El cálculo de Preventivos podía seleccionar la OT anterior cuando la
+base local entregaba la fecha de confirmación sin zona horaria. El
+caso del cambio de hora seleccionaba la de las 02:59 UTC sobre la
+confirmada a las 03:00 UTC del mismo día. `0340856` interpreta las
+fechas que llegan sin zona como UTC y conserva las fechas que ya traen
+su zona. Pasaron 15 pruebas focales y las nueve variantes de los
+adaptadores afectados se detectaron con el código corregido.
+Una ejecución ampliada de 26 casos dio un CRAP máximo de 8,1 en el
+archivo. Once variantes adicionales de preparación de estados volvieron
+a detectarse sobre la fuente corregida.
 Las pruebas del verificador de paridad de próximo MP comprobaron las 16
 variantes de `f606817`: 14 detecciones y dos equivalencias. Una campaña
 más amplia de scripts ejecutó 112 variantes que las pruebas cargaron en el
@@ -445,6 +465,13 @@ Las 11 funciones restantes de la misma tanda se verificaron con pruebas de
 transporte, adaptadores, estado de filtros, navegación y Oficina. El último
 recorrido detectó las 11 variantes pendientes de la sesión y del manejo del
 historial, incluido el regreso aprobado mientras se limpia un borrador.
+Las pruebas directas de navegación y transporte detectaron 188 variantes
+en seis archivos. Tres casos añadidos verificaron el foco al volver,
+la alternativa cuando falta el origen y la conservación de los filtros.
+Detectaron 16 variantes adicionales frente a esa primera tanda.
+En Mantenimiento y Workspace, las 18 pruebas de renderizado aprobaron
+la línea base con Vite y se detectaron 129 de 249 variantes. Los registros
+guardan el testigo de carga de la variante para cada componente.
 Dos variantes del historial se confirmaron además con eventos simulados
 sin esperas de Chromium. Una abandona el borrador antes de confirmar.
 La otra vuelve a bloquear un regreso ya aprobado.
@@ -557,6 +584,10 @@ y dos de Chromium, con seis variantes de Mutator detectadas.
 La campaña completa del modelo del Panel ejecutó 32 variantes. Detectó
 31, incluida la métrica que restaura cada enlace. La selección de período
 restante admite solamente cadenas válidas que nunca están vacías.
+En las gráficas del Panel se ejecutaron las 228 variantes. Se detectaron
+225 y se demostraron tres equivalencias. Los recorridos comprobaron el
+texto de los puntos, los umbrales de ancho, el teclado y el cambio de
+tamaño cuando la figura aún no existe.
 Las pruebas del lector ampliado detectaron sus 15 variantes, incluidas
 las que distinguen tablas, cronologías y gráficos de líneas.
 El cálculo diario del Panel avisaba de un recorte aunque hubiera
