@@ -248,6 +248,72 @@ def test_alert_publication_marks_failed_attempt_and_keeps_previous_ready_snapsho
         assert session.get(PublishedQueryData, (first, "operational-alerts-ready", "")) is not None
 
 
+@pytest.mark.parametrize("episodes", [(2, 1), (1, 2)])
+def test_alert_publication_retains_the_highest_episode_and_counts_unknown_conditions(
+    alert_db, episodes
+):
+    factory, _, batch, _ = alert_db
+    logical_key = "synthetic-consecutive-episodes"
+    with factory.begin() as session:
+        observations, manifest, timeline = operational_alerts.capture(session, batch)
+        liquid = {**next(iter(observations.values())), "kind": "liquid"}
+        liquid.pop("evidence", None)
+        previous = latest_run(session, "operational_alerts")
+        for number in episodes:
+            case = AlertCase(
+                padron="1",
+                alert_code="SEVERE_LIQUID",
+                source_key=f"severe:{logical_key}:{number}",
+                kind="liquid",
+                logical_key=logical_key,
+                episode=number,
+            )
+            session.add(case)
+            session.flush()
+            session.add(
+                DerivedAlertOccurrence(
+                    calculation_run_id=previous.id,
+                    alert_case_id=case.id,
+                    title=f"Episode {number}",
+                    condition_state="not_detected",
+                    payload={
+                        **liquid,
+                        "condition_state": "not_detected",
+                        "padron": "1",
+                        "title": f"Episode {number}",
+                    },
+                )
+            )
+        _, previous_rows, latest = operational_alerts._previous_alert_episodes(session)
+        assert sorted(
+            case.episode for case, _ in previous_rows if case.logical_key == logical_key
+        ) == [
+            1,
+            2,
+        ]
+        assert latest[logical_key][0].episode == 2
+        observed = len(observations)
+        unknown = sum(item["condition_state"] == "indeterminate" for item in observations.values())
+        observations["synthetic-unknown"] = {"condition_state": "indeterminate"}
+        run = CalculationRun(
+            batch_id=batch,
+            calculation_type="operational_alerts",
+            status="calculating",
+            rules_version="qa",
+            operations_cutoff_at=datetime.now(UTC),
+        )
+        session.add(run)
+        session.flush()
+        operational_alerts.publish(session, run, observations, manifest, timeline)
+        marker = session.get(PublishedQueryData, (run.id, "operational-alerts-ready", ""))
+        assert marker.payload["evaluated"] == observed + 1
+        assert marker.payload["indeterminate"] == unknown + 1
+        assert (
+            session.scalar(select(AlertCase).where(AlertCase.logical_key == "synthetic-unknown"))
+            is None
+        )
+
+
 def test_alert_simulation_counts_only_detected_conditions_and_compares_their_identity(monkeypatch):
     source = SimpleNamespace(id=uuid4(), batch_id=uuid4())
     request = {"thresholds": {"overdue_percent": 70}}

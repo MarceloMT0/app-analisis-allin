@@ -14,7 +14,8 @@ from allin_persistence import (
     ImportedSourceRow,
     TechnicalValue,
 )
-from allin_persistence.performance_models import CompatibilityPolicySnapshot
+from allin_persistence.liquid_models import LiquidOutputEvidence
+from allin_persistence.performance_models import CompatibilityPolicySnapshot, ErpDescriptionSummary
 from allin_worker import operational_alerts
 from sqlalchemy import select
 from test_compatibility_api import db as db
@@ -33,6 +34,85 @@ def _published_source(session, batch_id):
     session.add(run)
     session.flush()
     return run.id
+
+
+def test_alert_search_enriches_only_detected_evidence_in_its_exact_window_and_batch(db):
+    factory, _, batch = db
+    first, last = date(2026, 11, 1), date(2026, 11, 3)
+    with factory.begin() as session:
+        source = _published_source(session, batch)
+        foreign_batch = ImportBatch(
+            batch_key="foreign-alert-search",
+            source_path="synthetic",
+            status="staged",
+            source_created_at=datetime.now(UTC),
+            manifest={},
+        )
+        session.add(foreign_batch)
+        session.flush()
+        foreign = _published_source(session, foreign_batch.id)
+        for i, (run, liquid, padron, day, code) in enumerate(
+            (
+                (source, "oil", "1", first, "START"),
+                (source, "oil", "1", last, "END"),
+                (source, "oil", "101", last, "LAST-CHUNK"),
+                (source, "oil", "1", first - timedelta(days=1), "TOO-EARLY"),
+                (source, "oil", "1", last + timedelta(days=1), "TOO-LATE"),
+                (foreign, "oil", "1", first, "FOREIGN-RUN"),
+                (source, "grease", "1", first, "FOREIGN-LIQUID"),
+                (source, "oil", "0", first, "FOREIGN-VEHICLE"),
+            ),
+            1,
+        ):
+            session.add(
+                LiquidOutputEvidence(
+                    calculation_run_id=run,
+                    liquid_id=liquid,
+                    source_row=i,
+                    padron=padron,
+                    day=day,
+                    unit="GLN",
+                    quantity=1,
+                    payload={"code": code, "work_order": f"OT-{i}"},
+                )
+            )
+        session.add_all(
+            ErpDescriptionSummary(
+                batch_id=scope,
+                code="START",
+                description_key="synthetic",
+                description=description,
+                movement_count=1,
+                first_source_row=1,
+            )
+            for scope, description in (
+                (batch, "Descripción vigente"),
+                (foreign_batch.id, "Descripción de otro lote"),
+            )
+        )
+        observations = [
+            {
+                "condition_state": "detected",
+                "codes": [],
+                "evidence_reference": {
+                    "source_run_id": str(source),
+                    "liquid_id": "oil",
+                    "padron": str(padron),
+                    "start": first.isoformat(),
+                    "end": last.isoformat(),
+                },
+            }
+            for padron in range(1, 102)
+        ]
+        undetected = {"condition_state": "not_detected", "codes": ["START", "START"]}
+        operational_alerts.enrich_search(session, batch, [None, undetected, *observations])
+
+        assert observations[0]["codes"] == ["END", "START"]
+        assert observations[0]["search_terms"] == ["Descripción vigente", "OT-1", "OT-2"]
+        assert observations[-1]["codes"] == ["LAST-CHUNK"]
+        assert observations[-1]["search_terms"] == ["OT-3"]
+        assert all(not observation["codes"] for observation in observations[1:-1])
+        assert undetected == {"condition_state": "not_detected", "codes": ["START", "START"]}
 
 
 def test_alert_sources_apply_the_requested_run_and_include_both_window_boundaries(db, monkeypatch):
