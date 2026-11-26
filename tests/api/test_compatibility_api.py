@@ -6,6 +6,7 @@ import httpx
 import pytest
 from allin_api.database import get_session
 from allin_api.main import app
+from allin_api.routes import compatibility as compatibility_routes
 from allin_core.compatibility import evaluate
 from allin_persistence import (
     Actor,
@@ -404,6 +405,79 @@ def test_compatibility_results_pages_undeclared_codes_with_published_exclusions(
     assert exact["total"] == 1 and exact["counts"] == {"not_applicable": 1}
     assert [item["padron"] for item in exact["items"]] == ["1"]
     assert page(state="undefined", padron="1")["items"] == []
+
+    with factory.begin() as session:
+        saved = session.get(DerivedCompatibility, (run, "1", "OIL15"))
+        session.add(
+            DerivedCompatibility(
+                calculation_run_id=run,
+                batch_id=batch,
+                padron=saved.padron,
+                code="OTHER",
+                subject_id=saved.subject_id,
+                component=saved.component,
+                system=saved.system,
+                state=saved.state,
+                payload=saved.payload,
+            )
+        )
+    snapshot = page()
+    assert snapshot["counts"] == {"compatible": 1}
+    assert [(item["padron"], item["state"]) for item in snapshot["items"]] == [("1", "compatible")]
+
+
+def test_compatibility_results_apply_state_only_after_a_publication(db):
+    _, url, batch = db
+    path = PREFIX + "/resultados"
+    before = request("GET", path, params={"code": "OIL15"})
+    assert before.status_code == 200, before.text
+    assert before.json()["items"] == [] and before.json()["total"] == 0
+
+    seed_oils(url, apply=True)
+    calculate_compatibility(url, batch)
+    filters = {"code": "OIL15", "component": "ACEITE MOTOR", "system": "MOTOR"}
+    compatible = request("GET", path, params={**filters, "state": "compatible"})
+    assert compatible.status_code == 200, compatible.text
+    result = compatible.json()
+    assert result["total"] == len(result["items"]) == result["counts"]["compatible"]
+    assert {item["state"] for item in result["items"]} == {"compatible"}
+    assert result["counts"]["incompatible"] > 0
+    missing = request("GET", path, params={**filters, "state": "absent-state"}).json()
+    assert missing["total"] == 0 and missing["items"] == []
+    assert missing["counts"] == result["counts"]
+
+    configuration = request("GET", PREFIX + "/configuracion", params={"component": "ACEITE MOTOR"})
+    assert configuration.status_code == 200, configuration.text
+    assert configuration.json()["items"] == [] and configuration.json()["total"] == 0
+    assert configuration.json()["counts"] == {}
+
+
+def test_compatibility_full_view_loads_proposals_only_for_oils_and_scoped_suggestions(
+    db, monkeypatch
+):
+    calls = []
+
+    def proposals(*_args, **_kwargs):
+        calls.append("proposals")
+        return []
+
+    def suggestions(*_args, **_kwargs):
+        calls.append("suggestions")
+        return {}
+
+    monkeypatch.setattr(compatibility_routes, "_cached_oil_proposals", proposals)
+    monkeypatch.setattr(compatibility_routes, "suggestions", suggestions)
+    for path, params, expected in (
+        (PREFIX, {"component": "ACEITE MOTOR"}, ["proposals", "suggestions"]),
+        (PREFIX, {"component": "FILTRO"}, ["suggestions"]),
+        (PREFIX, {}, []),
+        (PREFIX + "/configuracion", {"component": "ACEITE MOTOR"}, []),
+        (PREFIX + "/resultados", {"component": "ACEITE MOTOR"}, []),
+    ):
+        response = request("GET", path, params=params)
+        assert response.status_code == 200, response.text
+        assert calls == expected
+        calls.clear()
 
 
 def test_simulation_multiple_motors_and_gearboxes_without_writes(db):
