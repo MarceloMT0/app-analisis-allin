@@ -1,9 +1,10 @@
 # Auditoría integral de Allin · 25 de noviembre de 2026
 
-La revisión parte de `ac8fcd5` y se desarrolló en `codex/auditoria-integral-ub`.
-La entrega conjunta para `main` reúne los cambios verificados de la auditoría.
-El cierre global de `$ub-mode` sigue pendiente. El historial de commits registra
-las correcciones y sus comprobaciones. Las mediciones, las copias instrumentadas
+La primera etapa parte de `ac8fcd5` y se desarrolló en
+`codex/auditoria-integral-ub`. La ronda de cierre continúa en
+`codex/ub-mode-cierre`, con la publicación conjunta en `main` condicionada
+al resultado global de `$ub-mode`. El historial de commits registra las
+correcciones y sus comprobaciones. Las mediciones, las copias instrumentadas
 y las trazas permanecen en el almacenamiento local.
 
 ## Alcance y medición
@@ -326,7 +327,9 @@ La instalación desde cero, la reversión y la nueva instalación de las 42
 migraciones pasaron en PostgreSQL 17 temporal el 26 de noviembre. Alembic
 comprobó el esquema en ambas instalaciones.
 
-La suite de Python pasó 1.115 pruebas en el corte `0d66573`. La ejecución web instrumentada
+La suite de Python pasó 1.115 pruebas en el corte `0d66573` y 1.129 en
+`176d005`. Las correcciones posteriores de Demanda y caché de fases tienen
+sus propias comprobaciones focales. La ejecución web instrumentada
 pasó 486 pruebas en `57338f5` y 511 en `75b1db2`. Los cambios web
 posteriores se verifican en sus propios cortes para reunir cobertura
 solo de fuentes idénticas. En Oficina, un rechazo con detalle vacío se
@@ -349,8 +352,10 @@ corte. Mutator inventarió 14.792 sitios, de los cuales 8.230 coinciden con
 líneas con ejecución registrada en el mapa de sentencias.
 Con la instrumentación exacta de Importaciones y el detalle de Programación,
 el corte `892bf8c` alcanzó cero funciones con CRAP de 10 o más. La medición de
-`1598282` volvió a pasar en las 3.943 funciones, con complejidad ciclomática
-inferior a 10 en todos los casos y CRAP máximo de 9,7879.
+`1598282` volvió a pasar en las 3.943 funciones. Tras compartir el aviso de
+lectura del vehículo, `f7d336c` pasó en sus 3.942 funciones. La complejidad
+ciclomática quedó por debajo de 10 en todos los casos, con CRAP máximo de
+9,7879. Dryer señaló diez pares en ese corte.
 
 Mutator inventarió 14.788 candidatos en `1598282`. Al reunir la cobertura de
 sentencias y las posiciones instrumentadas de la suite web, 10.691 candidatos
@@ -368,6 +373,12 @@ registro. Entre ellos había 350 supervivientes, 185 comprobaciones
 parciales y 15 resultados por confirmar. Las campañas que comprobaron
 un cuerpo idéntico en un archivo con otros cambios conservan su evidencia
 por separado. El cierre global de Mutator sigue pendiente.
+
+En el corte `f7d336c` se inventariaron 14.789 candidatos. El cruce por
+identificador y archivo exacto confirmó 3.512 detecciones, 46 equivalencias
+y dos sustituciones inválidas. Quedaban 11.229 candidatos sin cerrar en
+el registro consolidado, incluidos 357 supervivientes y 184 pruebas
+parciales. Las migraciones tienen su campaña completa documentada más abajo.
 
 La campaña completa de Catálogo, Workspace y criterios de Alertas
 ejecutó 1.240 variantes en 19 módulos. Detectó 1.177 y comprobó 63
@@ -427,6 +438,14 @@ entradas admitidas. Dos cambios de umbral en el offset solo distinguen
 entre cero y cero con signo, que representan la misma página al serializar
 la consulta. Las cifras de las campañas pueden solaparse por variante.
 
+La búsqueda compartida en Python y su adaptador SQL ejecutaron sus 78
+variantes. Las pruebas detectaron 56 en el núcleo, y una comprobación
+confirmó que la variante que impide avanzar en el patrón no termina con
+un texto no vacío. El adaptador detectó 20. La última variante cambia
+la constante seleccionada dentro de `EXISTS`, que depende de la presencia
+de filas. Pasaron 68 pruebas, con verificaciones adicionales de arreglos
+JSONB en PostgreSQL 17 temporal.
+
 Las pruebas HTTP del Panel comprueban la inclusión de ambos límites de fecha,
 la identidad de familia y padrón en el ranking y los filtros admitidos por
 dominio. Se detectaron las 11 variantes dirigidas a esas decisiones. En el
@@ -464,7 +483,8 @@ versión de la edición y el estado activo de la regla en funciones separadas.
 El aviso de una operación del plan y el estado publicado del MP proceden de
 resultados diferentes. El cuarto par se unificó después en `f7d336c`. Ficha
 y Programación usan el mismo aviso de lectura y conservan sus propios
-títulos y datos al reintentar. Salidas y Repeticiones comparten el grupo de
+títulos y datos al reintentar. Ese corte pasó 80 pruebas instrumentadas de
+Ficha, Programación y sus diálogos. Salidas y Repeticiones comparten el grupo de
 enlaces de sus detalles desde `e611eca`, verificado con 20 recorridos y 18
 variantes detectadas.
 
