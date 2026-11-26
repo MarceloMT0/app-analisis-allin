@@ -1,4 +1,5 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -7,8 +8,11 @@ from allin_persistence import Actor, ImportBatch, RecalculationJob
 from allin_persistence.alert_models import OperationalAlertSettings
 from allin_persistence.job_queue import defer_job, enqueue_job
 from allin_persistence.performance_models import RecalculationTrigger
+from allin_worker import calculate_preventivos as worker
+from allin_worker import operational_alerts, stock
 from allin_worker.calculate_preventivos import run_next_job
-from sqlalchemy import select
+from sqlalchemy import event, select
+from sqlalchemy.dialects import postgresql
 from test_compatibility_api import db as db
 
 
@@ -72,6 +76,98 @@ def test_worker_records_failed_live_job_and_keeps_both_batch_ids(db):
         failed = session.get(RecalculationJob, job.id)
         assert failed.status == "failed" and failed.completed_at is not None
         assert failed.requested_batch_id == original and failed.effective_batch_id == current
+
+
+def test_worker_claims_the_pinned_job_at_its_due_time(db, monkeypatch, caplog):
+    factory, _, batch = db
+    now = datetime.now(UTC)
+    requested = now - timedelta(seconds=2)
+    monkeypatch.setattr(worker, "datetime", SimpleNamespace(now=lambda _tz: now))
+    with factory.begin() as session:
+        actor = Actor(id=uuid4(), display_name="QA")
+        session.add(actor)
+        session.flush()
+        due = RecalculationJob(
+            batch_id=batch,
+            requested_by=actor.id,
+            job_type="preventive_status",
+            status="pending",
+            requested_at=requested,
+            not_before=now,
+            target_mode="pinned",
+        )
+        delayed = RecalculationJob(
+            batch_id=batch,
+            requested_by=actor.id,
+            job_type="operational_alerts",
+            status="pending",
+            requested_at=requested - timedelta(seconds=1),
+            not_before=now + timedelta(seconds=1),
+        )
+        session.add_all([due, delayed])
+        session.add(
+            ImportBatch(
+                batch_key="published-later",
+                source_path="synthetic",
+                status="published",
+                source_created_at=now,
+                published_at=now,
+                manifest={},
+            )
+        )
+
+    with factory() as session:
+        compiled_claims = []
+
+        @event.listens_for(session, "do_orm_execute")
+        def capture_claim(query):
+            if query.is_select:
+                compiled_claims.append(str(query.statement.compile(dialect=postgresql.dialect())))
+
+        claimed = worker._claim_job(session)
+        assert (claimed.id, claimed.status, claimed.started_at) == (due.id, "running", now)
+        assert claimed.requested_batch_id == claimed.effective_batch_id == batch
+        assert worker._claim_job(session) is None
+        assert len(compiled_claims) == 2
+        assert all("FOR UPDATE SKIP LOCKED" in sql for sql in compiled_claims)
+
+    with caplog.at_level("INFO", logger="allin.worker.performance"):
+        worker._log_queue_wait(claimed)
+    assert f"job={due.id} type=preventive_status queue_ms=2000.00" in caplog.messages[-1]
+
+
+@pytest.mark.parametrize(
+    ("job_type", "trigger", "module", "handler", "options"),
+    [
+        ("component_compatibility", None, worker, "calculate_compatibility", {}),
+        ("preventive_status", None, worker, "calculate_preventivos", {}),
+        (
+            "operational_alerts",
+            "publication",
+            operational_alerts,
+            "calculate_alerts",
+            {"reuse": True},
+        ),
+        ("operational_alerts", "manual", operational_alerts, "calculate_alerts", {"reuse": False}),
+        ("stock_coverage", None, stock, "calculate_stock", {}),
+    ],
+)
+def test_worker_dispatches_the_claimed_job(
+    job_type, trigger, module, handler, options, monkeypatch
+):
+    job = RecalculationJob(
+        id=uuid4(), job_type=job_type, trigger_entity_type=trigger, effective_batch_id=uuid4()
+    )
+
+    def dispatch(*args, **kwargs):
+        return args, kwargs
+
+    monkeypatch.setattr(module, handler, dispatch)
+    if job_type == "stock_coverage":
+        expected = ("synthetic", job.id), {}
+    else:
+        expected = ("synthetic", job.effective_batch_id), {"job_id": job.id, **options}
+    assert worker._calculate_claimed_job("synthetic", job) == expected
 
 
 def test_worker_defers_alerts_behind_the_actual_source_jobs(db):
