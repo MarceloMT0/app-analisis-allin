@@ -512,6 +512,22 @@ solicita. Los ensayos de esta corrección comprobaron que una lectura sana
 conserva el `SELECT` y los bytes del contenido. Mutator detectó 62 de las 64
 variantes de la caché y comprobó las dos equivalencias restantes.
 
+El navegador completó las 551 pruebas de `cc88a6f`, repartidas en dos
+grupos de 276 y 275 casos. Compilación y formato pasaron. El clic
+modificado en Inicio abre otra pestaña y conserva la ficha original,
+incluidos sus filtros. La prueba reprodujo el cambio indebido de ruta en
+la pestaña original antes de la corrección.
+
+Pasaron las 1.721 pruebas instrumentadas de `1cf36bc`, que incluye el
+aislamiento de recibos ERP dañados y la lectura compartida entre Salidas
+y Stock. En cinco pasadas con 1.024 recibos sintéticos, las aperturas ERP
+bajaron de 2.048 a 1.024 y la mediana de 543,35 a 320,17 ms. Coincidieron
+las selecciones y las tres consultas de lectura del recorrido válido.
+Mutator detectó las 66 variantes de Captura de Oficina. El corte completo
+verificó las 3.953 funciones por debajo de 10. Un cruce de sus 14.790
+candidatos reunió 12.800 detecciones, 294 equivalencias y 22 sustituciones
+inválidas. Restaban 1.674 candidatos.
+
 Una campaña general posterior ejecutó 220 variantes de la API, el worker
 y Persistencia en fuentes fijadas. Hubo 149 detecciones y 71
 supervivientes. El caso de arranque que primero falló al importar

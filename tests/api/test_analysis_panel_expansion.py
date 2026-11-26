@@ -121,7 +121,11 @@ def test_panel_options_take_each_domain_from_the_selected_publication(db):
                 ("projection-summary", {"horizon_days": 90}),
                 (
                     "projection-need",
-                    {"component": f"{namespace}-PROYECCIÓN", "system": "", "unit": "KIT"},
+                    {
+                        "component": f"{namespace}-PROYECCIÓN",
+                        "system": "",
+                        "unit": "KIT" if namespace == "BASE" else "CAJA",
+                    },
                 ),
                 ("projection-unresolved", {"component": "AJENO", "system": "", "unit": "AJENA"}),
                 (

@@ -104,7 +104,7 @@ def test_preventive_parity_cli_reports_incomplete_results_with_nonzero_status(
     parity_command, monkeypatch, capsys
 ):
     script, _, _, workbook = parity_command
-    expected = {"difference_count": 0, "missing_in_app": ["805"], "missing_in_excel": []}
+    expected = {"difference_count": 0, "missing_in_app": ["805-Ñ"], "missing_in_excel": []}
 
     def inspect(path):
         assert path == workbook.resolve()
@@ -115,7 +115,63 @@ def test_preventive_parity_cli_reports_incomplete_results_with_nonzero_status(
     with pytest.raises(SystemExit) as result:
         script.main()
     assert result.value.code == 1
-    assert json.loads(capsys.readouterr().out) == expected
+    output = capsys.readouterr().out
+    assert "805-Ñ" in output
+    assert json.loads(output) == expected
+
+    monkeypatch.setattr(
+        sys, "argv", ["check_preventive_parity.py", str(workbook.with_suffix(".xlsm"))]
+    )
+    with pytest.raises(FileNotFoundError):
+        script.main()
+
+
+def test_preventive_parity_uses_cached_values_and_rejects_an_irregular_row(
+    parity_command, monkeypatch, tmp_path
+):
+    script, _, _, _ = parity_command
+    workbook = Workbook(write_only=True)
+    sheet = workbook.create_sheet("Preventivo")
+    sheet.append(["PADRON", "KM_TOTAL"])
+    sheet.append([805, "=2+2"])
+    valid = tmp_path / "formula.xlsx"
+    workbook.save(valid)
+
+    opened = []
+    load_workbook = script.load_workbook
+
+    def load(path, **options):
+        book = load_workbook(path, **options)
+        opened.append(book.read_only)
+        return book
+
+    monkeypatch.setattr(script, "load_workbook", load)
+    assert script._excel_rows(valid) == {"805": {"PADRON": 805, "KM_TOTAL": None}}
+    assert opened == [True]
+
+    workbook = Workbook(write_only=True)
+    sheet = workbook.create_sheet("Preventivo")
+    sheet.append(["PADRON", "KM_TOTAL"])
+    sheet.append([805])
+    irregular = tmp_path / "irregular.xlsx"
+    workbook.save(irregular)
+    with pytest.raises(ValueError, match="shorter than"):
+        script._excel_rows(irregular)
+
+
+@pytest.mark.parametrize("amount", [100, 101])
+def test_preventive_parity_reports_exact_difference_limit(parity_command, monkeypatch, amount):
+    script, _, _, path = parity_command
+    fields = {"ESTADO": "base_state"}
+    excel = {str(index): {"ESTADO": "Al día"} for index in range(amount)}
+    calculated = {key: SimpleNamespace(base_state="Vencido", issues=[]) for key in excel}
+    monkeypatch.setattr(script, "FIELD_MAP", fields)
+    monkeypatch.setattr(script, "_excel_rows", lambda _: excel)
+    monkeypatch.setattr(script, "_published_rows", lambda _: ("fija", calculated))
+    result = script.check_parity(path)
+    assert result["difference_count"] == amount
+    assert len(result["differences"]) == 100
+    assert result["truncated"] is (amount == 101)
 
 
 def test_next_mp_parity_pins_preventive_publication_after_alerts(db, tmp_path):
