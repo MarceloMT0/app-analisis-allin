@@ -12,6 +12,7 @@ import {
   dashboardContainerChange,
   dashboardDates,
   dashboardFilterQuery,
+  dashboardMetric,
   dashboardMetricKey,
   localDashboardFilter,
   patchDashboardFilter,
@@ -22,6 +23,17 @@ import { extendedCardRequest } from '../src/extendedDashboardReader';
 import { legacyDashboardOrigin, legacyDashboardRequest } from '../src/legacyDashboardReader';
 
 const publication = { min_date: '2022-06-02', max_date: '2026-10-28' };
+
+test('dashboard bookmarks restore the cost metric only on the addressed card', () => {
+  const params = new URLSearchParams(
+    'componentMetric=cost&vehicleMetric=outputs&outputsMetric=other',
+  );
+  expect(dashboardMetric(params, 'components')).toBe('cost');
+  expect(dashboardMetric(params, 'vehicles')).toBe('outputs');
+  expect(dashboardMetric(params, 'outputs')).toBe('outputs');
+  expect(dashboardMetric(params, 'cost')).toBe('outputs');
+});
+
 const context = {
   calculation: 'publicación',
   site: ['S1', '__none__'],
