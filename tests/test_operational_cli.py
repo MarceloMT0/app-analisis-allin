@@ -961,6 +961,12 @@ def test_windows_vendor_download_can_retry_an_interrupted_stream(load_cli, monke
     monkeypatch.setattr(command, "CACHE", tmp_path)
     monkeypatch.setattr(command, "VENDORS", {"caddy.zip": ("2.11.7", "caddy-archive")})
     attempted = []
+    progress = []
+
+    def display(message, *, flush=False):
+        progress.append((message, flush))
+
+    monkeypatch.setattr(command, "print", display, raising=False)
 
     class Interrupted(BytesIO):
         def read(self, size=-1):
@@ -986,6 +992,15 @@ def test_windows_vendor_download_can_retry_an_interrupted_stream(load_cli, monke
     assert len(attempted) == 3
     assert command.download() == cache
     assert len(attempted) == 3
+    assert progress == [("Descargando caddy.zip", True)] * 2
+
+
+def test_office_packaging_stops_on_failed_process(load_cli, monkeypatch, tmp_path):
+    command = load_cli("build_release")
+    monkeypatch.setattr(command, "ROOT", tmp_path)
+    with pytest.raises(subprocess.CalledProcessError) as result:
+        command.run(sys.executable, "-c", "raise SystemExit(7)")
+    assert result.value.returncode == 7
 
 
 def test_office_package_keeps_saved_source_and_omits_unrelated_files(
@@ -1028,12 +1043,12 @@ def test_office_package_keeps_saved_source_and_omits_unrelated_files(
         ),
     )
     report_path = tmp_path / "approval.json"
-    write(report_path, json.dumps({"version": "1.9.0", "status": "pass_local"}))
     write(vendors / "caddy.zip", "vendor sample")
     write(vendors / "provenance.json", "{}")
     write(cache / "vendor-python/cpython-3.12.14-windows-x86_64-none/BUILD", "test-runtime")
     uv_path = tmp_path / "uv.exe"
     write(uv_path, "sample runtime")
+    (cache / "wheels").mkdir()
 
     def run(*args, **kwargs):
         if args[:2] == ("uv", "build"):
@@ -1049,16 +1064,40 @@ def test_office_package_keeps_saved_source_and_omits_unrelated_files(
     monkeypatch.setattr(command, "download", lambda: vendors)
     monkeypatch.setattr(command, "run", run)
     monkeypatch.setattr(command.shutil, "which", lambda _: str(uv_path))
-    monkeypatch.setattr(command.subprocess, "check_output", lambda *_, **_kwargs: "uv test")
+
+    def uv_version(args, *, text=False):
+        assert args == ["uv", "--version"]
+        return "uv test\n" if text else b"uv test\n"
+
+    monkeypatch.setattr(command.subprocess, "check_output", uv_version)
     monkeypatch.setattr(
         ScriptDirectory,
         "from_config",
         lambda _: SimpleNamespace(get_current_head=lambda: "test-head"),
     )
+    for version, status in (("1.8.0", "pass_local"), ("1.9.0", "fail_local")):
+        write(report_path, json.dumps({"version": version, "status": status}))
+        with pytest.raises(ValueError, match="informe local aprobado"):
+            command._validated_release("1.9.0", report_path)
+    write(report_path, json.dumps({"version": "1.9.0", "status": "pass_local"}))
+
+    hashes = command._file_hashes
+
+    def reverse_source_order(folder):
+        files = hashes(folder)
+        return dict(reversed(files.items())) if folder.name == "application" else files
+
+    monkeypatch.setattr(command, "_file_hashes", reverse_source_order)
     release = command.build("1.9.0", report_path)
     manifest = json.loads((release / "release.json").read_text(encoding="utf-8"))
     saved_code = release / "application/apps/api/src/main.py"
     assert manifest["files"]["application/apps/api/src/main.py"] == command.digest(saved_code)
+    source = hashes(release / "application")
+    assert (
+        manifest["code_sha256"]
+        == hashlib.sha256(json.dumps(source, sort_keys=True).encode()).hexdigest()
+    )
+    assert manifest["format"] == 1 and manifest["uv"] == "uv test"
     assert all(not name.endswith((".xlsx", ".env", "sample.txt")) for name in manifest["files"])
     assert manifest["validation"]["status"] == "pass_local"
     assert manifest["schema"] == "test-head"
