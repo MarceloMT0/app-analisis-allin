@@ -107,8 +107,8 @@ class _CatalogRules:
             for rule in rules
         ]
         self.changes = _planned_change_frequencies(item)
-        self.required = self._requires_frequency(independent)
         self.independent = independent if not self.changes else None
+        self.required = self._requires_frequency()
         if self.origin in {"existing", "undefined"} and self.independent:
             self.base, _ = resolve_independent_component_frequency(
                 self.independent, code=item.code, family=""
@@ -117,10 +117,10 @@ class _CatalogRules:
         self.attributes = _profile_attributes(policy or {}, self.exclusions, self.frequency_rules)
         self.family_fallbacks = {}
 
-    def _requires_frequency(self, independent):
+    def _requires_frequency(self):
         # Only a current choice can require frequency. Imported gaps in the MP plan cannot.
         return bool(
-            independent
+            self.independent
             or resolve_frequency(self.settings, self.item.code, self.variant)[0] is not None
             or self.frequency_rules
         )

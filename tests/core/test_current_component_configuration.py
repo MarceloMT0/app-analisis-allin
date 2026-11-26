@@ -1,6 +1,8 @@
 from types import SimpleNamespace
 
-from allin_core.component_configuration import current_component_configuration
+import pytest
+from allin_core import ComponentCodeFamilies, IndependentComponentPolicy
+from allin_core.component_configuration import current_component_configuration, frequency_summary
 
 
 def item(**overrides):
@@ -121,6 +123,7 @@ def test_old_subject_policy_is_conflict_and_does_not_grant_compatibility():
     result = review(rule=policy(component="ACEITE CAJA"))
     assert result["status"] == "conflict"
     assert not result["configuration"]["compatibility_defined"]
+    assert [item["kind"] for item in result["observations"]] == ["association_conflict"]
 
 
 def test_no_control_does_not_require_frequency_for_inventory_only():
@@ -228,7 +231,7 @@ def test_frequency_technical_observation_identifies_only_vehicles_missing_requir
             ]
         },
     }
-    vehicles = fleet("FPT", "FPT", "FPT")
+    vehicles = fleet("FPT", "FPT", "FPT", "CUMMINS")
     vehicles["1"]["fields"]["gearbox_make"]["state"] = "unknown"
     vehicles["2"]["fields"]["gearbox_make"]["state"] = "unknown"
     result = review(settings, policy(), vehicles)
@@ -308,6 +311,9 @@ def test_defined_mp_fallback_remains_readable_without_requiring_a_frequency():
         assert result["status"] == "correct"
         assert result["frequency_km"] == 12000
         assert result["frequency_state"] == "uniform"
+        if vehicles:
+            (family,) = result["configuration"]["families"]
+            assert family["frequency_km"] == 12000
 
 
 def test_current_conditional_frequency_still_requires_a_base_outside_its_match_without_mp():
@@ -330,3 +336,96 @@ def test_current_conditional_frequency_still_requires_a_base_outside_its_match_w
     technical = review(settings, policy(alternatives=[]), fleet(None), target)
     assert technical["status"] == "pending"
     assert technical["observations"][0]["kind"] == "frequency_technical_missing"
+
+
+def test_summary_keeps_a_positive_fraction_but_excludes_zero_from_the_range():
+    summary = frequency_summary([0, 0.5])
+    assert summary == {
+        "frequency_km": None,
+        "frequency_min_km": 0.5,
+        "frequency_max_km": 0.5,
+        "frequency_state": "missing",
+    }
+
+
+def test_incompatible_family_profiles_do_not_contribute_frequencies():
+    result = review(rule=policy(), vehicles=fleet("CUMMINS"))
+    (family,) = result["configuration"]["families"]
+    assert family["compatibility"] == {"incompatible": 1}
+    assert family["frequency_km"] is None
+    assert family["frequency_state"] == "undefined"
+
+
+@pytest.mark.parametrize(
+    "settings, expected_km, expected_source",
+    [
+        ({}, 4500, "Control independiente"),
+        ({"default_frequency_km": 8000}, 8000, "General del componente"),
+    ],
+)
+def test_independent_frequency_is_a_fallback_for_applicable_unplanned_codes(
+    settings, expected_km, expected_source
+):
+    independent = IndependentComponentPolicy(
+        component="ACEITE MOTOR",
+        default_frequency_km=4500,
+    )
+    target = item(plan_usages=[], frequency_km=None, issues=[])
+    result = current_component_configuration(target, settings, None, fleet("FPT"), {}, independent)
+    (family,) = result["configuration"]["families"]
+    assert result["status"] == "correct"
+    assert family["frequency_km"] == expected_km
+    assert family["frequency_source"] == expected_source
+    assert result["configuration"]["frequency_source"] == expected_source
+
+
+def test_unrelated_independent_control_does_not_require_frequency_from_a_planned_code():
+    independent = IndependentComponentPolicy(
+        component="ACEITE MOTOR",
+        default_frequency_km=4500,
+        restrict_codes_by_family=True,
+        code_families=(ComponentCodeFamilies(code="OIL", families=("B",)),),
+    )
+    target = item(frequency_km=None)
+    result = current_component_configuration(target, {}, None, fleet("FPT"), {}, independent)
+    assert result["status"] == "correct"
+    assert result["frequency_state"] == "undefined"
+    assert result["observations"] == []
+    (family,) = result["configuration"]["families"]
+    assert family["frequency_km"] is None
+
+    explicit = current_component_configuration(
+        target, {"default_frequency_km": 9000}, None, fleet("FPT"), {}, independent
+    )
+    assert explicit["frequency_km"] == 9000
+
+
+@pytest.mark.parametrize(
+    "contradiction, expected_kind",
+    [("engine_make", "configuration_conflict"), ("gearbox_make", "frequency_current_conflict")],
+)
+def test_conflicting_technical_values_identify_the_affected_rule(contradiction, expected_kind):
+    settings = {
+        "default_frequency_km": 15000,
+        "frequency_exceptions": {
+            "15w40": [
+                {
+                    "id": "zf",
+                    "frequency_km": 12000,
+                    "conditions": [{"attribute": "gearbox_make", "values": ["ZF"]}],
+                }
+            ]
+        },
+    }
+    vehicles = fleet("FPT")
+    vehicles["0"]["fields"][contradiction]["state"] = "conflict"
+    result = review(settings, policy(), vehicles)
+    kinds = [item["kind"] for item in result["observations"]]
+    assert result["status"] == "conflict"
+    assert expected_kind in kinds
+    incorrect = (
+        "configuration_conflict"
+        if expected_kind.startswith("frequency")
+        else "frequency_current_conflict"
+    )
+    assert incorrect not in kinds
