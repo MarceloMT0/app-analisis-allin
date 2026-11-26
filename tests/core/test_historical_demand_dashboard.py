@@ -208,6 +208,7 @@ def test_single_support_statistics_follow_the_selected_product(demand_records, k
     spec = CATALOG[f"doc_13_{key}"]
     data = describe_historical_demand(spec, demand_records, {"code": "A.*"})
     assert (data["value"], data["unit"], data["sample"]) == (value, unit, 1)
+    assert data["warnings"] == []
     with pytest.raises(MissingDashboardFacts, match="sin mezclar poblaciones"):
         describe_historical_demand(spec, demand_records, {})
 
@@ -269,3 +270,121 @@ def test_support_table_presents_numbers_without_internal_selection_fields(demand
     assert [row["distance"] for row in table["rows"]] == [300.0, 100.0]
     assert [row["rate"] for row in table["rows"]] == [2000.0, None]
     assert "observed_buses" not in table["rows"][0]
+
+
+def test_historical_event_evidence_filters_and_orders_the_unpriced_net_rows():
+    event = {
+        "date": "2026-11-03",
+        "padron": "1",
+        "family": "QA",
+        "component": "FILTRO",
+        "system": "MOTOR",
+        "work_order": "OT-1",
+        "codes": ["A.N"],
+        "description": "Filtro",
+        "quantity": "1.25",
+        "unit": "GLN",
+        "rows": [{"description": "Filtro QA"}, {"description": "Filtro QA"}],
+    }
+    events = [
+        event,
+        dict(event, date="2026-11-05", work_order="OT-2"),
+        dict(event, date="2026-11-07", work_order="OT-3", unit="UN"),
+        dict(event, date="2026-11-08", work_order="AJENA", codes=["B.N"]),
+    ]
+    result = describe_historical_demand(
+        CATALOG["doc_13_table"],
+        events,
+        {"evidence": True, "unit": "GLN", "code": "A.*", "work_order": "OT-*", "query": "FILTRO"},
+    )
+    assert (result["total"], result["sample"], result["priced"], result["unpriced"]) == (2, 2, 0, 0)
+    assert [row["work_order"] for row in result["rows"]] == ["OT-2", "OT-1"]
+    assert result["rows"][0]["quantity"] == 1.25
+    assert result["rows"][0]["source_count"] == 2
+    assert result["rows"][0]["description"] == "Filtro QA"
+
+
+def test_empty_historical_card_retains_zero_counters():
+    result = describe_historical_demand(CATALOG["doc_12_historical"], [], {})
+    assert (result["total"], result["sample"], result["priced"], result["unpriced"]) == (0, 0, 0, 0)
+
+
+def test_additional_needs_distinguish_empty_filter_from_unknown_quantity(demand_records):
+    card = CATALOG["doc_12_historical"]
+    missing = describe_historical_demand(card, demand_records, {"code": "ausente"})
+    unknown = describe_historical_demand(card, demand_records, {"code": "C.N"})
+    assert (missing["sample"], missing["value"]) == (0, 0)
+    assert (unknown["sample"], unknown["value"]) == (1, None)
+
+
+def test_product_cost_breakdown_keeps_description_code_and_partial_price_status(demand_records):
+    products = describe_historical_demand(CATALOG["doc_12_total"], demand_records, {})
+    assert {r["code"]: r["price_status"] for r in products["rows"]} == {
+        "A.N": "Conocido",
+        "B.N": "Parcial",
+        "C.N": "Parcial",
+        "D.N": "Parcial",
+    }
+    cost = describe_historical_demand(CATALOG["doc_12_cost"], demand_records, {"code": "A.N"})
+    assert cost["rows"] == [
+        {
+            "label": "Filtro motor · A.N",
+            "value": 18,
+            "series": [
+                {"label": "Preventivo", "value": 12},
+                {"label": "Histórico adicional", "value": 6},
+            ],
+        }
+    ]
+
+
+def test_unresolved_priced_demand_is_partial_and_preserves_preventive_cost(demand_records):
+    need = dict(
+        demand_records[2], total_quantity="1", additional_quantity=None, state="Por resolver"
+    )
+    result = describe_historical_demand(CATALOG["doc_12_waterfall"], [demand_records[0], need], {})
+    assert (result["value"], result["priced"], result["unpriced"]) == (12, 1, 0)
+    assert result["rows"] == [
+        {"label": "Preventivo conocido", "value": 12},
+        {"label": "Histórico adicional conocido", "value": None},
+    ]
+    assert result["warnings"][0].startswith("Costo conocido parcial")
+    assert result["warnings"][1].startswith("1 necesidades")
+
+    unpriced = dict(need, unit_price=None, state="Resuelta")
+    result = describe_historical_demand(
+        CATALOG["doc_12_waterfall"], [demand_records[0], unpriced], {}
+    )
+    assert (result["value"], result["priced"], result["unpriced"]) == (None, 0, 1)
+    assert len(result["warnings"]) == 1
+    assert result["warnings"][0].startswith("Costo conocido parcial")
+
+
+def test_insufficient_rate_warning_precedes_the_pending_need(demand_records):
+    result = describe_historical_demand(CATALOG["doc_13_rate"], demand_records, {"code": "B.N"})
+    assert (result["value"], result["sample"]) == (None, 1)
+    assert result["warnings"][0].startswith("Respaldo insuficiente")
+    assert result["warnings"][1].startswith("1 necesidades")
+    assert result["warnings"][2].startswith("Hay cohortes con respaldo insuficiente")
+
+
+def test_product_unit_and_backing_unit_keep_different_filters(demand_records):
+    demand_records[0]["unit"] = "L"
+    demand_records[2].update(
+        unit="GLN",
+        source_unit="L",
+        selection_evidence=dict(demand_records[2]["selection_evidence"], unit="GALÓN"),
+    )
+    demands = describe_historical_demand(
+        CATALOG["doc_12_total"], demand_records, {"unit": "GLN", "origin": "padron"}
+    )
+    assert [(row["code"], row["unit"]) for row in demands["rows"]] == [("A.N", "GLN")]
+    attached = describe_historical_demand(
+        CATALOG["doc_13_product"], demand_records, {"unit": "GLN"}
+    )
+    assert [row["code"] for row in attached["rows"]] == ["A.N"]
+    assert attached["rows"][0]["source_unit"] == "GALÓN"
+    support = describe_historical_demand(
+        CATALOG["doc_13_events"], demand_records, {"unit": "L", "query": "FILTRO"}
+    )
+    assert (support["value"], support["sample"]) == (6, 1)
