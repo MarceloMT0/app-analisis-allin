@@ -1,6 +1,7 @@
 import hashlib
 import json
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 from allin_api.routes import interventions
@@ -10,9 +11,11 @@ from allin_persistence import (
     DerivedPreventiveStatus,
     ImportedOdometerReading,
     ImportedSourceRow,
+    ImportedVehicle,
 )
-from allin_persistence.interventions import ComponentIntervention
+from allin_persistence.interventions import ComponentCampaign, ComponentIntervention
 from sqlalchemy import event, func, select
+from sqlalchemy.orm import Session
 from test_compatibility_api import db as db
 from test_compatibility_api import request
 
@@ -38,6 +41,16 @@ def test_options_label_active_products_and_revalidate_retired_selection(db):
         )
     response = request("GET", BASE + "/opciones")
     assert response.status_code == 200, response.text
+    with factory() as session:
+        vehicles = session.scalars(
+            select(ImportedVehicle)
+            .where(ImportedVehicle.batch_id == batch)
+            .order_by(ImportedVehicle.padron)
+        ).all()
+    assert vehicles
+    assert response.json()["vehicles"] == [
+        dict(padron=row.padron, family=row.family) for row in vehicles
+    ]
     scope = next(
         row
         for row in response.json()["components"]
@@ -64,6 +77,13 @@ def test_options_label_active_products_and_revalidate_retired_selection(db):
         rejected = request("POST", path, json=body)
         assert rejected.status_code == 422, rejected.text
         assert "retirado" in rejected.json()["detail"]
+    incorrect_code = request(
+        "POST",
+        BASE + "/campanas",
+        json={"name": "Código ajeno", "items": [{**work, "code": "AJENO"}]},
+    )
+    assert incorrect_code.status_code == 422, incorrect_code.text
+    assert "corresponde al catálogo" in incorrect_code.json()["detail"]
     with factory() as session:
         after = tuple(
             session.scalar(select(func.count()).select_from(model))
@@ -121,11 +141,17 @@ def test_work_history_filters_before_paging_and_reads_detail_without_writes(db):
     first = request("GET", BASE, params=params)
     assert first.status_code == 200, first.text
     assert first.json()["total"] == 32
-    assert len(first.json()["items"]) == 25
+    assert len(first.json()["items"]) == 25 and first.json()["has_more"]
     second = request("GET", BASE, params={**params, "offset": 25}).json()
     assert len(second["items"]) == 7 and not second["has_more"]
     assert not ({r["id"] for r in first.json()["items"]} & {r["id"] for r in second["items"]})
     assert request("GET", BASE, params={**params, "system": ""}).json()["total"] == 1
+    exact = request("GET", BASE, params={**params, "system": "", "limit": 1}).json()
+    assert len(exact["items"]) == 1 and not exact["has_more"]
+    one_date = request("GET", BASE, params={"date_from": "2026-10-01", "status": "voided"})
+    assert one_date.status_code == 200, one_date.text
+    assert one_date.json()["total"] == 1 and not one_date.json()["items"][0]["is_active"]
+    assert request("GET", BASE, params={"query": "*inexistente*"}).json()["total"] == 0
     assert request("GET", BASE, params={"query": "*revision*QA*"}).json()["total"] == 34
     detail = request("GET", BASE + "/registros/" + original["id"])
     assert detail.status_code == 200 and detail.json()["version"] == 1
@@ -280,7 +306,7 @@ def setup(factory, batch):
         session.commit()
 
 
-def test_campaign_execution_defaults_idempotence_and_audited_cancellation(db):
+def test_campaign_execution_defaults_idempotence_and_audited_cancellation(db, monkeypatch):
     factory, _, batch = db
     setup(factory, batch)
     with factory() as session:
@@ -332,8 +358,16 @@ def test_campaign_execution_defaults_idempotence_and_audited_cancellation(db):
         },
     )
     assert campaign.status_code == 201, campaign.text
+    path = f"{BASE}/campanas/{campaign.json()['id']}"
     assert campaign.json()["items"][0]["quantity"] == 6
     assert campaign.json()["items"][1]["quantity"] == 1
+    empty = request("GET", BASE + "/campanas/lista").json()["items"][0]
+    assert (empty["bus_total"], empty["active_records"], empty["last_performed_on"]) == (0, 0, None)
+    assert (
+        request("GET", BASE + "/campanas/lista", params={"query": "*inexistente*"}).json()["total"]
+        == 0
+    )
+    assert request("GET", path + "/buses").json()["total"] == 0
     body = {
         "request_id": str(uuid4()),
         "campaign_id": campaign.json()["id"],
@@ -342,6 +376,8 @@ def test_campaign_execution_defaults_idempotence_and_audited_cancellation(db):
             {"padron": p, "performed_on": "2026-10-01", "odometer_km": 10000} for p in ["1", "2"]
         ],
     }
+    for invalid in ({"campaign_id": str(uuid4())}, {"campaign_version": 2}):
+        assert request("POST", BASE, json={**body, **invalid}).status_code == 409
     publication_queries = []
 
     def record_query(connection, cursor, statement, parameters, context, executemany):
@@ -357,6 +393,7 @@ def test_campaign_execution_defaults_idempotence_and_audited_cancellation(db):
     assert saved.status_code == 201, saved.text
     assert len(publication_queries) == 1
     rows = saved.json()["items"]
+    assert saved.json()["already_saved"] is False
     assert [r["life_km"] for r in rows] == [7500, 10000, 15000, 10000]
     assert [r["quantity"] for r in rows] == [6, 1, 6, 1]
     assert sorted(r["quantity"] for r in request("GET", BASE).json()["items"]) == [1, 1, 6, 6]
@@ -364,6 +401,15 @@ def test_campaign_execution_defaults_idempotence_and_audited_cancellation(db):
     assert repeated.json()["already_saved"]
     assert request("POST", BASE, json={**body, "notes": "changed"}).status_code == 409
     identity = rows[0]["id"]
+    locked = []
+    original_get = Session.get
+
+    def get(session, model, key, **kwargs):
+        if model in (ComponentIntervention, ComponentCampaign) and kwargs.get("with_for_update"):
+            locked.append(model)
+        return original_get(session, model, key, **kwargs)
+
+    monkeypatch.setattr(Session, "get", get)
     assert (
         request(
             "POST",
@@ -379,6 +425,13 @@ def test_campaign_execution_defaults_idempotence_and_audited_cancellation(db):
     )
     assert cancelled.status_code == 200, cancelled.text
     assert not cancelled.json()["is_active"]
+    assert cancelled.json()["version"] == 2
+    assert ComponentIntervention in locked
+    buses = request("GET", path + "/buses", params={"limit": 1}).json()
+    assert buses["total"] == 2 and len(buses["items"]) == 1
+    assert buses["items"][0]["padron"] == "1"
+    assert buses["items"][0]["active_records"] == 1
+    assert buses["items"][0]["components_with_record"] == 1
     with factory() as session:
         assert session.scalar(select(func.count()).select_from(ComponentIntervention)) == 4
         assert (
@@ -392,11 +445,16 @@ def test_campaign_execution_defaults_idempotence_and_audited_cancellation(db):
     assert (
         request(
             "PUT",
-            BASE + "/campanas/" + campaign.json()["id"],
+            path,
             json={"name": "QA", "expected_version": 2, "items": [ITEM]},
         ).status_code
         == 409
     )
+    updated = request(
+        "PUT", path, json={"name": "QA corregida", "expected_version": 1, "items": [ITEM]}
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["version"] == 2 and ComponentCampaign in locked
 
 
 def test_execution_is_atomic_and_requires_known_life(db):
@@ -433,6 +491,88 @@ def test_execution_is_atomic_and_requires_known_life(db):
     assert request("POST", BASE, json=body).json()["already_saved"]
     body["items"][0]["quantity"] = 6
     assert request("POST", BASE, json=body).status_code == 409
+
+
+def test_execution_accepts_today_and_exactly_two_thousand_note_characters(db):
+    factory, _, batch = db
+    setup(factory, batch)
+    today = date.today()
+    item = {**ITEM, "notes": "x" * 999}
+    body = {
+        "request_id": str(uuid4()),
+        "notes": "y" * 1000,
+        "items": [item],
+        "vehicles": [{"padron": "1", "performed_on": today.isoformat(), "odometer_km": 10000}],
+    }
+    for changes in (
+        {
+            "vehicles": [
+                {**body["vehicles"][0], "performed_on": (today + timedelta(days=1)).isoformat()}
+            ]
+        },
+        {"items": [{**item, "notes": "x" * 1000}]},
+    ):
+        assert request("POST", BASE, json={**body, **changes}).status_code == 422
+    saved = request("POST", BASE, json=body)
+    assert saved.status_code == 201, saved.text
+    assert saved.json()["items"][0]["notes"] == body["notes"] + "\n" + item["notes"]
+
+
+def test_frequency_preview_prefers_exact_operational_or_plan_evidence(db, monkeypatch):
+    selected = ("ACEITE MOTOR", "MOTOR")
+    plan = SimpleNamespace(
+        effective_component=selected[0],
+        effective_system=selected[1],
+        plan_usages=[
+            SimpleNamespace(family="QA", frequency_km=15000, activity_types=("CAMBIO",)),
+            SimpleNamespace(family="QA", frequency_km=8000, activity_types=("INSPECCIÓN",)),
+            SimpleNamespace(family="OTRA", frequency_km=12000, activity_types=("CAMBIO",)),
+        ],
+    )
+    catalog = {
+        "OIL15": plan,
+        "OIL10": SimpleNamespace(
+            **{
+                **vars(plan),
+                "plan_usages": [
+                    SimpleNamespace(family="QA", frequency_km=10000, activity_types=("CAMBIO",))
+                ],
+            }
+        ),
+        "OTHER": SimpleNamespace(**{**vars(plan), "effective_component": "AJENO"}),
+    }
+    technical = {"1": {"fields": {"family": {"value": "QA"}}}}
+    current = {("1", "OIL15"): (24000, "Excepción técnica")}
+    sheet = {
+        "components": [
+            {
+                "component": selected[0],
+                "system": selected[1],
+                "progress": {
+                    "frequency_km": 20000,
+                    "evidence": {"codes": ["OIL15", "OTHER", "ARCHIVADO"]},
+                },
+            }
+        ]
+    }
+    monkeypatch.setattr(
+        interventions,
+        "_frequency_context",
+        lambda *args: (None, catalog, technical, current, {"1": sheet}),
+    )
+    path = BASE + "/frecuencias"
+    params = {"component": selected[0], "system": selected[1], "padron": "1"}
+    without_code = request("GET", path, params=params)
+    assert without_code.status_code == 200, without_code.text
+    assert without_code.json()["items"][0]["new_km"] == 24000
+    current.clear()
+    assert request("GET", path, params=params).json()["items"][0]["new_km"] == 20000
+    explicit = request("GET", path, params={**params, "code": "OIL15"})
+    assert explicit.status_code == 200, explicit.text
+    assert explicit.json()["items"][0]["new_km"] == 15000
+    empty = request("GET", path, params={**params, "component": ""})
+    assert empty.status_code == 422, empty.text
+    assert empty.json()["detail"][0]["loc"] == ["query", "component"]
 
 
 def test_quantity_rejects_invalid_counts_without_saving(db):
