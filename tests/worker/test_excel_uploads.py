@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 from collections import defaultdict
 from datetime import UTC, date, datetime
+from uuid import UUID
 
 import httpx
 import pytest
@@ -569,6 +570,31 @@ def test_identical_upload_is_noop(env):
     with factory() as session:
         assert session.scalar(select(func.count()).select_from(ImportBatch)) == 1
         assert session.scalar(select(func.count()).select_from(CalculationRun)) == 1
+
+
+def test_excel_review_accepts_the_same_published_batch_chosen_by_the_api_when_dates_tie(env):
+    root, url, factory, original_id, _ = env
+    preferred = UUID(int=0)
+    with factory.begin() as session:
+        original = session.get(ImportBatch, original_id)
+        session.add(
+            ImportBatch(
+                id=preferred,
+                batch_key="same-publication-time",
+                source_path=original.source_path,
+                status="published",
+                source_created_at=original.source_created_at,
+                published_at=original.published_at,
+                manifest=original.manifest,
+            )
+        )
+
+    job_id = _upload(env)
+    assert request("GET", f"/{job_id}").json()["base_batch_id"] == str(preferred)
+    assert excel_imports.process_next_excel_import(url, root) is True
+    job = request("GET", f"/{job_id}").json()
+    assert job["status"] == "unchanged", job["error_message"]
+    assert job["report"]["base_batch_key"] == "same-publication-time"
 
 
 @pytest.mark.parametrize("value", [None, "NaN", "infinity", "pendiente"])

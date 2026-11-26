@@ -17,6 +17,7 @@ from allin_persistence import (
     ImportedOdometerReading,
     ImportedSourceRow,
 )
+from allin_persistence.publications import latest_batch_statement
 from sqlalchemy import func, select, update
 
 from allin_worker.calculate_preventivos import calculate_preventivos, worker_resources
@@ -27,12 +28,7 @@ logger = logging.getLogger("allin.worker.performance")
 
 
 def _latest_id(session):
-    return session.scalar(
-        select(ImportBatch.id)
-        .where(ImportBatch.status == "published")
-        .order_by(ImportBatch.published_at.desc())
-        .limit(1)
-    )
+    return session.scalar(latest_batch_statement().with_only_columns(ImportBatch.id))
 
 
 def _inherit_review_sources(session, base, selected_files, folder):

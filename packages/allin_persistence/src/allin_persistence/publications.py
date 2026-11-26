@@ -15,13 +15,17 @@ def published_run(session: Session, identity: UUID, *kinds: str) -> CalculationR
     return run if run.calculation_type in kinds else None
 
 
-def latest_batch(session: Session) -> ImportBatch | None:
-    return session.scalar(
+def latest_batch_statement():
+    return (
         select(ImportBatch)
         .where(ImportBatch.status == "published")
         .order_by(ImportBatch.published_at.desc().nulls_last(), ImportBatch.id)
         .limit(1)
     )
+
+
+def latest_batch(session: Session) -> ImportBatch | None:
+    return session.scalar(latest_batch_statement())
 
 
 def latest_run_statement(kind: str, batch_id: UUID | None = None):
