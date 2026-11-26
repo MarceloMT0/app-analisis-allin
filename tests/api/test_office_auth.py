@@ -347,6 +347,31 @@ def test_invalid_password_locks_the_account_at_the_fifth_failure(office, office_
         assert auth.utc(reader.locked_until) == office_clock + timedelta(minutes=15)
 
 
+@pytest.mark.parametrize("active, locked", [(False, False), (True, True)])
+def test_office_rejects_correct_password_for_unavailable_account(
+    office, office_clock, active, locked
+):
+    app, factory, _ = office
+    with factory.begin() as session:
+        reader = session.scalar(select(LocalAccount).where(LocalAccount.username == "reader"))
+        reader.active = active
+        reader.locked_until = office_clock + timedelta(minutes=1) if locked else None
+
+    async def check():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="https://office:8443"
+        ) as client:
+            response = await client.post(
+                "/auth/login",
+                headers={"Origin": "https://office:8443"},
+                json={"username": "reader", "password": "LongPassword1234"},
+            )
+            assert response.status_code == 401
+            assert "set-cookie" not in response.headers
+
+    asyncio.run(check())
+
+
 def test_office_ui_and_api_have_distinct_cache_policies(office, monkeypatch):
     app, _, _ = office
 
