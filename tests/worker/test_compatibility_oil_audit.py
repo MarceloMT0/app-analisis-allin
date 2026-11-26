@@ -28,6 +28,17 @@ def test_oil_seed_preview_is_read_only_and_apply_preserves_existing_rules(db, mo
     monkeypatch.setattr(Session, "refresh", observe)
     assert worker.organize_seeded_oils(url, apply=True) == {"proposals": [], "applied": []}
     assert not locked_actors
+    with factory.begin() as session:
+        oil15 = next(
+            row
+            for row in session.scalars(
+                select(ImportedSourceRow).where(
+                    ImportedSourceRow.batch_id == batch, ImportedSourceRow.source_alias == "Maestro"
+                )
+            )
+            if row.payload["Codigo Producto"] == "OIL15"
+        )
+        oil15.payload = {**oil15.payload, "Descripcion ERP": "ACEITE MOTOR SAE 15 W-40"}
     preview = worker.seed_oils(url)
     assert not preview["applied"]
     assert {proposal["code"]: proposal["grade"] for proposal in preview["proposals"]} == {

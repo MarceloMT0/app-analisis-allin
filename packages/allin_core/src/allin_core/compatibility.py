@@ -186,14 +186,15 @@ def evaluate(profile: dict, policy: dict | None, exclusions: list, conflict: str
 
 def oil_grade(descriptions: list[str]) -> str | None:
     """Only the two authorized grades; mixed or other grades stay unresolved."""
+    multigrade = r"\d{1,2}\s*W\s*[-–]?\s*\d{2}(?!\d)"
     grades = {
         re.sub(r"[\s\-–]", "", match.group()).upper()
         for description in descriptions
-        for match in re.finditer(r"(?<!\d)\d{1,2}\s*W\s*[-–]?\s*\d{2}(?!\d)", description, re.I)
+        for match in re.finditer(rf"(?<!\d){multigrade}", description, re.I)
     }
     grades.update(
         "SAE" + match.group(1)
         for description in descriptions
-        for match in re.finditer(r"\bSAE\s*(\d{2})(?![\dW])", description, re.I)
+        for match in re.finditer(rf"\bSAE\s*(?!{multigrade})(\d{{2}})(?![\dW])", description, re.I)
     )
     return next(iter(grades)) if len(grades) == 1 and grades <= {"10W40", "15W40"} else None

@@ -1,5 +1,11 @@
 import pytest
-from allin_core.compatibility import branches_result, evaluate, oil_grade, source_profile
+from allin_core.compatibility import (
+    branches_result,
+    evaluate,
+    oil_grade,
+    resolve_variant,
+    source_profile,
+)
 
 
 def field(value=None, state="known"):
@@ -53,8 +59,11 @@ def test_multiple_conditions_and_values_are_explicit():
 def test_exclusion_conflict_and_undefined_precedence():
     exclusion = [[{"attribute": "fuel", "values": ["ELECTRICO"]}]]
     assert evaluate({"fuel": field("ELECTRICO")}, None, exclusion)["state"] == "not_applicable"
-    assert evaluate({}, None, [], "Código reclasificado")["state"] == "conflict"
-    assert evaluate({}, None, [])["state"] == "undefined"
+    conflict = evaluate({}, None, [], "Código reclasificado")
+    assert (conflict["state"], conflict["reason"]) == ("conflict", "Código reclasificado")
+    undefined = evaluate({}, None, [])
+    assert undefined["state"] == "undefined"
+    assert undefined["inherit_variant"] is False
 
 
 def test_conflicts_preserve_condition_evidence_and_follow_branch_precedence():
@@ -85,6 +94,8 @@ def test_conflicts_preserve_condition_evidence_and_follow_branch_precedence():
         ("ACEITE 15W40", "15W40"),
         ("aceite 10w-40", "10W40"),
         ("15 W - 40", "15W40"),
+        ("ACEITE SAE 15 W-40", "15W40"),
+        ("Aceite SAE 10 W – 40", "10W40"),
         ("10W-30-50", None),
         ("115W40", None),
         ("15W400", None),
@@ -97,6 +108,8 @@ def test_oil_recognition(text, grade):
 
 def test_contradictory_descriptions():
     assert oil_grade(["ACEITE 15W40", "ACEITE 10W40"]) is None
+    assert oil_grade(["ACEITE 15W40", "ACEITE SAE 30"]) is None
+    assert oil_grade(["ACEITE SAE 15 W-40", "ACEITE SAE 10 W – 40"]) is None
 
 
 def test_source_profile_retains_imported_value_and_attribute_level_override():
@@ -116,5 +129,31 @@ def test_source_profile_retains_imported_value_and_attribute_level_override():
     assert engine["corrected"] and not engine["differs_from_excel"]
     assert profile["fuel"]["value"] is None and profile["fuel"]["differs_from_excel"]
     assert profile["chassis"]["value"] == "U12" and not profile["chassis"]["corrected"]
+    assert profile["chassis"]["differs_from_excel"] is False
     assert profile["gearbox_model"]["state"] == "unknown"
     assert profile["padron"]["value"] == "500"
+
+
+@pytest.mark.parametrize(
+    "policy_active, variant_active, expected",
+    [(True, True, True), (True, False, False), (False, True, False), (True, None, False)],
+)
+def test_inherited_compatibility_requires_an_active_policy_and_active_variant(
+    policy_active, variant_active, expected
+):
+    own = [[{"attribute": "engine_make", "values": ["FPT"]}]]
+    inherited = [[{"attribute": "engine_make", "values": ["CUMMINS"]}]]
+    policy = {"active": policy_active, "alternatives": own, "inherit_variant": True}
+    variant = (
+        {"name": "QA", "version": 2, "active": variant_active, "alternatives": inherited}
+        if variant_active is not None
+        else None
+    )
+    resolved = resolve_variant(policy, variant)
+    assert resolved["active"] is expected
+    assert resolved["own_alternatives"] == own
+    assert resolved["alternatives"] == (inherited if variant else [])
+    profile = {"engine_make": field("CUMMINS")}
+    result = evaluate(profile, resolved, [])
+    assert result["state"] == ("compatible" if expected else "undefined")
+    assert result["inherit_variant"] is True
