@@ -1,12 +1,18 @@
 import importlib.util
 import json
 import struct
+import sys
 import zipfile
+from base64 import urlsafe_b64decode
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import UUID
 
+import allin_imports
 import pytest
+from allin_api import config
+from allin_imports import captures
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -128,6 +134,165 @@ def test_office_bundle_rejects_links_even_within_the_backup_folder(tmp_path, mon
 
     with pytest.raises(ValueError, match="Ruta de respaldo no permitida"):
         office.verify_bundle(folder)
+
+
+def test_office_export_writes_a_checksum_and_preserves_private_files(tmp_path, monkeypatch):
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    (staging / "database.dump").write_bytes(b"fixture dump")
+    shared = tmp_path / "shared"
+    (shared / "pki").mkdir(parents=True)
+    (shared / "pki" / "example").write_bytes(b"fixture certificate")
+    destination = tmp_path / "export.zip"
+    calls = []
+    monkeypatch.setattr(office, "pg_run", lambda *args: calls.append(args))
+
+    manifest = office._write_export(
+        "fixture", tmp_path, staging, destination, shared, {"counts": {}}
+    )
+
+    with zipfile.ZipFile(destination) as archive:
+        assert set(archive.namelist()) == {
+            "database.dump",
+            "shared/pki/example",
+            "data-manifest.json",
+        }
+        assert json.loads(archive.read("data-manifest.json")) == manifest
+        assert all(item.compress_type == zipfile.ZIP_STORED for item in archive.infolist())
+    assert manifest["format"] == 1
+    assert manifest["counts"] == {}
+    assert manifest["files"]["shared/pki/example"] == office.digest(shared / "pki" / "example")
+    assert (tmp_path / "export.zip.sha256").read_text("ascii") == office.digest(destination)
+    assert calls == [(tmp_path, "pg_restore", "fixture", "--list", staging / "database.dump")]
+
+
+def test_office_copies_published_sources_and_pending_imports(tmp_path, monkeypatch):
+    sources = tmp_path / "runtime-sources"
+    published = sources / "published"
+    published.mkdir(parents=True)
+    (published / "manifest.json").write_text("fixture manifest", encoding="utf-8")
+    pending_id = UUID(int=42)
+    pending = sources / f"import-{pending_id}"
+    pending.mkdir()
+    (pending / "payload").write_bytes(b"pending input")
+    export = tmp_path / "export"
+    verified = []
+    monkeypatch.setattr(allin_imports, "load_and_verify_batch_manifest", verified.append)
+    monkeypatch.setattr(
+        config, "get_settings", lambda: SimpleNamespace(allin_source_batch_root=sources)
+    )
+    row = SimpleNamespace(id=UUID(int=17), batch_key="published", source_path=str(published))
+    database = SimpleNamespace(
+        execute=lambda _: [row], scalars=lambda _: [pending_id, UUID(int=43)]
+    )
+
+    recorded, waiting = office._copy_import_sources(database, export)
+
+    assert recorded == [{"id": str(row.id), "batch_key": "published", "path": "sources/published"}]
+    assert waiting == [pending.name]
+    assert verified == [published, export / "sources" / "published"]
+    assert (export / "sources" / "published" / "manifest.json").read_text() == "fixture manifest"
+    assert (export / "sources" / pending.name / "payload").read_bytes() == b"pending input"
+
+
+def test_office_copies_capture_with_verified_identity_and_checksum(tmp_path):
+    source = tmp_path / "packet"
+    source.mkdir()
+    payload = source / "stock.xlsx"
+    payload.write_bytes(b"synthetic snapshot")
+    record = captures.CaptureManifest(
+        source="stock",
+        target_day=date(2025, 1, 2),
+        captured_at="2025-01-02T09:00:00Z",
+        receipt_id="synthetic receipt",
+        file_name=payload.name,
+        sha256=office.digest(payload),
+        size_bytes=payload.stat().st_size,
+        row_count=1,
+        evidence={},
+    )
+    rows = [(record.identity, source, record.model_dump(mode="json"))]
+    db = SimpleNamespace(execute=lambda _: rows)
+
+    folder = tmp_path / "export"
+    office._copy_capture_packets(db, folder)
+
+    packet = folder / "shared" / "bridge" / "inbox" / record.identity
+    assert (packet / payload.name).read_bytes() == payload.read_bytes()
+    restored = captures.CaptureManifest.model_validate_json((packet / "capture.json").read_bytes())
+    assert restored == record
+    payload.write_bytes(b"damaged source")
+    with pytest.raises(ValueError, match="captura referenciada fue alterada"):
+        office._copy_capture_packets(db, folder)
+
+
+def test_office_recovers_bridge_and_private_files_into_fresh_destinations(tmp_path):
+    extracted = tmp_path / "archive"
+    shared = extracted / "shared"
+    packet = shared / "bridge" / "inbox" / "capture-id"
+    packet.mkdir(parents=True)
+    (packet / "capture.json").write_text("{}", encoding="utf-8")
+    (shared / "bridge" / "config.json").write_text(
+        '{"shared_root":"old","keep":true}', encoding="utf-8-sig"
+    )
+    for name in ("config", "pki"):
+        (shared / name).mkdir()
+        (shared / name / "sample").write_text(name, encoding="utf-8")
+    recovered = tmp_path / "recovered"
+    calls = []
+
+    def execute(statement, params=None):
+        if params is None:
+            return [("capture-row", "capture-id")]
+        calls.append((str(statement), params))
+
+    database = SimpleNamespace(execute=execute)
+    office._restore_bridge(database, extracted, recovered)
+    office._restore_private_folders(extracted, recovered)
+
+    bridge = recovered / "bridge"
+    assert calls == [
+        (
+            "UPDATE source_captures SET packet_path=:path WHERE id=:id",
+            {"id": "capture-row", "path": str(bridge / "inbox" / "capture-id")},
+        )
+    ]
+    assert json.loads((bridge / "config.json").read_text("utf-8")) == {
+        "shared_root": str(bridge),
+        "keep": True,
+    }
+    assert (recovered / "pki" / "sample").read_text("utf-8") == "pki"
+    assert (recovered / "recovery-config" / "sample").read_text("utf-8") == "config"
+    with pytest.raises(ValueError, match="bandeja de recuperacion no esta vacia"):
+        office._restore_bridge(database, extracted, recovered)
+    with pytest.raises(ValueError, match="destino privado de recuperacion no esta vacio"):
+        office._restore_private_folders(extracted, recovered)
+
+
+def test_office_cli_initializes_and_reimports_the_same_recovery_key(tmp_path, monkeypatch):
+    root = tmp_path / "install"
+    shared_config = root / "shared" / "config"
+    shared_config.mkdir(parents=True)
+    (shared_config / "backup.json").write_text(
+        json.dumps({"onedrive_restricted_folder": str(tmp_path / "external")}), encoding="utf-8"
+    )
+    recovery = tmp_path / "recovery-key"
+    monkeypatch.setattr(config, "get_settings", lambda: SimpleNamespace())
+    request = ["--root", str(root), "--pg-bin", str(tmp_path), "--recovery-file", str(recovery)]
+    monkeypatch.setattr(sys, "argv", ["office_data", "key-init", *request])
+
+    office.main()
+
+    protected = shared_config / "backup-key.dpapi"
+    key = urlsafe_b64decode(recovery.read_bytes())
+    assert len(key) == 32
+    assert office.protect(protected.read_bytes(), decrypt=True) == key
+    with pytest.raises(ValueError, match="archivo de recuperacion ya existe"):
+        office.main()
+    protected.unlink()
+    monkeypatch.setattr(sys, "argv", ["office_data", "key-import", *request])
+    office.main()
+    assert office.protect(protected.read_bytes(), decrypt=True) == key
 
 
 def test_office_restore_keeps_pending_inputs_and_rebases_published_batch(tmp_path):
