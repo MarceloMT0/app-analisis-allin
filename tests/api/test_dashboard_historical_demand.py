@@ -11,7 +11,16 @@ from test_compatibility_api import request
 BASE = "/analisis/panel/elemento"
 
 
-def publish(factory, identity, *, count=65, quantity="0.2", backing_unit="UN", partial=False):
+def publish(
+    factory,
+    identity,
+    *,
+    count=65,
+    quantity="0.2",
+    backing_unit="UN",
+    partial=False,
+    alternate=False,
+):
     support = dict(
         kind="support",
         support_id="A",
@@ -119,6 +128,16 @@ def publish(factory, identity, *, count=65, quantity="0.2", backing_unit="UN", p
             for i in range(6)
         ],
     )
+    if alternate:
+        other = {"support_id": "B", "component": "OTRO FILTRO", "system": "MOTOR"}
+        product["rows"].extend(
+            (
+                {**support, **other},
+                {**exposures[0], **other},
+                {**needs[0], **other, "padron": "1"},
+            )
+        )
+        product["events"].append({**product["events"][0], **other, "work_order": "AJENA"})
     for row in product["rows"]:
         if row["kind"] in ("support", "exposure"):
             row["unit"] = backing_unit
@@ -244,7 +263,7 @@ def test_evidence_reads_only_effective_window_events_and_preserves_repaired_code
 def test_target_bus_filter_keeps_whole_family_backing_including_zero_event_buses(db):
     factory, _, batch = db
     identity = seed(factory, batch, 1)
-    publish(factory, identity)
+    publish(factory, identity, alternate=True)
     common = dict(calculation_id=str(identity), padron="0")
     events = request("GET", BASE, params={**common, "card": "doc_13_events"}).json()
     assert events["value"] == 6
@@ -254,6 +273,7 @@ def test_target_bus_filter_keeps_whole_family_backing_including_zero_event_buses
         "GET", BASE, params={**common, "card": "doc_13_table", "evidence": True}
     ).json()
     assert evidence["total"] == 6
+    assert all(row["work_order"] != "AJENA" for row in evidence["rows"])
     targets = request("GET", BASE, params={**common, "card": "doc_13_associations"}).json()
     assert targets["total"] == 1 and targets["rows"][0]["padron"] == "0"
 
@@ -269,3 +289,19 @@ def test_backing_unit_and_selected_product_unit_remain_explicitly_different(db):
     assert target["rows"][0]["unit"] == "GLN"
     wrong = request("GET", BASE, params={**common, "card": "doc_12_total", "unit": "L"}).json()
     assert not wrong["rows"]
+    explicit_empty = request(
+        "GET", BASE, params={**common, "card": "doc_12_total", "unit": "GLN", "system": ""}
+    ).json()
+    assert explicit_empty["rows"] == target["rows"]
+    wrong_system = request(
+        "GET",
+        BASE,
+        params={
+            "calculation_id": str(identity),
+            "family": "F",
+            "card": "doc_12_total",
+            "unit": "GLN",
+            "system": "MOTOR",
+        },
+    ).json()
+    assert wrong_system["rows"] == []

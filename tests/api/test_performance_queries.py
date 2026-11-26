@@ -14,13 +14,74 @@ from allin_persistence.performance_models import (
     CalculationProductReference,
     ErpDescriptionSummary,
     PhaseArtifact,
+    PublishedQueryData,
     RecalculationTrigger,
 )
 from allin_persistence.published_queries import prepare_publication
 from allin_worker.phase_cache import CachedPhases, canonical, decode
 from sqlalchemy import func, select
+from test_analysis_outputs import seed as seed_analysis
 from test_compatibility_api import db as db
 from test_compatibility_api import request
+
+
+def test_panel_sorts_and_filters_the_pinned_projection_with_an_inclusive_cutoff(db):
+    factory, _, batch = db
+    source, pinned, other = [seed_analysis(factory, batch, 0) for _ in range(3)]
+    with factory.begin() as session:
+        session.add(
+            CalculationProductReference(
+                calculation_run_id=pinned,
+                product="projection_queries",
+                source_run_id=source,
+                signature="test-projection",
+            )
+        )
+        session.add(
+            PublishedQueryData(
+                calculation_run_id=source,
+                kind="projection-summary",
+                identity="",
+                payload={"cutoff_date": "2026-10-01"},
+            )
+        )
+        for identity, kind, padron, day, issues in (
+            (source, "projection-vehicle", "2", "2026-10-31", ["Fecha provisional"]),
+            (source, "projection-vehicle", "1", "2026-11-01", []),
+            (source, "projection-need", "3", "2026-10-01", []),
+            (other, "projection-vehicle", "1", "2026-09-01", []),
+        ):
+            session.add(
+                PublishedQueryData(
+                    calculation_run_id=identity,
+                    kind=kind,
+                    identity=padron,
+                    payload={"projected_date": day, "issues": issues},
+                )
+            )
+
+    path = "/preventivos/panel"
+    params = {"calculation_id": str(pinned), "sort": "projected_date_asc", "limit": 2}
+    ordered = request("GET", path, params=params)
+    assert ordered.status_code == 200, ordered.text
+    rows = ordered.json()["items"]
+    assert [(row["padron"], row["projected_date"]) for row in rows] == [
+        ("2", "2026-10-31"),
+        ("1", "2026-11-01"),
+    ]
+    assert rows[0]["projection_issues"] == ["Fecha provisional"]
+    assert rows[1]["projection_issues"] == []
+    inclusive = request("GET", path, params={**params, "period_days": 30})
+    assert inclusive.status_code == 200, inclusive.text
+    assert inclusive.json()["total"] == 1
+    assert [row["padron"] for row in inclusive.json()["items"]] == ["2"]
+    assert request("GET", path, params={**params, "period_days": 45}).status_code == 422
+    no_match = request("GET", path, params={**params, "query": "*inexistente*"}).json()
+    assert no_match["total"] == 0 and no_match["items"] == []
+    missing = request(
+        "GET", path, params={**params, "calculation_id": str(other), "period_days": 30}
+    )
+    assert missing.status_code == 503, missing.text
 
 
 def test_erp_summary_matches_core_and_preserves_raw_descriptions(db):
