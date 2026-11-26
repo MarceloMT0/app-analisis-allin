@@ -6,6 +6,7 @@ import { ModuleHome } from './ModuleHome';
 import { ViewIcon } from './Visuals';
 import { Empty, Modal } from './ui';
 import { type resolveRoute, updateDetailQuery } from './navigation';
+import { partsDetailPath, partsIndexLocation } from './fleetPartsLocation';
 
 const VehicleDetail = lazy(() =>
   import('./VehicleDetail').then((module) => ({ default: module.VehicleDetail })),
@@ -202,13 +203,7 @@ export function AppWorkspace({
   onSaved: SaveNotice;
 }) {
   if (route.home) return <ModuleHome />;
-  if (!route.valid) {
-    return (
-      <Empty title="Página no encontrada">
-        <a href="/app">Volver a Inicio</a>
-      </Empty>
-    );
-  }
+  if (!route.valid) return <WorkspaceNotFound path={path} params={route.actualParams} />;
   return (
     <>
       {showWorkspaceHeading(route, path) && <WorkspaceHeading route={route} title={title} />}
@@ -223,6 +218,21 @@ export function AppWorkspace({
         />
       </div>
     </>
+  );
+}
+
+function WorkspaceNotFound({ path, params }: { path: string; params: URLSearchParams }) {
+  if (path === partsDetailPath) {
+    return (
+      <Empty title="Selecciona un componente para ver sus buses.">
+        <a href={partsIndexLocation(params.toString())}>Volver a Estado de piezas</a>
+      </Empty>
+    );
+  }
+  return (
+    <Empty title="Página no encontrada">
+      <a href="/app">Volver a Inicio</a>
+    </Empty>
   );
 }
 

@@ -824,6 +824,21 @@ test('Estado de piezas recovers a failed read without sending writes', async ({ 
   expect(writes).toHaveLength(0);
 });
 
+test('Estado de piezas can return to the list from a detail URL without a component', async ({
+  page,
+}) => {
+  const { calls } = await partsFixture(page);
+  await page.goto('/app/flota/estado-piezas/detalle?entity_system=MOTOR');
+  await expect(page.getByText('Selecciona un componente para ver sus buses.')).toBeVisible({
+    timeout: 3000,
+  });
+  expect(calls.some((value) => new URL(value).pathname === '/api/ficha/componentes/detalle')).toBe(
+    false,
+  );
+  await page.getByRole('link', { name: 'Volver a Estado de piezas', exact: true }).click();
+  await expect(page.getByRole('list', { name: 'Componentes de Estado de piezas' })).toBeVisible();
+});
+
 test('Estado de piezas can recover an out-of-range direct page', async ({ page }) => {
   await partsFixture(page);
   await page.goto('/app/flota/estado-piezas?offset=999&partsCalculation=' + partsRun);
