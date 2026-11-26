@@ -339,8 +339,8 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
   const actions = useSessionActions();
   const bar = useSessionHeight(Boolean(query.data?.enabled));
   if (query.isPending) return <main className="office-login">Conectando con appAllin…</main>;
-  if (!query.data || query.isError)
-    return <LoginPrompt login={actions.login} error={actions.error || query.error?.message} />;
+  if (query.isError)
+    return <LoginPrompt login={actions.login} error={actions.error || query.error.message} />;
   if (!query.data.enabled) return children;
   return (
     <>

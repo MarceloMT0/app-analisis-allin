@@ -31,6 +31,24 @@ test('exige acceso y muestra el perfil de consulta', async ({ page }) => {
   );
 });
 
+test('la oficina muestra el error del último intento de ingresar', async ({ page }) => {
+  await page.route('**/auth/me', (route) =>
+    route.fulfill({ status: 401, json: { detail: 'Inicia sesión' } }),
+  );
+  await page.route('**/auth/login', (route) =>
+    route.fulfill({ status: 403, json: { detail: 'Acceso rechazado' } }),
+  );
+  await page.goto('/app');
+  await expect(page.getByText('Inicia sesión con tu cuenta.')).toBeVisible();
+  await page.getByLabel('Usuario', { exact: true }).fill('qa-denied');
+  await page.getByLabel('Contraseña', { exact: true }).fill('synthetic-password');
+  await page.getByRole('button', { name: 'Ingresar', exact: true }).click();
+  await expect(
+    page.getByText('No se pudo completar el acceso. Inténtalo más tarde.'),
+  ).toBeVisible();
+  await expect(page.getByLabel('Sesión de oficina')).toHaveCount(0);
+});
+
 test('la oficina informa un cambio de contraseña rechazado y mantiene el formulario', async ({
   page,
 }) => {
@@ -100,7 +118,11 @@ test('la oficina verifica la ejecución después de un reintento confirmado', as
   await page.route('**/auth/me', (route) =>
     route.fulfill({ json: { enabled: true, role: 'admin', username: 'QA', csrf_token: 'qa' } }),
   );
-  await page.route('**/system/sources', (route) => route.fulfill({ json: [] }));
+  await page.route('**/system/sources', (route) =>
+    route.fulfill({
+      json: [{ source: 'stock', status: 'stored', last_success_day: '2026-11-25' }],
+    }),
+  );
   await page.route('**/system/ingestions', (route) => {
     reads++;
     return route.fulfill({
@@ -123,6 +145,8 @@ test('la oficina verifica la ejecución después de un reintento confirmado', as
   });
   await page.goto('/app');
   const toolbar = page.getByLabel('Sesión de oficina');
+  await expect(toolbar.getByText('Stock: 2026-11-25 · Almacenado')).toHaveCount(1);
+  expect(reads).toBe(0);
   await toolbar.getByText('Actualización de datos', { exact: true }).click();
   const retry = toolbar.getByRole('button', { name: 'Reintentar carga' });
   await expect(retry).toBeEnabled();
