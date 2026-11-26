@@ -27,7 +27,12 @@ test('catalog writes keep the difference between a new value and a versioned ali
   await page.route('**/ficha/catalogo-tecnico**', (route) => {
     const request = route.request();
     if (request.method() === 'GET') return route.fulfill({ json: catalog });
-    writes.push({ path: new URL(request.url()).pathname, body: request.postDataJSON() });
+    const path = new URL(request.url()).pathname;
+    const body = request.postDataJSON();
+    writes.push({ path, body });
+    if (path.endsWith('/alias') && body.expected_version !== catalog.aliases[0].version) {
+      return route.fulfill({ status: 409, json: { detail: 'La versión cambió.' } });
+    }
     return route.fulfill({ json: { id: 'recorded' } });
   });
   await page.goto('/app/catalogo/tecnicos');
@@ -50,18 +55,20 @@ test('catalog writes keep the difference between a new value and a versioned ali
   await expect(target.getByRole('option', { name: 'FPT' })).toHaveCount(0);
   await attribute.selectOption('engine_make');
   await target.selectOption('known-engine');
-  await label.fill('alias existente');
+  await label.fill('alias    existente');
   await save.click();
+  await expect
+    .poll(() => writes[1])
+    .toEqual({
+      path: '/ficha/catalogo-tecnico/alias',
+      body: {
+        attribute: 'engine_make',
+        label: 'alias    existente',
+        value_id: 'known-engine',
+        expected_version: 3,
+      },
+    });
   await expect(label).toHaveValue('');
-  expect(writes[1]).toEqual({
-    path: '/ficha/catalogo-tecnico/alias',
-    body: {
-      attribute: 'engine_make',
-      label: 'alias existente',
-      value_id: 'known-engine',
-      expected_version: 3,
-    },
-  });
 });
 
 const component = 'ACEITE MOTOR';

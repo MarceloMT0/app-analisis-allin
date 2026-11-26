@@ -482,8 +482,14 @@ function storeCatalogEntry(
   if (!target) {
     return appApi('/ficha/catalogo-tecnico', { method: 'POST', body: JSON.stringify(entry) });
   }
+  // Match the server's split/join normalization when looking up the current version.
+  const normalizedLabel = label
+    .split(/[\p{White_Space}\u001c-\u001f]+/u)
+    .filter(Boolean)
+    .join(' ')
+    .toUpperCase();
   const previous = catalog.aliases.find(
-    (alias) => alias.attribute === attribute && alias.label === label.trim().toUpperCase(),
+    (alias) => alias.attribute === attribute && alias.label === normalizedLabel,
   );
   return appApi('/ficha/catalogo-tecnico/alias', {
     method: 'POST',
