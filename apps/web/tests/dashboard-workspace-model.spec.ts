@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { initial } from '../src/analysisDashboardLayout';
 import {
+  activeDashboardFilters,
   dashboardContainerChange,
   dashboardDates,
   dashboardMetricKey,
@@ -70,6 +71,15 @@ test('local filter edits reset only extended pages, and card replacement does no
   expect(() => dashboardContainerChange(initial, {}, {}, null, 'outputs', false)).toThrow(
     /ya está visible/,
   );
+});
+
+test('the active filter count distinguishes one selected value from empty fields', () => {
+  expect(activeDashboardFilters((id) => (id === 'outputs' ? { system: '' } : {}))).toBe(0);
+  expect(activeDashboardFilters((id) => (id === 'outputs' ? { system: undefined } : {}))).toBe(0);
+  expect(activeDashboardFilters((id) => (id === 'outputs' ? { system: 'MOTOR' } : {}))).toBe(1);
+  expect(
+    activeDashboardFilters((id) => (id === 'repeated' ? { caseTypes: ['REPEATED'] } : {})),
+  ).toBe(1);
 });
 
 test('legacy readers keep exact empty fields and monthly links clip the active period', () => {
