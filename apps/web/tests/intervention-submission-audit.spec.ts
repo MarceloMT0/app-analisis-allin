@@ -29,6 +29,14 @@ test('a work form declines a second submit event after an uncertain write', asyn
   await form.getByRole('option', { name: /QA-001/ }).click();
   await form.getByRole('combobox', { name: 'Componente controlado', exact: true }).click();
   await form.getByRole('option', { name: /FILTRO QA/ }).click();
+  await form.getByRole('button', { name: 'Añadir bus', exact: true }).click();
+  await form.getByRole('button', { name: 'Quitar padrón', exact: true }).last().click();
+  await expect(form.getByRole('combobox', { name: 'Padrón', exact: true })).toContainText('QA-001');
+  await form.getByRole('button', { name: 'Añadir componente', exact: true }).click();
+  await form.getByRole('button', { name: 'Quitar componente', exact: true }).last().click();
+  await expect(
+    form.getByRole('combobox', { name: 'Componente controlado', exact: true }),
+  ).toContainText('FILTRO QA');
   await expect(form.getByLabel('Kilometraje al intervenir')).toHaveValue('15000');
   const submit = form.getByRole('button', { name: 'Registrar trabajo', exact: true });
   await submit.click();

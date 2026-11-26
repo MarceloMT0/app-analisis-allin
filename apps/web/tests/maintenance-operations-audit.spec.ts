@@ -18,11 +18,7 @@ async function openRegistration(page: Page) {
   return page.getByRole('dialog', { name: 'Registrar mantenimiento' });
 }
 
-test('MP registration uses the default plan response and submits the selected plan rows', async ({
-  page,
-}) => {
-  const reads: (string | null)[] = [];
-  const writes: unknown[] = [];
+async function mockOperationPlan(page: Page, reads: (string | null)[] = []) {
   await page.route('**/preventivos/padrones/QA-001/plan-mantenimiento*', (route) => {
     const mp = new URL(route.request().url()).searchParams.get('maintenance_type');
     reads.push(mp);
@@ -55,6 +51,14 @@ test('MP registration uses the default plan response and submits the selected pl
     };
     return route.fulfill({ json: response });
   });
+}
+
+test('MP registration uses the default plan response and submits the selected plan rows', async ({
+  page,
+}) => {
+  const reads: (string | null)[] = [];
+  const writes: unknown[] = [];
+  await mockOperationPlan(page, reads);
   await page.route('**/preventivos/mantenimientos', (route) => {
     expect(route.request().method()).toBe('POST');
     writes.push(route.request().postDataJSON());
@@ -101,4 +105,33 @@ test('MP registration reports a failed plan read without retries or an enabled s
   await expect(dialog.getByRole('alert')).toContainText('Plan temporalmente no disponible.');
   await expect(dialog.getByRole('button', { name: 'Guardar y confirmar MP' })).toBeDisabled();
   expect(reads).toBe(1);
+});
+
+test('MP registration rejects a second form submit after an uncertain write', async ({ page }) => {
+  await mockOperationPlan(page);
+  let writes = 0;
+  await page.route('**/preventivos/mantenimientos', (route) => {
+    writes++;
+    return route.fulfill({ status: 503, json: { detail: 'Resultado incierto.' } });
+  });
+  const dialog = await openRegistration(page);
+  const save = dialog.getByRole('button', { name: 'Guardar y confirmar MP' });
+  await dialog.getByLabel('Padrón', { exact: true }).fill('QA-001');
+  await expect(dialog.getByRole('heading', { name: 'Ejecución del MP2' })).toBeVisible();
+  await dialog.getByLabel('Orden de trabajo').fill('OT-QA');
+  await save.click();
+  await expect(dialog.getByRole('alert')).toContainText('Resultado incierto');
+  await expect(save).toBeDisabled();
+  const duplicate = page
+    .waitForRequest(
+      (request) => request.method() === 'POST' && request.url().endsWith('/mantenimientos'),
+      { timeout: 750 },
+    )
+    .then(
+      () => true,
+      () => false,
+    );
+  await dialog.locator('form').evaluate((element: HTMLFormElement) => element.requestSubmit());
+  expect(await duplicate).toBe(false);
+  expect(writes).toBe(1);
 });
