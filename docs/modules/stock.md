@@ -29,6 +29,11 @@ El MP conocido se conserva cuando falta adicional histórico. Se distingue deman
 parcial y faltante mínimo conocido, y nunca se declara cobertura completa con una
 estimación adicional desconocida. El redondeo de piezas ocurre una vez por grupo.
 Los costos son referenciales conocidos y solo usan una base de precio verificable.
+Desde `stock-coverage-v4`, los precios del mismo código y unidad se comparan por
+su valor decimal exacto. Grafías como 50 y 50,0 permiten publicar el costo si
+todas las necesidades aportan el mismo precio finito. Un precio cero sigue siendo
+conocido. La huella nueva separa las coberturas recalculadas de las publicaciones
+anteriores.
 
 Se preparan productos por horizonte y alcance Todos/depósito/depósito-sector,
 posiciones originales, necesidades e incidencias, y compatibilidad por bus de las

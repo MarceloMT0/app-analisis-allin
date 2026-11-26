@@ -9,7 +9,7 @@ from allin_core.identifiers import normalize_identifier
 from allin_core.projection import _convert_quantity
 from allin_core.sites import SITE_WAREHOUSES, warehouse_in_site
 
-VERSION = "stock-coverage-v3-sites"
+VERSION = "stock-coverage-v4"
 REASONS = {
     "duplicate": "Varias filas identifican la misma posición de stock.",
     "negative": "Cantidad negativa en el reporte de stock.",
@@ -180,10 +180,11 @@ def _demand_state(stock, missing, issues, partial):
 
 
 def _agreement_price(rows):
-    prices = {str(row["unit_price"]) for row in rows if row.get("unit_price") is not None}
-    if len(prices) == 1 and all(row.get("unit_price") is not None for row in rows):
-        return amount(next(iter(prices)))
-    return None
+    prices = iter(dict.fromkeys(str(row.get("unit_price")) for row in rows))
+    first = amount(next(prices, None))
+    if first is None:
+        return None
+    return first if all(amount(price) == first for price in prices) else None
 
 
 def _amount_text(value):

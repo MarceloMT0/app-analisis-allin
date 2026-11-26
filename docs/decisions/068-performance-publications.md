@@ -545,6 +545,17 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   pruebas comparan la cobertura para sedes asignadas, sin mapeo y «Sin sede».
   Ver [pruebas de Stock](../../tests/core/test_stock.py).
 
+- **Precios de referencia de Stock (2026-11-26).** Cada grupo recorre sus
+  necesidades una vez y normaliza cada grafía de precio distinta con el
+  conversor decimal compartido. El costo se publica cuando todas representan el
+  mismo precio finito. La verificación con 240 grupos de 250 necesidades y
+  nueve repeticiones alternadas dio 7,94 a 5,37 ms para grafías iguales y
+  7,42 a 5,73 ms con precio ausente. Con grafías distintas del mismo valor,
+  pasó de 3,69 a 6,14 ms y recuperó el costo en los 240 grupos. Los precios
+  distintos conservaron el resultado pendiente con 3,66 a 5,55 ms. Una prueba
+  de publicación conjunta de histórico y MP suplementario confirmó el costo
+  conocido y la demanda parcial. Ver [prueba del worker](../../tests/worker/test_stock_publication_audit.py).
+
 - **Sondeo de oficina.** El sincronizador une la captura con el trabajo y solo
   lee los registros que necesitan actualizarse. Con 22 capturas sintéticas,
   23 consultas y 22 capturas materializadas pasaron a una consulta y dos

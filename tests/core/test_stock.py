@@ -248,3 +248,152 @@ def test_site_pool_keeps_global_demand_and_isolates_other_depot_issues():
     assert no_depots["stock"] == "0" and no_depots["shortage"] == "10"
     unassigned = build_scope(rows, [need()], {"kind": "all"}, "@site:__none__")["coverage"][0]
     assert unassigned["state"] == "review"
+
+
+def test_stock_positions_preserve_erp_labels_and_exact_location_attributes():
+    raw = position(6)
+    raw["payload"].update(
+        {
+            "Descripción": "FILTRO QA",
+            "Unidad": "UND",
+            "Depósito": "D001",
+            "Sector": "02",
+            "Serie": "SERIE A",
+            "Atributo": "ATRIBUTO B",
+        }
+    )
+    (normalized,) = normalize_positions([raw], {})
+    assert {
+        name: normalized[name]
+        for name in (
+            "description",
+            "source_unit",
+            "warehouse",
+            "sector",
+            "series",
+            "attribute",
+            "active",
+        )
+    } == {
+        "description": "FILTRO QA",
+        "source_unit": "UND",
+        "warehouse": "D001",
+        "sector": "02",
+        "series": "SERIE A",
+        "attribute": "ATRIBUTO B",
+        "active": False,
+    }
+    assert normalized["raw"] == raw["payload"]
+
+
+@pytest.mark.parametrize(
+    "kind, warehouse, sector, expected",
+    [
+        ("warehouse", "D001", "1", "6"),
+        ("warehouse", "D001", "2", "3"),
+        ("warehouse", "D008", "", None),
+        ("warehouse", "@site:COGORNO", "1", "6"),
+        ("warehouse", "@site:BERLIN", "", None),
+        ("warehouse", "", "", None),
+        ("partial", "D001", "1", None),
+    ],
+)
+def test_complete_warehouse_capture_only_certifies_its_exact_location(
+    kind, warehouse, sector, expected
+):
+    rows = normalize_positions(
+        [
+            position(6, warehouse="D001"),
+            position(3, warehouse="D001", sector="2"),
+            position(8, warehouse="D008"),
+        ],
+        {},
+    )
+    (result,) = build_scope(rows, [need()], {"kind": kind, "warehouse": "D001"}, warehouse, sector)[
+        "coverage"
+    ]
+    assert result["stock"] == expected
+    assert result["state"] == ("unknown" if expected is None else "shortage")
+
+
+def test_invalid_demand_keeps_its_diagnostic_and_price_requires_all_rows_to_agree():
+    needs = [
+        dict(need(-1), reason="Fuente incompleta"),
+        need(code=""),
+        need(unit=""),
+        need(4),
+        dict(need(4), unit_price=None),
+    ]
+    result = build_scope([], needs, {"kind": "all"})
+    assert [row["reason"] for row in result["review"]] == [
+        "Fuente incompleta",
+        "Necesidad sin código o cantidad resueltos.",
+        "Necesidad sin código o cantidad resueltos.",
+    ]
+    (row,) = result["coverage"]
+    assert row["prepare"] == "8" and row["shortage_cost"] is None
+
+
+@pytest.mark.parametrize(
+    "prices, expected",
+    [
+        (("50", "50.0"), Decimal(100)),
+        (("0", "0.0"), Decimal(0)),
+        (("50", "50.000001"), None),
+        (("0", None), None),
+        (("Infinity", "Infinity"), None),
+        (("NaN", "0"), None),
+    ],
+)
+def test_shortage_cost_uses_agreement_of_exact_finite_prices(prices, expected):
+    needs = [dict(need(1), unit_price=price) for price in prices]
+    (row,) = build_scope([], needs, {"kind": "all"})["coverage"]
+    assert row["shortage"] == "2"
+    cost = row["shortage_cost"]
+    assert (Decimal(cost) if cost is not None else None) == expected
+
+
+def test_alternatives_require_positive_stock_and_a_current_compatible_code():
+    active = {"is_active": True, "status": "correct", "effective_component": "C"}
+    alternatives = {
+        "P.N": active,
+        "VALID.R": dict(active, status="corrected"),
+        "INACTIVE.N": dict(active, is_active=False),
+        "CONFLICT.N": dict(active, status="conflict"),
+        "WRONG-SYSTEM.N": active,
+        "WITHOUT-RULE.R": active,
+        "ZERO.R": active,
+        "NEGATIVE.N": active,
+    }
+    quantities = {"ZERO.R": 0, "NEGATIVE.N": -1}
+    positions = normalize_positions(
+        [
+            position(quantities.get(code, 2), code=code, row_number=i)
+            for i, code in enumerate(alternatives, start=1)
+        ],
+        alternatives,
+    )
+    needs = [need()]
+    coverage = build_scope(positions, needs, {"kind": "all"})["coverage"]
+    policies = [
+        {
+            "code": code,
+            "component": "C",
+            "system": "FRENOS" if code == "WRONG-SYSTEM.N" else "",
+            "active": True,
+            "alternatives": [[{"attribute": "padron", "values": ["805"]}]],
+        }
+        for code in alternatives
+        if code != "WITHOUT-RULE.R"
+    ]
+    profile = {"805": {"fields": {"padron": {"state": "known", "value_id": "805"}}}}
+    complete = compatible_alternatives(
+        coverage, positions, needs, alternatives, policies, profile, True
+    )
+    assert [(row["code"], row["stock"], row["compatible_buses"]) for row in complete] == [
+        ("VALID.R", "2", ["805"]),
+    ]
+    partial = compatible_alternatives(
+        coverage, positions, needs, alternatives, policies, profile, False
+    )
+    assert partial == []

@@ -112,6 +112,69 @@ def test_stock_publishes_supplemental_needs_at_each_cutoff_and_keeps_known_costs
         assert sites == {**expected_sites, MISSING_SITE: "Sin sede asignada"}
 
 
+def test_stock_publishes_cost_when_historical_and_supplemental_prices_are_equal(db):
+    factory, _, batch = db
+    _, snapshot_id, preventive_id = seed_stock(factory, batch, count=0)
+    cutoff = date(2026, 10, 28)
+    with factory.begin() as session:
+        source = session.get(CalculationInputSnapshot, preventive_id)
+        identity = {"code": "P.N", "unit": "UN", "component": "FILTRO", "system": "MOTOR"}
+        session.add_all(
+            [
+                PublishedQueryData(
+                    calculation_run_id=preventive_id,
+                    kind="historical-demand-row",
+                    identity="historial",
+                    payload={
+                        **identity,
+                        "kind": "need",
+                        "horizon": 30,
+                        "total_quantity": "2",
+                        "additional_quantity": "1",
+                        "unit_price": "50",
+                        "preventive_needs": [],
+                    },
+                ),
+                PublishedQueryData(
+                    calculation_run_id=preventive_id,
+                    kind="projection-need",
+                    identity="suplementaria",
+                    payload={
+                        **identity,
+                        "need_id": "suplementaria",
+                        "quantity": 3,
+                        "estimated_cost": 150,
+                        "projected_date": cutoff.isoformat(),
+                    },
+                ),
+            ]
+        )
+        session.flush()
+        stock.publish_coverage_inputs(
+            session,
+            session.get(CalculationRun, preventive_id),
+            cutoff,
+            source.payload["projection_selection_inputs"],
+        )
+        session.flush()
+        run = stock.prepare_stock(session, snapshot_id, preventive_id)
+        prefix = f"030|{stock_scope_key('', '')}|"
+        product = (
+            session.scalars(
+                select(PublishedQueryData).where(
+                    PublishedQueryData.calculation_run_id == run,
+                    PublishedQueryData.kind == "stock-product",
+                    PublishedQueryData.identity.startswith(prefix),
+                )
+            )
+            .one()
+            .payload
+        )
+        assert product["shortage"] == "5"
+        assert product["partial"] is True
+        assert product["shortage_cost"] == "250"
+
+
 def test_stock_metadata_keeps_the_capture_offset_when_converting_to_office_time():
     cutoff = date(2026, 10, 28)
     snapshot = SimpleNamespace(
