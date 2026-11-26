@@ -3,10 +3,18 @@ from threading import Event, Lock
 from uuid import uuid4
 
 from allin_api.routes import components
-from allin_persistence import CompatibilitySubject, ComponentWorkspaceSettings, ImportedSourceRow
+from allin_persistence import (
+    Actor,
+    AuditEvent,
+    CompatibilitySubject,
+    ComponentWorkspaceSettings,
+    ImportedSourceRow,
+)
 from allin_persistence.compatibility import profiles
+from allin_persistence.erp_summary import prepare_erp
 from allin_persistence.performance_models import DomainRevision
 from sqlalchemy import event, select
+from sqlalchemy.orm import Session
 from test_compatibility_api import db as db
 from test_compatibility_api import request
 from test_component_workspace import change
@@ -269,7 +277,7 @@ def test_grouped_catalog_rejects_a_build_if_the_revision_changes_mid_read(db, mo
     assert _grouped_catalog()["batch_key"] == "QA"
 
 
-def test_catalog_combines_exact_dimensions_and_erp_search_before_paging(db):
+def test_catalog_combines_exact_dimensions_and_erp_search_before_paging(db, monkeypatch):
     factory, _, batch = db
     entries = [
         ("QA-101.N", "FILTRO QA", "MOTOR", "FAMILIA A"),
@@ -322,9 +330,29 @@ def test_catalog_combines_exact_dimensions_and_erp_search_before_paging(db):
                     "Codigo Producto": " qa-101.n ",
                     "Descripcion": "Consumible azul profundo",
                     "Fecha Movimiento": "2026-11-01",
+                    "Orden Mantenimiento": "OT-QA",
+                    "Padron": "1",
+                    "Cantidad": 1,
                 },
             )
         )
+        for index, (code, component) in enumerate(
+            [("QA-106.N", ""), ("QA-107.N", "FILTRO QA"), ("QA-107.N", "BOMBA QA")], 300
+        ):
+            session.add(
+                ImportedSourceRow(
+                    batch_id=batch,
+                    source_alias="Maestro",
+                    source_row_number=index,
+                    payload={
+                        "Codigo Producto": code,
+                        "Descripcion ERP": "Referencia por clasificar",
+                        "Componente Controlado": component,
+                        "Sistema": "MOTOR" if component else "",
+                        "Activo en Ficha": "SI",
+                    },
+                )
+            )
 
     def listing(**params):
         response = request("GET", "/preventivos/componentes", params=params)
@@ -350,7 +378,58 @@ def test_catalog_combines_exact_dimensions_and_erp_search_before_paging(db):
     assert listing(**{**filters, "component": ["FILTRO QA", "BOMBA QA"]})["total"] == 3
     by_evidence = listing(**{**filters, "query": "*azul*profundo*"})
     assert [item["code"] for item in by_evidence["items"]] == ["QA-101.N"]
+    assert by_evidence["items"][0]["erp_description"] == "Consumible azul profundo"
     assert set(first["component_systems"]["FILTRO QA"]) == {"FRENO", "MOTOR"}
+    with factory.begin() as session:
+        assert prepare_erp(session, batch)
+    assert listing(**{**filters, "query": "*azul*profundo*"})["items"] == by_evidence["items"]
+    catalog = listing(activity="all")
+    observable = {"pending", "conflict", "unclassified"}
+    assert catalog["review_total"] == sum(item["status"] in observable for item in catalog["items"])
+    assert catalog["conflict_total"] >= 1
+    assert catalog["unclassified_total"] >= 1
+    invalid_limit = request("GET", "/preventivos/componentes", params={"limit": 0})
+    assert invalid_limit.status_code == 422
+
+    refresh = Session.refresh
+    actor_locks = []
+
+    def observe_actor_lock(session, instance, *args, **kwargs):
+        if isinstance(instance, Actor) and "with_for_update" in kwargs:
+            actor_locks.append(kwargs["with_for_update"])
+        return refresh(session, instance, *args, **kwargs)
+
+    monkeypatch.setattr(Session, "refresh", observe_actor_lock)
+    state_path = "/preventivos/componentes/QA-104.N/estado"
+    current = request("PATCH", state_path, json={"active": True})
+    assert current.status_code == 200
+    outdated = request("PATCH", state_path, json={"active": False, "expected_version": 1})
+    assert outdated.status_code == 409
+    disabled = request("PATCH", state_path, json={"active": False, "reason": " Captura QA "})
+    assert disabled.status_code == 200, disabled.text
+    assert listing(query="QA-104.N")["total"] == 0
+    assert listing(query="QA-104.N", activity="inactive")["total"] == 1
+    assert listing(query="QA-104.N", activity="all")["total"] == 1
+    duplicate = request("PATCH", state_path, json={"active": False, "expected_version": 1})
+    assert duplicate.status_code == 200
+    enabled = request("PATCH", state_path, json={"active": True, "expected_version": 1})
+    assert enabled.status_code == 200
+    assert listing(query="QA-104.N")["total"] == 1
+    assert actor_locks and all(actor_locks)
+    with factory() as session:
+        audit = {
+            event.action: event
+            for event in session.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.entity_type == "component_code_state",
+                    AuditEvent.entity_id == "QA-104.N",
+                )
+            )
+        }
+    assert set(audit) == {"code_deactivated", "code_reactivated"}
+    assert audit["code_deactivated"].previous_values["active"] is True
+    assert audit["code_deactivated"].new_values["reason"] == "Captura QA"
+    assert audit["code_reactivated"].new_values["version"] == 2
 
 
 def test_mp_activity_cannot_create_catalog_observations_or_change_classification(db):
