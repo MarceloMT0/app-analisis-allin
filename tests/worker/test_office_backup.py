@@ -4,6 +4,7 @@ import struct
 import sys
 import zipfile
 from base64 import urlsafe_b64decode
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -140,12 +141,18 @@ def test_office_export_writes_a_checksum_and_preserves_private_files(tmp_path, m
     staging = tmp_path / "staging"
     staging.mkdir()
     (staging / "database.dump").write_bytes(b"fixture dump")
+    staged_bridge = staging / "shared" / "bridge"
+    staged_bridge.mkdir(parents=True)
+    (staged_bridge / "capture").write_bytes(b"staged capture")
     shared = tmp_path / "shared"
+    (shared / "bridge").mkdir(parents=True)
+    (shared / "bridge" / "example").write_bytes(b"shared bridge")
     (shared / "pki").mkdir(parents=True)
     (shared / "pki" / "example").write_bytes(b"fixture certificate")
     destination = tmp_path / "export.zip"
     calls = []
     monkeypatch.setattr(office, "pg_run", lambda *args: calls.append(args))
+    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 64)
 
     manifest = office._write_export(
         "fixture", tmp_path, staging, destination, shared, {"counts": {}}
@@ -154,6 +161,8 @@ def test_office_export_writes_a_checksum_and_preserves_private_files(tmp_path, m
     with zipfile.ZipFile(destination) as archive:
         assert set(archive.namelist()) == {
             "database.dump",
+            "shared/bridge/capture",
+            "shared/bridge/example",
             "shared/pki/example",
             "data-manifest.json",
         }
@@ -239,6 +248,8 @@ def test_office_recovers_bridge_and_private_files_into_fresh_destinations(tmp_pa
         (shared / name).mkdir()
         (shared / name / "sample").write_text(name, encoding="utf-8")
     recovered = tmp_path / "recovered"
+    for name in ("bridge", "pki", "recovery-config"):
+        (recovered / name).mkdir(parents=True)
     calls = []
 
     def execute(statement, params=None):
@@ -289,10 +300,146 @@ def test_office_cli_initializes_and_reimports_the_same_recovery_key(tmp_path, mo
     assert office.protect(protected.read_bytes(), decrypt=True) == key
     with pytest.raises(ValueError, match="archivo de recuperacion ya existe"):
         office.main()
+    encrypted = tmp_path / "fixture.aibenc"
+    source = tmp_path / "plain"
+    source.write_bytes(b"sample data")
+    office.encrypt(source, encrypted, key)
+    monkeypatch.setattr(sys, "argv", ["office_data", "decrypt", *request, "--file", str(encrypted)])
+    office.main()
+    recovered = encrypted.with_suffix(".recovered.zip")
+    assert recovered.read_bytes() == source.read_bytes()
+    assert recovered.with_suffix(".zip.sha256").read_text("ascii") == office.digest(source)
     protected.unlink()
     monkeypatch.setattr(sys, "argv", ["office_data", "key-import", *request])
     office.main()
     assert office.protect(protected.read_bytes(), decrypt=True) == key
+
+
+@pytest.mark.parametrize("command", ["export", "restore", "backup"])
+def test_office_cli_routes_data_commands(command, tmp_path, monkeypatch, capsys):
+    root = tmp_path / "install"
+    directory = tmp_path / "pg-bin"
+    archive = tmp_path / "data.zip"
+    settings = SimpleNamespace(database_url="fixture-url", allin_source_batch_root=root / "sources")
+    monkeypatch.setattr(config, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "office_data",
+            command,
+            "--root",
+            str(root),
+            "--pg-bin",
+            str(directory),
+            "--file",
+            str(archive),
+        ],
+    )
+    calls = []
+
+    def record(handler):
+        def invoked(*args):
+            calls.append((handler, args))
+            return {"completed": handler}
+
+        return invoked
+
+    monkeypatch.setattr(office, "export_data", record("export"))
+    monkeypatch.setattr(office, "restore_data", record("restore"))
+    monkeypatch.setattr(office, "backup", record("backup"))
+
+    office.main()
+
+    expected = {
+        "export": ("fixture-url", directory, archive),
+        "restore": ("fixture-url", directory, archive, root / "sources", root / "shared"),
+        "backup": (root, directory, "fixture-url", "daily"),
+    }
+    assert calls == [(command, expected[command])]
+    if command == "backup":
+        assert json.loads(capsys.readouterr().out) == {"completed": "backup"}
+
+
+def test_office_postgres_process_uses_a_private_environment_and_checked_output(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("ALLIN_SYNTHETIC_ENV", "retained")
+    calls = []
+
+    def run(args, *, env, stdout, stderr):
+        calls.append(args)
+        assert env["ALLIN_SYNTHETIC_ENV"] == "retained"
+        assert env["PGHOST"] == "localhost"
+        assert env["PGPORT"] == "5432"
+        assert env["PGDATABASE"] == "sample"
+        assert env["PGUSER"] == "backup"
+        assert env["PGPASSWORD"] == ""
+        assert env["PGCONNECT_TIMEOUT"] == "10"
+        assert stdout is not stderr
+        stdout.write(b"sample listing")
+        return SimpleNamespace(returncode=0 if len(calls) == 1 else 8)
+
+    monkeypatch.setattr(office.subprocess, "run", run)
+    url = "postgresql://backup@localhost/sample"
+    dump = tmp_path / "database.dump"
+
+    assert office.pg_run(tmp_path, "pg_restore", url, "--list", dump) == b"sample listing"
+    with pytest.raises(RuntimeError, match="pg_restore.*codigo 8"):
+        office.pg_run(tmp_path, "pg_restore", url, "--list", dump)
+    assert calls == [[str(tmp_path / "pg_restore.exe"), "--list", str(dump)]] * 2
+
+
+def test_office_restores_a_fresh_database_and_compares_counts(tmp_path, monkeypatch):
+    source = tmp_path / "dump"
+    source.write_bytes(b"synthetic dump")
+    archive = tmp_path / "office.zip"
+    manifest = {
+        "files": {"database.dump": office.digest(source)},
+        "counts": {"batches": 3},
+        "sources": [],
+    }
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.write(source, "database.dump")
+        bundle.writestr("data-manifest.json", json.dumps(manifest))
+    root = tmp_path / "sources"
+    happened = []
+
+    def pg_restore(bin_dir, command, url, *arguments):
+        assert bin_dir == tmp_path
+        assert command == "pg_restore"
+        assert arguments[:-1] == (
+            "--exit-on-error",
+            "--single-transaction",
+            "--no-owner",
+            "--no-acl",
+            "--dbname",
+            "fixture",
+        )
+        assert arguments[-1].read_bytes() == source.read_bytes()
+        happened.append("restore")
+
+    def scalar(query):
+        assert str(query) == 'SELECT count(*) FROM "batches"'
+        happened.append("counts")
+        return 3
+
+    connection = SimpleNamespace(scalar=scalar)
+    engine = SimpleNamespace(
+        connect=lambda: nullcontext(connection),
+        begin=lambda: nullcontext(connection),
+        dispose=lambda: happened.append("dispose"),
+    )
+    monkeypatch.setattr(office, "create_engine", lambda _: engine)
+    monkeypatch.setattr(office, "inspect", lambda _: SimpleNamespace(get_table_names=list))
+    monkeypatch.setattr(office, "pg_run", pg_restore)
+
+    assert (
+        office.restore_data("postgresql://localhost/fixture", tmp_path, archive, root, tmp_path)
+        == manifest
+    )
+    assert root.is_dir()
+    assert happened == ["restore", "counts", "dispose"]
 
 
 def test_office_restore_keeps_pending_inputs_and_rebases_published_batch(tmp_path):
