@@ -862,7 +862,7 @@ def _active_components_by_code(rows):
         if not is_active(row.get("Activo en Ficha")):
             continue
         code = normalized_code(row.get("Codigo Producto"))
-        component = normalized_component(row.get("Componente Controlado"))
+        component = classified_component(row.get("Componente Controlado"))
         if code and component:
             components[code].add(component)
     return components
