@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from uuid import uuid4
 
 import pytest
@@ -68,6 +69,22 @@ def create_group_consumption():
     return consumption.json()["output_quota_policies"]
 
 
+@contextmanager
+def capture_quota_statements(factory):
+    statements = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        if RepeatedOutputQuotaPolicy.__tablename__ in statement:
+            statements.append(statement.split()[0].upper())
+
+    engine = factory.kw["bind"]
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        yield statements
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+
+
 @pytest.mark.parametrize(
     "mode",
     [
@@ -116,18 +133,8 @@ def test_group_edit_changes_consumption_only_when_the_client_submits_it(db, mode
             }
         ]
 
-    quota_statements = []
-
-    def capture_quota_statements(conn, cursor, statement, parameters, context, executemany):
-        if RepeatedOutputQuotaPolicy.__tablename__ in statement:
-            quota_statements.append(statement.split()[0].upper())
-
-    engine = factory.kw["bind"]
-    event.listen(engine, "before_cursor_execute", capture_quota_statements)
-    try:
+    with capture_quota_statements(factory) as quota_statements:
         result = request("POST", GROUP_EDIT, json=body)
-    finally:
-        event.remove(engine, "before_cursor_execute", capture_quota_statements)
     if mode in {"stale", "item-stale"}:
         assert result.status_code == 409, result.text
         detail = request("GET", GROUP_DETAIL, params={"component": "ACEITE MOTOR"})
@@ -415,10 +422,12 @@ def test_group_rename_preserves_frequency_and_rejects_an_unseen_version(db):
     )
     assert stale.status_code == 409, stale.text
 
-    saved = request("POST", GROUP_EDIT, json=body)
+    with capture_quota_statements(factory) as quota_statements:
+        saved = request("POST", GROUP_EDIT, json=body)
 
     assert saved.status_code == 200, saved.text
     assert saved.json()["frequencies"][0]["frequency_km"] == 16000
+    assert quota_statements == ["SELECT", "SELECT"]
     with factory() as session:
         rows = {row.component: row for row in session.scalars(select(ComponentFrequencyOverride))}
         assert set(rows) == {"ACEITE MOTOR", "LUBRICACIÓN"}
