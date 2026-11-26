@@ -440,3 +440,44 @@ def test_policy_write_preserves_exact_assignment_and_shared_exclusions(db):
         assert updated["exclusions"] == exclusions
         assert updated["alternatives"] == []
         assert session.scalars(select(CompatibilityPolicy)).one().code == "OIL15"
+
+
+def test_variant_names_are_unique_within_their_subject_and_edits_keep_identity(db):
+    factory, _, batch_id = db
+    with factory() as session:
+        batch = session.get(ImportBatch, batch_id)
+        actor = Actor(id=uuid4(), display_name="QA")
+        foreign_subject = CompatibilitySubject(component="FILTRO", system="MOTOR")
+        session.add_all([actor, foreign_subject])
+        session.flush()
+        foreign = ComponentVariant(
+            subject_id=foreign_subject.id, updated_by=actor.id, name="QA VARIANTE"
+        )
+        session.add(foreign)
+        session.flush()
+        body = {
+            "component": "ACEITE MOTOR",
+            "system": "MOTOR",
+            "name": "QA Variante",
+            "alternatives": [[{"attribute": "padron", "values": ["1"]}]],
+        }
+        saved = save_variant(session, batch, actor, dict(body, assignments=[{"code": "OTHER"}]))
+        identity = UUID(saved["id"])
+        assert saved["name"] == "QA VARIANTE"
+        assert saved["active"] is True
+        edited = save_variant(
+            session, batch, actor, dict(body, expected_version=saved["version"]), identity
+        )
+        assert edited["id"] == saved["id"] and edited["version"] == saved["version"] + 1
+        with pytest.raises(ValueError, match="Ya existe una variante"):
+            save_variant(session, batch, actor, dict(body, name="  qa variante "))
+        with pytest.raises(ValueError, match="Escribe un nombre"):
+            save_variant(session, batch, actor, dict(body, name=" "))
+        for unrelated in (foreign.id, uuid4()):
+            with pytest.raises(ValueError, match="no pertenece al componente"):
+                save_variant(session, batch, actor, body, unrelated)
+
+        assigned = session.scalars(select(CompatibilityPolicy)).one()
+        assert assigned.code == "OTHER"
+        assert assigned.variant_id == identity and assigned.inherit_variant
+        assert len(session.scalars(select(ComponentVariant)).all()) == 2

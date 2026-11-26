@@ -171,11 +171,13 @@ def test_catalog_aliases_apply_only_to_their_own_attribute(db):
     factory, _, _ = db
     with factory() as session:
         engine = TechnicalValue(attribute="engine_make", label="CANÓNICO")
-        session.add(engine)
+        middle = TechnicalValue(attribute="engine_make", label="INTERMEDIO")
+        session.add_all([engine, middle])
         session.flush()
         session.add_all(
             [
-                TechnicalAlias(attribute="engine_make", label="ALIAS QA", value_id=engine.id),
+                TechnicalAlias(attribute="engine_make", label="ALIAS QA", value_id=middle.id),
+                TechnicalAlias(attribute="engine_make", label="INTERMEDIO", value_id=engine.id),
                 TechnicalAlias(attribute="fuel", label="OTRO ATRIBUTO", value_id=engine.id),
             ]
         )
