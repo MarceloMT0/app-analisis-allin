@@ -185,6 +185,15 @@ def projection_demand(
         if period_days != 90:
             raise HTTPException(409, "Esta publicación no contiene demanda separada por período.")
         items = snapshot.payload["demand"]
+        pattern = text_search(query)
+        if not pattern.unrestricted:
+            items = [
+                item
+                for item in items
+                if pattern.matches_fields(
+                    (item["code"], item.get("description"), item["component"])
+                )
+            ]
         return {
             "items": items[offset : offset + limit],
             "total": len(items),
