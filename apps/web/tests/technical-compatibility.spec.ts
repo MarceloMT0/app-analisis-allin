@@ -1021,6 +1021,7 @@ test('Flota protects browser history with a technical draft and replays an appro
 
   await page.goBack();
   const guard = page.getByRole('dialog', { name: 'Cambios sin guardar', exact: true });
+  await expect(guard).toBeVisible();
   await guard.getByRole('button', { name: 'Seguir editando', exact: true }).click();
   await expect(engine).toHaveValue('cummins');
   await expect(technical).toHaveAttribute('aria-selected', 'true');

@@ -100,11 +100,13 @@ test('un reintento de carga sin respuesta pide revisar la ejecución y evita ree
   await page.goto('/app');
   const toolbar = page.getByLabel('Sesión de oficina');
   await toolbar.getByText('Actualización de datos', { exact: true }).click();
-  await toolbar.getByRole('button', { name: 'Reintentar carga' }).click();
+  const retry = toolbar.getByRole('button', { name: 'Reintentar carga' });
+  await expect(retry).toBeEnabled();
+  await retry.click();
   await expect(toolbar.getByRole('alert')).toHaveText(
     'No se pudo confirmar el reintento. Revisa la ejecución antes de intentarlo otra vez.',
   );
-  await expect(toolbar.getByRole('button', { name: 'Reintentar carga' })).toBeEnabled();
+  await expect(retry).toBeEnabled();
   expect(writes).toBe(1);
 });
 
