@@ -86,12 +86,17 @@ test('un reintento de carga sin respuesta pide revisar la ejecución y evita ree
   await expect(toolbar.getByRole('alert')).toHaveText(
     'No se pudo confirmar el reintento. Revisa la ejecución antes de intentarlo otra vez.',
   );
+  await expect(toolbar.getByRole('button', { name: 'Reintentar carga' })).toBeEnabled();
   expect(writes).toBe(1);
 });
 
 test('la oficina verifica la ejecución después de un reintento confirmado', async ({ page }) => {
   let writes = 0;
   let reads = 0;
+  let finishRetry = () => {};
+  const reply = new Promise<void>((resolve) => {
+    finishRetry = resolve;
+  });
   await page.route('**/auth/me', (route) =>
     route.fulfill({ json: { enabled: true, role: 'admin', username: 'QA', csrf_token: 'qa' } }),
   );
@@ -110,9 +115,10 @@ test('la oficina verifica la ejecución después de un reintento confirmado', as
       ],
     });
   });
-  await page.route('**/system/ingestions/qa-review/retry', (route) => {
+  await page.route('**/system/ingestions/qa-review/retry', async (route) => {
     expect(route.request().headers()['x-allin-csrf']).toBe('qa');
     writes++;
+    await reply;
     return route.fulfill({ status: 204 });
   });
   await page.goto('/app');
@@ -123,8 +129,54 @@ test('la oficina verifica la ejecución después de un reintento confirmado', as
   await expect(toolbar.getByText(/Error sintético al leer la fuente/)).toBeVisible();
   const before = reads;
   await retry.click();
+  try {
+    await expect(retry).toBeDisabled();
+    expect(reads).toBe(before);
+  } finally {
+    finishRetry();
+  }
   await expect(retry).toHaveCount(0);
   await expect(toolbar.getByText(/2026-11-25.*Recalculando/)).toBeVisible();
   expect(writes).toBe(1);
   expect(reads).toBe(before + 1);
+});
+
+test('la oficina muestra el rechazo del reintento y permite intentarlo otra vez', async ({
+  page,
+}) => {
+  const faults = [
+    { status: 409, json: { detail: 'La carga cambió de estado.' } },
+    { status: 502, body: 'Respuesta inesperada' },
+  ];
+  let writes = 0;
+  await page.route('**/auth/me', (route) =>
+    route.fulfill({ json: { enabled: true, role: 'admin', username: 'QA', csrf_token: 'qa' } }),
+  );
+  await page.route('**/system/sources', (route) => route.fulfill({ json: [] }));
+  await page.route('**/system/ingestions', (route) =>
+    route.fulfill({
+      json: [
+        {
+          id: 'qa-review',
+          source: 'stock',
+          target_day: '2026-11-25',
+          status: 'review_required',
+          error: null,
+        },
+      ],
+    }),
+  );
+  await page.route('**/system/ingestions/qa-review/retry', (route) =>
+    route.fulfill(faults[writes++]),
+  );
+  await page.goto('/app');
+  const toolbar = page.getByLabel('Sesión de oficina');
+  await toolbar.getByText('Actualización de datos', { exact: true }).click();
+  const retry = toolbar.getByRole('button', { name: 'Reintentar carga' });
+  await retry.click();
+  await expect(toolbar.getByRole('alert')).toHaveText('La carga cambió de estado.');
+  await expect(retry).toBeEnabled();
+  await retry.click();
+  await expect(toolbar.getByRole('alert')).toHaveText('No se pudo reintentar.');
+  expect(writes).toBe(2);
 });

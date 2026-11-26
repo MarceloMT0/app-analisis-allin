@@ -1034,6 +1034,33 @@ test('Flota protects browser history with a technical draft and replays an appro
   expect(writes).toHaveLength(0);
 });
 
+test('Flota returns safely to an untracked browser entry while a technical draft is open', async ({
+  page,
+}) => {
+  const { writes } = await fixture(page);
+  await page.goto('/app/flota/vehiculos/QA-1?vehicleSection=technical');
+  await page.getByRole('button', { name: 'Editar Motor', exact: true }).click();
+  const engine = page.getByRole('combobox', { name: 'Valor de Motor', exact: true });
+  await engine.selectOption('cummins');
+
+  await page.evaluate(() => {
+    const destination = new URL(window.location.href);
+    destination.searchParams.delete('vehicleSection');
+    window.history.replaceState(null, '', destination);
+    window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
+  });
+  const guard = page.getByRole('dialog', { name: 'Cambios sin guardar', exact: true });
+  await expect(guard).toBeVisible();
+  await expect(page).toHaveURL(/vehicleSection=technical/);
+  await guard.getByRole('button', { name: 'Descartar y salir', exact: true }).click();
+  await expect(page.getByRole('tab', { name: 'Resumen', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await expect(page).not.toHaveURL(/vehicleSection=/);
+  expect(writes).toHaveLength(0);
+});
+
 test('searching published bus outputs keeps a technical draft and protects actual departures', async ({
   page,
 }) => {
