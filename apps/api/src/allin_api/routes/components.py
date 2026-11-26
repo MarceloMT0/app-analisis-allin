@@ -1273,7 +1273,6 @@ def _set_output_quota_record(
         )
     )
     _validate_output_quota_version(record, expected_version)
-    previous = _output_quota_snapshot(record) if record else None
     values = {
         "component": component,
         "family": family,
@@ -1287,8 +1286,13 @@ def _set_output_quota_record(
         "is_active": True,
         "updated_by": actor.id,
     }
+    return _write_output_quota_record(session, actor, record, values)
+
+
+def _write_output_quota_record(session, actor, record, values) -> RepeatedOutputQuotaPolicy:
     if _same_output_quota(record, values):
         return record
+    previous = _output_quota_snapshot(record) if record else None
     if record is None:
         record = RepeatedOutputQuotaPolicy(created_by=actor.id, **values)
         session.add(record)
@@ -1885,13 +1889,11 @@ def _checked_group_quotas(session, component, expected_versions):
 
 
 def _apply_group_quotas(session, actor, request, old_component, new_component, quota_changes):
-    replace_quotas = "output_quota_policies" in request.model_fields_set
     expected_versions = request.expected_output_quota_versions
-    if not replace_quotas and expected_versions is None:
+    if "output_quota_policies" not in request.model_fields_set:
+        _preserve_group_quotas(session, actor, old_component, new_component, expected_versions)
         return
     old_quotas = _checked_group_quotas(session, old_component, expected_versions)
-    if not replace_quotas:
-        return
     for family, change in quota_changes.items():
         current_quota = old_quotas.get(family)
         if current_quota and current_quota.version != change.expected_version:
@@ -1916,6 +1918,30 @@ def _apply_group_quotas(session, actor, request, old_component, new_component, q
     for family, record in old_quotas.items():
         if family not in quota_changes:
             _deactivate_output_quota_record(session, actor, record, request.reason)
+
+
+def _preserve_group_quotas(session, actor, old_component, new_component, expected_versions):
+    renamed = old_component != new_component
+    if not renamed and expected_versions is None:
+        return
+    old_quotas = _checked_group_quotas(session, old_component, expected_versions)
+    if not renamed or not old_quotas:
+        return
+    if session.scalar(
+        select(RepeatedOutputQuotaPolicy.id)
+        .where(
+            RepeatedOutputQuotaPolicy.component == new_component,
+            RepeatedOutputQuotaPolicy.family.in_(old_quotas),
+        )
+        .limit(1)
+    ):
+        raise HTTPException(
+            409, "El nombre de destino ya tiene una política de consumo para la familia."
+        )
+    for record in old_quotas.values():
+        _write_output_quota_record(
+            session, actor, record, {"component": new_component, "updated_by": actor.id}
+        )
 
 
 def _sync_compatibility_subject(

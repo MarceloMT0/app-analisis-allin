@@ -2,6 +2,7 @@ from uuid import uuid4
 
 import pytest
 from allin_persistence import (
+    AuditEvent,
     ComponentClassificationOverride,
     ComponentFrequencyOverride,
     ImportedSourceRow,
@@ -31,6 +32,42 @@ def group_edit_body():
     }
 
 
+def add_plan_usage(session, batch, row_number, family):
+    session.add(
+        ImportedSourceRow(
+            batch_id=batch,
+            source_alias="PlanComponentes",
+            source_row_number=row_number,
+            payload={
+                "FAMILIA": family,
+                "ACTIVO_PLAN": "SI",
+                "CODIGO_PRODUCTO": "OIL15",
+                "DESCRIPCION_ERP": "ACEITE MOTOR 15W40",
+                "TIPOS_ACTIVIDAD": "CAMBIO",
+                "ACTIVIDADES": "CAMBIAR ACEITE",
+                "FRECUENCIA_KM": 15000,
+                "MP_APLICA": "MP1",
+            },
+        )
+    )
+
+
+def create_group_consumption():
+    consumption = request(
+        "PUT",
+        BASE + "/mesa/consumo",
+        json={
+            "component": "ACEITE MOTOR",
+            "policy_type": "installed_units",
+            "unit": "UND",
+            "quota_quantity": 2,
+            "expected_versions": {},
+        },
+    )
+    assert consumption.status_code == 200, consumption.text
+    return consumption.json()["output_quota_policies"]
+
+
 @pytest.mark.parametrize(
     "mode",
     [
@@ -47,19 +84,7 @@ def test_group_edit_changes_consumption_only_when_the_client_submits_it(db, mode
     factory, _, _ = db
     policies = []
     if mode != "first":
-        consumption = request(
-            "PUT",
-            BASE + "/mesa/consumo",
-            json={
-                "component": "ACEITE MOTOR",
-                "policy_type": "installed_units",
-                "unit": "UND",
-                "quota_quantity": 2,
-                "expected_versions": {},
-            },
-        )
-        assert consumption.status_code == 200, consumption.text
-        policies = consumption.json()["output_quota_policies"]
+        policies = create_group_consumption()
         assert policies
     body = {**group_edit_body(), "codes": ["OIL10", "OIL15"]}
     original_versions = {row["family"]: row["version"] for row in policies}
@@ -129,6 +154,88 @@ def test_group_edit_changes_consumption_only_when_the_client_submits_it(db, mode
         assert all(row.is_active == (mode != "explicit-empty") for row in current)
     if mode == "omitted":
         assert quota_statements == ["SELECT"]
+
+
+@pytest.mark.parametrize("submit_policies", [False, True])
+def test_group_rename_carries_existing_consumption_and_its_audit_identity(db, submit_policies):
+    factory, _, _ = db
+    (initial,) = create_group_consumption()
+    with factory() as session:
+        before_id = session.scalar(select(RepeatedOutputQuotaPolicy.id))
+    body = {**group_edit_body(), "component": "LUBRICACIÓN"}
+    if submit_policies:
+        body["output_quota_policies"] = [
+            {
+                "family": initial["family"],
+                "policy_type": initial["policy_type"],
+                "unit": initial["unit"],
+                "quota_quantity": initial["quota_quantity"],
+                "window_km": initial["window_km"],
+                "expected_version": initial["version"],
+            }
+        ]
+        body["expected_output_quota_versions"] = {initial["family"]: initial["version"]}
+
+    renamed = request("POST", GROUP_EDIT, json=body)
+
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["group"]["component"] == body["component"]
+    (carried,) = renamed.json()["output_quota_policies"]
+    assert carried["quota_quantity"] == initial["quota_quantity"]
+    assert carried["version"] == initial["version"] + 1
+    with factory() as session:
+        (row,) = session.scalars(select(RepeatedOutputQuotaPolicy)).all()
+        assert row.id == before_id
+        assert row.component == body["component"]
+        assert row.is_active is True
+        audit = session.scalar(
+            select(AuditEvent).where(
+                AuditEvent.entity_type == "repeated_output_quota",
+                AuditEvent.entity_id == str(row.id),
+                AuditEvent.action == "output_quota_updated",
+            )
+        )
+        assert audit.previous_values["component"] == "ACEITE MOTOR"
+        assert audit.new_values["component"] == "LUBRICACIÓN"
+
+
+@pytest.mark.parametrize("conflicting_policy_is_active", [False, True])
+def test_group_rename_rolls_back_if_a_destination_already_owns_the_family_policy(
+    db, conflicting_policy_is_active
+):
+    factory, _, _ = db
+    (initial,) = create_group_consumption()
+    body = {**group_edit_body(), "component": "LUBRICACIÓN"}
+    with factory.begin() as session:
+        current = session.scalar(select(RepeatedOutputQuotaPolicy))
+        session.add(
+            RepeatedOutputQuotaPolicy(
+                component=body["component"],
+                family=current.family,
+                policy_type=current.policy_type,
+                unit=current.unit,
+                quota_quantity=5,
+                window_km=current.window_km,
+                reason="Política histórica del nombre de destino",
+                is_active=conflicting_policy_is_active,
+                created_by=current.created_by,
+                updated_by=current.updated_by,
+            )
+        )
+
+    rejected = request("POST", GROUP_EDIT, json=body)
+
+    assert rejected.status_code == 409, rejected.text
+    before = request("GET", GROUP_DETAIL, params={"component": body["current_component"]}).json()
+    assert before["group"]["codes"] == body["expected_codes"]
+    assert before["output_quota_policies"] == [initial]
+    with factory() as session:
+        records = {r.component: r for r in session.scalars(select(RepeatedOutputQuotaPolicy))}
+        destination = records[body["component"]]
+        assert destination.is_active is conflicting_policy_is_active
+        assert destination.quota_quantity == 5
+        assert destination.version == 1
+        assert not list(session.scalars(select(ComponentClassificationOverride)))
 
 
 @pytest.mark.parametrize(
@@ -281,23 +388,7 @@ def test_group_edit_splits_equivalent_codes_and_preserves_their_new_systems(db, 
 def test_group_rename_preserves_frequency_and_rejects_an_unseen_version(db):
     factory, _, batch = db
     with factory.begin() as session:
-        session.add(
-            ImportedSourceRow(
-                batch_id=batch,
-                source_alias="PlanComponentes",
-                source_row_number=20,
-                payload={
-                    "FAMILIA": "MISMA FAMILIA",
-                    "ACTIVO_PLAN": "SI",
-                    "CODIGO_PRODUCTO": "OIL15",
-                    "DESCRIPCION_ERP": "ACEITE MOTOR 15W40",
-                    "TIPOS_ACTIVIDAD": "CAMBIO",
-                    "ACTIVIDADES": "CAMBIAR ACEITE",
-                    "FRECUENCIA_KM": 15000,
-                    "MP_APLICA": "MP1",
-                },
-            )
-        )
+        add_plan_usage(session, batch, 20, "MISMA FAMILIA")
     body = group_edit_body()
     first = request(
         "POST",
@@ -506,3 +597,38 @@ def test_individual_variant_assignment_records_its_reason(db, reason):
     assert after["alternatives"] == before["alternatives"]
     assert after["variant_id"] == saved_variant["id"]
     assert after["reason"] == (reason or "Asignar variante desde Código ERP")
+
+
+def test_catalog_counts_only_vehicles_from_its_plan_families_and_reads_absent_evidence(db):
+    factory, _, batch = db
+    with factory.begin() as session:
+        add_plan_usage(session, batch, 20, "MISMA FAMILIA")
+        add_plan_usage(session, batch, 21, "FAMILIA SIN BUSES")
+
+    detail = request("GET", BASE + "/OIL15")
+
+    assert detail.status_code == 200, detail.text
+    item = detail.json()["item"]
+    assert set(item["families"]) == {"MISMA FAMILIA", "FAMILIA SIN BUSES"}
+    assert item["affected_vehicle_count"] == 7
+    assert item["frequency_km"] is None
+    assert item["erp_description"] is None
+    assert item["erp_movement_count"] == 0
+    assert item["erp_description_variants"] == 0
+
+    changed = request(
+        "POST",
+        BASE + "/OIL15/correccion",
+        json={
+            "component": "ACEITE MOTOR",
+            "system": "MOTOR",
+            "frequency": {"family": "MISMA FAMILIA", "frequency_km": 16000},
+            "recalculate": False,
+        },
+    )
+    assert changed.status_code == 200, changed.text
+    usages = changed.json()["item"]["plan_usages"]
+    assert {usage["family"]: usage["frequency_km"] for usage in usages} == {
+        "MISMA FAMILIA": 16000,
+        "FAMILIA SIN BUSES": None,
+    }
