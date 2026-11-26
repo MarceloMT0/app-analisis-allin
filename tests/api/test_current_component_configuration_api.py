@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from threading import Event, Lock
 from uuid import uuid4
 
@@ -7,8 +8,13 @@ from allin_persistence import (
     Actor,
     AuditEvent,
     CompatibilitySubject,
+    ComponentFrequencyOverride,
     ComponentWorkspaceSettings,
+    ImportBatch,
     ImportedSourceRow,
+    ImportedVehicle,
+    IndependentComponentPolicy,
+    RepeatedOutputQuotaPolicy,
 )
 from allin_persistence.compatibility import profiles
 from allin_persistence.erp_summary import prepare_erp
@@ -181,6 +187,161 @@ def _grouped_catalog():
     response = request("GET", "/preventivos/componentes/agrupados")
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def test_grouped_catalog_orders_pages_and_preserves_empty_containers(db):
+    factory, _, batch = db
+    add_old_plan(factory, batch)
+    with factory.begin() as session:
+        other_id = uuid4()
+        yesterday = datetime.now(UTC) - timedelta(days=1)
+        session.add(
+            ImportBatch(
+                id=other_id,
+                batch_key="OLDER",
+                source_path="synthetic",
+                status="published",
+                source_created_at=yesterday,
+                published_at=yesterday,
+                manifest={},
+            )
+        )
+        session.add(
+            ImportedVehicle(
+                batch_id=other_id,
+                source_row_number=1,
+                padron="OLD",
+                family="MISMA FAMILIA",
+            )
+        )
+        session.add_all(
+            [
+                CompatibilitySubject(component="ACEITE MOTOR", system="MOTOR"),
+                CompatibilitySubject(component="ABRAZADERA", system="FRENOS"),
+                CompatibilitySubject(component="", system="MOTOR"),
+            ]
+        )
+
+    base = "/preventivos/componentes/agrupados"
+    result = _grouped_catalog()
+    assert result["batch_key"] == "QA"
+    assert len(result["items"]) == result["total"] == 2
+    bracket, oil = result["items"]
+    assert result["limit"] == 50 and result["offset"] == 0
+    assert bracket["component"] == "ABRAZADERA" and bracket["affected_vehicle_count"] == 0
+    assert bracket["codes"] == []
+    assert oil["component"] == "ACEITE MOTOR" and oil["affected_vehicle_count"] == 7
+    assert result["systems"] == ["FRENOS", "MOTOR"]
+    assert result["families"] == ["MISMA FAMILIA"]
+
+    for order, first in (("component_desc", oil), ("codes_desc", oil), ("component_asc", bracket)):
+        response = request("GET", base, params={"sort": order, "limit": 1})
+        assert response.status_code == 200, response.text
+        assert response.json()["items"] == [first]
+        assert response.json()["total"] == 2
+        assert response.json()["limit"] == 1
+    for params, expected in (
+        ({"system": "FRENOS", "family": "MISMA FAMILIA"}, []),
+        ({"system": "MOTOR", "family": "MISMA FAMILIA", "query": "OIL*5"}, [oil]),
+        ({"offset": 1, "limit": 1}, [oil]),
+    ):
+        response = request("GET", base, params=params)
+        assert response.status_code == 200, response.text
+        assert response.json()["items"] == expected
+    assert request("GET", base, params={"limit": 0}).status_code == 422
+    assert request("GET", base, params={"offset": -1}).status_code == 422
+    assert request("GET", base + "/detalle", params={"component": ""}).status_code == 422
+
+
+def test_grouped_catalog_detail_uses_current_frequencies_and_active_policy_scope(db):
+    factory, _, batch = db
+    actor = uuid4()
+    component = "ACEITE MOTOR"
+    with factory.begin() as session:
+        session.add(Actor(id=actor, display_name="Fixture"))
+        for index, (family, code, kind, frequency) in enumerate(
+            (
+                ("MISMA FAMILIA", "OIL15", "CAMBIO", 15000),
+                ("MISMA FAMILIA", "OIL10", "INSPECCION", 17000),
+                ("CONFLICTO", "OIL15", "CAMBIO", 15000),
+                ("CONFLICTO", "OIL10", "CAMBIO", 17000),
+                ("VIGENTE", "OIL15", "CAMBIO", 14000),
+            ),
+            100,
+        ):
+            session.add(
+                ImportedSourceRow(
+                    batch_id=batch,
+                    source_alias="PlanComponentes",
+                    source_row_number=index,
+                    payload={
+                        "FAMILIA": family,
+                        "ACTIVO_PLAN": "SI",
+                        "CODIGO_PRODUCTO": code,
+                        "DESCRIPCION_ERP": "ACEITE",
+                        "TIPOS_ACTIVIDAD": kind,
+                        "ACTIVIDADES": kind + " ACEITE",
+                        "COMPONENTE_CONTROLADO": component,
+                        "MP_APLICA": "MP2",
+                        "FRECUENCIA_KM": frequency,
+                    },
+                )
+            )
+        metadata = {"created_by": actor, "updated_by": actor, "reason": "Fixture"}
+        for source, family, active in (
+            (component, "VIGENTE", True),
+            (component, "RETIRADA", False),
+            ("FRENOS", "OTRO", True),
+        ):
+            session.add(
+                ComponentFrequencyOverride(
+                    component=source,
+                    family=family,
+                    frequency_km=22000,
+                    is_active=active,
+                    **metadata,
+                )
+            )
+            session.add(
+                RepeatedOutputQuotaPolicy(
+                    component=source,
+                    family=family,
+                    policy_type="liquid",
+                    unit="GLN",
+                    window_km=15000,
+                    is_active=active,
+                    **metadata,
+                )
+            )
+        session.add_all(
+            [
+                IndependentComponentPolicy(
+                    component=component, default_frequency_km=12000, is_active=False, **metadata
+                ),
+                IndependentComponentPolicy(
+                    component="FRENOS", default_frequency_km=18000, is_active=True, **metadata
+                ),
+            ]
+        )
+
+    response = request(
+        "GET", "/preventivos/componentes/agrupados/detalle", params={"component": component}
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert [row["item"]["code"] for row in result["codes"]] == ["OIL10", "OIL15", "OTHER"]
+    assert result["group"]["affected_vehicle_count"] == 7
+    assert result["available_families"] == ["MISMA FAMILIA"]
+    assert result["independent_policy"] is None
+    assert [row["family"] for row in result["output_quota_policies"]] == ["VIGENTE"]
+    rows = {row["family"]: row for row in result["frequencies"]}
+    assert set(rows) == {"CONFLICTO", "MISMA FAMILIA", "VIGENTE"}
+    assert rows["CONFLICTO"]["conflicting"] is False
+    assert rows["CONFLICTO"]["frequency_km"] is None
+    assert rows["MISMA FAMILIA"]["conflicting"] is False
+    assert rows["VIGENTE"]["conflicting"] is False
+    assert rows["VIGENTE"]["frequency_km"] == 22000
+    assert rows["VIGENTE"]["override_version"] == 1
 
 
 def test_grouped_catalog_shares_one_build_with_a_waiting_reader(db, monkeypatch):
