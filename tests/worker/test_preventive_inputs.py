@@ -1,5 +1,5 @@
 from contextlib import contextmanager
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from typing import NamedTuple
 from uuid import uuid4
@@ -9,6 +9,7 @@ from allin_core import OdometerReading, PreventiveStatus
 from allin_core.erp_events import salidas_netas_por_anulacion
 from allin_core.maintenance_package import PlanSourceRow
 from allin_core.minimum_change import apply_component_minimums
+from allin_core.preventive_status import PreventivePlan, SequenceRule
 from allin_core.source_fingerprints import VERSION
 from allin_imports import build_batch_manifest
 from allin_persistence import (
@@ -18,6 +19,9 @@ from allin_persistence import (
     CompatibilitySubject,
     ComponentWorkspaceSettings,
     ImportBatch,
+    ImportedMaintenance,
+    MaintenanceExecutionItem,
+    MaintenanceRecord,
     RecalculationJob,
 )
 from allin_persistence import compatibility as compatibility_store
@@ -278,6 +282,95 @@ def test_workspace_output_quotas_convert_only_liquid_units(preventive_database):
     }
 
 
+def test_maintenance_adapters_freeze_confirmed_rows_at_the_shared_utc_cutoff(preventive_database):
+    cutoff = datetime(2026, 3, 8, 3, tzinfo=UTC)
+    previous = cutoff - timedelta(minutes=1)
+    day = cutoff.date()
+    with preventive_database.begin() as session:
+        batch = _published_batch(session, "qa-maintenance")
+        older = _published_batch(session, "qa-maintenance-old")
+        actor = Actor(id=uuid4(), display_name="QA")
+        session.add(actor)
+        for imported_batch, order in ((batch, "IMPORTED"), (older, "OLD BATCH")):
+            session.add(
+                ImportedMaintenance(
+                    batch_id=imported_batch,
+                    source_row_number=2,
+                    padron="500",
+                    performed_on=day,
+                    maintenance_type="MP1",
+                    work_order=order,
+                )
+            )
+        for rows_offset, (order, status, created, updated) in enumerate(
+            (
+                ("AT CUTOFF", "confirmed", cutoff, cutoff),
+                ("PREVIOUS", "confirmed", previous, cutoff),
+                ("FUTURE", "confirmed", cutoff, cutoff + timedelta(microseconds=1)),
+                ("DRAFT", "draft", cutoff, cutoff),
+            )
+        ):
+            record = MaintenanceRecord(
+                id=uuid4(),
+                padron="500",
+                maintenance_type="MP1",
+                performed_on=day,
+                work_order=order,
+                odometer_km=80000,
+                status=status,
+                created_at=created,
+                updated_at=updated,
+                created_by=actor.id,
+                updated_by=actor.id,
+            )
+            session.add(record)
+            for row, kind, completed in (
+                (2, "change", True),
+                (3, "task", True),
+                (4, "change", False),
+            ):
+                session.add(
+                    MaintenanceExecutionItem(
+                        maintenance_record_id=record.id,
+                        plan_source_row=row + rows_offset * 10,
+                        item_kind=kind,
+                        code="QA.N",
+                        description="Filtro",
+                        component="FILTRO",
+                        system="MOTOR",
+                        activity="QA",
+                        activity_types=[],
+                        quantity=1,
+                        unit="UN",
+                        completed=completed,
+                        observation=None if completed else "Sin pieza",
+                    )
+                )
+
+        events = worker._maintenance_by_padron(session, batch, cutoff)["500"]
+        changes = worker._recorded_component_changes(session, cutoff)
+
+    status = worker.calculate_preventive_status(
+        padron="500",
+        family="QA",
+        operational_status="OPERATIVO",
+        readings=[OdometerReading(day, 85000)],
+        maintenance_events=events,
+        plan=PreventivePlan({("QA", "MP1"): SequenceRule("QA", "MP1", "MP2", 20000)}, {}),
+        cutoff_date=day,
+    )
+    assert status.last_work_order == "AT CUTOFF", status.last_work_order
+    assert {(change.work_order, change.plan_source_row) for change in changes} == {
+        ("AT CUTOFF", 2),
+        ("PREVIOUS", 12),
+    }
+    assert {(event.source, event.work_order, event.source_order) for event in events} == {
+        ("excel", "IMPORTED", 2),
+        ("app", "AT CUTOFF", int(cutoff.timestamp() * 1_000_000)),
+        ("app", "PREVIOUS", int(previous.timestamp() * 1_000_000)),
+    }
+
+
 def test_sheet_tracking_reuses_unchanged_scope_and_applies_removals():
     scope = ("FILTRO", "MOTOR")
     master = [
@@ -343,6 +436,39 @@ def test_component_view_reuses_one_vehicle_and_refreshes_its_package_sources(pre
         assert phases.metrics["component_views"]["rebuilt"] == 1
     assert packages["500"]["sources"] == [{"sha256": "after"}]
     assert rebuilt == ["500", "501", "501"]
+
+
+def test_preventive_state_rebuilds_only_the_vehicle_with_new_odometer(preventive_database):
+    cutoff = date(2026, 9, 3)
+    vehicles = [
+        SimpleNamespace(padron="500", family=None, operational_status=None),
+        SimpleNamespace(padron="501", family="QA", operational_status="ACTIVO"),
+    ]
+    plan = PreventivePlan({}, {})
+    readings = {v.padron: [OdometerReading(cutoff, 100)] for v in vehicles}
+    signatures = {"500": "unchanged", "501": "before"}
+
+    with preventive_database.begin() as session:
+        batch = _published_batch(session, "qa-odometer")
+        with _publish_phases(session, batch) as phases:
+            baseline = worker._prepare_states(
+                phases, vehicles, signatures, {}, plan, cutoff, lambda: readings
+            )
+            assert phases.metrics["state"]["conserved"] == 0
+            assert phases.metrics["state"]["rebuilt"] == 2
+            assert (baseline[0].family, baseline[0].operational_status) == ("", "")
+            assert (baseline[1].family, baseline[1].operational_status) == ("QA", "ACTIVO")
+
+        readings["501"] = [OdometerReading(cutoff, 350)]
+        with _publish_phases(session, batch) as phases:
+            current = worker._prepare_states(
+                phases, vehicles, signatures | {"501": "after"}, {}, plan, cutoff, lambda: readings
+            )
+            assert phases.metrics["state"]["status"] == "partial"
+            assert phases.metrics["state"]["conserved"] == 1
+            assert phases.metrics["state"]["rebuilt"] == 1
+            assert current[0] == baseline[0]
+            assert current[1].current_odometer_km == 350
 
 
 def test_effective_minimums_reuse_imported_event_base_across_batches(preventive_database):

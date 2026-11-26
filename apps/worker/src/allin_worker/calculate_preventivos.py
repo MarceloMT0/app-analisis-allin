@@ -299,6 +299,8 @@ def _maintenance_by_padron(
         )
     )
     for padron, performed_on, maintenance_type, work_order, odometer_km, created_at in operational:
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=UTC)
         events[padron].append(
             MaintenanceEvent(
                 performed_on=performed_on,
