@@ -1,11 +1,8 @@
+import { nonnegativePageOffset } from './pageOffset';
+
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const dateFormat = /^\d{4}-\d{2}-\d{2}$/;
 export const outputPageSize = 25;
-
-const offsetOf = (value: string | null) => {
-  const offset = Number(value);
-  return Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
-};
 
 export function readOutputFilters(params: URLSearchParams) {
   const text = (key: string) => params.get(key) || '';
@@ -23,7 +20,7 @@ export function readOutputFilters(params: URLSearchParams) {
     exactSystem: params.get('outputsExactSystem'),
     componentScope: params.get('componentScope'),
     sort: params.get('outputsSort') === 'date_asc' ? 'date_asc' : 'date_desc',
-    offset: offsetOf(params.get('outputsOffset')),
+    offset: nonnegativePageOffset(params.get('outputsOffset')),
     selected: text('output'),
   };
 }
