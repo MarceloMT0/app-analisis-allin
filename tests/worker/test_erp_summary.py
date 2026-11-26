@@ -143,6 +143,8 @@ def test_erp_reader_distinguishes_pending_evidence_and_prefers_dates_to_missing_
                 "A.N": ["A SIN FECHA", "Z PRIMER DÍA"],
                 "B.N": [],
             }
+            assert session.get(ErpCodeSummary, (batch.id, "A.N")).movement_count == 2
+            assert session.get(ErpCodeSummary, (batch.id, "B.N")).movement_count == 1
             assert evidence_for_codes(session, batch.id, []) == {}
             assert batch.manifest["erp_sources"]["dates"] == {"0001-01-01": 1}
             assert session.get(QueryPreparation, (batch.id, "erp")).row_count == 2
@@ -166,7 +168,7 @@ def test_erp_reader_distinguishes_pending_evidence_and_prefers_dates_to_missing_
         engine.dispose()
 
 
-@pytest.mark.parametrize("invalidated", [None, "version", "source_version"])
+@pytest.mark.parametrize("invalidated", [None, "version", "source_version", "marker", "recording"])
 def test_erp_summary_reads_only_changed_rows_at_the_half_batch_boundary(invalidated):
     engine = create_engine("sqlite://")
     try:
@@ -193,7 +195,9 @@ def test_erp_summary_reads_only_changed_rows_at_the_half_batch_boundary(invalida
             partial, index = _import_sales(session, "partial-boundary", corrected)
             complete, _ = _import_sales(session, "complete-boundary", corrected)
             assert prepare_erp(session, base.id, record_sources=True)
-            if invalidated:
+            if invalidated == "marker":
+                session.get(QueryPreparation, (base.id, "erp")).version = "old"
+            elif invalidated in {"version", "source_version"}:
                 base.manifest = {
                     **base.manifest,
                     "erp_sources": {**base.manifest["erp_sources"], invalidated: "old"},
@@ -208,7 +212,11 @@ def test_erp_summary_reads_only_changed_rows_at_the_half_batch_boundary(invalida
             event.listen(engine, "before_cursor_execute", capture)
             try:
                 assert prepare_erp(
-                    session, partial.id, base_id=base.id, record_sources=True, source=index
+                    session,
+                    partial.id,
+                    base_id=base.id,
+                    record_sources=invalidated != "recording",
+                    source=index,
                 )
             finally:
                 event.remove(engine, "before_cursor_execute", capture)
