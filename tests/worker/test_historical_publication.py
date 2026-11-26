@@ -1,6 +1,6 @@
 import gzip
 import json
-from dataclasses import replace
+from dataclasses import astuple, replace
 from datetime import UTC, date, datetime
 from itertools import count
 
@@ -14,7 +14,7 @@ from allin_persistence import ImportBatch
 from allin_persistence.performance_models import PhaseArtifact
 from allin_persistence.products import product_run_id
 from allin_worker import historical_publication
-from allin_worker.historical_chains import decode_intervals
+from allin_worker.historical_chains import decode_intervals, encode_intervals
 from allin_worker.historical_publication import calculate_incremental_history
 from allin_worker.historical_rows import HistoricalPublicationBlocks
 from allin_worker.phase_cache import canonical, decode
@@ -30,7 +30,7 @@ def _chain(padron, *, complete=True, component="FILTRO"):
             f"OT-{padron}-{day}",
             padron,
             f"{component}.N",
-            f"{component} de prueba",
+            f"{component} de verificación",
             component,
             "MOTOR",
             100_000 + 20_000 * day,
@@ -58,6 +58,19 @@ def _history_inputs():
 def _index(session, phases):
     artifact = session.get(PhaseArtifact, phases.metrics["historical"]["signature"])
     return artifact, decode(json.loads(gzip.decompress(artifact.payload)))
+
+
+def test_chain_encoding_preserves_the_compressed_utf8_wire_format():
+    intervals, _ = calculate_historical_life(_history_inputs())
+    raw = json.dumps(
+        [astuple(interval) for interval in intervals],
+        ensure_ascii=False,
+        separators=(",", ":"),
+        default=date.isoformat,
+    ).encode()
+    payload = encode_intervals(intervals)
+    assert payload == gzip.compress(raw, compresslevel=1, mtime=0)
+    assert decode_intervals(payload) == intervals
 
 
 @pytest.mark.parametrize("damage", ["deflate", "empty-object", "empty-list", "invalid-row"])
