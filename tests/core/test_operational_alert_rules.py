@@ -1,15 +1,19 @@
 from copy import deepcopy
 from datetime import date
+from hashlib import sha256
 
+import pytest
 from allin_contracts.alerts import AlertThresholds
 from allin_core.operational_alerts import (
     advance_timeline,
     component_overdue,
     group_observations,
+    identity,
     incompatibility_observation,
     liquid_observation,
     mp_overdue,
     new_episode,
+    observation,
     repeated_observation,
     temporal_value,
 )
@@ -29,6 +33,29 @@ def vehicle():
         "next_maintenance_type": "MP2",
         "issues": [],
     }
+
+
+def test_alert_keys_are_stable_for_ordered_semantic_evidence_and_non_ascii_codes():
+    evidence = {"tipo": "Padrón", "código": "AÑ-1"}
+    expected = sha256('[{"código": "AÑ-1", "tipo": "Padrón"}]'.encode()).hexdigest()
+    assert identity(evidence) == identity(dict(reversed(evidence.items()))) == expected
+
+
+@pytest.mark.parametrize("title, expected", [(None, "Vencimiento severo"), ("Prueba", "Prueba")])
+def test_observation_publishes_title_and_zero_magnitude_without_a_ratio(title, expected):
+    result = observation(
+        "overdue",
+        "1",
+        None,
+        "FILTRO",
+        "MOTOR",
+        "F",
+        date(2026, 11, 5),
+        {},
+        detected="indeterminate",
+        title=title,
+    )
+    assert (result["title"], result["magnitude"]) == (expected, 0)
 
 
 def test_overdue_boundaries_effective_repair_life_and_unknown():
@@ -61,6 +88,32 @@ def test_overdue_boundaries_effective_repair_life_and_unknown():
     )
 
 
+@pytest.mark.parametrize(
+    "frequency, distance, state, percent, excess",
+    [
+        (5000, 0, "not_detected", 0, 0),
+        (5000, 1250, "not_detected", 25, 0),
+        (5000, -1, "indeterminate", None, None),
+        (None, 200, "indeterminate", None, None),
+    ],
+)
+def test_component_measurements_keep_valid_zero_and_missing_evidence(
+    frequency, distance, state, percent, excess
+):
+    item = {
+        "component": "RADIADOR",
+        "system": "MOTOR",
+        "state": "Al día",
+        "progress": {"frequency_km": frequency, "distance_km": distance},
+    }
+    result = component_overdue(vehicle(), item, "subject", config(), date(2026, 11, 5))
+    assert result["condition_state"] == state
+    assert result["evidence"] == []
+    assert result["metrics"]["percent"] == percent
+    assert result["metrics"]["excess_km"] == excess
+    assert result["metrics"]["ratio"] == (percent / 100 if percent is not None else 0)
+
+
 def test_mp_extraordinary_uses_repetition_not_total_odometer():
     v = vehicle()
     v.update(interval_km=None, current_odometer_km=1025000, target_odometer_km=1000000)
@@ -79,7 +132,24 @@ def test_disabling_overdue_keeps_metrics_but_does_not_treat_missing_inputs_as_re
     valid["target_odometer_km"] = None
     unknown = mp_overdue(valid, settings, date.today())
     assert unknown["metrics"]["percent"] is None
+    assert unknown["metrics"]["ratio"] == 0
     assert unknown["condition_state"] == "indeterminate"
+
+
+def test_mp_overdue_uses_the_next_target_and_full_interval_for_severity():
+    values = vehicle()
+    current = mp_overdue(values, config(), date(2026, 11, 5))
+    assert current["condition_state"] == "detected"
+    assert current["metrics"]["threshold"] == 1.5
+    assert current["metrics"]["distance_km"] == 15000
+    assert current["metrics"]["excess_km"] == 5000
+
+    values["current_odometer_km"] = 17500
+    before = mp_overdue(values, config(), date(2026, 11, 5))
+    assert before["condition_state"] == "not_detected"
+    assert before["metrics"]["distance_km"] == 7500
+    assert before["metrics"]["excess_km"] == 0
+    assert before["metrics"]["ratio"] == 0.75
 
 
 def test_liquid_mean_fallback_zero_and_exact_two_times():
@@ -121,6 +191,10 @@ def test_liquid_mean_fallback_zero_and_exact_two_times():
         liquid_observation(row, liquid, "subject", config(), date.today())["condition_state"]
         == "indeterminate"
     )
+    row["fleet_rate"]["value"] = 0.5
+    row["rate_per_15000_km"] = 1
+    observed = liquid_observation(row, liquid, "subject", config(), date(2026, 11, 5))
+    assert observed["condition_state"] == "detected" and observed["metrics"]["ratio"] == 2
 
 
 def repeated():
@@ -172,6 +246,13 @@ def test_repeated_exact_boundaries_grouping_and_quality():
     case["quantity_total"] = 12
     case["incomplete"] = True
     assert repeated_observation(case, "subject", config())["condition_state"] == "indeterminate"
+
+
+def test_installed_component_close_output_does_not_create_a_severe_alert():
+    case = dict(repeated(), case_type="CLOSE_OUTPUT")
+    observed = repeated_observation(case, "subject", config())
+    assert observed is None
+    assert group_observations([observed]) == {}
 
 
 def test_repeated_identity_anchors_first_and_last_events_without_dropping_evidence():
@@ -368,3 +449,48 @@ def test_only_active_correction_applies_its_lima_effective_date():
         entries = updated["fields"]["1:engine_make"]
         assert entries[-1]["from"] == expected_start
         assert entries[-2]["through"] == ("2026-11-05" if active else "2026-11-04")
+
+
+def test_timeline_closes_and_refreshes_the_latest_interval_in_a_three_value_history():
+    def profiles(value, *, correction=None):
+        field = {"state": "known", "value_id": value}
+        if correction is not None:
+            field["correction"] = correction
+        return {"1": {"fields": {"engine_make": field}}}
+
+    def policies(value):
+        return [
+            {
+                "code": "A",
+                "subject_id": "s",
+                "active": True,
+                "exclusions": [],
+                "alternatives": [[{"attribute": "engine_make", "values": [value]}]],
+            }
+        ]
+
+    activation = date(2026, 11, 1)
+    first = advance_timeline(None, profiles("A"), policies("A"), activation, activation, activation)
+    second_day = date(2026, 11, 2)
+    second = advance_timeline(
+        first, profiles("B"), policies("B"), activation, second_day, second_day
+    )
+    corrected = profiles("C", correction={"active": True, "known_since": "2026-11-04T10:00:00Z"})
+    third_day = date(2026, 11, 4)
+    third = advance_timeline(second, corrected, policies("C"), activation, third_day, third_day)
+    later_day = date(2026, 11, 8)
+    final = advance_timeline(third, corrected, policies("C"), activation, later_day, later_day)
+
+    fields = final["fields"]["1:engine_make"]
+    assert [(item["from"], item["through"], item["observed_through"]) for item in fields] == [
+        ("2026-11-01", "2026-11-01", "2026-11-01"),
+        ("2026-11-03", "2026-11-04", "2026-11-02"),
+        ("2026-11-05", None, "2026-11-08"),
+    ]
+    rules = final["policies"]["A"]
+    assert [(item["from"], item["through"]) for item in rules] == [
+        ("2026-11-01", "2026-11-02"),
+        ("2026-11-03", "2026-11-04"),
+        ("2026-11-05", None),
+    ]
+    assert third["fields"]["1:engine_make"][-1]["observed_through"] == "2026-11-04"
