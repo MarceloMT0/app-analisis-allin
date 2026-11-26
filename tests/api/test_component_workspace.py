@@ -1,5 +1,10 @@
 import pytest
-from allin_persistence import ComponentWorkspaceSettings, ImportedSourceRow, RecalculationJob
+from allin_persistence import (
+    CompatibilitySubject,
+    ComponentWorkspaceSettings,
+    ImportedSourceRow,
+    RecalculationJob,
+)
 from allin_persistence.component_workspace import operational_frequencies
 from sqlalchemy import event, select
 from test_compatibility_api import db as db
@@ -28,6 +33,60 @@ def test_workspace_recent_outputs_follow_the_requested_publication(db):
     assert newest.status_code == 200, newest.text
     assert newest.json()["calculation_id"] == str(latest)
     assert [row["code"] for row in newest.json()["items"]] == ["LATEST.N"]
+
+
+def test_workspace_configuration_resolves_the_system_without_writing(db):
+    factory, _, batch = db
+    default_scopes = {
+        "AMBIGUO QA": "",
+        "ACEITE MOTOR": "MOTOR",
+        "SIN SISTEMA QA": "",
+        "SIN CODIGO QA": "",
+    }
+    with factory.begin() as session:
+        for i, (component, system) in enumerate(
+            (("AMBIGUO QA", "CABINA"), ("AMBIGUO QA", "MOTOR"), ("SIN SISTEMA QA", "")), 20
+        ):
+            session.add(
+                ImportedSourceRow(
+                    batch_id=batch,
+                    source_alias="Maestro",
+                    source_row_number=i,
+                    payload={
+                        "Codigo Producto": f"QA-{i}",
+                        "Componente Controlado": component,
+                        "Sistema": system,
+                    },
+                )
+            )
+        subjects = {
+            (component, system): CompatibilitySubject(component=component, system=system)
+            for component, system in (*default_scopes.items(), ("AMBIGUO QA", "CABINA"))
+        }
+        session.add_all(subjects.values())
+        session.flush()
+        identities = {scope: str(subject.id) for scope, subject in subjects.items()}
+
+    writes = []
+
+    def record(connection, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")):
+            writes.append(statement)
+
+    engine = factory.kw["bind"]
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        path = BASE + "/configuracion"
+        for component, system in default_scopes.items():
+            response = request("GET", path, params={"component": component})
+            assert response.status_code == 200, response.text
+            assert response.json()["subject_id"] == identities[component, system]
+        explicit = request("GET", path, params={"component": "AMBIGUO QA", "system": "CABINA"})
+        assert explicit.status_code == 200, explicit.text
+        assert explicit.json()["subject_id"] == identities["AMBIGUO QA", "CABINA"]
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert not writes
 
 
 def read():
