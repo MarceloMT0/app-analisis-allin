@@ -1,11 +1,13 @@
 import { expect, test } from '@playwright/test';
 import type * as Navigation from '../src/navigation';
+import { presentNavigationGuard, registerDraft } from '../src/navigationBlocker';
 
 const browserWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
 const browserDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
 const browserStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
 const location = new URL('http://127.0.0.1/app');
 const stored = new Map<string, string>();
+let pushedEntries = 0;
 const history = {
   state: null as Record<string, unknown> | null,
   replaceState(state: Record<string, unknown> | null, _title: string, target?: string) {
@@ -13,6 +15,7 @@ const history = {
     if (target) location.href = new URL(target, location.origin).href;
   },
   pushState(state: Record<string, unknown>, title: string, target: string) {
+    pushedEntries++;
     this.replaceState(state, title, target);
   },
 };
@@ -174,4 +177,28 @@ test('a catalog detail opened without a prior browser entry can switch component
   navigate('/app/catalogo/componentes/detalle?entity_component=QB&entity_system=AIRE', false);
   expect(location.search).toBe('?entity_component=QB&entity_system=AIRE');
   expect(history.state?.allinOrigin).toBeUndefined();
+});
+
+test('navigation defaults add a history entry after obtaining permission to leave a draft', () => {
+  const { navigate } = routing;
+  navigate('/app/datos/stock', false, true);
+  const original = pushedEntries;
+  const clear = registerDraft(() => true);
+  const guard: { proceed?: () => void } = {};
+  const stop = presentNavigationGuard((proceed) => {
+    guard.proceed = proceed;
+  });
+  try {
+    navigate('/app/flota/estado-piezas', false);
+    expect(location.pathname).toBe('/app/datos/stock');
+    expect(pushedEntries).toBe(original);
+    expect(guard.proceed).toBeDefined();
+    clear();
+    guard.proceed?.();
+    expect(location.pathname).toBe('/app/flota/estado-piezas');
+    expect(pushedEntries).toBe(original + 1);
+  } finally {
+    clear();
+    stop();
+  }
 });

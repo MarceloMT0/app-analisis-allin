@@ -1099,6 +1099,34 @@ test('Flota keeps the zero history position and accepts untracked navigation wit
   await expect(page.getByRole('dialog', { name: 'Cambios sin guardar' })).toHaveCount(0);
 });
 
+test('Flota completes an approved browser return while a discarded draft finishes cleanup', async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.goto('/app/flota/vehiculos/QA-1');
+  const technical = page.getByRole('tab', { name: 'Datos técnicos', exact: true });
+  await technical.click();
+  await expect(technical).toHaveAttribute('aria-selected', 'true');
+  const cleanup = await page.evaluateHandle(async () => {
+    const blockers = '/src/navigationBlocker.ts';
+    const { registerDraft } = await import(blockers);
+    return registerDraft(() => true);
+  });
+  try {
+    await page.goBack();
+    const dialog = page.getByRole('dialog', { name: 'Cambios sin guardar', exact: true });
+    await dialog.getByRole('button', { name: 'Descartar y salir', exact: true }).click();
+    await expect(page.getByRole('tab', { name: 'Resumen', exact: true })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await expect(dialog).toHaveCount(0);
+  } finally {
+    await cleanup.evaluate((release) => release());
+    await cleanup.dispose();
+  }
+});
+
 test('searching published bus outputs keeps a technical draft and protects actual departures', async ({
   page,
 }) => {
