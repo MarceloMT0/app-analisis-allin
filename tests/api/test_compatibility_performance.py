@@ -461,6 +461,10 @@ def test_variant_names_are_unique_within_their_subject_and_edits_keep_identity(d
             "name": "QA Variante",
             "alternatives": [[{"attribute": "padron", "values": ["1"]}]],
         }
+        with pytest.raises(ValueError, match="componente o sistema de la variante cambió"):
+            assign_existing_code_variant(
+                session, batch, actor, dict(body, code="OTHER", system="CAJA")
+            )
         saved = save_variant(session, batch, actor, dict(body, assignments=[{"code": "OTHER"}]))
         identity = UUID(saved["id"])
         assert saved["name"] == "QA VARIANTE"
