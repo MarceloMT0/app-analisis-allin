@@ -1019,6 +1019,16 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   la muestra original para los promedios publicados. No consulta otra
   serie de kilómetros ni ejecuta lecturas por bus.
 
+- **Aplicada el 2026-11-26.** La corrección agrupada de Componentes conserva
+  las políticas familiares de consumo cuando el formulario omite la lista. Sin
+  versiones de consumo, la ruta evita la consulta con bloqueo de esas políticas.
+  En el guardado HTTP de una agrupación sintética con un cupo activo en SQLite,
+  las consultas a la tabla de políticas bajaron de 2 `SELECT` y 1 `UPDATE` a
+  1 `SELECT` de respuesta. Con versiones vigentes y la lista omitida, ejecuta
+  2 `SELECT` y prescinde de escrituras de consumo. Una versión desactualizada
+  devuelve 409 y revierte la edición. La lista vacía explícita conserva la baja
+  y el incremento de versión.
+
 ### Capacidad y retención de pruebas (2026-11-20)
 
 - **Aplicada.** Se retiró el esquema aislado del benchmark de 309 buses. Los
