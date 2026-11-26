@@ -223,15 +223,639 @@ export function exportPage(data: VisualRead, title: string) {
 
 const numeric = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const seriesNumber = (v: unknown) => (numeric(v) ? v : 0);
-export function DashboardGraphic({
+const barVisuals = new Set([
+  'bars',
+  'stacked',
+  'grouped',
+  'coverage',
+  'diverging',
+  'histogram',
+  'box',
+]);
+const cartesianColumns = new Set(['columns', 'pareto', 'waterfall']);
+const negativeColor = '#b42d1c';
+const plotTop = 15;
+const plotBottom = 210;
+
+type GraphicRange = { maximum: number; minimum: number };
+type GraphicProps = { data: VisualRead; visual: string; title: string };
+
+function graphicRange(rows: VisualRow[], box: boolean, unit: string) {
+  const values = rows
+    .flatMap((row) => [
+      row.value,
+      ...(box ? [row.low, row.high] : []),
+      ...(row.series || []).map((series) => series.value),
+    ])
+    .filter(numeric);
+  return {
+    available: values.length > 0,
+    maximum: Math.max(unit === '%' ? 100 : 1, ...values),
+    minimum: Math.min(0, ...values),
+  };
+}
+
+function graphicSeriesNames(rows: VisualRow[]) {
+  return [...new Set(rows.flatMap((row) => (row.series || []).map((series) => series.label)))];
+}
+
+function matrixColor(value: unknown, maximum: number) {
+  if (numeric(value)) return `rgba(188,76,35,${0.06 + (Math.abs(value) / maximum) * 0.5})`;
+  if (typeof value !== 'string') return 'transparent';
+  if (value.includes('Vencido')) return '#fbe6e2';
+  if (value.includes('Proximo')) return '#fff0dc';
+  return '#eef3ed';
+}
+
+function MatrixRow({
+  row,
+  columns,
+  unit,
+  maximum,
+}: {
+  row: VisualRow;
+  columns: string[];
+  unit: string;
+  maximum: number;
+}) {
+  const values = new Map<string, unknown>();
+  for (const cell of row.series || []) {
+    if (!values.has(cell.label)) values.set(cell.label, cell.value);
+  }
+  return (
+    <tr>
+      <th>{row.label}</th>
+      {columns.map((column) => {
+        const value = values.get(column);
+        const formatted = formatCell(value, unit);
+        return (
+          <td
+            key={column}
+            style={{ background: matrixColor(value, maximum) }}
+            title={`${row.label} · ${column}: ${formatted}`}
+          >
+            {formatted}
+          </td>
+        );
+      })}
+    </tr>
+  );
+}
+
+function DashboardMatrix({
+  data,
+  title,
+  maximum,
+}: Omit<GraphicProps, 'visual'> & { maximum: number }) {
+  const columns = graphicSeriesNames(data.rows).slice(0, 30);
+  return (
+    <div className="dashboard-heatmap">
+      <table aria-label={title}>
+        <thead>
+          <tr>
+            <th>Grupo</th>
+            {columns.map((column) => (
+              <th key={column}>{column}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {data.rows.map((row, index) => (
+            <MatrixRow key={index} row={row} columns={columns} unit={data.unit} maximum={maximum} />
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function DashboardCalendar({ rows }: { rows: VisualRow[] }) {
+  return (
+    <div className="dashboard-calendar">
+      {rows.map((row, index) => (
+        <div key={index}>
+          <time>{row.label}</time>
+          <strong>{formatCell(row.value)}</strong>
+          <small>eventos previstos</small>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function barRowLabel(row: VisualRow, visual: string, xUnit?: string) {
+  if (
+    visual === 'histogram' &&
+    isKilometerUnit(xUnit || '') &&
+    numeric(row.low) &&
+    numeric(row.high)
+  )
+    return `${kilometers(row.low)}–${kilometers(row.high)} km`;
+  return row.label;
+}
+
+type BarScale = GraphicRange & { extent: number; zero: number };
+type NumericBar = { row: VisualRow; unit: string; scale: BarScale };
+
+function BoxTrack({ row, unit, scale }: NumericBar) {
+  const { low, high, q1, q3, value } = row;
+  if (!numeric(value) || !numeric(low) || !numeric(high) || !numeric(q1) || !numeric(q3)) {
+    return <small>Sin observaciones evaluables</small>;
+  }
+  const position = (value: number) => (100 * (value - scale.minimum)) / scale.extent + '%';
+  const width = (lower: number, upper: number) => (100 * (upper - lower)) / scale.extent + '%';
+  return (
+    <div
+      className="dashboard-box-track"
+      tabIndex={0}
+      aria-label={`${row.label}: mínimo ${formatCell(low, unit)}, Q1 ${formatCell(q1, unit)}, mediana ${formatCell(value, unit)}, Q3 ${formatCell(q3, unit)}, máximo ${formatCell(high, unit)}`}
+    >
+      <i style={{ left: position(low), width: width(low, high) }} />
+      <span style={{ left: position(q1), width: width(q1, q3) }} />
+      <b style={{ left: position(value) }} />
+    </div>
+  );
+}
+
+type GraphicSeries = NonNullable<VisualRow['series']>;
+
+function GroupedBars({
+  series,
+  unit,
+  maximum,
+}: {
+  series: GraphicSeries;
+  unit: string;
+  maximum: number;
+}) {
+  return (
+    <div className="dashboard-grouped">
+      {series.map(({ label, value }, index) => {
+        const formatted = formatCell(value, unit);
+        return (
+          <div
+            key={index}
+            title={`${label}: ${formatted}`}
+            style={{ width: '100%', background: 'transparent' }}
+          >
+            <small>
+              {label} · {formatted}
+            </small>
+            <i
+              style={{
+                width: (100 * Math.abs(seriesNumber(value))) / maximum + '%',
+                background: colors[index % colors.length],
+              }}
+            />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function StackedBars({ series, unit }: { series: GraphicSeries; unit: string }) {
+  const total = Math.max(
+    1,
+    series.reduce((sum, cell) => sum + seriesNumber(cell.value), 0),
+  );
+  return (
+    <div className="dashboard-stacked">
+      {series.map(({ label, value }, index) => (
+        <div
+          key={index}
+          title={`${label}: ${formatCell(value, unit)}`}
+          style={{
+            width: (100 * seriesNumber(value)) / total + '%',
+            background: colors[index % colors.length],
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+function ScalarBar({
+  value,
+  scale,
+  diverging,
+}: {
+  value: number;
+  scale: BarScale;
+  diverging: boolean;
+}) {
+  const { extent, minimum, maximum, zero } = scale;
+  return (
+    <div className={'dashboard-simple-bar ' + (diverging ? 'diverging' : '')}>
+      {diverging && <span className="dashboard-zero" style={{ left: zero + '%' }} />}
+      <i
+        style={{
+          position: diverging ? 'absolute' : 'static',
+          left: diverging ? Math.min(zero, ((value - minimum) / extent) * 100) + '%' : undefined,
+          width:
+            (diverging
+              ? (100 * Math.abs(value)) / extent
+              : (100 * Math.abs(value)) / Math.max(maximum, Math.abs(minimum))) + '%',
+          background: value < 0 ? negativeColor : colors[0],
+        }}
+      />
+    </div>
+  );
+}
+
+function BarTrack({
+  row,
+  unit,
+  scale,
+  series,
+  visual,
+}: NumericBar & { series: GraphicSeries; visual: string }) {
+  if (visual === 'box') return <BoxTrack row={row} unit={unit} scale={scale} />;
+  if (!series.length)
+    return (
+      <ScalarBar value={seriesNumber(row.value)} scale={scale} diverging={visual === 'diverging'} />
+    );
+  if (visual === 'grouped')
+    return <GroupedBars series={series} unit={unit} maximum={scale.maximum} />;
+  return <StackedBars series={series} unit={unit} />;
+}
+
+function barSeriesLabel(series: GraphicSeries, unit: string) {
+  return series.map(({ label, value }) => `${label}: ${formatCell(value, unit)}`).join(' · ');
+}
+
+function DashboardBarRow({
+  row,
+  unit,
+  xUnit,
+  visual,
+  scale,
+}: NumericBar & { xUnit?: string; visual: string }) {
+  const series = row.series || [];
+  return (
+    <div className="dashboard-bar-row">
+      <div>
+        <strong>{barRowLabel(row, visual, xUnit)}</strong>
+        <b>
+          {formatCell(row.value, unit)}
+          {row.n !== undefined && <small> · n={row.n}</small>}
+        </b>
+      </div>
+      <BarTrack row={row} unit={unit} scale={scale} series={series} visual={visual} />
+      {series.length > 0 && visual !== 'grouped' && <small>{barSeriesLabel(series, unit)}</small>}
+    </div>
+  );
+}
+
+function DashboardBars({ data, visual, title, range }: GraphicProps & { range: GraphicRange }) {
+  const { minimum, maximum } = range;
+  const extent = maximum - minimum;
+  const scale = { minimum, maximum, extent, zero: (-minimum / extent) * 100 };
+  return (
+    <div className="dashboard-bars" role="group" aria-label={title}>
+      {data.rows.map((row, index) => (
+        <DashboardBarRow
+          key={index}
+          row={row}
+          unit={data.unit}
+          xUnit={data.x_unit}
+          visual={visual}
+          scale={scale}
+        />
+      ))}
+    </div>
+  );
+}
+
+function scatterX(row: VisualRow) {
+  if (numeric(row.x)) return row.x;
+  return typeof row.x === 'string' ? Date.parse(row.x) : NaN;
+}
+
+function horizontalPositions(
+  rows: VisualRow[],
+  scatter: boolean,
+  unit: string | undefined,
+  left: number,
+  width: number,
+) {
+  if (!scatter) return rows.map((_, index) => left + ((index + 0.5) / rows.length) * width);
+  const values = rows.map(scatterX);
+  const available = values.filter(Number.isFinite);
+  const min = unit === 'fecha' ? Math.min(...available) : Math.min(0, ...available);
+  const max = Math.max(min + 1, ...available);
+  return values.map((value) => left + ((value - min) / (max - min)) * width);
+}
+
+function waterfallRange(rows: VisualRow[], range: GraphicRange, active: boolean) {
+  if (!active) return { ...range, cumulative: [] };
+  let running = 0;
+  const cumulative = rows.map((row) => {
+    const before = running;
+    running += seriesNumber(row.value);
+    return { before, after: running };
+  });
+  const values = cumulative.flatMap(({ before, after }) => [before, after]);
+  return { minimum: Math.min(0, ...values), maximum: Math.max(1, ...values), cumulative };
+}
+
+function cartesianLayout(data: VisualRead, visual: string, canvas: number, range: GraphicRange) {
+  const left = canvas < 420 ? 45 : 65;
+  const width = Math.max(130, canvas - left - (visual === 'pareto' ? 45 : 15));
+  const x = horizontalPositions(data.rows, visual === 'scatter', data.x_unit, left, width);
+  const { maximum, minimum, cumulative } = waterfallRange(data.rows, range, visual === 'waterfall');
+  const y = (value: number) =>
+    plotBottom - ((value - minimum) / (maximum - minimum)) * (plotBottom - plotTop);
+  const barWidth = Math.max(2, Math.min(70, (width / data.rows.length) * 0.6));
+  return { canvas, left, width, x, y, maximum, minimum, cumulative, barWidth };
+}
+
+type CartesianLayout = ReturnType<typeof cartesianLayout>;
+const percentY = (value: number) => plotBottom - (value / 100) * (plotBottom - plotTop);
+
+function graphicPaths(
+  rows: VisualRow[],
+  x: number[],
+  y: (value: number) => number,
+  get: (row: VisualRow) => unknown,
+) {
+  const result: string[] = [];
+  let path = '';
+  rows.forEach((row, index) => {
+    const value = get(row);
+    if (!numeric(value)) {
+      if (path) result.push(path);
+      path = '';
+      return;
+    }
+    path += `${path ? ' L' : 'M'}${x[index]},${y(value)}`;
+  });
+  if (path) result.push(path);
+  return result;
+}
+
+type GraphicCurve = { name: string; color: string; get: (row: VisualRow) => unknown };
+
+function chartCurves(rows: VisualRow[], legend: string[]): GraphicCurve[] {
+  if (!legend.length) return [{ name: 'Valor', color: colors[0], get: (row) => row.value }];
+  const byRow = new Map(
+    rows.map((row) => {
+      const series = new Map<string, unknown>();
+      for (const item of row.series || []) {
+        if (!series.has(item.label)) series.set(item.label, item.value);
+      }
+      return [row, series];
+    }),
+  );
+  return legend.map((name, index) => ({
+    name,
+    color: colors[index % colors.length],
+    get: (row) => byRow.get(row)?.get(name),
+  }));
+}
+
+const figureBaseTitle = 'Pasa el cursor, toca o enfoca un punto para ver sus valores.';
+
+function activeGraphicDescription(active: VisualRow | null, data: VisualRead) {
+  if (!active) return figureBaseTitle;
+  const phrases = [`${active.label}`, formatCell(active.value, data.unit)];
+  if (active.x !== undefined) phrases.push(`X: ${formatCell(active.x, data.x_unit)}`);
+  if (active.cumulative !== undefined)
+    phrases.push(`Acumulado: ${formatCell(active.cumulative)} %`);
+  return (
+    phrases.join(' · ') + (active.series ? ' · ' + barSeriesLabel(active.series, data.unit) : '')
+  );
+}
+
+const compactAxisNumber = new Intl.NumberFormat('es-PE', {
+  notation: 'compact',
+  maximumFractionDigits: 1,
+});
+const compactAxisKilometers = new Intl.NumberFormat('es-PE', {
+  notation: 'compact',
+  maximumFractionDigits: 0,
+});
+
+function upperAxisLabel(canvas: number, maximum: number, unit: string) {
+  if (canvas >= 500) return formatCell(maximum, unit);
+  return (isKilometerUnit(unit) ? compactAxisKilometers : compactAxisNumber).format(maximum);
+}
+
+function GraphicAxes({
   data,
   visual,
-  title,
+  layout,
+}: Pick<GraphicProps, 'data' | 'visual'> & { layout: CartesianLayout }) {
+  const { canvas, left, width, y, minimum, maximum } = layout;
+  return (
+    <>
+      <line x1={left} x2={left + width} y1={y(0)} y2={y(0)} stroke="#bdc8c2" />
+      <text x="3" y={plotTop + 9}>
+        {upperAxisLabel(canvas, maximum, data.unit)}
+      </text>
+      <text x="3" y={plotBottom}>
+        {formatCell(minimum, data.unit)}
+      </text>
+      <text x={left} y="241">
+        {data.unit || 'Observaciones'}
+        {visual === 'scatter' ? ' · eje X: ' + (data.x_unit || 'valor publicado') : ''}
+      </text>
+    </>
+  );
+}
+
+function ChartLineLayers({
+  rows,
+  curves,
+  layout,
+  visual,
 }: {
-  data: VisualRead;
+  rows: VisualRow[];
+  curves: GraphicCurve[];
+  layout: CartesianLayout;
   visual: string;
-  title: string;
 }) {
+  const { x, y, left, width } = layout;
+  if (visual === 'line') {
+    return curves.flatMap((curve, curveIndex) =>
+      graphicPaths(rows, x, y, curve.get).map((path, index) => (
+        <path
+          key={`${curveIndex}-${index}`}
+          d={path}
+          stroke={curve.color}
+          fill="none"
+          strokeWidth="3"
+        />
+      )),
+    );
+  }
+  if (visual !== 'pareto') return null;
+  return (
+    <>
+      <text x={left + width + 6} y={plotTop + 9}>
+        100 %
+      </text>
+      <text x={left + width + 6} y={plotBottom}>
+        0 %
+      </text>
+      {graphicPaths(rows, x, percentY, (row) => row.cumulative).map((path, index) => (
+        <path key={index} d={path} stroke={colors[1]} fill="none" strokeWidth="3" />
+      ))}
+    </>
+  );
+}
+
+function ChartColumn({
+  value,
+  x,
+  index,
+  layout,
+}: {
+  value: number;
+  x: number;
+  index: number;
+  layout: CartesianLayout;
+}) {
+  const { y, cumulative, barWidth } = layout;
+  const span = cumulative[index];
+  const from = y(span?.before ?? 0);
+  const to = y(span?.after ?? value);
+  return (
+    <rect
+      x={x - barWidth / 2}
+      y={Math.min(from, to)}
+      width={barWidth}
+      height={Math.max(1, Math.abs(from - to))}
+      fill={value < 0 ? negativeColor : colors[0]}
+    />
+  );
+}
+
+function ChartPointMark({
+  row,
+  value,
+  x,
+  index,
+  layout,
+  visual,
+  curves,
+  hasSeries,
+}: {
+  row: VisualRow;
+  value: number;
+  x: number;
+  index: number;
+  layout: CartesianLayout;
+  visual: string;
+  curves: GraphicCurve[];
+  hasSeries: boolean;
+}) {
+  const { y } = layout;
+  if (cartesianColumns.has(visual))
+    return <ChartColumn value={value} x={x} index={index} layout={layout} />;
+  if (hasSeries && visual === 'line') {
+    return curves.map((curve, index) => {
+      const seriesValue = curve.get(row);
+      return numeric(seriesValue) ? (
+        <circle key={index} cx={x} cy={y(seriesValue)} r="5" fill={curve.color} />
+      ) : null;
+    });
+  }
+  return <circle cx={x} cy={y(value)} r="6" fill={colors[0]} />;
+}
+
+function ChartPointLabel({
+  label,
+  index,
+  count,
+  layout,
+  visual,
+}: {
+  label: string | undefined;
+  index: number;
+  count: number;
+  layout: CartesianLayout;
+  visual: string;
+}) {
+  const { canvas, width, x } = layout;
+  if (visual === 'scatter') return null;
+  const stride = Math.ceil(count / Math.max(2, Math.floor(width / 85)));
+  if (index % stride !== 0 && index !== count - 1) return null;
+  return (
+    <text x={x[index]} y="225" textAnchor="middle">
+      {String(label).slice(0, canvas < 420 ? 8 : 12)}
+    </text>
+  );
+}
+
+function ChartPoint({
+  row,
+  index,
+  count,
+  unit,
+  visual,
+  layout,
+  curves,
+  hasSeries,
+  activate,
+}: {
+  row: VisualRow;
+  index: number;
+  count: number;
+  unit: string;
+  visual: string;
+  layout: CartesianLayout;
+  curves: GraphicCurve[];
+  hasSeries: boolean;
+  activate: (row: VisualRow) => void;
+}) {
+  const x = layout.x[index];
+  if (!numeric(row.value) || (visual === 'scatter' && !Number.isFinite(x))) return null;
+  const activateRow = () => activate(row);
+  const label = formatCell(row.value, unit);
+  return (
+    <g
+      tabIndex={0}
+      role="button"
+      aria-label={`${row.label}: ${label}`}
+      onFocus={activateRow}
+      onPointerEnter={activateRow}
+      onClick={activateRow}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          activateRow();
+        }
+      }}
+    >
+      <title>
+        {row.label} · {label}
+      </title>
+      <ChartPointMark
+        row={row}
+        value={row.value}
+        x={x}
+        index={index}
+        layout={layout}
+        visual={visual}
+        curves={curves}
+        hasSeries={hasSeries}
+      />
+      {visual === 'pareto' && numeric(row.cumulative) && (
+        <circle cx={x} cy={percentY(row.cumulative)} r="5" fill={colors[1]} />
+      )}
+      <ChartPointLabel
+        label={row.label}
+        index={index}
+        count={count}
+        layout={layout}
+        visual={visual}
+      />
+    </g>
+  );
+}
+
+function useGraphicInteraction(rows: VisualRow[], visual: string) {
   const [active, setActive] = useState<VisualRow | null>(null);
   const figure = useRef<HTMLElement>(null);
   const [svgWidth, setSvgWidth] = useState(720);
@@ -243,388 +867,93 @@ export function DashboardGraphic({
     );
     observer.observe(element);
     return () => observer.disconnect();
-  }, [data.rows, visual]);
-  const rows = data.rows;
-  if (!rows.length)
-    return <p className="dashboard-empty-visual">Sin coincidencias para estos filtros.</p>;
-  const nums = rows
-    .flatMap((r) => [
-      r.value,
-      ...(visual === 'box' ? [r.low, r.high] : []),
-      ...(r.series || []).map((s) => s.value),
-    ])
-    .filter(numeric);
-  const maximum = Math.max(data.unit === '%' ? 100 : 1, ...nums),
-    minimum = Math.min(0, ...nums);
-  if (visual === 'matrix') {
-    const columns = [...new Set(rows.flatMap((r) => (r.series || []).map((s) => s.label)))].slice(
-      0,
-      30,
-    );
-    return (
-      <div className="dashboard-heatmap">
-        <table aria-label={title}>
-          <thead>
-            <tr>
-              <th>Grupo</th>
-              {columns.map((c) => (
-                <th key={c}>{c}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r, i) => (
-              <tr key={i}>
-                <th>{r.label}</th>
-                {columns.map((c) => {
-                  const value = r.series?.find((s) => s.label === c)?.value;
-                  const color = numeric(value)
-                    ? `rgba(188,76,35,${0.06 + (Math.abs(value) / maximum) * 0.5})`
-                    : typeof value === 'string'
-                      ? value.includes('Vencido')
-                        ? '#fbe6e2'
-                        : value.includes('Proximo')
-                          ? '#fff0dc'
-                          : '#eef3ed'
-                      : 'transparent';
-                  return (
-                    <td
-                      key={c}
-                      style={{ background: color }}
-                      title={`${r.label} · ${c}: ${formatCell(value, data.unit)}`}
-                    >
-                      {formatCell(value, data.unit)}
-                    </td>
-                  );
-                })}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    );
-  }
-  if (!nums.length)
-    return (
-      <p className="dashboard-empty-visual">
-        {data.unit === 'PEN' ? 'Sin precios disponibles.' : 'Sin valores evaluables.'}
-      </p>
-    );
-  if (visual === 'calendar')
-    return (
-      <div className="dashboard-calendar">
-        {rows.map((r, i) => (
-          <div key={i}>
-            <time>{r.label}</time>
-            <strong>{formatCell(r.value)}</strong>
-            <small>eventos previstos</small>
-          </div>
-        ))}
-      </div>
-    );
-  if (['bars', 'stacked', 'grouped', 'coverage', 'diverging', 'histogram', 'box'].includes(visual))
-    return (
-      <div className="dashboard-bars" role="group" aria-label={title}>
-        {rows.map((r, i) => {
-          const label =
-            visual === 'histogram' &&
-            isKilometerUnit(data.x_unit || '') &&
-            numeric(r.low) &&
-            numeric(r.high)
-              ? `${kilometers(r.low)}–${kilometers(r.high)} km`
-              : r.label;
-          const series = r.series || [],
-            total = series.reduce((n, s) => n + seriesNumber(s.value), 0);
-          const extent = maximum - minimum,
-            zero = (-minimum / extent) * 100;
-          return (
-            <div key={i} className="dashboard-bar-row">
-              <div>
-                <strong>{label}</strong>
-                <b>
-                  {formatCell(r.value, data.unit)}
-                  {r.n !== undefined && <small> · n={r.n}</small>}
-                </b>
-              </div>
-              {visual === 'box' ? (
-                numeric(r.value) &&
-                numeric(r.low) &&
-                numeric(r.high) &&
-                numeric(r.q1) &&
-                numeric(r.q3) ? (
-                  <div
-                    className="dashboard-box-track"
-                    tabIndex={0}
-                    aria-label={`${r.label}: mínimo ${formatCell(r.low, data.unit)}, Q1 ${formatCell(r.q1, data.unit)}, mediana ${formatCell(r.value, data.unit)}, Q3 ${formatCell(r.q3, data.unit)}, máximo ${formatCell(r.high, data.unit)}`}
-                  >
-                    <i
-                      style={{
-                        left: (100 * (r.low - minimum)) / extent + '%',
-                        width: (100 * (r.high - r.low)) / extent + '%',
-                      }}
-                    />
-                    <span
-                      style={{
-                        left: (100 * (r.q1 - minimum)) / extent + '%',
-                        width: (100 * (r.q3 - r.q1)) / extent + '%',
-                      }}
-                    />
-                    <b style={{ left: (100 * (r.value - minimum)) / extent + '%' }} />
-                  </div>
-                ) : (
-                  <small>Sin observaciones evaluables</small>
-                )
-              ) : series.length ? (
-                <div className={visual === 'grouped' ? 'dashboard-grouped' : 'dashboard-stacked'}>
-                  {series.map((s, j) => (
-                    <div
-                      key={j}
-                      title={`${s.label}: ${formatCell(s.value, data.unit)}`}
-                      style={{
-                        width:
-                          visual === 'grouped'
-                            ? '100%'
-                            : (100 * seriesNumber(s.value)) / Math.max(1, total) + '%',
-                        background:
-                          visual === 'grouped' ? 'transparent' : colors[j % colors.length],
-                      }}
-                    >
-                      {visual === 'grouped' && (
-                        <>
-                          <small>
-                            {s.label} · {formatCell(s.value, data.unit)}
-                          </small>
-                          <i
-                            style={{
-                              width: (100 * Math.abs(seriesNumber(s.value))) / maximum + '%',
-                              background: colors[j % colors.length],
-                            }}
-                          />
-                        </>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div
-                  className={'dashboard-simple-bar ' + (visual === 'diverging' ? 'diverging' : '')}
-                >
-                  {visual === 'diverging' && (
-                    <span className="dashboard-zero" style={{ left: zero + '%' }} />
-                  )}
-                  <i
-                    style={{
-                      position: visual === 'diverging' ? 'absolute' : 'static',
-                      left:
-                        visual === 'diverging'
-                          ? Math.min(zero, ((seriesNumber(r.value) - minimum) / extent) * 100) + '%'
-                          : undefined,
-                      width:
-                        (visual === 'diverging'
-                          ? (100 * Math.abs(seriesNumber(r.value))) / extent
-                          : (100 * Math.abs(seriesNumber(r.value))) /
-                            Math.max(maximum, Math.abs(minimum))) + '%',
-                      background: seriesNumber(r.value) < 0 ? '#b42d1c' : colors[0],
-                    }}
-                  />
-                </div>
-              )}
-              {series.length > 0 && visual !== 'grouped' && (
-                <small>
-                  {series.map((s) => `${s.label}: ${formatCell(s.value, data.unit)}`).join(' · ')}
-                </small>
-              )}
-            </div>
-          );
-        })}
-      </div>
-    );
-  const left = svgWidth < 420 ? 45 : 65,
-    width = Math.max(130, svgWidth - left - (visual === 'pareto' ? 45 : 15)),
-    bottom = 210,
-    top = 15;
-  const numericX = (r: VisualRow, i: number) =>
-    visual === 'scatter'
-      ? numeric(r.x)
-        ? r.x
-        : typeof r.x === 'string'
-          ? Date.parse(r.x)
-          : NaN
-      : i;
-  const xs = rows.map(numericX).filter(Number.isFinite),
-    dateX = data.x_unit === 'fecha';
-  const xmin = dateX ? Math.min(...xs) : Math.min(0, ...xs),
-    xmax = Math.max(xmin + 1, ...xs);
-  const xp = (r: VisualRow, i: number) =>
-    left +
-    (visual === 'scatter' ? (numericX(r, i) - xmin) / (xmax - xmin) : (i + 0.5) / rows.length) *
-      width;
-  let running = 0;
-  const cumulative = rows.map((r) => {
-    const before = running;
-    running += seriesNumber(r.value);
-    return { before, after: running };
-  });
-  const max =
-    visual === 'waterfall'
-      ? Math.max(1, ...cumulative.flatMap((r) => [r.before, r.after]))
-      : maximum;
-  const min =
-    visual === 'waterfall'
-      ? Math.min(0, ...cumulative.flatMap((r) => [r.before, r.after]))
-      : minimum;
-  const yp = (value: number) => bottom - ((value - min) / (max - min)) * (bottom - top);
-  const paths = (get: (r: VisualRow) => unknown, percent = false) => {
-    const result: string[] = [];
-    let d = '';
-    rows.forEach((r, i) => {
-      const v = get(r);
-      if (!numeric(v)) {
-        if (d) result.push(d);
-        d = '';
-      } else
-        d +=
-          (d ? ' L' : 'M') +
-          xp(r, i) +
-          ',' +
-          (percent ? bottom - (v / 100) * (bottom - top) : yp(v));
-    });
-    if (d) result.push(d);
-    return result;
-  };
-  const seriesNames =
-    visual === 'line'
-      ? [...new Set(rows.flatMap((r) => (r.series || []).map((s) => s.label)))]
-      : [];
-  const curves = seriesNames.length
-    ? seriesNames.map((name, j) => ({
-        name,
-        color: colors[j % colors.length],
-        get: (r: VisualRow) => r.series?.find((s) => s.label === name)?.value,
-      }))
-    : [{ name: 'Valor', color: colors[0], get: (r: VisualRow) => r.value }];
+  }, [rows, visual]);
+  return { active, setActive, figure, svgWidth };
+}
+
+type GraphicInteraction = ReturnType<typeof useGraphicInteraction>;
+
+function ChartLegend({ curves }: { curves: GraphicCurve[] }) {
+  return (
+    <div className="dashboard-chart-legend">
+      {curves.map((curve) => (
+        <span key={curve.name}>
+          <i style={{ background: curve.color }} />
+          {curve.name}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function DashboardCartesian({
+  data,
+  visual,
+  title,
+  range,
+  interaction,
+}: GraphicProps & { range: GraphicRange; interaction: GraphicInteraction }) {
+  const { active, setActive, figure, svgWidth } = interaction;
+  const layout = cartesianLayout(data, visual, svgWidth, range);
+  const legend = visual === 'line' ? graphicSeriesNames(data.rows) : [];
+  const curves = chartCurves(data.rows, legend);
+  const hasSeries = legend.length > 0;
   return (
     <figure className="dashboard-svg-figure" aria-label={title} ref={figure}>
-      <figcaption role="status">
-        {active
-          ? `${active.label} · ${formatCell(active.value, data.unit)}${active.x !== undefined ? ' · X: ' + formatCell(active.x, data.x_unit) : ''}${active.cumulative !== undefined ? ' · Acumulado: ' + formatCell(active.cumulative) + ' %' : ''}${active.series ? ' · ' + active.series.map((s) => `${s.label}: ${formatCell(s.value, data.unit)}`).join(' · ') : ''}`
-          : 'Pasa el cursor, toca o enfoca un punto para ver sus valores.'}
-      </figcaption>
+      <figcaption role="status">{activeGraphicDescription(active, data)}</figcaption>
       <svg viewBox={`0 0 ${svgWidth} 245`} style={{ height: 245 }} role="group" aria-label={title}>
-        <line x1={left} x2={left + width} y1={yp(0)} y2={yp(0)} stroke="#bdc8c2" />
-        <text x="3" y={top + 9}>
-          {svgWidth < 500
-            ? new Intl.NumberFormat('es-PE', {
-                notation: 'compact',
-                maximumFractionDigits: isKilometerUnit(data.unit) ? 0 : 1,
-              }).format(max)
-            : formatCell(max, data.unit)}
-        </text>
-        <text x="3" y={bottom}>
-          {formatCell(min, data.unit)}
-        </text>
-        <text x={left} y="241">
-          {data.unit || 'Observaciones'}
-          {visual === 'scatter' ? ' · eje X: ' + (data.x_unit || 'valor publicado') : ''}
-        </text>
-        {visual === 'line' &&
-          curves.flatMap((c, j) =>
-            paths(c.get).map((d, i) => (
-              <path key={j + '-' + i} d={d} stroke={c.color} fill="none" strokeWidth="3" />
-            )),
-          )}
-        {visual === 'pareto' && (
-          <>
-            <text x={left + width + 6} y={top + 9}>
-              100 %
-            </text>
-            <text x={left + width + 6} y={bottom}>
-              0 %
-            </text>
-            {paths((r) => r.cumulative, true).map((d, i) => (
-              <path key={i} d={d} stroke={colors[1]} fill="none" strokeWidth="3" />
-            ))}
-          </>
-        )}
-        {rows.map((r, i) => {
-          if (!numeric(r.value) || (visual === 'scatter' && !Number.isFinite(numericX(r, i))))
-            return null;
-          const x = xp(r, i),
-            y = yp(r.value),
-            barWidth = Math.max(2, Math.min(70, (width / rows.length) * 0.6));
-          const from = visual === 'waterfall' ? cumulative[i].before : 0,
-            to = visual === 'waterfall' ? cumulative[i].after : r.value;
-          return (
-            <g
-              key={i}
-              tabIndex={0}
-              role="button"
-              aria-label={`${r.label}: ${formatCell(r.value, data.unit)}`}
-              onFocus={() => setActive(r)}
-              onPointerEnter={() => setActive(r)}
-              onClick={() => setActive(r)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  setActive(r);
-                }
-              }}
-            >
-              <title>
-                {r.label} · {formatCell(r.value, data.unit)}
-              </title>
-              {['columns', 'pareto', 'waterfall'].includes(visual) ? (
-                <rect
-                  x={x - barWidth / 2}
-                  y={Math.min(yp(from), yp(to))}
-                  width={barWidth}
-                  height={Math.max(1, Math.abs(yp(from) - yp(to)))}
-                  fill={r.value < 0 ? '#b42d1c' : colors[0]}
-                />
-              ) : visual === 'line' && seriesNames.length ? (
-                curves.map((c, j) => {
-                  const v = c.get(r);
-                  return numeric(v) ? (
-                    <circle key={j} cx={x} cy={yp(v)} r="5" fill={c.color} />
-                  ) : null;
-                })
-              ) : (
-                <circle cx={x} cy={y} r="6" fill={colors[0]} />
-              )}
-              {visual === 'pareto' && numeric(r.cumulative) && (
-                <circle
-                  cx={x}
-                  cy={bottom - (r.cumulative / 100) * (bottom - top)}
-                  r="5"
-                  fill={colors[1]}
-                />
-              )}
-              {visual !== 'scatter' &&
-                (i % Math.ceil(rows.length / Math.max(2, Math.floor(width / 85))) === 0 ||
-                  i === rows.length - 1) && (
-                  <text x={x} y="225" textAnchor="middle">
-                    {String(r.label).slice(0, svgWidth < 420 ? 8 : 12)}
-                  </text>
-                )}
-            </g>
-          );
-        })}
+        <GraphicAxes data={data} visual={visual} layout={layout} />
+        <ChartLineLayers rows={data.rows} curves={curves} visual={visual} layout={layout} />
+        {data.rows.map((row, index) => (
+          <ChartPoint
+            key={index}
+            row={row}
+            index={index}
+            count={data.rows.length}
+            unit={data.unit}
+            visual={visual}
+            layout={layout}
+            curves={curves}
+            hasSeries={hasSeries}
+            activate={setActive}
+          />
+        ))}
       </svg>
-      {!!seriesNames.length && (
-        <div className="dashboard-chart-legend">
-          {curves.map((c) => (
-            <span key={c.name}>
-              <i style={{ background: c.color }} />
-              {c.name}
-            </span>
-          ))}
-        </div>
-      )}
+      {hasSeries && <ChartLegend curves={curves} />}
       {visual === 'pareto' && (
         <small>
           Naranja: valor · verde: acumulado 0–100 % sobre todos los grupos, incluido Otros.
         </small>
       )}
     </figure>
+  );
+}
+
+export function DashboardGraphic({ data, visual, title }: GraphicProps) {
+  const interaction = useGraphicInteraction(data.rows, visual);
+  const rows = data.rows;
+  if (!rows.length)
+    return <p className="dashboard-empty-visual">Sin coincidencias para estos filtros.</p>;
+  const range = graphicRange(rows, visual === 'box', data.unit);
+  if (visual === 'matrix')
+    return <DashboardMatrix data={data} title={title} maximum={range.maximum} />;
+  if (!range.available) {
+    return (
+      <p className="dashboard-empty-visual">
+        {data.unit === 'PEN' ? 'Sin precios disponibles.' : 'Sin valores evaluables.'}
+      </p>
+    );
+  }
+  if (visual === 'calendar') return <DashboardCalendar rows={rows} />;
+  if (barVisuals.has(visual))
+    return <DashboardBars data={data} visual={visual} title={title} range={range} />;
+  return (
+    <DashboardCartesian
+      data={data}
+      visual={visual}
+      title={title}
+      range={range}
+      interaction={interaction}
+    />
   );
 }

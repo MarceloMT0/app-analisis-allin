@@ -2,11 +2,17 @@ import { test, expect, type Page } from './officeFixture';
 import { readFile } from 'node:fs/promises';
 import { documentCatalog } from '../src/analysisCardCatalog';
 import { defaultTile } from '../src/analysisDashboardLayout';
+import type { VisualRead } from '../src/ExtendedDashboardCard';
 
 const calculation = '00000000-0000-4000-8000-000000000071';
 const root = '/app/datos/panel?analysisCalculation=' + calculation;
 
-async function fixture(page: Page, id: `doc_${string}`, geometry = { w: 12, h: 8 }) {
+async function fixture(
+  page: Page,
+  id: `doc_${string}`,
+  geometry = { w: 12, h: 8 },
+  sample?: Pick<VisualRead, 'rows' | 'x_unit' | 'unit'>,
+) {
   const reads: URL[] = [],
     writes: string[] = [];
   await page.addInitScript(
@@ -121,6 +127,7 @@ async function fixture(page: Page, id: `doc_${string}`, geometry = { w: 12, h: 8
                     ],
                   },
                 ],
+          ...sample,
         },
       });
     }
@@ -130,6 +137,111 @@ async function fixture(page: Page, id: `doc_${string}`, geometry = { w: 12, h: 8
   });
   return { reads, writes };
 }
+
+test('signed scalar bars keep zero and distinguish negative values', async ({ page }) => {
+  const visual = Object.values(documentCatalog).find(({ visual }) => visual === 'diverging')!;
+  await fixture(page, visual.id as `doc_${string}`, undefined, {
+    unit: 'km',
+    rows: [
+      { label: 'Negativo', value: -20 },
+      { label: 'Neutro', value: 0 },
+      { label: 'Positivo', value: 60 },
+    ],
+  });
+  await page.goto(root);
+  const bars = page.getByRole('group', { name: visual.title, exact: true });
+  await expect(bars.locator('.dashboard-zero')).toHaveCount(3);
+  await expect(bars.locator('.dashboard-simple-bar i').first()).toHaveCSS(
+    'background-color',
+    'rgb(180, 45, 28)',
+  );
+  await expect(bars.locator('.dashboard-simple-bar i').nth(1)).toHaveCSS('width', '0px');
+});
+
+test('the matrix keeps the first series value and distinguishes status strings from missing cells', async ({
+  page,
+}) => {
+  const visual = Object.values(documentCatalog).find(({ visual }) => visual === 'matrix')!;
+  await fixture(page, visual.id as `doc_${string}`, undefined, {
+    unit: '%',
+    rows: [
+      {
+        label: 'Primero',
+        series: [
+          { label: 'Motor', value: 0 },
+          { label: 'Motor', value: 80 },
+          { label: 'Dirección', value: 'Vencido' },
+        ],
+      },
+      {
+        label: 'Después',
+        series: [
+          { label: 'Dirección', value: 'Proximo' },
+          { label: 'Caja', value: 'Vigente' },
+        ],
+      },
+    ],
+  });
+  await page.goto(root);
+  const matrix = page.getByRole('table', { name: visual.title, exact: true });
+  await expect(
+    matrix
+      .getByRole('row', { name: /Primero/ })
+      .getByRole('cell')
+      .first(),
+  ).toContainText('0');
+  await expect(matrix.getByRole('cell', { name: 'Vencido', exact: true })).toHaveCSS(
+    'background-color',
+    'rgb(251, 230, 226)',
+  );
+  await expect(matrix.getByRole('cell', { name: 'Proximo', exact: true })).toHaveCSS(
+    'background-color',
+    'rgb(255, 240, 220)',
+  );
+  await expect(matrix.getByRole('cell', { name: 'Vigente', exact: true })).toHaveCSS(
+    'background-color',
+    'rgb(238, 243, 237)',
+  );
+  await expect(
+    matrix
+      .getByRole('row', { name: /Después/ })
+      .getByRole('cell')
+      .first(),
+  ).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+});
+
+test('a date scatter exposes its selected point through pointer and keyboard', async ({ page }) => {
+  const visual = Object.values(documentCatalog).find(({ visual }) => visual === 'scatter')!;
+  await fixture(page, visual.id as `doc_${string}`, undefined, {
+    unit: 'km',
+    x_unit: 'fecha',
+    rows: [
+      {
+        label: 'Punto inicial',
+        value: 25,
+        x: '2026-05-01',
+        cumulative: 20,
+        series: [{ label: 'MOTOR', value: 4 }],
+      },
+      { label: 'Punto final', value: 37, x: '2026-09-01' },
+      { label: 'Fecha no evaluable', value: 16, x: '?' },
+      { label: 'Sin valor', value: null, x: '2026-09-01' },
+    ],
+  });
+  await page.goto(root);
+  const figure = page.getByRole('figure', { name: visual.title, exact: true });
+  const first = figure.getByRole('button', { name: /Punto inicial/ });
+  const last = figure.getByRole('button', { name: /Punto final/ });
+  await expect(figure.getByRole('button')).toHaveCount(2);
+  await first.focus();
+  await first.press('Enter');
+  await expect(figure.getByRole('status')).toContainText('Acumulado: 20 %');
+  await expect(figure.getByRole('status')).toContainText('X: 2026-05-01');
+  await expect(figure.getByRole('status')).toContainText('MOTOR: 4');
+  await last.hover();
+  await expect(figure.getByRole('status')).toContainText('Punto final');
+  await expect(figure.getByRole('status')).not.toContainText('Acumulado');
+});
 
 for (const visual of [
   'bars',
