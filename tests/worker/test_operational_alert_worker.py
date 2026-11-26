@@ -1,10 +1,88 @@
 from datetime import date
+from uuid import uuid4
 
+from allin_persistence import ImportBatch
+from allin_persistence.alert_models import OperationalAlertSettings
 from allin_persistence.operational_alerts import latest_run
-from allin_persistence.performance_models import PublishedQueryData
+from allin_persistence.performance_models import CalculationInputSnapshot, PublishedQueryData
 from allin_worker import operational_alerts
 from test_compatibility_api import db as db
 from test_operational_alerts_api import alert_db as alert_db
+
+
+def test_alert_reuse_requires_the_current_batch_policy_and_dependencies(alert_db):
+    factory, _, batch, _ = alert_db
+    reuse = operational_alerts._reusable_publication
+    with factory.begin() as session:
+        previous = latest_run(session, "operational_alerts")
+        assert reuse(session, batch) is previous
+
+        with session.begin_nested() as branch:
+            foreign = ImportBatch(
+                batch_key="foreign-alert-batch",
+                source_path="synthetic",
+                status="published",
+                source_created_at=previous.published_at,
+                published_at=previous.published_at,
+                manifest={},
+            )
+            session.add(foreign)
+            session.flush()
+            # Keep the valid fingerprint and ready marker to isolate the batch guard.
+            previous.batch_id = foreign.id
+            assert latest_run(session, "operational_alerts").batch_id == foreign.id
+            assert reuse(session, batch) is None
+            branch.rollback()
+
+        settings = session.get(OperationalAlertSettings, "global")
+        with session.begin_nested() as branch:
+            settings.thresholds = {
+                **settings.thresholds,
+                "overdue_percent": settings.thresholds["overdue_percent"] + 10,
+            }
+            assert reuse(session, batch) is None
+            branch.rollback()
+
+        with session.begin_nested() as branch:
+            settings.activated_at = None
+            assert reuse(session, batch) is None
+            branch.rollback()
+
+        with session.begin_nested() as branch:
+            latest_run(session, "component_compatibility", batch).status = "failed"
+            assert reuse(session, batch) is None
+            branch.rollback()
+
+        assert reuse(session, batch) is previous
+
+
+def test_alert_reuse_declines_incomplete_or_outdated_publication_metadata(alert_db):
+    factory, _, batch, _ = alert_db
+    reuse = operational_alerts._reusable_publication
+    with factory.begin() as session:
+        previous = latest_run(session, "operational_alerts")
+        marker = session.get(PublishedQueryData, (previous.id, "operational-alerts-ready", ""))
+        snapshot = session.get(CalculationInputSnapshot, previous.id)
+        assert reuse(session, batch) is previous
+
+        with session.begin_nested() as branch:
+            previous.published_at = None
+            assert reuse(session, batch) is None
+            branch.rollback()
+
+        with session.begin_nested() as branch:
+            snapshot.payload = {**snapshot.payload, "execution_signature": ""}
+            assert reuse(session, batch) is None
+            branch.rollback()
+
+        with session.begin_nested() as branch:
+            marker.payload = {**marker.payload, "technical_snapshot_id": str(uuid4())}
+            assert reuse(session, batch) is None
+            branch.rollback()
+
+        session.delete(marker)
+        session.flush()
+        assert reuse(session, batch) is None
 
 
 def test_capture_keeps_liquid_evidence_pinned_to_the_operational_window(alert_db, monkeypatch):
