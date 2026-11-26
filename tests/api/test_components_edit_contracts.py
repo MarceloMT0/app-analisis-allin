@@ -335,6 +335,13 @@ def test_individual_equivalent_edit_keeps_the_primary_code_and_updates_its_versi
     assert primary.status_code == 200, primary.text
     first = primary.json()
     assert first["item"]["equivalent_codes"] == ["OIL10"]
+    with factory() as session:
+        stored = session.scalar(
+            select(ComponentClassificationOverride).where(
+                ComponentClassificationOverride.code == "OIL15"
+            )
+        )
+        assert stored.equivalent_codes == ["OIL10"]
 
     changed = request(
         "POST",
@@ -549,6 +556,7 @@ def test_undo_classification_checks_the_active_record_and_schedules_projection(d
     result = request("POST", endpoint, json=revert)
 
     assert result.status_code == 200, result.text
+    assert result.json() == {"ok": True}
     fallback = request("GET", BASE + "/OIL15").json()
     assert fallback["item"]["effective_component"] == "ACEITE MOTOR"
     assert fallback["classification_id"] is None
@@ -570,8 +578,15 @@ def test_undo_classification_checks_the_active_record_and_schedules_projection(d
         )
 
 
-@pytest.mark.parametrize("reason", ["", "Revisión técnica acordada"])
-def test_individual_variant_assignment_records_its_reason(db, reason):
+@pytest.mark.parametrize(
+    ("edit", "reason"),
+    [
+        ("individual", ""),
+        ("individual", "Revisión técnica acordada"),
+        ("grouped", "Validación de taller"),
+    ],
+)
+def test_edit_preserves_own_compatibility_when_assigning_a_variant(db, edit, reason):
     _, url, _ = db
     seed_oils(url, apply=True)
     path = BASE + "/compatibilidades"
@@ -584,28 +599,66 @@ def test_individual_variant_assignment_records_its_reason(db, reason):
     )
     assert variant.status_code == 201, variant.text
     saved_variant = variant.json()
-
-    result = request(
-        "POST",
-        BASE + "/OIL10/correccion",
-        json={
-            "component": "ACEITE MOTOR",
-            "system": "MOTOR",
-            "reason": reason,
-            "recalculate": False,
-            "variant_assignment": {
-                "variant_id": saved_variant["id"],
-                "variant_expected_version": saved_variant["version"],
-                "expected_version": before["version"],
+    assignment = {
+        "variant_id": saved_variant["id"],
+        "variant_expected_version": saved_variant["version"],
+        "expected_version": before["version"],
+    }
+    if edit == "grouped":
+        body = group_edit_body()
+        body.update(reason=reason, variant_assignments=[{"code": "OIL10", **assignment}])
+        result = request("POST", GROUP_EDIT, json=body)
+    else:
+        result = request(
+            "POST",
+            BASE + "/OIL10/correccion",
+            json={
+                "component": "ACEITE MOTOR",
+                "system": "MOTOR",
+                "reason": reason,
+                "recalculate": False,
+                "variant_assignment": assignment,
             },
-        },
-    )
+        )
 
     assert result.status_code == 200, result.text
     after = next(p for p in request("GET", path).json()["policies"] if p["code"] == "OIL10")
     assert after["alternatives"] == before["alternatives"]
     assert after["variant_id"] == saved_variant["id"]
     assert after["reason"] == (reason or "Asignar variante desde Código ERP")
+
+
+def test_frequency_undo_skips_inactive_legacy_values_on_reactivation(db):
+    factory, _, _ = db
+    body = {
+        "component": "ACEITE MOTOR",
+        "system": "MOTOR",
+        "frequency": {"family": "MISMA FAMILIA", "frequency_km": 16000},
+        "recalculate": False,
+    }
+    first = request("POST", BASE + "/OIL15/correccion", json=body)
+    assert first.status_code == 200, first.text
+    body["expected_version"] = first.json()["item"]["classification_version"]
+    with factory.begin() as session:
+        legacy = session.scalar(select(ComponentFrequencyOverride))
+        legacy.is_active = False
+
+    body["frequency"]["frequency_km"] = 18000
+    saved = request("POST", BASE + "/OIL15/correccion", json=body)
+    assert saved.status_code == 200, saved.text
+    (current,) = saved.json()["frequency_overrides"]
+    result = request(
+        "POST",
+        BASE + f"/correcciones/frequency/{current['id']}/deshacer",
+        json={"expected_version": current["version"], "recalculate": False, "reason": "Restaurar"},
+    )
+
+    assert result.status_code == 422, result.text
+    with factory() as session:
+        stored = session.scalar(select(ComponentFrequencyOverride))
+        assert stored.is_active is True
+        assert stored.frequency_km == 18000
+        assert stored.version == current["version"]
 
 
 def test_catalog_counts_only_vehicles_from_its_plan_families_and_reads_absent_evidence(db):
@@ -636,8 +689,48 @@ def test_catalog_counts_only_vehicles_from_its_plan_families_and_reads_absent_ev
         },
     )
     assert changed.status_code == 200, changed.text
-    usages = changed.json()["item"]["plan_usages"]
+    saved = changed.json()
+    usages = saved["item"]["plan_usages"]
     assert {usage["family"]: usage["frequency_km"] for usage in usages} == {
         "MISMA FAMILIA": 16000,
         "FAMILIA SIN BUSES": None,
     }
+    assert {value["family"]: value["frequency_km"] for value in saved["frequency_overrides"]} == {
+        "MISMA FAMILIA": 16000
+    }
+
+    with factory.begin() as session:
+        session.add(
+            ImportedSourceRow(
+                batch_id=batch,
+                source_alias="Salidas",
+                source_row_number=35,
+                payload={
+                    "Codigo Producto": "OIL15",
+                    "Descripcion": "ACEITE QA 15W40",
+                    "Fecha Movimiento": "2026-01-25T09:00:00",
+                },
+            )
+        )
+    item = request("GET", BASE + "/OIL15").json()["item"]
+    assert item["erp_description"] == "ACEITE QA 15W40"
+    assert item["erp_movement_count"] == item["erp_description_variants"] == 1
+
+
+def test_group_system_edit_moves_the_existing_compatibility_subject_and_advances_version(db):
+    _, url, _ = db
+    seed_oils(url, apply=True)
+    path = BASE + "/compatibilidades"
+    before = next(p for p in request("GET", path).json()["policies"] if p["code"] == "OIL15")
+    body = {**group_edit_body(), "system": "SISTEMA QA"}
+
+    result = request("POST", GROUP_EDIT, json=body)
+
+    assert result.status_code == 200, result.text
+    current = request(
+        "GET", path, params={"component": body["component"], "system": body["system"]}
+    )
+    after = next(p for p in current.json()["policies"] if p["code"] == "OIL15")
+    assert after["subject_id"] == before["subject_id"]
+    assert after["system"] == body["system"]
+    assert after["subject_version"] == before["subject_version"] + 1
