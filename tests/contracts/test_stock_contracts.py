@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta, timezone
+from unittest.mock import patch
 
 import pytest
 from allin_contracts.stock import StockScope, StockUploadMetadata
@@ -51,3 +52,12 @@ def test_stock_capture_validates_the_time_zone_and_its_offset(timestamp, zone, m
 def test_stock_capture_rejects_a_future_timestamp():
     with pytest.raises(ValidationError, match="sin fechas futuras"):
         StockUploadMetadata(captured_at=datetime.now(UTC) + timedelta(hours=1), timezone="UTC")
+
+
+def test_stock_capture_allows_five_minutes_of_clock_difference():
+    limit = LIMA_CAPTURE + timedelta(minutes=5)
+    with patch("allin_contracts.stock.datetime") as clock:
+        clock.now.return_value = LIMA_CAPTURE.astimezone(UTC)
+        assert StockUploadMetadata(captured_at=limit).captured_at == limit
+        with pytest.raises(ValidationError, match="sin fechas futuras"):
+            StockUploadMetadata(captured_at=limit + timedelta(microseconds=1))

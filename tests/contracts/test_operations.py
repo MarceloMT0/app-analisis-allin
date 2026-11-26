@@ -8,27 +8,30 @@ from allin_contracts import (
     MaintenanceRecordCreate,
     MaintenanceStatus,
 )
-from allin_contracts.alerts import AlertAttentionWrite, AlertSettingsWrite
+from allin_contracts.alerts import AlertAttentionWrite, AlertSettingsWrite, AlertThresholds
 from allin_contracts.components import (
     ComponentUndoWrite,
     PlanSequenceIntervalRestoreWrite,
     PlanSequenceIntervalWrite,
 )
-from allin_contracts.interventions import InterventionCancel
+from allin_contracts.interventions import CampaignWrite, InterventionCancel, InterventionWrite
+from allin_contracts.operations import MaintenanceExecutionSelection
 from pydantic import ValidationError
 
 
 def test_confirmed_maintenance_contract() -> None:
-    record = MaintenanceRecordCreate(
+    fields = dict(
         padron=" 500 ",
         maintenance_type="MP2",
         performed_on=date(2026, 9, 3),
         work_order="OT-100",
     )
+    record = MaintenanceRecordCreate(**fields)
 
     assert record.padron == "500"
     assert record.status is MaintenanceStatus.CONFIRMED
     assert record.notes is None
+    assert MaintenanceRecordCreate(**fields, notes="  Verificado  ").notes == "Verificado"
 
 
 def test_maintenance_requires_work_order() -> None:
@@ -50,6 +53,40 @@ def test_execution_observation_is_trimmed():
         execution_items=[{"source_row": 12, "completed": False, "observation": "  No llegó  "}],
     )
     assert record.execution_items[0].observation == "No llegó"
+
+
+def test_checklist_accepts_imported_and_local_rows_but_requires_an_identity():
+    with pytest.raises(ValidationError, match="Selecciona una actividad"):
+        MaintenanceExecutionSelection(source_row=0)
+    for row in (1, -1):
+        assert MaintenanceExecutionSelection(source_row=row, observation=None).source_row == row
+        assert MaintenanceExecutionSelection(source_row=row, observation=" \t ").observation is None
+
+
+def test_alert_thresholds_require_a_setting_for_each_alert_kind():
+    enabled = dict(incompatibility=True, liquid=False, repeated=False, overdue=True)
+    assert AlertThresholds(enabled=enabled).enabled == enabled
+    enabled.pop("liquid")
+    with pytest.raises(ValidationError, match="cuatro tipos de alerta"):
+        AlertThresholds(enabled=enabled)
+
+
+def test_intervention_writes_reject_repeated_targets_and_blank_campaign_names():
+    item = dict(component="Filtro", system="Motor")
+    with pytest.raises(ValidationError, match="nombre de la campaña"):
+        CampaignWrite(name=" \t ", items=[item])
+    with pytest.raises(ValidationError, match="no puede repetirse"):
+        CampaignWrite(name="QA", items=[item, dict(component=" filtro ", system=" motor ")])
+    assert CampaignWrite(name="QA", items=[item]).items[0].component == "Filtro"
+
+    vehicle = dict(padron="QA-1", performed_on=date(2026, 9, 3), odometer_km=0)
+    with pytest.raises(ValidationError, match="padrón no puede repetirse"):
+        InterventionWrite(
+            request_id=UUID(int=1), vehicles=[vehicle, {**vehicle, "padron": " qa-1 "}]
+        )
+    assert (
+        InterventionWrite(request_id=UUID(int=1), vehicles=[vehicle]).vehicles[0].padron == "QA-1"
+    )
 
 
 def test_alert_statuses_match_pilot_contract() -> None:

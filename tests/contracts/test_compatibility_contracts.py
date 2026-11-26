@@ -1,7 +1,13 @@
 from uuid import UUID
 
 import pytest
-from allin_contracts.compatibility import Declaration, TechnicalChanges
+from allin_contracts.compatibility import (
+    BulkDeclarations,
+    Declaration,
+    KeywordWrite,
+    TechnicalChanges,
+    VariantWrite,
+)
 from allin_contracts.component_workspace import (
     FrequencyException,
     FrequencyPreview,
@@ -41,6 +47,48 @@ def test_frequency_and_compatibility_require_unique_conditions_in_each_branch():
     assert len(Declaration(**required, alternatives=[distinct, [condition]]).alternatives) == 2
 
 
+def test_inheriting_a_variant_requires_its_identity_and_version():
+    target = dict(component="Filtro", system="Motor", code="P.N", inherit_variant=True)
+    variant = UUID(int=1)
+    for fields in ({"variant_id": variant}, {"variant_expected_version": 2}):
+        with pytest.raises(ValidationError, match="versión vigente"):
+            Declaration(**target, **fields)
+    declaration = Declaration(**target, variant_id=variant, variant_expected_version=2)
+    assert declaration.variant_id == variant
+    assert declaration.variant_expected_version == 2
+
+
+def test_alternatives_and_keywords_accept_their_inclusive_limits():
+    target = dict(component="Filtro", system="Motor", code="P.N")
+    conditions = [dict(attribute=f"attr-{index}", values=["FPT"]) for index in range(16)]
+    assert len(Declaration(**target, alternatives=[conditions[:15]]).alternatives[0]) == 15
+    for branch in ([], conditions):
+        with pytest.raises(ValidationError, match="entre una y quince"):
+            Declaration(**target, exclusions=[branch])
+
+    valid = " " + "a" * 200 + " "
+    assert KeywordWrite(patterns=[valid]).patterns == [valid]
+    for pattern in (" \t ", "a" * 201):
+        with pytest.raises(ValidationError, match="entre 1 y 200"):
+            KeywordWrite(patterns=[pattern])
+
+
+def test_bulk_and_variant_writes_reject_repeated_codes_even_with_different_spelling():
+    target = dict(component="Filtro", system="Motor")
+    with pytest.raises(ValidationError, match="No repitas un código en la operación"):
+        BulkDeclarations(declarations=[{**target, "code": code} for code in ("P.N", " p.n ")])
+    with pytest.raises(ValidationError, match="No repitas un código en la variante"):
+        VariantWrite(
+            **target,
+            name="QA",
+            assignments=[{"code": code} for code in ("P.N", " p.n ")],
+        )
+    bulk = BulkDeclarations(declarations=[{**target, "code": code} for code in ("P.N", "Q.N")])
+    assert [declaration.code for declaration in bulk.declarations] == ["P.N", "Q.N"]
+    variant = VariantWrite(**target, name="QA", assignments=[{"code": "P.N"}, {"code": "Q.N"}])
+    assert [assignment.code for assignment in variant.assignments] == ["P.N", "Q.N"]
+
+
 @pytest.mark.parametrize("selection", [True, False, None])
 def test_tracking_requires_an_explicit_choice_and_allows_the_empty_system(selection):
     payload = dict(action="tracking", component="Filtro", system="")
@@ -48,8 +96,9 @@ def test_tracking_requires_an_explicit_choice_and_allows_the_empty_system(select
 
     with pytest.raises(ValidationError, match="restaurar"):
         WorkspaceChange(**payload)
-    with pytest.raises(ValidationError, match="por componente y sistema"):
-        WorkspaceChange(**payload, ficha_tracking=selection, scope="code")
+    for fields in ({"scope": "code"}, {"code": "P.N"}, {"variant_id": UUID(int=1)}):
+        with pytest.raises(ValidationError, match="por componente y sistema"):
+            WorkspaceChange(**payload, ficha_tracking=selection, **fields)
 
 
 def test_technical_frequency_write_and_preview_require_matching_scope_and_version():
