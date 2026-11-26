@@ -101,6 +101,9 @@ def test_event_blocks_preserve_interleaved_evidence_and_reuse_it_after_new_km(
     archive.remember(manifest, {"A", "B"}, {"A"})
     changed = replace(original, km={**original.km, "A": [(cutoff, 15.0, 15.0)]})
     current = archive.store((changed, signatures, {**signatures, "A": "more-km"}))
+    assert archive.timings["vehicle_blocks_kept"] == 2
+    assert archive.timings["km_blocks_kept"] == 1
+    assert archive.timings["blocks_staged"] == 1
     assert current["vehicles"] == manifest["vehicles"]
     assert current["km"]["A"] != manifest["km"]["A"]
     assert current["km"]["B"] == manifest["km"]["B"]
@@ -127,6 +130,9 @@ def test_event_blocks_preserve_interleaved_evidence_and_reuse_it_after_new_km(
     assert archive.restore(decode(json.loads(canonical(adjusted)))) == (with_minimum, {}, {})
     with pytest.raises(ValueError, match="recuperar el ajuste"):
         archive.restore({**adjusted, "base": "missing"})
+    source.phase = "unrelated"
+    with pytest.raises(ValueError, match="recuperar el ajuste"):
+        archive.restore(adjusted)
 
 
 def test_event_blocks_keep_storage_contract_and_repair_only_the_bad_block(
@@ -160,7 +166,7 @@ def test_event_blocks_keep_storage_contract_and_repair_only_the_bad_block(
 
     monkeypatch.setattr(event_artifacts, "write_phase_blocks", write)
     monkeypatch.setattr(event_artifacts, "read_phase_blocks", read)
-    ticks = iter(range(30))
+    ticks = iter(range(10, 40))
     monkeypatch.setattr(event_artifacts, "perf_counter", lambda: next(ticks))
     keys = {"A": "a", "B": "b"}
     manifest = archive.store((source, keys, keys))
@@ -222,6 +228,29 @@ def test_event_minimums_keep_only_changed_fields_and_validate_ranges(monkeypatch
         with pytest.raises(ValueError, match="Rango inválido"):
             event_artifacts._restore_sequence_delta(history, [span])
     assert event_artifacts._restore_sequence_delta(history, [[0, 3]]) == history
+
+
+def test_event_minimums_encode_added_rows_and_keep_only_changed_mapping_values(event_context):
+    history = event_context.historical_events
+    added = [[event_context.cutoff, number, "A"] for number in ("OT-4", "OT-5")]
+    changed = [history[0], history[2], *added, history[1]]
+    ranges, additions = event_artifacts._sequence_delta(history, changed)
+    assert ranges == [[0, 1], [2, 3], [1, 1]]
+    assert additions == added
+    assert event_artifacts._restore_sequence_delta(history + additions, ranges) == changed
+    assert event_artifacts._field_delta(
+        {"unchanged": 2, "changed": 3}, {"unchanged": 2, "changed": 4}
+    ) == (
+        "mapping",
+        {"changed": 4},
+        set(),
+    )
+    assert event_artifacts._field_delta({2: "old"}, None) == ("value", None)
+
+
+def test_event_odometer_snapshot_refuses_nonfinite_rows(event_context):
+    with pytest.raises(ValueError, match="Out of range float"):
+        event_artifacts._encode_km_rows([(event_context.cutoff, float("nan"), 1)])
 
 
 def test_shared_sales_index_preserves_provenance_order_and_excludes_site_for_events():
