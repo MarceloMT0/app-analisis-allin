@@ -1,12 +1,37 @@
-from datetime import date
+from contextlib import contextmanager
+from datetime import UTC, date, datetime
+from itertools import count
+from shutil import copy2
+from types import SimpleNamespace
+from uuid import uuid4
 
+import pytest
+from allin_contracts.alerts import AlertThresholds
 from allin_core.component_progress import build_component_context
-from allin_persistence import DerivedHistoricalLifeSnapshot, DerivedProjectionSnapshot
+from allin_imports import build_batch_manifest
+from allin_persistence import (
+    Actor,
+    Base,
+    CalculationRun,
+    DerivedHistoricalLifeSnapshot,
+    DerivedPreventiveStatus,
+    DerivedProjectionSnapshot,
+    ImportBatch,
+    ImportedSourceRow,
+    ImportedVehicle,
+    PlanSequenceIntervalOverride,
+    RecalculationJob,
+)
+from allin_persistence.alert_models import OperationalAlertSettings
 from allin_persistence.performance_models import PublishedQueryData
 from allin_persistence.products import product_run_id
 from allin_worker import calculate_preventivos as worker
-from allin_worker import historical_publication, movement_publication
-from sqlalchemy import select
+from allin_worker import historical_publication, movement_publication, phase_cache
+from allin_worker.import_batch import import_batch
+from openpyxl import load_workbook
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from test_import_batch import _create_source_workbooks
 from test_preventive_inputs import _publish_phases, _published_batch
 from test_preventive_inputs import preventive_database as preventive_database
 
@@ -141,3 +166,143 @@ def test_published_queries_keep_projection_and_history_on_their_compatible_origi
         assert row.payload == product["rows"][0]
         assert session.get(PublishedQueryData, (second, "historical-demand-ready", "")) is None
         assert session.get(PublishedQueryData, (second, "ready", "")) is not None
+
+
+def test_worker_publishes_only_the_requested_batch_and_keeps_reusable_products_linked(
+    tmp_path, monkeypatch
+):
+    first_source = tmp_path / "20260903-120445"
+    next_source = tmp_path / "20260904-120445"
+    first_source.mkdir()
+    next_source.mkdir()
+    _create_source_workbooks(first_source)
+    for workbook in first_source.glob("*.xlsx"):
+        copy2(workbook, next_source / workbook.name)
+    parameters = next(
+        spec.file_name for spec in worker.PREVENTIVOS_SOURCE_SPECS if spec.alias == "Parametros"
+    )
+    workbook = load_workbook(next_source / parameters)
+    try:
+        workbook.create_sheet("Audit note").append(["Outside imported tables"])
+        workbook.save(next_source / parameters)
+    finally:
+        workbook.close()
+
+    url = f"sqlite+pysqlite:///{(tmp_path / 'publication.sqlite').as_posix()}"
+    engine = create_engine(url)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(engine)
+    parameter_sha, batches = {}, []
+    try:
+        for directory in (first_source, next_source):
+            manifest = build_batch_manifest(directory)
+            (directory / "manifest.json").write_text(manifest.model_dump_json(), encoding="utf-8")
+            staged = import_batch(directory, url, publish=False)
+            assert staged.status == "staged"
+            batches.append(staged.batch_id)
+            parameter_sha[staged.batch_id] = next(
+                item.sha256 for item in manifest.files if item.file_name == parameters
+            )
+        assert len(set(parameter_sha.values())) == 2
+
+        with factory.begin() as session:
+            distractor = _published_batch(session, "qa-different-fleet")
+            session.add(ImportedVehicle(batch_id=distractor, source_row_number=2, padron="999"))
+            for vehicle in session.scalars(
+                select(ImportedVehicle).where(ImportedVehicle.batch_id.in_(batches))
+            ):
+                vehicle.family = "FAMILIA QA"
+            actor = Actor(id=uuid4(), display_name="QA")
+            session.add(actor)
+            session.add(
+                OperationalAlertSettings(
+                    scope="global",
+                    thresholds=AlertThresholds().model_dump(),
+                    activated_at=datetime.now(UTC),
+                    updated_by=actor.id,
+                )
+            )
+            for sequence in session.scalars(
+                select(ImportedSourceRow).where(ImportedSourceRow.source_alias == "PlanSecuencia")
+            ):
+                sequence.payload = dict(
+                    sequence.payload,
+                    MP_ACTUAL="MP1",
+                    MP_SIGUIENTE_BASE="MP2",
+                    INTERVALO_KM=10000,
+                    ACTIVO="SI",
+                )
+            session.add(
+                PlanSequenceIntervalOverride(
+                    family="FAMILIA QA",
+                    current_maintenance="MP1",
+                    next_maintenance="MP2",
+                    interval_km=12345,
+                    reason="QA",
+                    created_by=actor.id,
+                    updated_by=actor.id,
+                )
+            )
+
+        reports = {}
+        ticks = count(1, 0.125)
+        monkeypatch.setattr(worker, "perf_counter", lambda: next(ticks))
+        monkeypatch.setattr(
+            phase_cache.CachedPhases,
+            "report",
+            lambda phases: reports.update({phases.run.id: phases.metrics}),
+        )
+        first = worker.calculate_preventivos(url, batches[0]).calculation_run_id
+        same = worker.calculate_preventivos(url, batches[0]).calculation_run_id
+        later = worker.calculate_preventivos(url, batches[1]).calculation_run_id
+
+        assert reports[first]["write_and_prepare_inclusive"]["ms"] == 500
+        assert reports[same]["write_and_prepare_inclusive"]["ms"] == 375
+        assert all(metrics["publication"]["ms"] == 125 for metrics in reports.values())
+        with factory() as session:
+            for batch, run_id in zip(batches, (first, later), strict=True):
+                run = session.get(CalculationRun, run_id)
+                saved = session.get(ImportBatch, batch)
+                assert (run.status, saved.status, saved.published_at) == (
+                    "published",
+                    "published",
+                    run.published_at,
+                )
+                row = session.scalars(
+                    select(DerivedPreventiveStatus).where(
+                        DerivedPreventiveStatus.calculation_run_id == run_id
+                    )
+                ).one()
+                state = row.padron, row.current_odometer_km, row.interval_km
+                assert state == ("500", 1000, 12345), state
+                hashes = {
+                    source["file_name"]: source["sha256"]
+                    for source in row.next_maintenance_package["sources"]
+                }
+                assert hashes[parameters] == parameter_sha[batch]
+            for run_id in (same, later):
+                for kind in ("projection", "historical_demand"):
+                    assert product_run_id(session, run_id, kind) == first
+            alert_jobs = session.scalars(
+                select(RecalculationJob).where(RecalculationJob.job_type == "operational_alerts")
+            )
+            assert {(job.target_mode, job.batch_id) for job in alert_jobs} == {
+                ("pinned", batch) for batch in batches
+            }
+    finally:
+        engine.dispose()
+
+
+def test_busy_worker_skips_recovery_and_leaves_the_next_job_unclaimed(monkeypatch):
+    @contextmanager
+    def busy(_engine):
+        yield False
+
+    def recover():
+        pytest.fail("Queue recovery requires leadership")
+
+    monkeypatch.setattr(worker, "worker_lock", busy)
+    monkeypatch.setattr(
+        worker, "worker_resources", lambda _url: (object(), SimpleNamespace(begin=recover))
+    )
+    assert worker.run_next_job("synthetic") is None
