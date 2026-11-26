@@ -179,3 +179,16 @@ def test_capacity_creates_the_shared_directory_and_keeps_checking_when_history_i
     assert report["samples"][-1]["batch"] == str(batch)
     assert report["samples"][-1]["bytes"] == 0
     assert report["database_forecast_90_days_bytes"] is None
+
+
+def test_capacity_preserves_a_previous_zero_size_measurement_for_the_same_batch(
+    db, tmp_path, monkeypatch
+):
+    factory, batch = db
+    sample = {"at": "2026-06-01T00:00:00+00:00", "batch": str(batch), "bytes": 0}
+    (tmp_path / "capacity.json").write_text(json.dumps({"samples": [sample]}), "utf-8")
+    _free_space(monkeypatch, 16 * GIB)
+    with factory() as session:
+        assert capacity.check_capacity(session, tmp_path)
+
+    assert _report(tmp_path)["samples"] == [sample]
