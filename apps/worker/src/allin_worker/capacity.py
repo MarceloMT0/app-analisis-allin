@@ -6,25 +6,38 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from allin_persistence import ImportBatch
-from sqlalchemy import select, text
+from allin_persistence.publications import latest_batch_statement
+from sqlalchemy import text
+
+
+def _valid_sample(sample):
+    return (
+        isinstance(sample, dict)
+        and isinstance(sample.get("at"), str)
+        and isinstance(sample.get("batch"), str)
+        and type(sample.get("bytes")) is int
+        and sample["bytes"] >= 0
+    )
+
+
+def _read_samples(report_path):
+    try:
+        previous = json.loads(report_path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return []
+    samples = previous.get("samples") if isinstance(previous, dict) else None
+    if not isinstance(samples, list):
+        return []
+    return [sample for sample in samples if _valid_sample(sample)]
 
 
 def check_capacity(db, shared: Path) -> bool:
     shared.mkdir(parents=True, exist_ok=True)
     report_path = shared / "capacity.json"
-    try:
-        previous = json.loads(report_path.read_text("utf-8"))
-    except (OSError, ValueError):
-        previous = {}
+    samples = _read_samples(report_path)
     postgres = db.bind.dialect.name == "postgresql"
     size = db.scalar(text("SELECT pg_database_size(current_database())")) if postgres else 0
-    batch = db.scalar(
-        select(ImportBatch.id)
-        .where(ImportBatch.status == "published")
-        .order_by(ImportBatch.published_at.desc())
-        .limit(1)
-    )
-    samples = previous.get("samples", [])
+    batch = db.scalar(latest_batch_statement().with_only_columns(ImportBatch.id))
     if not samples or samples[-1]["batch"] != str(batch):
         samples.append({"at": datetime.now(UTC).isoformat(), "batch": str(batch), "bytes": size})
     samples = samples[-91:]
