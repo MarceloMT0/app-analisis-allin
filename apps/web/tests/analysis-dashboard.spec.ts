@@ -1083,6 +1083,34 @@ test('malformed inherited scope is actionable without a render error or unfilter
   await expect(page.locator('[data-widget=outputs]')).toContainText('125');
 });
 
+test('dashboard options can retry, recover the current publication and reject reversed dates', async ({
+  page,
+}) => {
+  const { state, reads } = await fixture(page);
+  state.invalid = true;
+  await page.goto(`${root}?analysisCalculation=${B}`);
+  await expect(page.getByText('Publicación no disponible', { exact: true })).toBeVisible();
+  expect(reads.some((url) => url.pathname.endsWith('/resumen'))).toBe(false);
+  state.invalid = false;
+  await page.getByRole('button', { name: 'Reintentar', exact: true }).click();
+  await expect(page.locator('[data-widget=outputs]')).toContainText('200');
+
+  state.invalid = true;
+  await page.reload();
+  await expect(page.getByText('Publicación no disponible', { exact: true })).toBeVisible();
+  state.invalid = false;
+  await page.getByRole('button', { name: 'Abrir versión actual', exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`analysisCalculation=${A}`));
+  await expect(page.locator('[data-widget=outputs]')).toContainText('125');
+
+  reads.length = 0;
+  await page.goto(
+    `${root}?analysisCalculation=${A}&period=custom&dateFrom=2026-09-30&dateTo=2026-06-01`,
+  );
+  await expect(page.getByText('Revisa las fechas del período.', { exact: true })).toBeVisible();
+  expect(reads.some((url) => url.pathname.endsWith('/resumen'))).toBe(false);
+});
+
 test('palette groups each category by visual type and searches types with wildcards', async ({
   page,
 }) => {

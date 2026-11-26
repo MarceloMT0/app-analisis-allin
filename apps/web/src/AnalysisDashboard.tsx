@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRightLeft, ChartNoAxesCombined, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { appApi } from './api';
@@ -8,38 +8,33 @@ import { requestNavigation } from './navigationBlocker';
 import { usePublicationState } from './publicationState';
 import { HistoricalPicker } from './HistoricalPicker';
 import { ErrorBox, Modal } from './ui';
-import {
-  defaultTile,
-  initial,
-  titles,
-  parseLayout,
-  type Tile,
-  type Kind,
-} from './analysisDashboardLayout';
-import {
-  containerType,
-  containerTypes,
-  replaceContainer,
-  transferFilters,
-  type ContainerType,
-} from './analysisContainers';
+import { initial, titles, parseLayout, type Tile, type Kind } from './analysisDashboardLayout';
+import { containerType, containerTypes, type ContainerType } from './analysisContainers';
 import type { ContainerSelection, ContainerSaveError } from './AnalysisContainerPicker';
-import {
-  catalog,
-  extended,
-  kinds,
-  hasComponent,
-  isHistorical,
-  parseCardFilters,
-  type CardFilters,
-  type CardFilter,
-} from './analysisCardCatalog';
+import { catalog, type CardFilters } from './analysisCardCatalog';
 import { AnalysisDashboardGrid } from './AnalysisDashboardGrid';
 import { DashboardCardFilterFields, type CardFilterOptions } from './DashboardCardFilterFields';
 import { DashboardGlobalFilters, type DashboardFilterOptions } from './DashboardGlobalFilters';
 import { AnalysisCardControls } from './AnalysisCardControls';
-import { AnalysisDashboardCard } from './AnalysisDashboardCard';
-import { dashboardView, dashboardViews } from './analysisDashboardViews';
+import { AnalysisDashboardCard, type DashboardContext } from './AnalysisDashboardCard';
+import { dashboardViews } from './analysisDashboardViews';
+import { outputDatesValid } from './dataOutputsRead';
+import {
+  activeDashboardFilters,
+  bulkDashboardFilters,
+  compatibleDashboardTiles,
+  dashboardContainerChange,
+  dashboardDates,
+  dashboardFilterQuery,
+  dashboardMetric,
+  dashboardMetricKey,
+  localDashboardFilter,
+  migrateDashboardScope,
+  patchDashboardFilter,
+  readDashboardBookmark,
+  readDashboardFilters,
+  type DashboardBookmark,
+} from './dashboardWorkspaceModel';
 import './styles/analysis-dashboard.css';
 import './styles/analysis-containers.css';
 import './styles/fleet-historical.css';
@@ -61,47 +56,72 @@ type Options = CardFilterOptions &
     min_date: string | null;
     max_date: string | null;
   };
-export default function AnalysisDashboard() {
-  const location = useLocation();
-  const params = new URL(location, window.location.origin).searchParams;
-  const calculation = params.get('analysisCalculation') || '';
-  const viewId = dashboardView(params.get('dashboardView'));
-  const preset = viewId ? dashboardViews[viewId] : null;
-  const period = ['12m', '6m', 'all', 'custom'].includes(params.get('period') || '')
-    ? params.get('period')!
-    : '12m';
-  const site = params.getAll('site');
-  const family = params.getAll('family');
-  const legacyScope = params.get('componentScope');
-  const padron = params.getAll('padron');
-  const [filterCard, setFilterCard] = useState<Kind | null>(null);
-  const [bulk, setBulk] = useState(false);
-  const [bulkScope, setBulkScope] = useState({ component: '', system: '' });
-  let locals: CardFilters = {},
-    filterError = '';
-  try {
-    locals = parseCardFilters(params.get('cardFilters'));
-    if (legacyScope) parseCardFilters(JSON.stringify({ outputs: { componentScope: legacyScope } }));
-  } catch {
-    filterError = 'Hay filtros de tarjeta inválidos en el enlace.';
-  }
+function useDashboardFilters(bookmark: DashboardBookmark) {
+  const { params, legacyScope } = bookmark;
+  const { locals, error } = useMemo(
+    () => readDashboardFilters(params, legacyScope),
+    [params, legacyScope],
+  );
   useEffect(() => {
-    if (legacyScope && !filterError) {
-      try {
-        const next = { ...locals };
-        kinds.filter(isHistorical).forEach((id) => {
-          next[id] = { ...next[id], componentScope: legacyScope };
-        });
-        parseCardFilters(JSON.stringify(next));
-        updateDetailQuery({ componentScope: null, cardFilters: JSON.stringify(next) });
-      } catch {
-        /* Keep invalid bookmarks visible; never broaden their scope. */
-      }
+    if (!legacyScope || error) return;
+    try {
+      const next = migrateDashboardScope(locals, legacyScope);
+      updateDetailQuery({ componentScope: null, cardFilters: JSON.stringify(next) });
+    } catch {
+      /* Keep invalid bookmarks visible; never broaden their scope. */
     }
   }, [legacyScope]);
+  return { locals, filterError: error };
+}
+
+function useDashboardPublication(calculation: string) {
+  const publication = usePublicationState();
+  const client = useQueryClient();
+  const options = useQuery({
+    queryKey: ['analysis-dashboard-options', calculation],
+    queryFn: ({ signal }) =>
+      appApi<Options>(
+        '/analisis/panel/opciones' +
+          (calculation ? '?' + new URLSearchParams({ calculation_id: calculation }) : ''),
+        { signal },
+      ),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+  const incoming = options.data;
+  const { dataUpdatedAt } = options;
+  useEffect(() => {
+    if (calculation || !incoming?.calculation_id) return;
+    client.setQueryData(['analysis-dashboard-options', incoming.calculation_id], incoming, {
+      updatedAt: dataUpdatedAt,
+    });
+    updateDetailQuery({ analysisCalculation: incoming.calculation_id });
+  }, [calculation, incoming, dataUpdatedAt, client]);
+  const latest = publication.data?.publications.preventive_status.calculation_id;
+  return { latest, options, client };
+}
+
+function refreshDashboard(
+  calculation: string,
+  { latest, options, client }: ReturnType<typeof useDashboardPublication>,
+) {
+  if (latest && latest !== calculation) {
+    updateDetailQuery({ analysisCalculation: latest });
+    return;
+  }
+  void options.refetch();
+  void client.invalidateQueries({ queryKey: ['analysis-dashboard'] });
+}
+
+function useDashboardLayoutState(
+  locals: CardFilters,
+  preset: DashboardBookmark['preset'],
+  legacyScope: string | null,
+) {
   const [loaded] = useState(loadLayout);
   const [notice, setNotice] = useState(loaded.notice);
-  const [saved, setSaved] = useState<Tile[]>(loaded.tiles);
+  const [saved, setSaved] = useState(loaded.tiles);
   const [draft, setDraft] = useState(saved);
   const [editing, setEditing] = useState(false);
   const [saveError, setSaveError] = useState('');
@@ -115,260 +135,272 @@ export default function AnalysisDashboard() {
     (JSON.stringify(draft) !== JSON.stringify(baseTiles) ||
       JSON.stringify(currentFilters) !== JSON.stringify(locals));
   const release = useDraft(dirty);
-  const publication = usePublicationState();
-  const queryClient = useQueryClient();
-  const options = useQuery({
-    queryKey: ['analysis-dashboard-options', calculation],
-    queryFn: ({ signal }) =>
-      appApi<Options>(
-        '/analisis/panel/opciones' +
-          (calculation ? '?' + new URLSearchParams({ calculation_id: calculation }) : ''),
-        { signal },
-      ),
-    staleTime: Infinity,
-    refetchOnWindowFocus: false,
-    retry: false,
-  });
-  useEffect(() => {
-    if (!calculation && options.data?.calculation_id) {
-      // This response already belongs to the resolved publication. Pinning the URL
-      // must not download the same options again under their explicit cache key.
-      queryClient.setQueryData(
-        ['analysis-dashboard-options', options.data.calculation_id],
-        options.data,
-        { updatedAt: options.dataUpdatedAt },
-      );
-      updateDetailQuery({ analysisCalculation: options.data.calculation_id });
-    }
-  }, [calculation, options.data, options.dataUpdatedAt, queryClient]);
-  const latest = publication.data?.publications.preventive_status.calculation_id;
-  const maximum = options.data?.max_date;
-  let from = '',
-    to = '';
-  if (period === 'custom') {
-    from = params.get('dateFrom') || '';
-    to = params.get('dateTo') || '';
-  } else if (maximum) {
-    to = maximum;
-    if (period !== 'all') {
-      const [year, month] = maximum.split('-').map(Number);
-      const start = new Date(Date.UTC(year, month - (period === '6m' ? 6 : 12), 1));
-      from = start.toISOString().slice(0, 10);
-    } else from = options.data?.min_date || '';
-  }
-  const validDates =
-    (!from || /^\d{4}-\d{2}-\d{2}$/.test(from)) &&
-    (!to || /^\d{4}-\d{2}-\d{2}$/.test(to)) &&
-    (!from || !to || from <= to);
-  const localFor = (id: Kind): CardFilter =>
-    currentFilters[id] ||
-    (draftFilters === null && legacyScope && isHistorical(id)
-      ? { componentScope: legacyScope }
-      : {});
-  const localCount = kinds.filter((id) =>
-    Object.values(localFor(id)).some((v) =>
-      Array.isArray(v) ? v.length > 0 : v !== undefined && v !== '',
-    ),
-  ).length;
-  const ready = !!calculation && !!options.data && !options.error && validDates && !filterError;
-  const metricKey = (id: Kind) =>
-    id === 'evolution'
-      ? 'evolutionMetric'
-      : id === 'components'
-        ? 'componentMetric'
-        : id === 'vehicles'
-          ? 'vehicleMetric'
-          : id + 'Metric';
-  const metric = (id: Kind) =>
-    params.get(metricKey(id)) === 'cost' ? ('cost' as const) : ('outputs' as const);
-  const context = { calculation, site, family, padron, from, to, location, ready };
-  function filterQuery(filters: CardFilters) {
-    return {
-      cardFilters: Object.keys(filters).length ? JSON.stringify(filters) : null,
-      componentScope: null,
-    };
-  }
-  function applyFilters(filters: CardFilters) {
-    if (editing) setDraftFilters(filters);
-    else updateDetailQuery(filterQuery(filters));
-  }
-  function changeLocal(id: Kind, patch: CardFilter | null) {
-    const next = { ...currentFilters };
-    if (patch === null) delete next[id];
-    else {
-      next[id] = {
-        ...localFor(id),
-        ...patch,
-        ...(extended(id) && !('offset' in patch) ? { offset: 0 } : {}),
-      };
-    }
-    applyFilters(next);
-  }
-  function save(sessionOnly = false) {
-    try {
-      if (!sessionOnly)
-        localStorage.setItem(storageKey, JSON.stringify({ version: 1, widgets: draft }));
-      setSaved(structuredClone(draft));
-      updateDetailQuery({ dashboardView: null, ...(draftFilters && filterQuery(draftFilters)) });
-      setDraftFilters(null);
-      setEditing(false);
-      release();
-      setSaveError('');
-      setNotice(
-        sessionOnly ? 'Distribución aplicada durante esta sesión.' : 'Distribución guardada.',
-      );
-    } catch {
-      setSaveError('No se pudo guardar en este navegador.');
-    }
-  }
-  function applyContainer(
-    to: Kind,
-    allowTypeChange: boolean,
-    sessionOnly: boolean,
-  ): ContainerSaveError | void {
-    if (!picker) return;
-    if (filterError)
-      return {
-        message: 'Revisa los filtros inválidos del enlace antes de cambiar el contenido.',
-        sessionAllowed: false,
-      };
-    let next: Tile[],
-      transferred: CardFilter = {},
-      removed: string[] = [];
-    try {
-      if (picker.from) {
-        next = replaceContainer(tiles, picker.from, to, allowTypeChange);
-        const result = transferFilters(picker.from, to, localFor(picker.from));
-        transferred = result.filter;
-        removed = result.removed;
-      } else {
-        if (tiles.some((t) => t.id === to)) throw Error('Este contenido ya está visible.');
-        next = [
-          ...tiles,
-          { ...defaultTile(to), x: 0, y: Math.max(0, ...tiles.map((t) => t.y + t.h)) },
-        ];
-      }
-      // Validate the same persisted schema, including minimums and collisions.
-      parseLayout(JSON.stringify({ version: 1, widgets: next }));
-    } catch (error) {
-      return { message: (error as Error).message, sessionAllowed: false };
-    }
-    const updated = { ...currentFilters };
-    if (picker.from) delete updated[picker.from];
-    // A previously removed card must not silently revive hidden filters.
-    delete updated[to];
-    if (Object.keys(transferred).length) updated[to] = transferred;
-    if (editing || preset) {
-      setDraft(next);
-      if (!editing) setEditing(true);
-      setDraftFilters(updated);
-      setNotice(
-        'Contenido cambiado en el borrador. Guarda la distribución para conservarlo en Mi distribución.',
-      );
-    } else {
-      try {
-        if (!sessionOnly)
-          localStorage.setItem(storageKey, JSON.stringify({ version: 1, widgets: next }));
-      } catch {
-        return { message: 'No se pudo guardar el cambio en este navegador.', sessionAllowed: true };
-      }
-      setSaved(next);
-      applyFilters(updated);
-      setNotice(
-        (sessionOnly
-          ? 'Contenido aplicado solo durante esta sesión.'
-          : 'Contenido y distribución guardados.') +
-          (removed.length ? ' Filtros no aplicables: ' + removed.join(', ') + '.' : ''),
-      );
-    }
-    setPicker(null);
-    requestAnimationFrame(() =>
-      document
-        .querySelector<HTMLButtonElement>(`[data-widget="${to}"] .dashboard-container-choice`)
-        ?.focus(),
+  const readableLegacy = draftFilters === null ? legacyScope : null;
+  const localFor = (id: Kind) => localDashboardFilter(id, currentFilters, readableLegacy);
+  return {
+    notice,
+    setNotice,
+    saved,
+    setSaved,
+    draft,
+    setDraft,
+    editing,
+    setEditing,
+    saveError,
+    setSaveError,
+    picker,
+    setPicker,
+    draftFilters,
+    setDraftFilters,
+    tiles,
+    currentFilters,
+    release,
+    localFor,
+    preset,
+  };
+}
+
+type DashboardLayoutState = ReturnType<typeof useDashboardLayoutState>;
+
+function applyDashboardFilters(layout: DashboardLayoutState, filters: CardFilters) {
+  if (layout.editing) layout.setDraftFilters(filters);
+  else updateDetailQuery(dashboardFilterQuery(filters));
+}
+
+function rememberDashboardLayout(tiles: Tile[], sessionOnly: boolean) {
+  if (!sessionOnly)
+    localStorage.setItem(storageKey, JSON.stringify({ version: 1, widgets: tiles }));
+}
+
+function saveDashboardLayout(layout: DashboardLayoutState, sessionOnly = false) {
+  try {
+    rememberDashboardLayout(layout.draft, sessionOnly);
+    layout.setSaved(structuredClone(layout.draft));
+    updateDetailQuery({
+      dashboardView: null,
+      ...(layout.draftFilters && dashboardFilterQuery(layout.draftFilters)),
+    });
+    layout.setDraftFilters(null);
+    layout.setEditing(false);
+    layout.release();
+    layout.setSaveError('');
+    layout.setNotice(
+      sessionOnly ? 'Distribución aplicada durante esta sesión.' : 'Distribución guardada.',
     );
+  } catch {
+    layout.setSaveError('No se pudo guardar en este navegador.');
   }
+}
+
+function startDashboardEditor(layout: DashboardLayoutState) {
+  layout.setDraft(structuredClone(layout.tiles));
+  layout.setDraftFilters(null);
+  layout.setEditing(true);
+  layout.setNotice('');
+}
+
+function cancelDashboardEditor(layout: DashboardLayoutState) {
+  requestNavigation(() => {
+    layout.release();
+    layout.setEditing(false);
+    layout.setDraft(layout.saved);
+    layout.setDraftFilters(null);
+  });
+}
+
+function switchDashboardView(layout: DashboardLayoutState, value: string) {
+  requestNavigation(() => {
+    layout.release();
+    layout.setEditing(false);
+    layout.setDraftFilters(null);
+    layout.setSaveError('');
+    layout.setNotice('');
+    updateDetailQuery({ dashboardView: value === 'personal' ? null : value });
+  });
+}
+
+function selectDashboardContainer(layout: DashboardLayoutState, id: Kind) {
+  layout.setPicker({ from: id, type: containerType(id) });
+}
+
+function prepareContainerChange(
+  layout: DashboardLayoutState,
+  selection: ContainerSelection,
+  to: Kind,
+  allowTypeChange: boolean,
+) {
+  try {
+    const { from } = selection;
+    const local = from ? layout.localFor(from) : {};
+    return {
+      accepted: true,
+      value: dashboardContainerChange(
+        layout.tiles,
+        layout.currentFilters,
+        local,
+        from,
+        to,
+        allowTypeChange,
+      ),
+    } as const;
+  } catch (error) {
+    return {
+      accepted: false,
+      error: { message: (error as Error).message, sessionAllowed: false },
+    } as const;
+  }
+}
+
+type DashboardContainerChange = ReturnType<typeof dashboardContainerChange>;
+
+function storeContainerChange(
+  layout: DashboardLayoutState,
+  change: DashboardContainerChange,
+  sessionOnly: boolean,
+): ContainerSaveError | void {
+  try {
+    rememberDashboardLayout(change.next, sessionOnly);
+  } catch {
+    return { message: 'No se pudo guardar el cambio en este navegador.', sessionAllowed: true };
+  }
+  layout.setSaved(change.next);
+  applyDashboardFilters(layout, change.updated);
+  const availability = sessionOnly
+    ? 'Contenido aplicado solo durante esta sesión.'
+    : 'Contenido y distribución guardados.';
+  const removed = change.removed.length
+    ? ' Filtros no aplicables: ' + change.removed.join(', ') + '.'
+    : '';
+  layout.setNotice(availability + removed);
+}
+
+function stageContainerChange(layout: DashboardLayoutState, change: DashboardContainerChange) {
+  layout.setDraft(change.next);
+  if (!layout.editing) layout.setEditing(true);
+  layout.setDraftFilters(change.updated);
+  layout.setNotice(
+    'Contenido cambiado en el borrador. Guarda la distribución para conservarlo en Mi distribución.',
+  );
+}
+
+function applyDashboardContainer(
+  layout: DashboardLayoutState,
+  filterError: string,
+  to: Kind,
+  allowTypeChange: boolean,
+  sessionOnly: boolean,
+): ContainerSaveError | void {
+  if (!layout.picker) return;
+  if (filterError)
+    return {
+      message: 'Revisa los filtros inválidos del enlace antes de cambiar el contenido.',
+      sessionAllowed: false,
+    };
+  const selection = prepareContainerChange(layout, layout.picker, to, allowTypeChange);
+  if (!selection.accepted) return selection.error;
+  if (layout.editing || layout.preset) stageContainerChange(layout, selection.value);
+  else {
+    const error = storeContainerChange(layout, selection.value, sessionOnly);
+    if (error) return error;
+  }
+  layout.setPicker(null);
+  requestAnimationFrame(() =>
+    document
+      .querySelector<HTMLButtonElement>(`[data-widget="${to}"] .dashboard-container-choice`)
+      ?.focus(),
+  );
+}
+
+function DashboardHeader({
+  layout,
+  refresh,
+}: {
+  layout: DashboardLayoutState;
+  refresh: () => void;
+}) {
   return (
-    <section className="analysis-dashboard">
-      <header className="page-heading">
-        <div className="page-title-group">
-          <span className="page-title-icon">
-            <ChartNoAxesCombined />
-          </span>
-          <div>
-            <h1>Panel de análisis</h1>
-            <p>Explora salidas, estado de la flota y necesidades previstas.</p>
-          </div>
-        </div>
-        <div className="header-actions">
-          <button
-            className="button secondary"
-            onClick={() => {
-              if (latest && latest !== calculation)
-                updateDetailQuery({ analysisCalculation: latest });
-              else {
-                void options.refetch();
-                void queryClient.invalidateQueries({ queryKey: ['analysis-dashboard'] });
-              }
-            }}
-          >
-            <RefreshCw size={17} /> Actualizar datos
-          </button>
-          {!editing && (
-            <button
-              className="button primary"
-              onClick={() => {
-                setDraft(structuredClone(tiles));
-                setDraftFilters(null);
-                setEditing(true);
-                setNotice('');
-              }}
-            >
-              Personalizar
-            </button>
-          )}
-        </div>
-      </header>
-      <div className="dashboard-view-selector">
-        <label>
-          Vista
-          <select
-            value={viewId || 'personal'}
-            onChange={(event) => {
-              const value = event.target.value;
-              requestNavigation(() => {
-                release();
-                setEditing(false);
-                setDraftFilters(null);
-                setSaveError('');
-                setNotice('');
-                updateDetailQuery({ dashboardView: value === 'personal' ? null : value });
-              });
-            }}
-          >
-            <option value="personal">Mi distribución</option>
-            {Object.entries(dashboardViews).map(([id, view]) => (
-              <option key={id} value={id}>
-                {view.title}
-              </option>
-            ))}
-          </select>
-        </label>
+    <header className="page-heading">
+      <div className="page-title-group">
+        <span className="page-title-icon">
+          <ChartNoAxesCombined />
+        </span>
         <div>
-          <strong>{preset?.title || 'Mi distribución'}</strong>
-          <p>
-            {preset?.description ||
-              'Tu selección de tarjetas y distribución guardada en este navegador.'}
-          </p>
-          {preset && (
-            <small>
-              {editing
-                ? 'Al guardar, se conservará como Mi distribución.'
-                : 'Puedes personalizarla. Tu distribución guardada se conserva hasta que decidas guardar cambios.'}
-            </small>
-          )}
+          <h1>Panel de análisis</h1>
+          <p>Explora salidas, estado de la flota y necesidades previstas.</p>
         </div>
       </div>
+      <div className="header-actions">
+        <button className="button secondary" onClick={refresh}>
+          <RefreshCw size={17} /> Actualizar datos
+        </button>
+        {!layout.editing && (
+          <button className="button primary" onClick={() => startDashboardEditor(layout)}>
+            Personalizar
+          </button>
+        )}
+      </div>
+    </header>
+  );
+}
+
+function DashboardViewSelector({
+  bookmark,
+  layout,
+}: {
+  bookmark: DashboardBookmark;
+  layout: DashboardLayoutState;
+}) {
+  const { preset, viewId } = bookmark;
+  return (
+    <div className="dashboard-view-selector">
+      <label>
+        Vista
+        <select
+          value={viewId || 'personal'}
+          onChange={(event) => switchDashboardView(layout, event.target.value)}
+        >
+          <option value="personal">Mi distribución</option>
+          {Object.entries(dashboardViews).map(([id, view]) => (
+            <option key={id} value={id}>
+              {view.title}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div>
+        <strong>{preset?.title || 'Mi distribución'}</strong>
+        <p>
+          {preset?.description ||
+            'Tu selección de tarjetas y distribución guardada en este navegador.'}
+        </p>
+        {preset && (
+          <small>
+            {layout.editing
+              ? 'Al guardar, se conservará como Mi distribución.'
+              : 'Puedes personalizarla. Tu distribución guardada se conserva hasta que decidas guardar cambios.'}
+          </small>
+        )}
+      </div>
+    </div>
+  );
+}
+
+type DashboardPublication = ReturnType<typeof useDashboardPublication>;
+type OptionsQuery = DashboardPublication['options'];
+
+function DashboardPublicationStatus({
+  calculation,
+  latest,
+  options,
+  validDates,
+}: {
+  calculation: string;
+  latest?: string | null;
+  options: OptionsQuery;
+  validDates: boolean;
+}) {
+  return (
+    <>
       {latest && calculation && latest !== calculation && (
         <p className="notice">
           Hay una publicación más reciente. Actualiza los datos para consultarla.
@@ -386,16 +418,24 @@ export default function AnalysisDashboard() {
         </>
       )}
       {!validDates && <p role="alert">Revisa las fechas del período.</p>}
-      <DashboardGlobalFilters
-        context={context}
-        period={period}
-        options={options.data}
-        onApplyComponent={() => setBulk(true)}
-      />
+    </>
+  );
+}
+
+function LocalFilterStatus({
+  layout,
+  filterError,
+}: {
+  layout: DashboardLayoutState;
+  filterError: string;
+}) {
+  const localCount = activeDashboardFilters(layout.localFor);
+  return (
+    <>
       {localCount > 0 && (
         <div className="dashboard-local-summary">
           Hay filtros en {localCount} tarjetas{' '}
-          <button className="text-button" onClick={() => applyFilters({})}>
+          <button className="text-button" onClick={() => applyDashboardFilters(layout, {})}>
             Quitar todos los filtros locales
           </button>
         </div>
@@ -408,180 +448,340 @@ export default function AnalysisDashboard() {
           </button>
         </p>
       )}
-      {notice && <p role="status">{notice}</p>}
-      {editing && (
-        <section className="dashboard-editor">
-          <div className="header-actions">
-            <button className="button primary" onClick={() => save()}>
-              Guardar distribución
-            </button>
-            <button
-              className="button secondary"
-              onClick={() =>
-                requestNavigation(() => {
-                  release();
-                  setEditing(false);
-                  setDraft(saved);
-                  setDraftFilters(null);
-                })
-              }
-            >
-              Cancelar
-            </button>
-            <button
-              className="text-button"
-              onClick={() => {
-                setDraft(structuredClone(initial));
-                setDraftFilters(null);
-              }}
-            >
-              Restaurar diseño inicial
-            </button>
-          </div>
-          {saveError && (
-            <p role="alert">
-              {saveError} <button onClick={() => save(true)}>Aplicar esta sesión</button>
-            </p>
-          )}
-        </section>
+    </>
+  );
+}
+
+function DashboardEditor({ layout }: { layout: DashboardLayoutState }) {
+  if (!layout.editing) return null;
+  return (
+    <section className="dashboard-editor">
+      <div className="header-actions">
+        <button className="button primary" onClick={() => saveDashboardLayout(layout)}>
+          Guardar distribución
+        </button>
+        <button className="button secondary" onClick={() => cancelDashboardEditor(layout)}>
+          Cancelar
+        </button>
+        <button
+          className="text-button"
+          onClick={() => {
+            layout.setDraft(structuredClone(initial));
+            layout.setDraftFilters(null);
+          }}
+        >
+          Restaurar diseño inicial
+        </button>
+      </div>
+      {layout.saveError && (
+        <p role="alert">
+          {layout.saveError}{' '}
+          <button onClick={() => saveDashboardLayout(layout, true)}>Aplicar esta sesión</button>
+        </p>
       )}
-      <AnalysisDashboardGrid
-        tiles={tiles}
-        editing={editing}
-        onChange={setDraft}
-        onAddContainer={(type: ContainerType) => setPicker({ from: null, type })}
-        onReplaceContainer={(id) => setPicker({ from: id, type: containerType(id) })}
-        content={(tile, height) => (
-          <AnalysisDashboardCard
-            id={tile.id}
-            height={height}
-            context={context}
-            filter={localFor(tile.id)}
-            metric={metric(tile.id)}
-            view={params.get('evolutionView') === 'line' ? 'line' : 'bars'}
-            editFilters={() => setFilterCard(tile.id)}
-          />
-        )}
-        controls={(tile) => (
-          <div className="dashboard-tile-tools" onPointerDown={(event) => event.stopPropagation()}>
-            {!editing && (
-              <button
-                className="icon-button dashboard-container-choice"
-                aria-label={'Cambiar contenido de ' + titles[tile.id]}
-                title={'Cambiar contenido · ' + containerTypes[containerType(tile.id)].singular}
-                onClick={() => setPicker({ from: tile.id, type: containerType(tile.id) })}
-              >
-                <ArrowRightLeft size={16} />
-              </button>
-            )}
-            {['ranking'].includes(catalog[tile.id].source) || tile.id === 'evolution' ? (
-              <AnalysisCardControls
-                title={titles[tile.id]}
-                metric={metric(tile.id)}
-                view={
-                  tile.id === 'evolution'
-                    ? params.get('evolutionView') === 'line'
-                      ? 'line'
-                      : 'bars'
-                    : undefined
-                }
-                onMetric={(value) => updateDetailQuery({ [metricKey(tile.id)]: value })}
-                onView={(value) => updateDetailQuery({ evolutionView: value })}
-              />
-            ) : null}
-            <button
-              className="icon-button dashboard-filter-button"
-              title={'Filtros de ' + titles[tile.id]}
-              aria-label={'Filtros de ' + titles[tile.id]}
-              onClick={() => setFilterCard(tile.id)}
-            >
-              <SlidersHorizontal size={16} />
-            </button>
-          </div>
-        )}
+    </section>
+  );
+}
+
+function DashboardTileControls({
+  id,
+  layout,
+  params,
+  evolutionView,
+  edit,
+}: {
+  id: Kind;
+  layout: DashboardLayoutState;
+  params: URLSearchParams;
+  evolutionView: 'bars' | 'line';
+  edit: (id: Kind) => void;
+}) {
+  const showMetrics = catalog[id].source === 'ranking' || id === 'evolution';
+  return (
+    <div className="dashboard-tile-tools" onPointerDown={(event) => event.stopPropagation()}>
+      {!layout.editing && (
+        <button
+          className="icon-button dashboard-container-choice"
+          aria-label={'Cambiar contenido de ' + titles[id]}
+          title={'Cambiar contenido · ' + containerTypes[containerType(id)].singular}
+          onClick={() => selectDashboardContainer(layout, id)}
+        >
+          <ArrowRightLeft size={16} />
+        </button>
+      )}
+      {showMetrics && (
+        <AnalysisCardControls
+          title={titles[id]}
+          metric={dashboardMetric(params, id)}
+          view={id === 'evolution' ? evolutionView : undefined}
+          onMetric={(value) => updateDetailQuery({ [dashboardMetricKey(id)]: value })}
+          onView={(value) => updateDetailQuery({ evolutionView: value })}
+        />
+      )}
+      <button
+        className="icon-button dashboard-filter-button"
+        title={'Filtros de ' + titles[id]}
+        aria-label={'Filtros de ' + titles[id]}
+        onClick={() => edit(id)}
+      >
+        <SlidersHorizontal size={16} />
+      </button>
+    </div>
+  );
+}
+
+function DashboardWorkspaceGrid({
+  layout,
+  context,
+  params,
+  edit,
+}: {
+  layout: DashboardLayoutState;
+  context: DashboardContext;
+  params: URLSearchParams;
+  edit: (id: Kind) => void;
+}) {
+  const evolutionView = params.get('evolutionView') === 'line' ? 'line' : 'bars';
+  return (
+    <AnalysisDashboardGrid
+      tiles={layout.tiles}
+      editing={layout.editing}
+      onChange={layout.setDraft}
+      onAddContainer={(type: ContainerType) => layout.setPicker({ from: null, type })}
+      onReplaceContainer={(id) => selectDashboardContainer(layout, id)}
+      content={(tile, height) => (
+        <AnalysisDashboardCard
+          id={tile.id}
+          height={height}
+          context={context}
+          filter={layout.localFor(tile.id)}
+          metric={dashboardMetric(params, tile.id)}
+          view={evolutionView}
+          editFilters={() => edit(tile.id)}
+        />
+      )}
+      controls={(tile) => (
+        <DashboardTileControls
+          id={tile.id}
+          layout={layout}
+          params={params}
+          evolutionView={evolutionView}
+          edit={edit}
+        />
+      )}
+    />
+  );
+}
+
+function DashboardContainerDialog({
+  layout,
+  filterError,
+}: {
+  layout: DashboardLayoutState;
+  filterError: string;
+}) {
+  const { picker } = layout;
+  if (!picker) return null;
+  return (
+    <Suspense fallback={<p role="status">Abriendo selector de contenido…</p>}>
+      <AnalysisContainerPicker
+        selection={picker}
+        tiles={layout.tiles}
+        filter={picker.from ? layout.localFor(picker.from) : {}}
+        onClose={() => layout.setPicker(null)}
+        onApply={(to, allowTypeChange, sessionOnly) =>
+          applyDashboardContainer(layout, filterError, to, allowTypeChange, sessionOnly)
+        }
       />
-      {picker && (
-        <Suspense fallback={<p role="status">Abriendo selector de contenido…</p>}>
-          <AnalysisContainerPicker
-            selection={picker}
-            tiles={tiles}
-            filter={picker.from ? localFor(picker.from) : {}}
-            onClose={() => setPicker(null)}
-            onApply={applyContainer}
-          />
-        </Suspense>
+    </Suspense>
+  );
+}
+
+type BulkScope = { component: string; system: string };
+
+function DashboardLocalDialog({
+  filterCard,
+  onClose,
+  onBulk,
+  options,
+  context,
+  layout,
+}: {
+  filterCard: Kind | null;
+  onClose: () => void;
+  onBulk: (scope: BulkScope) => void;
+  options: OptionsQuery;
+  context: DashboardContext;
+  layout: DashboardLayoutState;
+}) {
+  return (
+    <Modal
+      open={filterCard !== null}
+      title={filterCard ? 'Filtros de ' + titles[filterCard] : ''}
+      description="Alcance de esta tarjeta"
+      onClose={onClose}
+      closeOnOutside
+    >
+      {filterCard && (
+        <DashboardCardFilterFields
+          id={filterCard}
+          selected={layout.localFor(filterCard)}
+          options={options.data}
+          pending={options.isPending}
+          context={context}
+          change={(patch) =>
+            applyDashboardFilters(
+              layout,
+              patchDashboardFilter(
+                layout.currentFilters,
+                filterCard,
+                layout.localFor(filterCard),
+                patch,
+              ),
+            )
+          }
+          onBulk={onBulk}
+          onClose={onClose}
+        />
       )}
-      <Modal
-        open={filterCard !== null}
-        title={filterCard ? 'Filtros de ' + titles[filterCard] : ''}
-        description="Alcance de esta tarjeta"
+    </Modal>
+  );
+}
+
+function DashboardBulkDialog({
+  open,
+  onClose,
+  scope,
+  onChange,
+  options,
+  layout,
+}: {
+  open: boolean;
+  onClose: () => void;
+  scope: BulkScope;
+  onChange: (value: BulkScope) => void;
+  options: OptionsQuery;
+  layout: DashboardLayoutState;
+}) {
+  const { tiles, currentFilters, localFor } = layout;
+  const available = options.data?.components;
+  const choices = useMemo(() => [{ component: '', system: '' }, ...(available || [])], [available]);
+  const compatible = useMemo(() => compatibleDashboardTiles(tiles), [tiles]);
+  function apply() {
+    applyDashboardFilters(
+      layout,
+      bulkDashboardFilters(compatible, currentFilters, localFor, scope),
+    );
+    onClose();
+  }
+  return (
+    <Modal
+      open={open}
+      title="Aplicar componente a tarjetas compatibles"
+      description="Revisa las tarjetas que recibirán el filtro"
+      onClose={onClose}
+      closeOnOutside
+    >
+      <div className="dashboard-local-editor">
+        <HistoricalPicker
+          value={scope}
+          options={choices}
+          disabled={options.isPending}
+          emptyLabel="Todos los componentes"
+          searchLabel="Buscar componente"
+          onChange={onChange}
+        />
+        <p>
+          Se aplicará a estas {compatible.length} tarjetas. Los estados de MP y la composición de
+          flota conservan su alcance.
+        </p>
+        <ul>
+          {compatible.map(({ id }) => (
+            <li key={id}>{titles[id]}</li>
+          ))}
+        </ul>
+        <button className="button primary" onClick={apply}>
+          Aplicar a estas tarjetas
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+export default function AnalysisDashboard() {
+  const location = useLocation();
+  const bookmark = useMemo(
+    () => readDashboardBookmark(new URL(location, window.location.origin).searchParams),
+    [location],
+  );
+  const { calculation, site, family, padron, preset, params, period, legacyScope } = bookmark;
+  const { locals, filterError } = useDashboardFilters(bookmark);
+  const layout = useDashboardLayoutState(locals, preset, legacyScope);
+  const publication = useDashboardPublication(calculation);
+  const { options } = publication;
+  const { from, to } = dashboardDates(bookmark, options.data);
+  const validDates = outputDatesValid(from, to);
+  const ready = !!calculation && !!options.data && !options.error && validDates && !filterError;
+  const context: DashboardContext = {
+    calculation,
+    site,
+    family,
+    padron,
+    from,
+    to,
+    location,
+    ready,
+  };
+  const [filterCard, setFilterCard] = useState<Kind | null>(null);
+  const [bulk, setBulk] = useState(false);
+  const [bulkScope, setBulkScope] = useState({ component: '', system: '' });
+  function openBulk(scope: BulkScope) {
+    setBulkScope(scope);
+    setFilterCard(null);
+    setBulk(true);
+  }
+  return (
+    <section className="analysis-dashboard">
+      <DashboardHeader layout={layout} refresh={() => refreshDashboard(calculation, publication)} />
+      <DashboardViewSelector bookmark={bookmark} layout={layout} />
+      <DashboardPublicationStatus
+        calculation={calculation}
+        latest={publication.latest}
+        options={options}
+        validDates={validDates}
+      />
+      <DashboardGlobalFilters
+        context={context}
+        period={period}
+        options={options.data}
+        onApplyComponent={() => setBulk(true)}
+      />
+      <LocalFilterStatus layout={layout} filterError={filterError} />
+      {layout.notice && <p role="status">{layout.notice}</p>}
+      <DashboardEditor layout={layout} />
+      <DashboardWorkspaceGrid
+        layout={layout}
+        context={context}
+        params={params}
+        edit={setFilterCard}
+      />
+      <DashboardContainerDialog layout={layout} filterError={filterError} />
+      <DashboardLocalDialog
+        filterCard={filterCard}
         onClose={() => setFilterCard(null)}
-        closeOnOutside
-      >
-        {filterCard && (
-          <DashboardCardFilterFields
-            id={filterCard}
-            selected={localFor(filterCard)}
-            options={options.data}
-            pending={options.isPending}
-            context={context}
-            change={(patch) => changeLocal(filterCard, patch)}
-            onBulk={(scope) => {
-              setBulkScope(scope);
-              setFilterCard(null);
-              setBulk(true);
-            }}
-            onClose={() => setFilterCard(null)}
-          />
-        )}
-      </Modal>
-      <Modal
+        onBulk={openBulk}
+        options={options}
+        context={context}
+        layout={layout}
+      />
+      <DashboardBulkDialog
         open={bulk}
-        title="Aplicar componente a tarjetas compatibles"
-        description="Revisa las tarjetas que recibirán el filtro"
         onClose={() => setBulk(false)}
-        closeOnOutside
-      >
-        <div className="dashboard-local-editor">
-          <HistoricalPicker
-            value={bulkScope}
-            options={[{ component: '', system: '' }, ...(options.data?.components || [])]}
-            disabled={options.isPending}
-            emptyLabel="Todos los componentes"
-            searchLabel="Buscar componente"
-            onChange={setBulkScope}
-          />
-          <p>
-            Se aplicará a estas {tiles.filter((t) => hasComponent(t.id)).length} tarjetas. Los
-            estados de MP y la composición de flota conservan su alcance.
-          </p>
-          <ul>
-            {tiles
-              .filter((t) => hasComponent(t.id))
-              .map((t) => (
-                <li key={t.id}>{titles[t.id]}</li>
-              ))}
-          </ul>
-          <button
-            className="button primary"
-            onClick={() => {
-              const next = { ...currentFilters };
-              const componentScope = bulkScope.component
-                ? JSON.stringify([bulkScope.component, bulkScope.system])
-                : undefined;
-              tiles
-                .filter((t) => hasComponent(t.id))
-                .forEach((t) => {
-                  next[t.id] = { ...localFor(t.id), componentScope };
-                });
-              applyFilters(next);
-              setBulk(false);
-            }}
-          >
-            Aplicar a estas tarjetas
-          </button>
-        </div>
-      </Modal>
+        scope={bulkScope}
+        onChange={setBulkScope}
+        options={options}
+        layout={layout}
+      />
     </section>
   );
 }
