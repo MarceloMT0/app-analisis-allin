@@ -330,6 +330,8 @@ comprobó el esquema en ambas instalaciones.
 La suite de Python pasó 1.115 pruebas en el corte `0d66573` y 1.129 en
 `176d005`. El corte `4bae7c0`, con las correcciones de Demanda y caché de
 fases y las pruebas posteriores, aprobó 1.145 pruebas en dos grupos.
+La ejecución instrumentada completa de `e6ced0c` aprobó 1.146 pruebas
+y conservó los contextos de cobertura de cada caso.
 La ejecución web instrumentada
 pasó 486 pruebas en `57338f5` y 511 en `75b1db2`. Los cambios web
 posteriores se verifican en sus propios cortes para reunir cobertura
@@ -385,6 +387,14 @@ registro consolidado. Entre ellos, 10.400 carecían de una prueba confirmada
 para el archivo exacto, 366 sobrevivieron, 178 tenían una comprobación
 parcial y 13 seguían por confirmar.
 
+El corte `f2af445` volvió a inventariar 14.786 candidatos. El registro
+confirmó 4.740 detecciones, 110 equivalencias y dos sustituciones inválidas.
+Quedaban 9.934 abiertos: 8.798 sin una ejecución registrada para la fuente
+exacta, 327 supervivientes, 797 con comprobación parcial y 12 por confirmar.
+Los resultados incluyen ejecuciones aisladas de pruebas de reglas del núcleo
+con las fuentes fijadas y la línea base validada contra pytest. Solo se
+contaron como detecciones las variantes que hicieron fallar esas pruebas.
+
 Una campaña general posterior ejecutó 220 variantes de la API, el worker
 y Persistencia en fuentes fijadas. Hubo 149 detecciones y 71
 supervivientes. El caso de arranque que primero falló al importar
@@ -396,6 +406,11 @@ La tanda posterior del worker ejecutó 140 variantes. Detectó 88 y registró
 captura avanzaba cero días. El ensayo con SQLite verificó que la lectura
 original avanza hasta el día posterior al cierre y que la variante queda
 en el primer día.
+Las pruebas del verificador de paridad de próximo MP comprobaron las 16
+variantes de `f606817`: 14 detecciones y dos equivalencias. Una campaña
+más amplia de scripts ejecutó 112 variantes que las pruebas cargaron en el
+mismo proceso. Hubo 81 detecciones y 31 supervivientes. Para los comandos
+que las pruebas lanzan en otro proceso se usan copias físicas aisladas.
 
 La campaña completa de Catálogo, Workspace y criterios de Alertas
 ejecutó 1.240 variantes en 19 módulos. Detectó 1.177 y comprobó 63
@@ -425,6 +440,10 @@ Alertas quedó bloqueado al descargar `main.tsx` por `ERR_NO_BUFFER_SPACE`,
 antes de montar la aplicación. El caso pasó seis repeticiones aisladas
 y el archivo completo pasó sus 11 pruebas. El corte `1598282` aprobó el
 build, el formato y las 524 pruebas estándar con un solo Chromium.
+El corte `e6ced0c` aprobó build y formato. Su ejecución estándar registró
+543 de 544 casos aprobados. Chromium canceló la navegación del caso restante
+antes de recibir la página. En la misma copia pasó las cuatro repeticiones
+aisladas, incluida la conservación de geometría, filtros y foco.
 
 Las 15 funciones originales de mantenimiento, importación y operaciones
 tenían 78 variantes en sus cuerpos actuales. Se detectaron 72 y se
