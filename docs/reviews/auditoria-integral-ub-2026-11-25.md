@@ -7,6 +7,36 @@ al resultado global de `$ub-mode`. El historial de commits registra las
 correcciones y sus comprobaciones. Las mediciones, las copias instrumentadas
 y las trazas permanecen en el almacenamiento local.
 
+## Cierre del 26 de noviembre de 2026
+
+El corte `58438a9` fija las fuentes productivas de la entrega. Los commits
+posteriores de esta rama amplían pruebas y documentación. La suite integral
+de `229f85b` pasó 1.997 pruebas de Python en cinco grupos instrumentados.
+El archivo de pruebas de Componentes pasó sus 33 casos en `2693449`, con
+las últimas comprobaciones de historial, clasificación y herencia.
+
+| Verificación | Resultado |
+| --- | --- |
+| Crapper | 3.961 funciones por debajo de 10, con máximo 9,375. Las 86 funciones web identificadas en la ronda de cierre cumplen el umbral. |
+| Mutator | 14.787 candidatos clasificados, con 14.390 detectados, 375 equivalentes demostrados, 22 sustituciones sintácticamente inválidas y cero pendientes. |
+| Dryer | Diez coincidencias. Siete corresponden a las migraciones históricas que se acordó conservar. Las otras tres señalan estructuras parecidas en decisiones de interfaz independientes. |
+| Web | 553 pruebas de Chromium, compilación y formato aprobados en `509b54f`. El árbol web de la entrega coincide con el de ese corte. |
+| PostgreSQL | PostgreSQL 17.11 aplicó, revirtió y volvió a aplicar las 42 revisiones. Las dos verificaciones de esquema pasaron sobre el corte productivo. |
+
+El registro de Mutator está indexado por sitio y SHA-256 de la fuente.
+Para las cuatro fuentes de la corrección de colación y el archivo de
+Componentes, se reutilizaron 440 comprobaciones cuya función completa y
+sustitución efectiva eran idénticas. Los 164 sitios nuevos, modificados o
+pendientes de esas fuentes recibieron una comprobación propia.
+
+El cierre incluyó lecturas reales de Ficha, Proyección y Stock en
+PostgreSQL 17 con colaciones `C` e ICU `es-PE`. En Componentes, omitir
+los cupos conserva su configuración. Al renombrar un componente se
+trasladan con su identidad y auditoría. Una clave de destino ocupada
+devuelve un conflicto y revierte la edición. Las mediciones y la
+oportunidad de indexación con ICU están en la
+[memoria de rendimiento](../decisions/068-performance-publications.md#registro-de-optimizaciones-y-oportunidades).
+
 ## Alcance y medición
 
 Se inventariaron la web, API, worker, cuatro paquetes Python, migraciones y
