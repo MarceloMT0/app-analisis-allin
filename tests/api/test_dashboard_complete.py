@@ -2,9 +2,13 @@ from datetime import date
 from uuid import uuid4
 
 import pytest
+from allin_api import dashboard_extended
 from allin_contracts.dashboard import CATALOG
 from allin_persistence import DerivedAnalysisMovement
-from allin_persistence.performance_models import CalculationProductReference
+from allin_persistence.performance_models import (
+    CalculationInputSnapshot,
+    CalculationProductReference,
+)
 from sqlalchemy import event, select
 from test_analysis_outputs import seed
 from test_compatibility_api import db as db
@@ -122,6 +126,85 @@ def test_complete_card_paging_filters_and_invalid_publications(db):
         ({"date_from": "2026-10-02", "date_to": "2026-10-01"}, 422),
     ]:
         assert request("GET", BASE, params={**common, **patch}).status_code == status
+
+
+def test_dashboard_reader_distinguishes_period_horizon_and_site_context(db, monkeypatch):
+    factory, _, batch = db
+    identity = seed(factory, batch, 3)
+    other = seed(factory, batch, 1)
+    with factory.begin() as session:
+        for run, cutoff in ((other, "2026-09-01"), (identity, "2026-10-04")):
+            session.add(
+                CalculationInputSnapshot(
+                    calculation_run_id=run,
+                    signature="x" * 64,
+                    payload={"preventive_cutoff": {"effective_date": cutoff}},
+                )
+            )
+    reads = []
+
+    def fact_rows(_session, _run, domain, filters, start, end, cutoff):
+        reads.append((domain, filters["site"], start, end, cutoff))
+        return []
+
+    monkeypatch.setattr(dashboard_extended, "fact_rows", fact_rows)
+    for card, filters, expected in (
+        ("doc_01_quantity", {"site": ["NORTE"]}, "Período seleccionado · Con salidas en NORTE"),
+        ("doc_06_odometer", {"site": ["NORTE"]}, "Al corte · Global · Sede no aplica"),
+        ("doc_12_quantity_component", {"horizon": 60}, "Próximos 60 días"),
+        ("doc_01_comparison", {"date_from": "2026-10-02"}, "Período seleccionado"),
+    ):
+        response = request(
+            "GET", BASE, params={"calculation_id": str(identity), "card": card, **filters}
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["context"] == expected
+        assert response.json()["cutoff"] == "2026-10-04"
+    assert reads[0] == ("outputs", ["NORTE"], None, None, "2026-10-04")
+    assert reads[1] == ("fleet", None, None, None, "2026-10-04")
+    assert reads[-1] == ("outputs", None, "2026-10-02", None, "2026-10-04")
+
+
+def test_dashboard_reader_validates_card_specific_filters_and_enables_cost_lookup(db, monkeypatch):
+    factory, _, batch = db
+    identity = seed(factory, batch, 3)
+    common = {"calculation_id": str(identity)}
+    for filters, detail in (
+        ({"card": "doc_01_quantity", "evidence": True}, "evidencia de demanda histórica"),
+        ({"card": "doc_06_odometer", "system": "FRENOS"}, "filtro de componente o sistema"),
+    ):
+        response = request("GET", BASE, params={**common, **filters})
+        assert response.status_code == 422
+        assert detail in response.json()["detail"]
+    response = request("GET", BASE, params={**common, "card": "doc_10_cost", "case_id": 0})
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["query", "case_id"]
+
+    lookups = []
+
+    def fact_rows(_session, _run, domain, filters, _start, _end, _cutoff):
+        lookups.append((domain, filters["need_case_cost"], filters["evidence"]))
+        return []
+
+    monkeypatch.setattr(dashboard_extended, "fact_rows", fact_rows)
+    for card, filters in (
+        ("doc_01_quantity", {}),
+        ("doc_10_cost", {}),
+        ("doc_10_missing_cost", {}),
+        ("doc_12_historical", {"evidence": True}),
+    ):
+        response = request("GET", BASE, params={**common, "card": card, **filters})
+        assert response.status_code == 200, response.text
+        if filters:
+            assert response.json()["context"].endswith(
+                "respaldo automático de 12/24 meses al corte"
+            )
+    assert lookups == [
+        ("outputs", False, False),
+        ("cases", True, False),
+        ("cases", True, False),
+        ("historical_demand", False, True),
+    ]
 
 
 def test_advanced_readers_follow_reused_products_and_never_adopt_a_newer_run(db):
@@ -274,8 +357,6 @@ def test_cost_of_selected_case_keeps_zero_and_deduplicates_window_events(db):
 
 
 def test_compliance_is_frozen_checklist_not_physical_verification(db):
-    from allin_persistence.performance_models import CalculationInputSnapshot
-
     factory, _, batch = db
     identity = seed(factory, batch, 0)
     record = str(uuid4())
