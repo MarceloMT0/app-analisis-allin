@@ -743,6 +743,11 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   durante la decodificación. Se conservaron los bytes canónicos y el
   resultado completo. El lector de fases anteriores se verificó con dos
   orígenes publicados y tiempos de lectura y decodificación de la muestra.
+  Una prueba posterior con 8.192 registros sintéticos en SQLite comprobó
+  que validar la forma de los campos conserva los bytes, un `SELECT` y una
+  mediana de 10.587.027 bytes de memoria Python en lecturas sanas. Al cargar
+  un artefacto con campos inválidos, el worker recupera el resultado con un
+  `SELECT` y un `UPDATE` y conserva la publicación de origen.
 
 - **Selector de componentes del Panel.** Abrir el selector, ampliar la lista
   y navegar entre opciones deja de repetir la búsqueda. En un catálogo

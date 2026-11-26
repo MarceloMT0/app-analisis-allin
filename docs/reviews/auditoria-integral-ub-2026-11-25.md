@@ -472,6 +472,46 @@ Playwright. En `35d10d6`, Crapper verificó las 3.946 funciones por debajo
 de 10. En ese inventario Mutator registró 11.406 detecciones,
 239 equivalencias y 22 sustituciones inválidas. Restaban 3.113 candidatos.
 
+Pasaron las 1.580 pruebas de Python de `8d4091b` y las 1.622 del corte
+`98dde6e` con cobertura por prueba. El segundo corte incorporó la prueba
+de una importación parcial con 8.192 filas sintéticas en SQLite y PostgreSQL.
+Verificó que se elige la misma fecha de ERP al leer fechas como texto o
+como números de Excel, tanto desde el origen como desde la copia preparada.
+Se clasificaron las 69 variantes de los dos módulos de esa corrección.
+
+En `53d56b8`, Crapper verificó que las 3.948 funciones quedan por debajo
+de 10. El primer cruce de los 14.787 candidatos de Mutator reunió 11.753
+detecciones, 267 equivalencias y 22 sustituciones inválidas. Restaban 2.745
+candidatos, incluidos 1.953 sin ejecución registrada para la fuente exacta.
+En ese corte quedó comprobado en Chromium que guardar un alias técnico
+con espacios internos repetidos conserva su versión. El archivo de esa
+corrección registró 350 variantes detectadas, 25 equivalencias y 12
+sustituciones inválidas.
+
+Playwright completó 549 de 550 casos de `53d56b8` en su primera pasada.
+El navegador devolvió `ERR_NO_BUFFER_SPACE` al leer el módulo de recarga
+de Vite en el caso restante. El catálogo aún no había iniciado su carga.
+El mismo caso pasó tres veces con las mismas fuentes en un servidor nuevo.
+Compilación y formato pasaron en las dos ejecuciones.
+
+El filtro de Stock por sede devolvió las mismas filas en una prueba de
+60.000 posiciones. En las muestras de Cogorno y de ubicaciones sin
+asignación, la mediana bajó de 68,94 a 32,75 ms y de 92,36 a 31,78 ms,
+respectivamente. La muestra sin filtro de sede pasó de 73,15 a 74,44 ms.
+El detalle de la medición consta en [DEC-068](../decisions/068-performance-publications.md).
+
+En `306daa2`, pasaron las 1.676 pruebas de Python con cobertura por prueba,
+repartidas en seis grupos. Las 3.948 funciones quedaron por debajo de 10 al incorporar
+la cobertura focal de Stock y de la caché de fases. El primer cruce de
+los 14.786 candidatos de este corte reunió 12.139 detecciones, 276
+equivalencias y 22 sustituciones inválidas. Restaban 2.349 candidatos.
+Los precios decimales iguales con grafías distintas ahora conservan el
+costo de faltantes de Stock. La caché ignora en lecturas históricas los
+artefactos con campos inválidos y reconstruye el contenido cuando se lo
+solicita. Los ensayos de esta corrección comprobaron que una lectura sana
+conserva el `SELECT` y los bytes del contenido. Mutator detectó 62 de las 64
+variantes de la caché y comprobó las dos equivalencias restantes.
+
 Una campaña general posterior ejecutó 220 variantes de la API, el worker
 y Persistencia en fuentes fijadas. Hubo 149 detecciones y 71
 supervivientes. El caso de arranque que primero falló al importar
