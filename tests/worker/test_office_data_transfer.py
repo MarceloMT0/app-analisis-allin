@@ -334,6 +334,9 @@ def test_activation_and_rollback_keep_the_old_configuration(tmp_path):
     transfer.rollback(tmp_path, "1.2.0")
     assert p["env"].read_text() == original
     assert not p["policy"].exists()
+    assert transfer.rollback(tmp_path, "1.2.0") == {
+        "rollback": "old_database_selected_both_databases_retained"
+    }
 
 
 @pytest.mark.parametrize("phase, changed", [("prepared", True), ("staging", False)])
@@ -352,6 +355,26 @@ def test_activate_requires_a_prepared_copy_and_the_original_configuration(tmp_pa
 
     assert json.loads(paths["state"].read_text("utf-8"))["phase"] == phase
     assert paths["env"].read_text("utf-8") == ("changed" if changed else "before")
+
+
+def test_data_switch_cli_applies_the_requested_action(tmp_path, monkeypatch, capsys):
+    def record(root, version):
+        assert (root, version) == (tmp_path, "1.2.0")
+        return {"activation": "pass"}
+
+    monkeypatch.setattr(transfer, "activate", record)
+    root_arg = ["--root", str(tmp_path)]
+    version_arg = ["--version", "1.2.0"]
+    monkeypatch.setattr(sys, "argv", ["switch_data.py", "activate", *root_arg, *version_arg])
+    transfer.main()
+    assert json.loads(capsys.readouterr().out) == {"activation": "pass"}
+
+    for args, missing in ((version_arg, "--root"), (root_arg, "--version")):
+        monkeypatch.setattr(sys, "argv", ["switch_data.py", "activate", *args])
+        with pytest.raises(SystemExit) as error:
+            transfer.main()
+        assert error.value.code == 2
+        assert f"required: {missing}" in capsys.readouterr().err
 
 
 def test_candidate_policy_refuses_unknown_sources_and_retains_default(tmp_path):
