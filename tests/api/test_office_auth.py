@@ -1,6 +1,6 @@
 import asyncio
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from uuid import uuid4
 
@@ -12,7 +12,7 @@ from allin_api.config import get_settings
 from allin_api.database import get_session
 from allin_api.routes.preventivos import _ensure_actor
 from allin_persistence import Actor, AuditEvent, Base, build_session_factory
-from allin_persistence.office_models import LocalAccount
+from allin_persistence.office_models import LocalAccount, LoginSession
 from fastapi import Depends, FastAPI
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
@@ -226,6 +226,161 @@ def test_same_origin_matches_the_default_port_of_the_request_scheme():
     assert auth.same_origin("http://office:80", "http://office")
     assert auth.same_origin("https://office:443", "https://office")
     assert not auth.same_origin("http://office:443", "http://office")
+
+
+@pytest.mark.parametrize(
+    "origin", [None, "", "https://office:invalid", "https://office/?preview=1"]
+)
+def test_same_origin_requires_an_origin_without_a_path_or_query(origin):
+    assert not auth.same_origin(origin, "https://office")
+    assert not auth.same_origin("https://office/auth", "https://office")
+    assert not auth.same_origin("https://office/#preview", "https://office")
+    assert auth.same_origin("https://office/", "https://office")
+
+
+@pytest.fixture
+def office_clock(monkeypatch):
+    now = datetime(2026, 8, 31, 14, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(auth, "datetime", Clock)
+    return now
+
+
+def test_office_session_lifetime_and_logout_are_applied_to_the_current_account(
+    office, office_clock, monkeypatch
+):
+    app, factory, _ = office
+    now = office_clock
+    monkeypatch.setenv("ALLIN_SESSION_HOURS", "2")
+    get_settings.cache_clear()
+    with factory.begin() as session:
+        reader = session.scalar(select(LocalAccount).where(LocalAccount.username == "reader"))
+        reader.failures = 3
+        reader.locked_until = now
+        actor_id = reader.actor_id
+        session.add_all(
+            LoginSession(
+                token_hash=auth.token_hash(value),
+                actor_id=reader.actor_id,
+                csrf_token="test-session",
+                expires_at=expiry,
+            )
+            for value, expiry in (
+                ("expired", now - timedelta(seconds=1)),
+                ("boundary", now),
+                ("other", now + timedelta(minutes=1)),
+                ("x" * 200, now + timedelta(minutes=1)),
+            )
+        )
+
+    async def check():
+        origin = {"Origin": "https://office:8443"}
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="https://office:8443"
+        ) as client:
+            login = await client.post(
+                "/auth/login",
+                headers=origin,
+                json={"username": " READER ", "password": "LongPassword1234"},
+            )
+            assert login.status_code == 200, login.text
+            assert login.json()["enabled"] is True
+            assert "Max-Age=7200" in login.headers["set-cookie"]
+            current = auth.token_hash(client.cookies[auth.COOKIE])
+            with factory() as session:
+                assert session.get(LoginSession, auth.token_hash("expired")) is None
+                assert session.get(LoginSession, auth.token_hash("boundary")) is not None
+                assert auth.utc(session.get(LoginSession, current).expires_at) == now + timedelta(
+                    hours=2
+                )
+                assert session.get(LocalAccount, actor_id).failures == 0
+            assert auth.identity("boundary") is None
+            assert auth.identity("x" * 200)["username"] == "reader"
+            assert auth.identity("x" * 201) is None
+            response = await client.get("/auth/me")
+            assert response.json()["enabled"] is True
+            assert response.headers["Cache-Control"] == "no-store"
+            assert response.headers["X-Content-Type-Options"] == "nosniff"
+            headers = {**origin, "X-Allin-CSRF": response.json()["csrf_token"]}
+            logout = await client.post("/auth/logout", headers=headers)
+            assert logout.json() == {"ok": True}
+            assert "HttpOnly" in logout.headers["set-cookie"]
+            assert "Max-Age=0" in logout.headers["set-cookie"]
+            with factory() as session:
+                assert session.get(LoginSession, current) is None
+                assert session.get(LoginSession, auth.token_hash("other")) is not None
+            with factory.begin() as session:
+                session.get(LocalAccount, actor_id).active = False
+            assert auth.identity("other") is None
+
+    asyncio.run(check())
+
+
+def test_invalid_password_locks_the_account_at_the_fifth_failure(office, office_clock):
+    app, factory, _ = office
+    with factory.begin() as session:
+        reader = session.scalar(select(LocalAccount).where(LocalAccount.username == "reader"))
+        reader.failures = 4
+        actor_id = reader.actor_id
+
+    async def check():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="https://office:8443"
+        ) as client:
+            response = await client.post(
+                "/auth/login",
+                headers={"Origin": "https://office:8443"},
+                json={"username": "reader", "password": "wrong-password"},
+            )
+            assert response.status_code == 401
+            assert "set-cookie" not in response.headers
+
+    asyncio.run(check())
+    with factory() as session:
+        reader = session.get(LocalAccount, actor_id)
+        assert reader.failures == 5
+        assert auth.utc(reader.locked_until) == office_clock + timedelta(minutes=15)
+
+
+def test_office_ui_and_api_have_distinct_cache_policies(office, monkeypatch):
+    app, _, _ = office
+
+    @app.get("/")
+    @app.get("/assets/test.js")
+    def web():
+        return {"ok": True}
+
+    @app.get("/health")
+    def health():
+        return {"ok": True}
+
+    async def check():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="https://office:8443"
+        ) as client:
+            for path in ("/", "/assets/test.js"):
+                result = await client.get(path)
+                assert result.json() == {"ok": True}
+                assert "Cache-Control" not in result.headers
+            health = await client.get("/health")
+            assert health.status_code == 200
+            assert health.headers["Cache-Control"] == "no-store"
+            assert (await client.get("/query")).status_code == 401
+            monkeypatch.setenv("ALLIN_AUTH_ENABLED", "false")
+            get_settings.cache_clear()
+            assert (await client.get("/query")).json() == {"ok": True}
+            assert (await client.get("/auth/me")).json() == {"enabled": False, "role": "admin"}
+            disabled_login = await client.post(
+                "/auth/login", json={"username": "reader", "password": "LongPassword1234"}
+            )
+            assert disabled_login.status_code == 404
+
+    asyncio.run(check())
 
 
 def test_office_capacity_and_ingestions_are_visible_only_to_admins(office, monkeypatch):
