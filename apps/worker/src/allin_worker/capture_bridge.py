@@ -25,8 +25,20 @@ class _CaptureInput:
     expected_sha: str | None = None
 
 
+def _receipt_object(value):
+    if not isinstance(value, dict):
+        raise ValueError("Se esperaba un objeto en el recibo o configuracion.")
+    return value
+
+
+def _receipt_path(value):
+    if not isinstance(value, str) or not value:
+        raise ValueError("El recibo no acredita una ruta de archivo valida.")
+    return Path(value)
+
+
 def read(path):
-    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    return _receipt_object(json.loads(Path(path).read_text(encoding="utf-8-sig")))
 
 
 def stamp(value):
@@ -53,20 +65,20 @@ def erp_completed(receipt: dict, source: str) -> bool:
     return (
         source == "salidas"
         and receipt.get("estado") == "error"
-        and receipt.get("stock", {}).get("estado") == "error"
-        and receipt.get("resultado", {}).get("periodo_confirmado") is True
+        and _receipt_object(receipt.get("stock", {})).get("estado") == "error"
+        and _receipt_object(receipt.get("resultado", {})).get("periodo_confirmado") is True
     )
 
 
-def _kilometraje_capture(root, spec, now, target):
+def _kilometraje_capture(root, spec, today, target):
     # A new unsuccessful attempt invalidates an older successful receipt.
     receipt = newest((root / "km/Registros/ejecuciones").glob("*.json"), "start")
     if (
         receipt.get("status") != "success"
         or not receipt.get("data_complete")
         or receipt.get("target_day") != str(target)
-        or Path(receipt["workbook"]).resolve() != Path(spec["workbook"]).resolve()
-        or stamp(receipt["start"]).astimezone(LIMA).date() != now.date()
+        or _receipt_path(receipt["workbook"]).resolve() != Path(spec["workbook"]).resolve()
+        or stamp(receipt["start"]).astimezone(LIMA).date() != today
     ):
         raise ValueError("La ultima ejecucion no acredita kilometraje hasta ayer.")
     lock = root / "km/Registros/ejecucion.lock"
@@ -85,7 +97,7 @@ def _kilometraje_capture(root, spec, now, target):
     )
 
 
-def _erp_receipt(root, source, now):
+def _erp_receipt(root, source, today):
     receipt = newest(
         (root / "Salidas/Control/Chrome/Ejecuciones").glob("*.json"),
         "creado",
@@ -96,7 +108,7 @@ def _erp_receipt(root, source, now):
     if not erp_completed(receipt, source):
         raise ValueError("El ultimo intento ERP no termino correctamente.")
     captured_at = stamp(receipt["terminado"])
-    if captured_at.astimezone(LIMA).date() != now.date():
+    if captured_at.astimezone(LIMA).date() != today:
         raise ValueError("No hay una captura ERP verificada de hoy.")
     return receipt, captured_at
 
@@ -131,17 +143,17 @@ def _verified_period_start(control_db, identity, target: date):
     return start[0]
 
 
-def _erp_capture(root, spec, source, now, target):
-    receipt, captured_at = _erp_receipt(root, source, now)
+def _erp_capture(root, spec, source, today, target):
+    receipt, captured_at = _erp_receipt(root, source, today)
     receipt_id = str(receipt["id"])
     evidence = {"receipt_status": receipt["estado"], "timestamp_basis": "receipt_end"}
     if source == "stock":
-        stock = receipt["stock"]
+        stock = _receipt_object(receipt["stock"])
         if stock["estado"] != "guardado y verificado":
             raise ValueError("Stock no verificado.")
         evidence.update(filters=stock.get("filtros", ""), download_day=stock["fecha_descarga"])
         return _CaptureInput(
-            path=Path(stock["archivo"]),
+            path=_receipt_path(stock["archivo"]),
             captured_at=captured_at,
             receipt_id=receipt_id,
             evidence=evidence,
@@ -162,7 +174,8 @@ def _erp_capture(root, spec, source, now, target):
 
 def collect(config: dict, now: datetime | None = None):
     now = now or datetime.now(LIMA)
-    target = now.astimezone(LIMA).date() - timedelta(days=1)
+    today = now.astimezone(LIMA).date()
+    target = today - timedelta(days=1)
     shared = Path(config["shared_root"])
     shared.mkdir(parents=True, exist_ok=True)
     root = Path(config["automation_root"])
@@ -173,13 +186,13 @@ def collect(config: dict, now: datetime | None = None):
         if source not in enabled:
             results[source] = {"status": "disabled", "checked_at": checked_at}
             continue
-        capture_day = now.date() if source == "stock" else target
+        capture_day = today if source == "stock" else target
         try:
             spec = config[source]
             capture = (
-                _kilometraje_capture(root, spec, now, target)
+                _kilometraje_capture(root, spec, today, target)
                 if source == "kilometraje"
-                else _erp_capture(root, spec, source, now, target)
+                else _erp_capture(root, spec, source, today, target)
             )
             packet = stage_capture(
                 shared / "inbox",

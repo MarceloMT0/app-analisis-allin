@@ -1,7 +1,8 @@
 import json
 import sqlite3
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -88,8 +89,8 @@ def test_stock_failure_does_not_invalidate_confirmed_salidas():
     assert not erp_completed(receipt, "salidas")
 
 
-@pytest.mark.parametrize("missing_day", [False, True])
-def test_office_sources_keep_independent_receipts_and_evidence(tmp_path, monkeypatch, missing_day):
+@pytest.fixture
+def office_sources(tmp_path, monkeypatch):
     from allin_worker import capture_bridge as bridge
 
     root, shared = tmp_path / "automation", tmp_path / "bridge"
@@ -146,11 +147,9 @@ def test_office_sources_keep_independent_receipts_and_evidence(tmp_path, monkeyp
             INSERT INTO ejecuciones_periodos
             VALUES (1, 'qa', 'confirmado', '2026-10-26', '2026-10-27');
             INSERT INTO seguimiento_periodos VALUES ('qa', '2026-10-26');
-            INSERT INTO dias_procesados VALUES ('qa', '2026-10-27');
+            INSERT INTO dias_procesados VALUES ('qa', '2026-10-26'), ('qa', '2026-10-27');
             """
         )
-        if not missing_day:
-            db.execute("INSERT INTO dias_procesados VALUES ('qa', '2026-10-26')")
     requests = {}
 
     def stage(inbox, source, path, day, captured_at, receipt_id, evidence, rows, digest):
@@ -177,22 +176,100 @@ def test_office_sources_keep_independent_receipts_and_evidence(tmp_path, monkeyp
         },
         "stock": {},
     }
-    status = collect(config, now)
-    assert status == json.loads((shared / "bridge-status.json").read_text("utf-8"))
-    assert status["kilometraje"]["status"] == status["stock"]["status"] == "verified"
-    assert requests["kilometraje"]["path"] == root / "km.xlsx"
-    assert requests["kilometraje"]["receipt_id"] == "km-receipt"
-    assert requests["stock"]["day"] == now.date()
-    assert requests["stock"]["rows"] == 4 and requests["stock"]["digest"] == "a" * 64
+    return SimpleNamespace(
+        config=config,
+        control=control,
+        erp_receipt=erp / "latest.json",
+        km_receipt=km / "ejecuciones/latest.json",
+        root=root,
+        shared=shared,
+        requests=requests,
+        now=now,
+        target=target,
+    )
+
+
+@pytest.mark.parametrize("missing_day", [False, True])
+def test_office_sources_keep_independent_receipts_and_evidence(office_sources, missing_day):
+    office = office_sources
     if missing_day:
-        assert status["salidas"]["status"] == "pending" and "salidas" not in requests
+        with sqlite3.connect(office.control) as db:
+            db.execute("DELETE FROM dias_procesados WHERE fecha='2026-10-26'")
+    status = collect(office.config, office.now)
+    assert status == json.loads((office.shared / "bridge-status.json").read_text("utf-8"))
+    assert status["kilometraje"]["status"] == status["stock"]["status"] == "verified"
+    assert office.requests["kilometraje"]["path"] == office.root / "km.xlsx"
+    assert office.requests["kilometraje"]["receipt_id"] == "km-receipt"
+    assert office.requests["stock"]["day"] == office.now.date()
+    assert office.requests["stock"]["rows"] == 4 and office.requests["stock"]["digest"] == "a" * 64
+    if missing_day:
+        assert status["salidas"]["status"] == "pending" and "salidas" not in office.requests
     else:
         assert status["salidas"]["status"] == "verified"
-        assert status["salidas"]["target_day"] == target
-        assert requests["salidas"]["evidence"] == {
+        assert status["salidas"]["target_day"] == office.target
+        assert office.requests["salidas"]["evidence"] == {
             "receipt_status": "completo",
             "timestamp_basis": "receipt_end",
             "coverage_from": "2026-10-26",
-            "coverage_through": target,
+            "coverage_through": office.target,
             "salidas_period_confirmed": True,
         }
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        None,
+        [],
+        {"estado": "guardado y verificado", "archivo": None, "fecha_descarga": "2026-10-28"},
+    ],
+)
+def test_malformed_stock_evidence_does_not_interrupt_km_or_salidas(office_sources, invalid):
+    office = office_sources
+    receipt = json.loads(office.erp_receipt.read_text("utf-8"))
+    receipt["stock"] = invalid
+    office.erp_receipt.write_text(json.dumps(receipt), "utf-8")
+
+    status = collect(office.config, office.now)
+
+    assert status == json.loads((office.shared / "bridge-status.json").read_text("utf-8"))
+    assert status["kilometraje"]["status"] == status["salidas"]["status"] == "verified"
+    assert status["stock"]["status"] == "pending"
+    assert set(office.requests) == {"kilometraje", "salidas"}
+
+
+def test_malformed_km_workbook_path_does_not_interrupt_erp_sources(office_sources):
+    office = office_sources
+    receipt = json.loads(office.km_receipt.read_text("utf-8"))
+    receipt["workbook"] = None
+    office.km_receipt.write_text(json.dumps(receipt), "utf-8")
+
+    status = collect(office.config, office.now)
+
+    assert status == json.loads((office.shared / "bridge-status.json").read_text("utf-8"))
+    assert status["kilometraje"]["status"] == "pending"
+    assert status["salidas"]["status"] == status["stock"]["status"] == "verified"
+    assert set(office.requests) == {"salidas", "stock"}
+
+
+def test_non_object_receipt_does_not_interrupt_the_independent_km_source(office_sources):
+    office = office_sources
+    office.erp_receipt.write_text("null", "utf-8")
+
+    status = collect(office.config, office.now)
+
+    assert status == json.loads((office.shared / "bridge-status.json").read_text("utf-8"))
+    assert status["kilometraje"]["status"] == "verified"
+    assert status["salidas"]["status"] == status["stock"]["status"] == "pending"
+    assert set(office.requests) == {"kilometraje"}
+
+
+def test_capture_days_and_receipts_use_lima_at_the_utc_day_boundary(office_sources):
+    office = office_sources
+    now = datetime(2026, 10, 29, 1, tzinfo=UTC)
+
+    status = collect(office.config, now)
+
+    assert all(value["status"] == "verified" for value in status.values())
+    assert status["kilometraje"]["target_day"] == status["salidas"]["target_day"] == "2026-10-27"
+    assert status["stock"]["target_day"] == "2026-10-28"
