@@ -218,6 +218,15 @@ def test_liquid_policy_seed_prefers_common_units_and_is_idempotent(
         ]
 
 
+def test_liquid_policy_seed_breaks_ties_independently_of_input_order(command_for_policy, db):
+    command = command_for_policy("seed_liquid_analysis_policies")
+    factory, _, _ = db
+    with factory() as session:
+        candidates = {("ACEITE MOTOR", "QA"): [("LTR", 2), ("GLN", 2)]}
+        (proposal,) = command._liquid_proposals(session, candidates)
+    assert (proposal["unit"], proposal["evidence_count"]) == ("GLN", 4)
+
+
 def test_frequency_adaptation_reads_component_scope_without_full_preventive_rows(
     command_for_policy, db
 ):
