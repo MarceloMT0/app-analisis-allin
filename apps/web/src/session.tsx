@@ -95,8 +95,9 @@ async function ingestionRetryError(id: string) {
       headers: sessionHeaders(),
     });
     if (response.ok) return '';
-    const body: { detail?: string } | null = await response.json().catch(() => null);
-    return body?.detail ?? 'No se pudo reintentar.';
+    const body: { detail?: unknown } | null = await response.json().catch(() => null);
+    const detail = body?.detail;
+    return typeof detail === 'string' && detail.trim() ? detail : 'No se pudo reintentar.';
   } catch {
     return 'No se pudo confirmar el reintento. Revisa la ejecución antes de intentarlo otra vez.';
   }

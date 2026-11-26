@@ -1028,9 +1028,20 @@ test('Flota protects browser history with a technical draft and replays an appro
   await page.goBack();
   await guard.getByRole('button', { name: 'Descartar y salir', exact: true }).click();
   await expect(summary).toHaveAttribute('aria-selected', 'true');
+  await page.evaluate(() => {
+    let forwards = 0;
+    window.addEventListener('popstate', () => {
+      document.documentElement.dataset.auditPopEvents = String(++forwards);
+    });
+  });
   await page.goForward();
   await expect(technical).toHaveAttribute('aria-selected', 'true');
   await expect(engine).toHaveCount(0);
+  await expect(page.locator('html')).toHaveAttribute('data-audit-pop-events', '1');
+  await page.getByRole('button', { name: 'Editar Motor', exact: true }).click();
+  await engine.selectOption('cummins');
+  await page.goBack();
+  await expect(guard).toBeVisible();
   expect(writes).toHaveLength(0);
 });
 
@@ -1052,13 +1063,40 @@ test('Flota returns safely to an untracked browser entry while a technical draft
   const guard = page.getByRole('dialog', { name: 'Cambios sin guardar', exact: true });
   await expect(guard).toBeVisible();
   await expect(page).toHaveURL(/vehicleSection=technical/);
+  const entries = await page.evaluate(() => window.history.length);
   await guard.getByRole('button', { name: 'Descartar y salir', exact: true }).click();
   await expect(page.getByRole('tab', { name: 'Resumen', exact: true })).toHaveAttribute(
     'aria-selected',
     'true',
   );
   await expect(page).not.toHaveURL(/vehicleSection=/);
+  expect(await page.evaluate(() => window.history.length)).toBe(entries);
   expect(writes).toHaveLength(0);
+});
+
+test('Flota keeps the zero history position and accepts untracked navigation without a draft', async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.goto('/app/flota/vehiculos/QA-1');
+  const summary = page.getByRole('tab', { name: 'Resumen', exact: true });
+  const technical = page.getByRole('tab', { name: 'Datos técnicos', exact: true });
+  await technical.click();
+  await expect(technical).toHaveAttribute('aria-selected', 'true');
+  await page.goBack();
+  await expect(summary).toHaveAttribute('aria-selected', 'true');
+  await technical.click();
+  await expect(technical).toHaveAttribute('aria-selected', 'true');
+  expect(await page.evaluate(() => window.history.state.allinPosition)).toBe(1);
+
+  await page.evaluate(() => {
+    const destination = new URL(window.location.href);
+    destination.searchParams.delete('vehicleSection');
+    window.history.replaceState(null, '', destination);
+    window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
+  });
+  await expect(summary).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('dialog', { name: 'Cambios sin guardar' })).toHaveCount(0);
 });
 
 test('searching published bus outputs keeps a technical draft and protects actual departures', async ({

@@ -128,7 +128,10 @@ test('la oficina verifica la ejecución después de un reintento confirmado', as
   await expect(retry).toBeEnabled();
   await expect(toolbar.getByText(/Error sintético al leer la fuente/)).toBeVisible();
   const before = reads;
-  await retry.click();
+  await retry.evaluate((button: HTMLButtonElement) => {
+    button.click();
+    button.click();
+  });
   try {
     await expect(retry).toBeDisabled();
     expect(reads).toBe(before);
@@ -147,14 +150,18 @@ test('la oficina muestra el rechazo del reintento y permite intentarlo otra vez'
   const faults = [
     { status: 409, json: { detail: 'La carga cambió de estado.' } },
     { status: 502, body: 'Respuesta inesperada' },
+    { status: 409, json: { detail: '' } },
+    { status: 409, json: { detail: 17 } },
   ];
   let writes = 0;
+  let reads = 0;
   await page.route('**/auth/me', (route) =>
     route.fulfill({ json: { enabled: true, role: 'admin', username: 'QA', csrf_token: 'qa' } }),
   );
   await page.route('**/system/sources', (route) => route.fulfill({ json: [] }));
-  await page.route('**/system/ingestions', (route) =>
-    route.fulfill({
+  await page.route('**/system/ingestions', (route) => {
+    reads++;
+    return route.fulfill({
       json: [
         {
           id: 'qa-review',
@@ -164,8 +171,8 @@ test('la oficina muestra el rechazo del reintento y permite intentarlo otra vez'
           error: null,
         },
       ],
-    }),
-  );
+    });
+  });
   await page.route('**/system/ingestions/qa-review/retry', (route) =>
     route.fulfill(faults[writes++]),
   );
@@ -173,10 +180,19 @@ test('la oficina muestra el rechazo del reintento y permite intentarlo otra vez'
   const toolbar = page.getByLabel('Sesión de oficina');
   await toolbar.getByText('Actualización de datos', { exact: true }).click();
   const retry = toolbar.getByRole('button', { name: 'Reintentar carga' });
+  await expect(retry).toBeEnabled();
+  const before = reads;
   await retry.click();
   await expect(toolbar.getByRole('alert')).toHaveText('La carga cambió de estado.');
   await expect(retry).toBeEnabled();
   await retry.click();
   await expect(toolbar.getByRole('alert')).toHaveText('No se pudo reintentar.');
-  expect(writes).toBe(2);
+  await retry.click();
+  await expect(retry).toBeEnabled();
+  await expect(toolbar.getByRole('alert')).toHaveText('No se pudo reintentar.');
+  await retry.click();
+  await expect(retry).toBeEnabled();
+  await expect(toolbar.getByRole('alert')).toHaveText('No se pudo reintentar.');
+  expect(writes).toBe(4);
+  expect(reads).toBe(before);
 });
