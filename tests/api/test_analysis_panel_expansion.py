@@ -1,10 +1,13 @@
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 from allin_persistence import (
     DerivedAnalysisMovement,
     DerivedHistoricalLifeInterval,
     DerivedPreventiveStatus,
     DerivedProjectionSnapshot,
+    DerivedRepeatedOutputCase,
+    ImportBatch,
+    ImportedMaintenance,
 )
 from allin_persistence.performance_models import PublishedQueryData
 from sqlalchemy import event, select
@@ -13,6 +16,152 @@ from test_compatibility_api import db as db
 from test_compatibility_api import request
 
 BASE = "/analisis/panel"
+
+
+def test_panel_options_take_each_domain_from_the_selected_publication(db):
+    factory, _, batch = db
+    now = datetime.now(UTC)
+    cutoff = date(2026, 10, 1)
+    with factory.begin() as session:
+        peer = ImportBatch(
+            batch_key="OPCIONES-POSTERIORES",
+            source_path="sintético",
+            status="published",
+            manifest={},
+            source_created_at=now,
+            published_at=now + timedelta(days=1),
+        )
+        session.add(peer)
+        session.flush()
+        peer_batch = peer.id
+    run, peer_run = seed(factory, batch, 2), seed(factory, peer_batch, 2)
+
+    with factory.begin() as session:
+        for identity, source_batch, namespace in (
+            (run, batch, "BASE"),
+            (peer_run, peer_batch, "OTRO"),
+        ):
+            known, blank = session.scalars(
+                select(DerivedAnalysisMovement)
+                .where(DerivedAnalysisMovement.calculation_run_id == identity)
+                .order_by(DerivedAnalysisMovement.id)
+            ).all()
+            known.family, known.component = f"{namespace}-ERP", f"{namespace}-SALIDA"
+            blank.family = blank.padron = blank.component = ""
+            blank.system = "DEBE IGNORARSE"
+            session.add_all(
+                [
+                    DerivedHistoricalLifeInterval(
+                        calculation_run_id=identity,
+                        batch_id=source_batch,
+                        component=f"{namespace}-HISTORIA",
+                        system="MOTOR",
+                        padron=f"{namespace}-H",
+                        family=f"{namespace}-HISTÓRICA",
+                        code="A.N",
+                        condition="NUEVO",
+                        start_date=cutoff,
+                        end_date=cutoff + timedelta(days=1),
+                        valid=True,
+                        issue="",
+                        evidence={},
+                    ),
+                    DerivedRepeatedOutputCase(
+                        calculation_run_id=identity,
+                        batch_id=source_batch,
+                        case_key=namespace,
+                        case_type="repeated" if namespace == "BASE" else "quota",
+                        severity="high" if namespace == "BASE" else "critical",
+                        reason_code="QA",
+                        padron="814",
+                        family="QA",
+                        component="MOTOR",
+                        system="",
+                        start_date=cutoff,
+                        end_date=cutoff,
+                        unit=f"{namespace}-CASO",
+                        event_count=1,
+                        codes=[],
+                        median_scope="",
+                        median_sample_count=0,
+                        incomplete=False,
+                        issues=[],
+                        events=[],
+                    ),
+                    ImportedMaintenance(
+                        batch_id=source_batch,
+                        source_row_number=1,
+                        padron="814",
+                        performed_on=cutoff,
+                        maintenance_type="MP6" if namespace == "BASE" else "MP7",
+                    ),
+                ]
+            )
+            for padron, mp in (
+                (f"{namespace}-P", "MP2" if namespace == "BASE" else "MP3"),
+                ("0", ""),
+            ):
+                session.add(
+                    DerivedPreventiveStatus(
+                        calculation_run_id=identity,
+                        batch_id=source_batch,
+                        padron=padron,
+                        family=f"{namespace}-FLOTA",
+                        operational_status="OPERATIVO",
+                        current_odometer_km=0,
+                        last_maintenance_type="MP1",
+                        next_maintenance_type=mp,
+                        base_state="Al día",
+                        display_state="Al día",
+                        issues=[],
+                    )
+                )
+            for kind, payload in (
+                ("ready", {"version": "qa"}),
+                ("projection-summary", {"horizon_days": 90}),
+                (
+                    "projection-need",
+                    {"component": f"{namespace}-PROYECCIÓN", "system": "", "unit": "KIT"},
+                ),
+                ("projection-unresolved", {"component": "AJENO", "system": "", "unit": "AJENA"}),
+                (
+                    "ficha-source",
+                    {
+                        "sheet": {
+                            "components": [
+                                {
+                                    "component": f"{namespace}-FICHA",
+                                    "system": "",
+                                    "state": "Vigente" if namespace == "BASE" else "Vencido",
+                                }
+                            ]
+                        }
+                    },
+                ),
+            ):
+                session.add(
+                    PublishedQueryData(
+                        calculation_run_id=identity, kind=kind, identity="", payload=payload
+                    )
+                )
+
+    result = request("GET", BASE + "/opciones", params={"calculation_id": str(run)})
+    assert result.status_code == 200, result.text
+    options = result.json()
+    assert options["families"] == ["BASE-ERP", "BASE-FLOTA", "BASE-HISTÓRICA"]
+    assert {(row["component"], row["system"]) for row in options["components"]} == {
+        ("BASE-FICHA", ""),
+        ("BASE-HISTORIA", "MOTOR"),
+        ("BASE-PROYECCIÓN", ""),
+        ("BASE-SALIDA", ""),
+    }
+    assert {row["padron"] for row in options["padrones"]} == {"0", "814", "BASE-H", "BASE-P"}
+    assert options["systems"] == ["", "MOTOR"]
+    assert options["part_states"] == ["Vigente"]
+    assert options["projection_units"] == ["KIT"]
+    assert options["case_units"] == ["BASE-CASO"]
+    assert options["case_types"] == ["repeated"] and options["severities"] == ["high"]
+    assert options["maintenance_types"] == ["MP2", "MP6"]
 
 
 def test_global_intersection_local_condition_distinct_counts_and_drill(db):
@@ -78,9 +227,10 @@ def test_panel_padron_ranking_keeps_the_vehicle_and_family_identities(db):
         params={"calculation_id": str(run), "dimension": "padron", "metric": "outputs"},
     )
     assert result.status_code == 200, result.text
-    assert {
-        (row["padron"], row["family"], row["outputs"]) for row in result.json()["items"]
-    } == {("805", "QA", 3), ("814", "QA", 3)}
+    assert {(row["padron"], row["family"], row["outputs"]) for row in result.json()["items"]} == {
+        ("805", "QA", 3),
+        ("814", "QA", 3),
+    }
 
 
 def test_panel_cards_check_component_and_condition_filters_in_their_own_domains(db):

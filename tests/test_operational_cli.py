@@ -590,12 +590,68 @@ def test_activate_alerts_keeps_the_lima_cutoff_and_reads_technical_catalog_once(
             assert [(row.source_run_id, row.observed_through) for row in snapshot] == [
                 (technical_id, date(2026, 10, 31))
             ]
-            assert [row.job_type for row in session.scalars(select(RecalculationJob))] == [
-                "operational_alerts"
-            ]
+            assert [
+                (row.job_type, row.target_mode) for row in session.scalars(select(RecalculationJob))
+            ] == [("operational_alerts", "pinned")]
     finally:
         event.remove(engine, "before_cursor_execute", record_reads)
     assert len(catalog_reads) == 1
+
+
+@pytest.mark.parametrize("missing", ["preventive_status", "component_compatibility"])
+def test_activate_alerts_requires_both_publications_before_reading_cutoff(
+    load_cli, monkeypatch, missing
+):
+    command = load_cli("activate_operational_alerts")
+
+    def latest(session, product, batch_id):
+        return None if product == missing else SimpleNamespace(id=uuid4())
+
+    monkeypatch.setattr(command, "latest_run", latest)
+    with pytest.raises(ValueError, match="Prepara Preventivos y compatibilidad"):
+        command._activation_inputs(SimpleNamespace(), uuid4())
+
+
+def test_activate_alerts_adds_distinct_nonempty_subjects(load_cli, db):
+    command = load_cli("activate_operational_alerts")
+    factory, _, _ = db
+    catalog = {
+        code: SimpleNamespace(effective_component=component, effective_system=system)
+        for code, component, system in (
+            ("A", "FILTRO", ""),
+            ("B", "FILTRO", ""),
+            ("C", "FILTRO", "MOTOR"),
+            ("D", "", "MOTOR"),
+        )
+    }
+    with factory.begin() as session:
+        command._ensure_activation_catalog(session, uuid4(), catalog)
+        subjects = [
+            (row.component, row.system) for row in session.scalars(select(CompatibilitySubject))
+        ]
+        assert set(subjects) == {("FILTRO", ""), ("FILTRO", "MOTOR")}
+        assert len(subjects) == 2
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "standalone.test:5434/allin_analisis",
+        "localhost:5432/allin_analisis",
+        "localhost:5434/other",
+    ],
+)
+def test_activate_alerts_rejects_any_target_outside_the_local_copy(load_cli, monkeypatch, address):
+    import allin_api.database
+
+    command = load_cli("activate_operational_alerts")
+    session = SimpleNamespace(bind=SimpleNamespace(url=make_url(f"postgresql://{address}")))
+    monkeypatch.setattr(
+        allin_api.database, "get_session_factory", lambda: lambda: nullcontext(session)
+    )
+    monkeypatch.setattr(sys, "argv", ["activate.py"])
+    with pytest.raises(ValueError, match="limitada a la copia local"):
+        command.main()
 
 
 @pytest.mark.parametrize("apply", [False, True])
