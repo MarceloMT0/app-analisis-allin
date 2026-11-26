@@ -1,12 +1,9 @@
+import { fleetOffset } from './listControls';
+
 const base = '/app/flota/estado-piezas';
 const detailFilters = ['family', 'state', 'code', 'pieceVehicle'];
 export const partsPageSize = 25;
 export const partsDetailPath = base + '/detalle';
-
-export function partsOffset(raw: string | null) {
-  const value = Number(raw);
-  return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
-}
 
 export function readPartsLocation(location: string, origin: string) {
   const url = new URL(location, origin);
@@ -21,7 +18,7 @@ export function readPartsLocation(location: string, origin: string) {
     family: params.getAll('family'),
     state: params.getAll('state'),
     code: params.get('code') ?? '',
-    offset: partsOffset(params.get('offset')),
+    offset: fleetOffset(params.get('offset')),
     calculation: params.get('partsCalculation') ?? '',
     vehicle: params.get('pieceVehicle'),
   };

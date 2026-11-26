@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, useState, type FocusEvent, type RefObject } from 'react';
+import { useId, useRef, useState, type FocusEvent, type RefObject } from 'react';
 import { ChevronDown, Search } from 'lucide-react';
 import { filterLabel, toggleFilterSelection, type FilterOption } from './listControls';
 import { textSearch, searchHint } from './textSearch';
+import { useOutsidePointer } from './useOutsidePointer';
 
 export type { FilterOption };
 
@@ -18,14 +19,7 @@ function useFilterPopover() {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const outside = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener('pointerdown', outside);
-    return () => document.removeEventListener('pointerdown', outside);
-  }, [open]);
+  useOutsidePointer(open, root, setOpen);
   return { open, setOpen, root, trigger };
 }
 

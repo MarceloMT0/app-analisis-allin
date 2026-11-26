@@ -606,24 +606,19 @@ function VehiclePartsTable({ items }: { items: SheetComponent[] }) {
   );
 }
 
-function emptyComponentsTitle(offset: number, attentionOnly: boolean) {
-  if (offset) return 'Esta página no tiene resultados';
-  return attentionOnly ? 'Sin componentes por atender' : 'No hay componentes con esta selección';
-}
-
 function VehiclePartsPage({
   all,
   offset,
-  attentionOnly,
+  emptyTitle,
 }: {
   all: SheetComponent[];
   offset: number;
-  attentionOnly: boolean;
+  emptyTitle: string;
 }) {
   const page = all.slice(offset, offset + size);
   if (page.length) return <VehiclePartsTable items={page} />;
   return (
-    <Empty title={emptyComponentsTitle(offset, attentionOnly)}>
+    <Empty title={emptyTitle}>
       <button
         className="text-button"
         onClick={() => updateVehicleLocation({ ...clearFilters, busAll: '1' })}
@@ -634,9 +629,21 @@ function VehiclePartsPage({
   );
 }
 
-function componentResultsLabel(focusedSystem: string, attentionOnly: boolean) {
-  if (focusedSystem) return 'Componentes del sistema';
-  return attentionOnly ? 'Componentes por atender' : 'Resultados de componentes';
+const attentionLabels = {
+  section: 'Componentes por atender',
+  empty: 'Sin componentes por atender',
+};
+const selectionLabels = {
+  section: 'Resultados de componentes',
+  empty: 'No hay componentes con esta selección',
+};
+
+function componentResultLabels({ focusedSystem, offset }: VehicleLocation, attentionOnly: boolean) {
+  const labels = attentionOnly ? attentionLabels : selectionLabels;
+  return {
+    section: focusedSystem ? 'Componentes del sistema' : labels.section,
+    empty: offset ? 'Esta página no tiene resultados' : labels.empty,
+  };
 }
 
 function VehicleOverview({
@@ -656,13 +663,14 @@ function VehicleOverview({
     descriptions,
   );
   const focus = useVehicleComponentFocus();
+  const labels = componentResultLabels(filters, attentionOnly);
   return (
     <div className="fleet-bus-content fleet-bus-overview">
       <VehicleComponentFilters filters={filters} sheet={sheet} />
       <VehicleComponentTiles focus={focus} system={filters.focusedSystem} groups={groups} />
       <section
         className={`ficha-module-results fleet-bus-component-section${attentionOnly ? ' attention-results' : ''}`}
-        aria-label={componentResultsLabel(filters.focusedSystem, attentionOnly)}
+        aria-label={labels.section}
       >
         <VehicleResultsHeader
           filters={filters}
@@ -670,7 +678,7 @@ function VehicleOverview({
           count={items.length}
           start={focus.start}
         />
-        <VehiclePartsPage all={items} offset={filters.offset} attentionOnly={attentionOnly} />
+        <VehiclePartsPage all={items} offset={filters.offset} emptyTitle={labels.empty} />
         <FleetVehiclePages
           offset={filters.offset}
           total={items.length}

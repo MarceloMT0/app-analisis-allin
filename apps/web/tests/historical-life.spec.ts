@@ -5,7 +5,7 @@ const components = [
   { component: 'ABRAZADERA QA', system: '' },
 ];
 
-async function fixture(page: Page, outputInterval = false) {
+async function fixture(page: Page, outputInterval = false, paginated = false) {
   const writes: string[] = [];
   await page.route('**/analisis/vida-historica**', async (route) => {
     if (route.request().isNavigationRequest()) return route.continue();
@@ -70,12 +70,16 @@ async function fixture(page: Page, outputInterval = false) {
     });
     if (url.pathname.endsWith('/intervalos')) {
       const excluded = url.searchParams.get('valid') === 'false';
+      const offset = Number(url.searchParams.get('offset'));
+      const total = paginated ? 21 : 1;
+      const count = Math.min(20, total - offset);
       return route.fulfill({
         json: {
-          items: [
-            {
-              id: 1,
-              padron: 'QA-001',
+          items: Array.from({ length: count }, (_, index) => {
+            const id = offset + index + 1;
+            return {
+              id,
+              padron: 'QA-' + String(id).padStart(3, '0'),
               family: 'FAMILIA QA',
               code: 'ALT.N',
               condition: 'NUEVO',
@@ -94,11 +98,16 @@ async function fixture(page: Page, outputInterval = false) {
               end_description: 'ALTERNADOR REPARADO ERP',
               event_resolution: 'Codigo unico',
               quantity_applicable: outputInterval,
-              start_quantities: outputInterval ? [{ unit: 'LT', quantity: 12.5 }] : [],
-            },
-          ],
-          total: 1,
-          offset: 0,
+              start_quantities: outputInterval
+                ? [
+                    { unit: 'LT', quantity: 12.5 },
+                    { unit: '', quantity: 1, issue: 'Unidad pendiente' },
+                  ]
+                : [],
+            };
+          }),
+          total,
+          offset,
           limit: 20,
           calculation_id: '00000000-0000-0000-0000-000000000001',
         },
@@ -330,5 +339,29 @@ test('liquid intervals retain unit-specific rates and distinguish movements from
   await expect(quantities.getByText('100 LT · 20,000 km', { exact: true })).toBeVisible();
   await expect(quantities.getByText('Historial insuficiente', { exact: true })).toBeVisible();
   await expect(quantities.getByText(/cantidades o unidades incompletas/)).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+test('historical interval evidence paginates without losing its quantity and unit context', async ({
+  page,
+}) => {
+  const writes = await fixture(page, true, true);
+  await page.goto('/app/analisis/vida-historica?component=ALTERNADOR&system=ELÉCTRICO');
+  await page.getByRole('button', { name: 'Ver todos los intervalos', exact: true }).click();
+  const list = page.getByRole('dialog', { name: 'Intervalos · ALTERNADOR', exact: true });
+  const pager = list.getByRole('navigation', { name: 'Páginas de intervalos' });
+  await expect(pager).toContainText('1–20 de 21');
+  await pager.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await expect(pager).toContainText('21–21 de 21');
+  await expect(page).toHaveURL(/historyOffset=20/);
+  await list.getByRole('button', { name: 'Padrón QA-021', exact: true }).click();
+  const record = page.getByRole('dialog', { name: 'ALTERNADOR', exact: true });
+  await expect(
+    record.getByText('Cantidad neta: 12.5 LT / 1 (sin unidad) · Unidad pendiente'),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+  await pager.getByRole('button', { name: 'Anterior', exact: true }).click();
+  await expect(pager).toContainText('1–20 de 21');
+  await expect(page).not.toHaveURL(/historyOffset=/);
   expect(writes).toEqual([]);
 });

@@ -4,6 +4,7 @@ import { Info } from 'lucide-react';
 import { appApi, date } from './api';
 import { stockWarehouseLabel } from './stockWarehouses';
 import { publicationCoverageCalculation } from './publicationCoverage';
+import { useOutsidePointer } from './useOutsidePointer';
 import './styles/data-freshness.css';
 
 type Coverage = {
@@ -20,14 +21,7 @@ function usePopover(location: string) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => setOpen(false), [location]);
-  useEffect(() => {
-    if (!open) return;
-    const outside = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener('pointerdown', outside);
-    return () => document.removeEventListener('pointerdown', outside);
-  }, [open]);
+  useOutsidePointer(open, root, setOpen);
   return { root, open, setOpen };
 }
 

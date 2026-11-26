@@ -1,30 +1,8 @@
 import { Search } from 'lucide-react';
-import {
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type FocusEvent,
-  type KeyboardEvent,
-  type RefObject,
-} from 'react';
+import { useEffect, useId, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react';
 import { pickerAction } from './pickerNavigation';
 import { searchHint } from './textSearch';
-
-function usePickerOutside(
-  open: boolean,
-  root: RefObject<HTMLDivElement | null>,
-  setOpen: (open: boolean) => void,
-) {
-  useEffect(() => {
-    if (!open) return;
-    const outside = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener('pointerdown', outside);
-    return () => document.removeEventListener('pointerdown', outside);
-  }, [open, root, setOpen]);
-}
+import { useOutsidePointer } from './useOutsidePointer';
 
 export function useSearchPicker(pageSize: number) {
   const id = useId();
@@ -51,7 +29,7 @@ export function useSearchPicker(pageSize: number) {
     if (focus) trigger.current?.focus();
   }
 
-  usePickerOutside(open, root, setOpen);
+  useOutsidePointer(open, root, setOpen);
 
   return {
     id,

@@ -127,40 +127,46 @@ function CodeContext({ code, description }: { code: string; description?: string
   );
 }
 
-export function PartsDetailFilters({
-  data,
-  filters,
-}: {
+type DetailFilters = {
   data?: FichaComponentDetail;
   filters: PartsLocation;
-}) {
+};
+
+function DetailFilterControls({ data, filters }: DetailFilters) {
   const { family, state, code } = filters;
+  return (
+    <FilterToolbar className="parts-detail-filters">
+      <MultiSelectFilter
+        label="Familia"
+        emptyLabel="Todas"
+        options={(data?.families ?? family).map(namedOption)}
+        selected={family}
+        onChange={(value) => update({ family: value })}
+      />
+      <MultiSelectFilter
+        label="Estado"
+        emptyLabel="Todos"
+        options={Object.keys(data?.state_counts ?? {}).map(stateOption)}
+        selected={state}
+        onChange={(value) => update({ state: value })}
+      />
+      <CodeFilter data={data} code={code} />
+      <button
+        className="text-button"
+        onClick={() => update({ family: null, state: null, code: null })}
+      >
+        Limpiar
+      </button>
+    </FilterToolbar>
+  );
+}
+
+export function PartsDetailFilters({ data, filters }: DetailFilters) {
+  const { state, code } = filters;
   return (
     <>
       {data && <DetailSummary data={data} state={state} />}
-      <FilterToolbar className="parts-detail-filters">
-        <MultiSelectFilter
-          label="Familia"
-          emptyLabel="Todas"
-          options={(data?.families ?? family).map(namedOption)}
-          selected={family}
-          onChange={(value) => update({ family: value })}
-        />
-        <MultiSelectFilter
-          label="Estado"
-          emptyLabel="Todos"
-          options={Object.keys(data?.state_counts ?? {}).map(stateOption)}
-          selected={state}
-          onChange={(value) => update({ state: value })}
-        />
-        <CodeFilter data={data} code={code} />
-        <button
-          className="text-button"
-          onClick={() => update({ family: null, state: null, code: null })}
-        >
-          Limpiar
-        </button>
-      </FilterToolbar>
+      <DetailFilterControls data={data} filters={filters} />
       {code && <CodeContext code={code} description={data?.code_descriptions?.[code]} />}
     </>
   );

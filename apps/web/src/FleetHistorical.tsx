@@ -16,12 +16,8 @@ import { QuantityRates } from './HistoricalLife';
 import { FleetHistoricalFilters } from './FleetHistoricalFilters';
 import { HistoricalHeadline, HistoricalConditionComparison } from './FleetHistoricalSummary';
 import { Intervals } from './FleetHistoricalIntervals';
-import {
-  clearHistoryDetail,
-  historyRequest,
-  historyOffset,
-  updateHistoryQuery,
-} from './fleetHistoricalQuery';
+import { clearHistoryDetail, historyRequest, updateHistoryQuery } from './fleetHistoricalQuery';
+import { fleetOffset } from './listControls';
 import {
   historicalFrequency as frequency,
   historicalMedian,
@@ -58,7 +54,7 @@ function historyLocation(location: string) {
     sites: params.getAll('site'),
     condition: historicalCondition(params.get('condition')),
     group: historicalGrouping(params.get('groupBy')),
-    offset: historyOffset(params.get('offset')),
+    offset: fleetOffset(params.get('offset')),
   };
 }
 

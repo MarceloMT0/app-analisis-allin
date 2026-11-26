@@ -13,6 +13,11 @@ export function toggleFilterSelection(selected: readonly string[], value: string
     : [...selected, value].sort();
 }
 
+export function fleetOffset(raw: string | null) {
+  const value = Number(raw);
+  return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+}
+
 export function fleetPageRange(
   total: number,
   offset: number,

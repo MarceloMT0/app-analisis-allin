@@ -9,11 +9,6 @@ export const clearHistoryDetail = {
 };
 const dependentKeys = ['offset', ...Object.keys(clearHistoryDetail)];
 
-export function historyOffset(raw: string | null) {
-  const value = Number(raw);
-  return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
-}
-
 export function updateHistoryQuery(patch: ViewQueryPatch, reset = true, push = false) {
   navigateViewQuery(patch, reset ? dependentKeys : [], !push);
 }

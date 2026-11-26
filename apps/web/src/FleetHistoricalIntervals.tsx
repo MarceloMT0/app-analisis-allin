@@ -16,7 +16,8 @@ import {
   historyConditionLabels as labels,
   historyKilometers as km,
 } from './fleetHistoricalLabels';
-import { historyOffset, historyRequest, updateHistoryQuery } from './fleetHistoricalQuery';
+import { historyRequest, updateHistoryQuery } from './fleetHistoricalQuery';
+import { fleetOffset } from './listControls';
 import { sameReadScope } from './queryFilters';
 import { Empty, ErrorBox, Modal } from './ui';
 
@@ -138,7 +139,7 @@ function readIntervals(
   params: URLSearchParams,
 ) {
   const status = intervalStatus(params.get('historyValid'), scope);
-  const offset = historyOffset(params.get('historyOffset'));
+  const offset = fleetOffset(params.get('historyOffset'));
   const request = historyRequest({
     calculation_id: panel.calculation_id,
     component: panel.component,

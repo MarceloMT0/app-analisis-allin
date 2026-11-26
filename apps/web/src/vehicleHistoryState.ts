@@ -1,6 +1,6 @@
+export { fleetOffset as fleetVehicleOffset } from './listControls';
+
 export const fleetVehiclePageSize = 25;
-export const fleetVehicleOffset = (value: string | null) =>
-  Number.isFinite(Number(value)) ? Math.max(0, Math.floor(Number(value))) : 0;
 
 export type VehicleHistoryMode = 'outputs' | 'interventions';
 

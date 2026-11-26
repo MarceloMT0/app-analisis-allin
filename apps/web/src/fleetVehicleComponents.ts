@@ -1,7 +1,9 @@
 import type { VehicleSheetComponent } from './api';
 import { textSearch } from './textSearch';
 
-type Searchable = Pick<VehicleSheetComponent, 'component' | 'state' | 'system' | 'catalog_codes'>;
+type Searchable = Pick<VehicleSheetComponent, 'component' | 'system' | 'catalog_codes'> & {
+  state: string;
+};
 const attention = new Set(['Vencido', 'Proximo', 'Revisar']);
 const statesOrder = [
   'Vencido',

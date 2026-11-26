@@ -3,9 +3,9 @@ import {
   partsContextLink,
   partsDetailLocation,
   partsIndexLocation,
-  partsOffset,
   readPartsLocation,
 } from '../src/fleetPartsLocation';
+import { fleetOffset } from '../src/listControls';
 
 const origin = 'https://allin.example.test';
 const list = '/app/flota/estado-piezas';
@@ -61,5 +61,5 @@ test('piece detail resets only local filters and preserves the optional code con
   const empty = partsDetailLocation('', { component: 'Pieza', system: '' }, 0, '');
   expect(new URL(empty, origin).searchParams.get('code')).toBe('');
   expect(readPartsLocation(list, origin)).toMatchObject({ selected: false, query: '', code: '' });
-  expect([null, '2.9', '0', '-1', 'bad', 'Infinity'].map(partsOffset)).toEqual([0, 2, 0, 0, 0, 0]);
+  expect([null, '2.9', '0', '-1', 'bad', 'Infinity'].map(fleetOffset)).toEqual([0, 2, 0, 0, 0, 0]);
 });

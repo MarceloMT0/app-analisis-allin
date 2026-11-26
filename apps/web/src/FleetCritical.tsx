@@ -20,6 +20,7 @@ import { usePublicationState } from './publicationState';
 import { FleetCriticalPicker } from './FleetCriticalPicker';
 import { FleetCriticalRows } from './FleetCriticalRows';
 import { FleetPager } from './FleetPager';
+import { fleetOffset } from './listControls';
 import {
   criticalComparisonScope,
   criticalDetailQuery,
@@ -39,11 +40,6 @@ const stateChoices = [
 ];
 const criticalSorts = new Set(['priority', 'percent_desc', 'overdue_km_desc', 'padron_asc']);
 const defaultSort = [{ value: 'priority', label: 'Más componentes vencidos' }];
-
-function offsetOf(raw: string | null) {
-  const value = Number(raw);
-  return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
-}
 
 function applySearch(value: string) {
   updateCriticalQuery({ query: value || null, criticalPickerOffset: null }, false);
@@ -94,8 +90,8 @@ function readCriticalLocation(location: string) {
     operational: params.getAll('operationalStatus'),
     sort: criticalSort(params),
     states: includedStates(params),
-    offset: offsetOf(params.get('offset')),
-    pickerOffset: offsetOf(params.get('criticalPickerOffset')),
+    offset: fleetOffset(params.get('offset')),
+    pickerOffset: fleetOffset(params.get('criticalPickerOffset')),
     expanded: params.getAll('criticalVehicle'),
     detailPadron: params.get('criticalPadron'),
     detailComponent: params.get('criticalComponent'),

@@ -1000,6 +1000,40 @@ test('Flota bus tabs retain a technical draft and guard leaving the canonical bu
   expect(writes).toHaveLength(0);
 });
 
+test('Flota protects browser history with a technical draft and replays an approved return', async ({
+  page,
+}) => {
+  const { writes } = await fixture(page);
+  await page.goto('/app/flota/vehiculos/QA-1');
+  const tabs = page.getByRole('tablist', { name: 'Secciones de la ficha' });
+  const summary = tabs.getByRole('tab', { name: 'Resumen', exact: true });
+  const technical = tabs.getByRole('tab', { name: 'Datos técnicos', exact: true });
+  await summary.focus();
+  await summary.press('End');
+  await expect(technical).toBeFocused();
+  await technical.press('Home');
+  await expect(summary).toBeFocused();
+  await technical.click();
+  await expect(technical).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('button', { name: 'Editar Motor', exact: true }).click();
+  const engine = page.getByRole('combobox', { name: 'Valor de Motor', exact: true });
+  await engine.selectOption('cummins');
+
+  await page.goBack();
+  const guard = page.getByRole('dialog', { name: 'Cambios sin guardar', exact: true });
+  await guard.getByRole('button', { name: 'Seguir editando', exact: true }).click();
+  await expect(engine).toHaveValue('cummins');
+  await expect(technical).toHaveAttribute('aria-selected', 'true');
+
+  await page.goBack();
+  await guard.getByRole('button', { name: 'Descartar y salir', exact: true }).click();
+  await expect(summary).toHaveAttribute('aria-selected', 'true');
+  await page.goForward();
+  await expect(technical).toHaveAttribute('aria-selected', 'true');
+  await expect(engine).toHaveCount(0);
+  expect(writes).toHaveLength(0);
+});
+
 test('searching published bus outputs keeps a technical draft and protects actual departures', async ({
   page,
 }) => {

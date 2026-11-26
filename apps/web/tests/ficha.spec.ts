@@ -669,6 +669,8 @@ test('Estado de piezas preserves both pages and filters across evidence, bus, ca
     modal.getByRole('button', { name: 'Registrar reparación o reemplazo', exact: true }),
   ).toHaveCount(0);
   await modal.getByRole('button', { name: 'Cerrar', exact: true }).click();
+  await expect(detailPager).toContainText('26–26 de 26');
+  expect(new URL(page.url()).searchParams.get('offset')).toBe('25');
   const origin = new URL(page.url()).pathname + new URL(page.url()).search;
   await page.getByRole('link', { name: 'Configurar componente', exact: true }).first().click();
   await expect(page).toHaveURL(/catalogo\/componentes\/detalle/);
@@ -822,6 +824,21 @@ test('Estado de piezas recovers a failed read without sending writes', async ({ 
     'ACEITE MOTOR',
   );
   expect(writes).toHaveLength(0);
+});
+
+test('Estado de piezas keeps failed evidence links recoverable without opening a modal', async ({
+  page,
+}) => {
+  await partsFixture(page);
+  await page.route('**/ficha/componentes/detalle?*', (route) =>
+    route.fulfill({ status: 503, json: { detail: 'Error de lectura de prueba' } }),
+  );
+  await page.goto(
+    '/app/flota/estado-piezas/detalle?entity_component=ACEITE+MOTOR&entity_system=MOTOR&pieceVehicle=QA-001',
+  );
+  await expect(page.getByText('Error de lectura de prueba')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reintentar', exact: true })).toBeEnabled();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
 test('Estado de piezas can return to the list from a detail URL without a component', async ({

@@ -8,6 +8,10 @@ import { partsPageSize, type PartsLocation } from './fleetPartsLocation';
 
 const scope = ['fleet-parts'];
 
+function preventiveCalculation(status: ReturnType<typeof usePublicationState>['data']) {
+  return status?.publications.preventive_status?.calculation_id;
+}
+
 function nonNullPatch(patch: ViewQueryPatch) {
   const result: Record<string, string | readonly string[]> = {};
   for (const [key, value] of Object.entries(patch)) {
@@ -93,7 +97,7 @@ function usePartsPublication(calculation: string, isFetching: boolean) {
   const active = useViewActive();
   const client = useQueryClient();
   const publication = usePublicationState();
-  const latest = publication.data?.publications.preventive_status?.calculation_id;
+  const latest = preventiveCalculation(publication.data);
   const newer = Boolean(calculation && latest && latest !== calculation);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -101,7 +105,7 @@ function usePartsPublication(calculation: string, isFetching: boolean) {
     setRefreshing(true);
     try {
       const status = await publication.refetch();
-      const id = status.data?.publications.preventive_status?.calculation_id;
+      const id = preventiveCalculation(status.data);
       if (!active.current) return;
       if (id && id !== calculation) updatePartsLocation({ partsCalculation: id });
       else await client.invalidateQueries({ queryKey: scope });
@@ -124,13 +128,13 @@ function detailKey(
   return [...scope, 'detail', calculation, component, system, family, state, code, offset];
 }
 
-export function usePartsRead(filters: PartsLocation, searching: boolean) {
+function usePinPartsPublication(
+  filters: PartsLocation,
+  data: FichaComponentDetail | FichaComponentPanel | undefined,
+  isPlaceholderData: boolean,
+) {
   const { selected, calculation } = filters;
   const client = useQueryClient();
-  const panel = usePartsPanel(filters);
-  const detail = usePartsDetail(filters);
-  const result = selected ? detail : panel;
-  const { data, isFetching, isPlaceholderData } = result;
   const readCalculation = data?.calculation_id;
 
   useEffect(() => {
@@ -139,7 +143,15 @@ export function usePartsRead(filters: PartsLocation, searching: boolean) {
     client.setQueryData(key(filters, readCalculation), data);
     updatePartsLocation({ partsCalculation: readCalculation }, false);
   }, [calculation, readCalculation, isPlaceholderData]);
+}
 
+export function usePartsRead(filters: PartsLocation, searching: boolean) {
+  const { selected, calculation } = filters;
+  const panel = usePartsPanel(filters);
+  const detail = usePartsDetail(filters);
+  const result = selected ? detail : panel;
+  const { isFetching, isPlaceholderData } = result;
+  usePinPartsPublication(filters, result.data, isPlaceholderData);
   const busy = isFetching || isPlaceholderData || (!selected && searching);
   const publication = usePartsPublication(calculation, isFetching);
   return { panel: panel.data, detail: detail.data, result, busy, publication };

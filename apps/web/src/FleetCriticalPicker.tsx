@@ -13,6 +13,7 @@ import { FleetPager } from './FleetPager';
 import { MultiSelectFilter } from './MultiSelectFilter';
 import { searchHint } from './textSearch';
 import { Empty, ErrorBox } from './ui';
+import { useOutsidePointer } from './useOutsidePointer';
 
 function PickerTrigger({
   open,
@@ -108,14 +109,9 @@ function usePickerFocus(open: boolean, onOpen: (value: boolean) => void) {
   const trigger = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    if (!open) return;
-    input.current?.focus();
-    const outside = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) onOpen(false);
-    };
-    document.addEventListener('pointerdown', outside);
-    return () => document.removeEventListener('pointerdown', outside);
+    if (open) input.current?.focus();
   }, [open, onOpen]);
+  useOutsidePointer(open, root, onOpen);
   function closeAndFocus() {
     onOpen(false);
     trigger.current?.focus();
