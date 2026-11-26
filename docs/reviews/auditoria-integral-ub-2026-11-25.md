@@ -336,6 +336,8 @@ La suite normal de `447b78f`, con el ajuste de orden UTC de Preventivos,
 aprobó sus 1.210 pruebas.
 En `ba4ec4f` pasaron 1.248 pruebas con las correcciones de Proyección y
 archivos preparados de Excel incluidas.
+El corte `ca39053`, que incorpora el cambio de episodios de Alertas,
+aprobó las 1.313 pruebas de Python.
 La ejecución web instrumentada
 pasó 486 pruebas en `57338f5` y 511 en `75b1db2`. Los cambios web
 posteriores se verifican en sus propios cortes para reunir cobertura
@@ -421,6 +423,12 @@ y 20 sustituciones inválidas. Quedaban 7.671 candidatos abiertos en ese
 momento. Se repitieron después las 40 detecciones del worker que conservaban
 su cuerpo original. Las 129 variantes del cálculo de Preventivos quedaron
 detectadas en el archivo exacto de `0340856`.
+
+En `ca39053` el inventario fue de 14.785 candidatos. El cruce acumulado
+confirmó 8.372 detecciones, 175 equivalencias y 22 sustituciones con
+sintaxis inválida. Quedaban 6.216 abiertos cuando se registró ese corte.
+Crapper confirmó las 3.942 funciones por debajo de 10 con las fuentes
+exactas y la cobertura ampliada de Alertas.
 
 Una campaña general posterior ejecutó 220 variantes de la API, el worker
 y Persistencia en fuentes fijadas. Hubo 149 detecciones y 71
@@ -590,6 +598,13 @@ y unidad del plan siguen disponibles como contexto HTTP. Pasaron
 38 pruebas. Mutator ejecutó los 111 sitios del módulo, con 107
 detecciones, tres equivalencias demostradas y una muestra pendiente.
 La firma de Proyección, Selección e Histórico incluye el módulo corregido.
+En Alertas, una ausencia comprobada podía quedar registrada con el
+último estado conocido de detección. La reaparición se asignaba al mismo
+episodio. `ca39053` registra la ausencia y su corte. Un retorno con datos
+nuevos abre otro episodio, el mismo corte conserva el episodio, y la
+indeterminación conserva el último estado comprobado. Pasaron 32 pruebas
+instrumentadas. Mutator detectó 104 de 105 variantes del archivo exacto.
+La restante es equivalente porque todo episodio publicable es positivo.
 La comparación de OpenAPI entre `0f0186b` y `f7d336c` conservó las 137 rutas y
 sus esquemas. Coincidieron las 144 respuestas de la matriz HTTP sintética
 de Análisis, Ficha, Preventivos y Stock.
@@ -708,9 +723,16 @@ al leer el inicio de una hoja. La variante que cargaba el libro completo
 asignó 10.078.436 bytes para devolver las mismas filas de ese inicio.
 Manifiestos y Tablas detectaron sus 28 variantes.
 
-En siete módulos de la web de Stock se ejecutaron 257 variantes. Se
-detectaron 256 con render de React, parámetros y callbacks. Se comprobó
+En diez módulos de la web de Stock se ejecutaron 314 variantes. Se
+detectaron 313 con render de React, parámetros y callbacks. Se comprobó
 una equivalencia del valor de foco que devuelve `findIndex`.
+
+Las 15 variantes de la caché de Catálogo se detectaron mediante tres
+pruebas HTTP. Dos solicitudes de la misma revisión comparten un solo
+cálculo. La caché conserva los trabajos anteriores activos, libera
+las entradas terminadas y rechaza con 409 si la revisión cambia durante
+la lectura. La prueba del Catálogo conserva el orden de búsqueda ERP,
+los filtros exactos y la paginación tanto con fuente cruda como preparada.
 
 Las 21 variantes de los lectores del costo de casos y órdenes repetidas
 quedaron detectadas. Las pruebas distinguen costo de evidencia, costo de
