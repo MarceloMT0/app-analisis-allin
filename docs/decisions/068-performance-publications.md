@@ -340,6 +340,11 @@ reutilizando productos con entradas verificables. La auditoría de referencia es
   cobertura. Una firma equivalente crea una asociación ligera con sus propios metadatos
   y un origen de cobertura compartido. La publicación preventiva y la captura de Stock
   disparan la cola, con recuperación al arrancar y bloqueo por firma al preparar.
+  La preparación valida la captura y la publicación preventiva fijadas antes de
+  reutilizar una cobertura. En tres reintentos sintéticos de la misma pareja válida
+  con una sesión SQLite nueva, la lectura pasó de 2 a 4 SELECT. Las dos consultas
+  agregadas buscan la captura y el cálculo preventivo por sus claves primarias.
+  Los reintentos realizaron solo lecturas y conservaron la cobertura existente.
   Cuando la cobertura cambia, se prepara la demanda una vez por horizonte y se guarda
   una sola revisión global por horizonte. Cada alcance reutiliza esa base y publica sus
   incidencias propias. Se comparten las comprobaciones de compatibilidad durante la
