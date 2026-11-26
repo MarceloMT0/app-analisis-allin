@@ -111,6 +111,39 @@ def test_office_accounts_keep_passwords_roles_and_imported_actors(tmp_path):
     new.dispose()
 
 
+def test_office_transfer_requires_an_active_admin_before_changing_accounts(tmp_path):
+    old, new = [create_engine(f"sqlite:///{tmp_path / (name + '.db')}") for name in ("old", "new")]
+    try:
+        for engine in (old, new):
+            Base.metadata.create_all(engine)
+        with Session(old) as db:
+            administer(db, "create", "administrator", "SyntheticOffice1234", "admin")
+            administer(db, "create", "viewer", "SyntheticReader1234", "viewer")
+            admin = db.scalar(select(LocalAccount).where(LocalAccount.role == "admin"))
+            admin.active = False
+            db.commit()
+        with Session(new) as db:
+            administer(db, "create", "existing", "SyntheticExisting1234", "admin")
+            db.commit()
+
+        with pytest.raises(ValueError, match="cuenta administradora activa"):
+            transfer.preserve_accounts(old, new)
+
+        with Session(new) as db:
+            assert list(db.scalars(select(LocalAccount.username))) == ["existing"]
+    finally:
+        old.dispose()
+        new.dispose()
+
+
+def test_transfer_paths_accept_a_release_version_and_require_valid_input(tmp_path):
+    assert transfer.paths(tmp_path, "1.2.3-rc.1")["state"] == (
+        tmp_path / "shared" / "config" / "data-switch-1.2.3-rc.1.json"
+    )
+    with pytest.raises(ValueError, match="Version de datos invalida"):
+        transfer.paths(tmp_path, "sin-version")
+
+
 @pytest.fixture
 def staging_office(tmp_path, monkeypatch):
     version = "1.2.0"
@@ -248,6 +281,24 @@ def test_activation_and_rollback_keep_the_old_configuration(tmp_path):
     transfer.rollback(tmp_path, "1.2.0")
     assert p["env"].read_text() == original
     assert not p["policy"].exists()
+
+
+@pytest.mark.parametrize("phase, changed", [("prepared", True), ("staging", False)])
+def test_activate_requires_a_prepared_copy_and_the_original_configuration(tmp_path, phase, changed):
+    paths = transfer.paths(tmp_path, "1.2.0")
+    paths["env"].parent.mkdir(parents=True)
+    paths["env"].write_text("before", "utf-8")
+    transfer.save_state(
+        paths["state"], {"phase": phase, "original_env_sha256": transfer.digest(paths["env"])}
+    )
+    if changed:
+        paths["env"].write_text("changed", "utf-8")
+
+    with pytest.raises(ValueError, match="configuracion cambio durante la preparacion"):
+        transfer.activate(tmp_path, "1.2.0")
+
+    assert json.loads(paths["state"].read_text("utf-8"))["phase"] == phase
+    assert paths["env"].read_text("utf-8") == ("changed" if changed else "before")
 
 
 def test_candidate_policy_refuses_unknown_sources_and_retains_default(tmp_path):
