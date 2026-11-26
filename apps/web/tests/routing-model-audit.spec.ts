@@ -7,6 +7,8 @@ const browserDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
 const browserStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
 const location = new URL('http://127.0.0.1/app');
 const stored = new Map<string, string>();
+const focused: FocusOptions[] = [];
+const lookup: string[] = [];
 let pushedEntries = 0;
 const history = {
   state: null as Record<string, unknown> | null,
@@ -25,7 +27,15 @@ test.beforeAll(async () => {
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { location, history } });
   Object.defineProperty(globalThis, 'document', {
     configurable: true,
-    value: { activeElement: { id: 'focus-origin' } },
+    value: {
+      activeElement: { id: 'focus-origin' },
+      getElementById(id: string) {
+        lookup.push(id);
+        if (id === 'focus-origin')
+          return { focus: (options: FocusOptions) => focused.push(options) };
+        return null;
+      },
+    },
   });
   Object.defineProperty(globalThis, 'sessionStorage', {
     configurable: true,
@@ -201,4 +211,64 @@ test('navigation defaults add a history entry after obtaining permission to leav
     clear();
     stop();
   }
+});
+
+test('return uses the supplied list when the original entry is missing or unsuitable', () => {
+  const { backToQuery, navigate } = routing;
+  for (const origin of [
+    null,
+    {},
+    { path: 'other' },
+    { path: '/app/catalogo?next=http://example.com' },
+  ]) {
+    navigate('/app/datos/stock?offset=25', false);
+    history.replaceState(origin === null ? null : { allinOrigin: origin }, '');
+    const original = pushedEntries;
+
+    backToQuery('/app/catalogo/componentes?query=QA*');
+
+    expect(location.pathname + location.search).toBe('/app/catalogo/componentes?query=QA*');
+    expect(pushedEntries).toBe(original + 1);
+    expect(history.state?.allinOrigin).toBeUndefined();
+    expect(history.state?.allinFocus).toBeUndefined();
+  }
+});
+
+test('return focuses the saved control without scrolling and tolerates absent controls', () => {
+  const { restoreNavigationFocus } = routing;
+  lookup.length = 0;
+  focused.length = 0;
+  for (const state of [null, { allinFocus: '' }, { allinFocus: 27 }, { allinFocus: 'gone' }]) {
+    history.replaceState(state, '');
+    restoreNavigationFocus();
+  }
+  expect(lookup).toEqual(['gone']);
+  expect(focused).toEqual([]);
+
+  history.replaceState({ allinFocus: 'focus-origin' }, '');
+  restoreNavigationFocus();
+  expect(lookup).toEqual(['gone', 'focus-origin']);
+  expect(focused).toEqual([{ preventScroll: true }]);
+});
+
+test('filter and detail changes keep unrelated query values and replace the active entry', () => {
+  const { clearViewState, navigate, navigateViewQuery, updateDetailQuery } = routing;
+  navigate('/app/flota/vehiculos?family=A&family=B&query=old&offset=50&lista=1', false);
+  const original = pushedEntries;
+
+  navigateViewQuery({ query: 'QA*' }, ['offset'], true);
+  expect(location.pathname + location.search).toBe(
+    '/app/flota/vehiculos?family=A&family=B&lista=1&query=QA*',
+  );
+  expect(pushedEntries).toBe(original);
+
+  updateDetailQuery({ vehicleReturn: '/app/ficha/vehiculos', tab: 'salidas' });
+  expect(location.searchParams.getAll('family')).toEqual(['A', 'B']);
+  expect(location.searchParams.get('vehicleReturn')).toBe('/app/ficha/vehiculos');
+  expect(location.searchParams.get('tab')).toBe('salidas');
+  expect(pushedEntries).toBe(original);
+
+  clearViewState(['vehicleReturn', 'tab']);
+  expect(location.search).toBe('?family=A&family=B&lista=1&query=QA*');
+  expect(pushedEntries).toBe(original);
 });
