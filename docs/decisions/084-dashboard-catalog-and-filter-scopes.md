@@ -30,8 +30,11 @@ mostrar la lista de tarjetas visibles compatibles y una acción explícita.
 datos operativos. Limpiar globales conserva filtros locales; hay restablecimiento
 por tarjeta y eliminación conjunta de locales. Métrica y tipo de gráfico son
 opciones de presentación separadas. Los enlaces antiguos `componentScope` se
-adaptan a filtros locales del historial; los enlaces de profundización conservan
-condición, sistema exacto (incluido vacío), flota, publicación y regreso seguro.
+resuelven en las tarjetas históricas compatibles con el filtro de componente.
+Los filtros explícitos de una tarjeta prevalecen. Restablecer una tarjeta
+conserva el alcance heredado de las demás. Los enlaces de profundización
+conservan condición, sistema exacto (incluido vacío), flota, publicación y
+regreso seguro.
 
 Los lectores agregan resultados derivados/preparados en servidor, resuelven
 `product_run_id` y no recalculan reglas de negocio. La demanda cuenta necesidades,

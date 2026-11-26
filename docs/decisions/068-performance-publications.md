@@ -470,12 +470,14 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   resultados preparados siguen filtrando y paginando en la base de datos.
   Pasaron ocho pruebas HTTP, que cubren comodines, páginas y fuentes fijadas.
 
-- **Enlace mixto del Panel, pendiente (2026-11-26).** Al abrir un enlace con
-  `componentScope`, la normalización intenta proponerlo para todas las
-  tarjetas del período. Si hay tarjetas incompatibles, se rechaza esa
-  actualización y el enlace aplica el alcance por su ruta de respaldo.
-  La siguiente comprobación es aislar las tarjetas compatibles antes de
-  proponer la actualización y comparar los filtros del mismo enlace mixto.
+- **Enlace mixto del Panel (2026-11-26).** El Panel conserva el marcador
+  `componentScope` y resuelve su alcance en las tarjetas históricas compatibles.
+  Historial preventivo recibe el período sin el filtro que su lector rechaza.
+  Editar, restablecer una tarjeta o guardar un borrador conserva el alcance de
+  las demás. Quitar todos los filtros elimina el marcador. La ruta con consulta
+  quedó en 309 bytes en el caso mixto verificado. Serializar las 174 tarjetas
+  históricas extendidas compatibles para el mismo componente ocuparía 18.040
+  bytes solo en `cardFilters`. Pasaron diez casos del modelo y dos en Chromium.
 
 - **Salidas repetidas (2026-11-25).** La API suma los conteos por tipo para
   obtener el total filtrado antes de paginar. Así se evita una segunda consulta
