@@ -3,7 +3,9 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from allin_contracts.alerts import AlertThresholds
 from allin_persistence import (
+    Actor,
     CalculationRun,
     CompatibilitySubject,
     DerivedAnalysisMovement,
@@ -14,7 +16,9 @@ from allin_persistence import (
     ImportedSourceRow,
     TechnicalValue,
 )
+from allin_persistence.alert_models import OperationalAlertSettings
 from allin_persistence.liquid_models import LiquidOutputEvidence
+from allin_persistence.operational_alerts import configuration, enqueue_alerts
 from allin_persistence.performance_models import CompatibilityPolicySnapshot, ErpDescriptionSummary
 from allin_worker import operational_alerts
 from sqlalchemy import select
@@ -34,6 +38,51 @@ def _published_source(session, batch_id):
     session.add(run)
     session.flush()
     return run.id
+
+
+def test_alert_configuration_keeps_global_and_component_scopes_and_activation(db):
+    factory, _, batch = db
+    with factory() as session:
+        defaults = AlertThresholds().model_dump()
+        assert configuration(session) == (None, {"global": defaults, "components": {}})
+        assert enqueue_alerts(session, batch, None, "test", "missing") is None
+        actor = Actor(id=uuid4(), display_name="QA")
+        subject = CompatibilitySubject(component="ACEITE", system="MOTOR")
+        inherited = CompatibilitySubject(component="FILTRO", system="MOTOR")
+        session.add_all([actor, subject, inherited])
+        session.flush()
+        thresholds = AlertThresholds(liquid_multiple=3).model_dump()
+        general = OperationalAlertSettings(scope="global", updated_by=actor.id, thresholds=defaults)
+        session.add_all(
+            [
+                general,
+                OperationalAlertSettings(
+                    scope=f"component:{subject.id}",
+                    subject_id=subject.id,
+                    updated_by=actor.id,
+                    thresholds=thresholds,
+                ),
+                OperationalAlertSettings(
+                    scope=f"component:{inherited.id}",
+                    subject_id=inherited.id,
+                    updated_by=actor.id,
+                    thresholds={},
+                ),
+            ]
+        )
+        session.flush()
+        assert configuration(session) == (
+            general,
+            {"global": defaults, "components": {str(subject.id): thresholds}},
+        )
+        assert enqueue_alerts(session, batch, None, "test", "inactive") is None
+        general.activated_at = datetime.now(UTC)
+        live = enqueue_alerts(session, batch, None, "test", "live")
+        pinned = enqueue_alerts(session, batch, actor.id, "test", "pinned", pinned=True)
+        assert live.id != pinned.id
+        assert live.target_mode == "live" and pinned.target_mode == "pinned"
+        assert live.requested_by == pinned.requested_by == actor.id
+        assert live.batch_id == pinned.batch_id == batch
 
 
 def test_alert_search_enriches_only_detected_evidence_in_its_exact_window_and_batch(db):

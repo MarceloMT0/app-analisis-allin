@@ -4,9 +4,9 @@ from uuid import uuid4
 
 import pytest
 from allin_contracts.alerts import AlertThresholds
-from allin_persistence import Actor, ImportBatch, RecalculationJob
+from allin_persistence import Actor, ImportBatch, RecalculationJob, job_queue
 from allin_persistence.alert_models import OperationalAlertSettings
-from allin_persistence.job_queue import defer_job, enqueue_job
+from allin_persistence.job_queue import defer_job, enqueue_job, recover_interrupted_jobs
 from allin_persistence.performance_models import RecalculationTrigger
 from allin_worker import calculate_preventivos as worker
 from allin_worker import operational_alerts, stock
@@ -16,8 +16,10 @@ from sqlalchemy.dialects import postgresql
 from test_compatibility_api import db as db
 
 
-def test_unkeyed_job_waits_independently_of_other_pending_jobs(db):
+def test_unkeyed_job_waits_independently_of_other_pending_jobs(db, monkeypatch):
     factory, _, batch_id = db
+    now = datetime(2026, 11, 20, 12, tzinfo=UTC)
+    monkeypatch.setattr(job_queue, "datetime", SimpleNamespace(now=lambda _tz: now))
     with factory() as session:
         actor = Actor(id=uuid4(), display_name="QA")
         session.add(actor)
@@ -42,10 +44,74 @@ def test_unkeyed_job_waits_independently_of_other_pending_jobs(db):
         session.commit()
 
         assert running.status == "pending"
-        assert running.started_at is None and running.not_before is not None
+        assert running.started_at is None
+        assert running.not_before.replace(tzinfo=UTC) == now + timedelta(seconds=5)
         assert running.completed_at is None
         assert unrelated.status == "pending" and unrelated.not_before is None
         assert session.scalars(select(RecalculationTrigger)).all() == []
+
+
+def test_pending_queue_preserves_modes_and_caps_the_live_delay(db, monkeypatch):
+    factory, _, batch_id = db
+    start = datetime(2026, 11, 20, 12, tzinfo=UTC)
+    now = start
+    monkeypatch.setattr(job_queue, "datetime", SimpleNamespace(now=lambda _tz: now))
+    with factory() as session:
+        actor = Actor(id=uuid4(), display_name="QA")
+        session.add(actor)
+        session.flush()
+        running = enqueue_job(session, batch_id, actor.id, "stock_coverage", "test", "running")
+        running.status = "running"
+        pinned = enqueue_job(
+            session, batch_id, actor.id, "stock_coverage", "test", "pinned", pinned=True
+        )
+        live = enqueue_job(session, batch_id, actor.id, "stock_coverage", "test", "first")
+        assert len({running.id, pinned.id, live.id}) == 3
+        assert pinned.target_mode == "pinned" and pinned.not_before == start
+        assert live.target_mode == "live" and live.not_before == start + timedelta(seconds=2)
+        for elapsed, next_time in [(1, 3), (9, 10)]:
+            now = start + timedelta(seconds=elapsed)
+            match = enqueue_job(session, batch_id, actor.id, "stock_coverage", "test", str(elapsed))
+            assert match.id == live.id
+            assert match.last_requested_at == now
+            assert match.not_before == start + timedelta(seconds=next_time)
+        triggers = session.scalars(
+            select(RecalculationTrigger).where(RecalculationTrigger.job_id == live.id)
+        ).all()
+        assert {trigger.entity_id for trigger in triggers} == {"first", "1", "9"}
+        assert running.status == "running"
+
+
+@pytest.mark.parametrize("recover", [False, True])
+def test_queue_transfer_keeps_the_batch_of_older_jobs_without_request_metadata(db, recover):
+    factory, _, batch_id = db
+    with factory() as session:
+        actor = Actor(id=uuid4(), display_name="QA")
+        session.add(actor)
+        session.flush()
+        old = RecalculationJob(
+            batch_id=batch_id,
+            requested_by=actor.id,
+            job_type="stock_coverage",
+            status="running",
+            coalesce_key="stock_coverage:live",
+        )
+        session.add(old)
+        successor = enqueue_job(session, batch_id, actor.id, "stock_coverage", "test", "successor")
+        assert old.requested_batch_id is None
+        if recover:
+            recover_interrupted_jobs(session)
+        else:
+            defer_job(session, old.id, "Fuente pendiente")
+        assert old.status == "failed" and old.completed_at is not None
+        transferred = session.scalars(
+            select(RecalculationTrigger).where(
+                RecalculationTrigger.entity_type == ("recovered_job" if recover else "deferred_job")
+            )
+        ).one()
+        assert transferred.batch_id == batch_id
+        assert transferred.job_id == successor.id
+        assert transferred.entity_id == str(old.id)
 
 
 def test_worker_records_failed_live_job_and_keeps_both_batch_ids(db):
