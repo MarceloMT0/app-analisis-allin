@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type MouseEvent } from 'react';
 import { ChevronRight, UserRound } from 'lucide-react';
 import { AutoSidebar } from './AutoSidebar';
 import { DataFreshness } from './DataFreshness';
@@ -10,6 +10,12 @@ import allinLogo from './assets/logo-allin-group.png';
 
 type Route = ReturnType<typeof resolveRoute>;
 
+function openHome(event: MouseEvent<HTMLAnchorElement>) {
+  if (hasNavigationModifier(event)) return;
+  event.preventDefault();
+  navigate('/app');
+}
+
 export function AppSidebar({ path }: { path: string }) {
   const [menu, setMenu] = useState(false);
   useEffect(() => setMenu(false), [path]);
@@ -19,11 +25,7 @@ export function AppSidebar({ path }: { path: string }) {
         className="brand brand-official"
         href="/app"
         aria-label="AllinGroup · Ir a Inicio"
-        onClick={(event) => {
-          if (hasNavigationModifier(event)) return;
-          event.preventDefault();
-          navigate('/app');
-        }}
+        onClick={openHome}
       >
         <img src={allinLogo} alt="AllinGroup Javier Prado" width={2000} height={338} />
         <span className="brand-caption">GESTIÓN DE FLOTA</span>
@@ -86,13 +88,7 @@ function BreadcrumbView({ route }: { route: Route }) {
 function Breadcrumbs({ route }: { route: Route }) {
   return (
     <nav className="breadcrumbs" aria-label="Ubicación">
-      <a
-        href="/app"
-        onClick={(event) => {
-          event.preventDefault();
-          navigate('/app');
-        }}
-      >
+      <a href="/app" onClick={openHome}>
         Inicio
       </a>
       {!route.home && route.area && <BreadcrumbArea area={route.area} />}
