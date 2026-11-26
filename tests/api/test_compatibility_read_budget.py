@@ -6,6 +6,7 @@ from allin_persistence import (
     Actor,
     CompatibilityPolicy,
     CompatibilitySubject,
+    ComponentClassificationOverride,
     ComponentVariant,
     ComponentWorkspaceSettings,
     ImportBatch,
@@ -17,6 +18,7 @@ from allin_persistence import (
 from allin_persistence.compatibility import (
     catalog_maps,
     declarations,
+    effective_catalog,
     profiles,
     validate_conditions,
 )
@@ -184,3 +186,28 @@ def test_catalog_aliases_apply_only_to_their_own_attribute(db):
         _, lookup = catalog_maps(session)
         assert lookup["engine_make", "ALIAS QA"]["id"] == str(engine.id)
         assert ("fuel", "OTRO ATRIBUTO") not in lookup
+
+
+def test_effective_catalog_applies_active_classifications_only(db):
+    factory, _, batch = db
+    with factory() as session:
+        actor = Actor(id=uuid4(), display_name="QA")
+        session.add(actor)
+        session.flush()
+        session.add_all(
+            ComponentClassificationOverride(
+                code=code,
+                component="FILTRO",
+                system="FRENOS",
+                is_active=active,
+                reason="QA",
+                created_by=actor.id,
+                updated_by=actor.id,
+            )
+            for code, active in [("OIL15", True), ("OIL10", False)]
+        )
+        catalog = effective_catalog(session, batch)
+        assert catalog["OIL15"].effective_component == "FILTRO"
+        assert catalog["OIL15"].effective_system == "FRENOS"
+        assert catalog["OIL10"].effective_component == "ACEITE MOTOR"
+        assert catalog["OIL10"].effective_system == "MOTOR"
