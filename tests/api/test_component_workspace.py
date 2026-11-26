@@ -1,9 +1,11 @@
 import pytest
 from allin_persistence import (
+    CompatibilityPolicy,
     CompatibilitySubject,
     ComponentWorkspaceSettings,
     ImportedSourceRow,
     RecalculationJob,
+    RepeatedOutputQuotaPolicy,
 )
 from allin_persistence.component_workspace import operational_frequencies
 from sqlalchemy import event, select
@@ -262,7 +264,20 @@ def test_keywords_discard_and_inactive_suggestions_remain_visible(db):
 
 
 def test_delete_nonempty_variant_preserves_inactive_code_and_own_frequency(db):
+    factory, _, _ = db
     variant = create_variant()
+    other = create_variant("OTRA VARIANTE")
+    other_policy = request(
+        "POST",
+        BASE + "/mover",
+        json={
+            **SCOPE,
+            "code": "OIL10",
+            "variant_id": other["id"],
+            "variant_expected_version": other["version"],
+        },
+    )
+    assert other_policy.status_code == 200, other_policy.text
     moved = request(
         "POST",
         BASE + "/mover",
@@ -282,6 +297,7 @@ def test_delete_nonempty_variant_preserves_inactive_code_and_own_frequency(db):
     )
     change(action="frequency", scope="code", code="OIL15", frequency_km=25000)
     request("PATCH", "/preventivos/componentes/OIL15/estado", json={"active": False})
+    previous_version = read()["settings"]["version"]
     stale = request(
         "POST",
         BASE + "/variantes/" + variant["id"] + "/eliminar",
@@ -297,8 +313,27 @@ def test_delete_nonempty_variant_preserves_inactive_code_and_own_frequency(db):
         },
     )
     assert response.status_code == 200, response.text
-    assert read()["frequency_results"]["OIL15"]["km"] == 25000
-    assert not read()["settings"]["variant_frequencies"]
+    workspace = read()
+    assert workspace["frequency_results"]["OIL15"]["km"] == 25000
+    assert not workspace["settings"]["variant_frequencies"]
+    assert workspace["settings"]["version"] == previous_version + 1
+    with factory() as session:
+        policies = {p.code: p for p in session.scalars(select(CompatibilityPolicy))}
+        assert policies["OIL15"].variant_id is None
+        assert policies["OIL15"].version == moved["version"] + 1
+        assert str(policies["OIL10"].variant_id) == other["id"]
+        assert policies["OIL10"].version == other_policy.json()["version"]
+    stale_write = request(
+        "PATCH",
+        BASE + "/configuracion",
+        json={
+            **SCOPE,
+            "action": "keywords",
+            "patterns": ["ACEITE"],
+            "expected_version": previous_version,
+        },
+    )
+    assert stale_write.status_code == 409
     detail = request("GET", "/preventivos/componentes/OIL15").json()
     assert detail["item"]["is_active"] is False
     assert detail["item"]["effective_component"] == "ACEITE MOTOR"
@@ -307,9 +342,20 @@ def test_delete_nonempty_variant_preserves_inactive_code_and_own_frequency(db):
 def test_consumption_save_and_clear_uses_existing_rules(db):
     factory, _, _ = db
     before = read()["frequency_results"]
+    path = BASE + "/consumo"
+    for invalid in (
+        {"policy_type": "liquid", "unit": "  "},
+        {"policy_type": "installed_units", "unit": "UND"},
+    ):
+        response = request("PUT", path, json={"component": SCOPE["component"], **invalid})
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"] == "Completa la unidad y la cantidad instalada."
+    with factory() as session:
+        assert session.scalar(select(ComponentWorkspaceSettings)) is None
+        assert session.scalar(select(RepeatedOutputQuotaPolicy)) is None
     response = request(
         "PUT",
-        BASE + "/consumo",
+        path,
         json={
             "component": "ACEITE MOTOR",
             "policy_type": "installed_units",
@@ -321,17 +367,51 @@ def test_consumption_save_and_clear_uses_existing_rules(db):
     assert response.status_code == 200, response.text
     policies = response.json()["output_quota_policies"]
     assert policies[0]["quota_quantity"] == 2
-    assert read()["frequency_results"] == before
+    assert policies[0]["tolerance_percent"] == 0
+    workspace = read()
+    initial_version = workspace["settings"]["version"]
+    assert workspace["frequency_results"] == before
+    with factory.begin() as session:
+        quota = session.scalar(select(RepeatedOutputQuotaPolicy))
+        session.add(
+            RepeatedOutputQuotaPolicy(
+                component="FILTRO QA",
+                family=quota.family,
+                policy_type="liquid",
+                unit="LT",
+                window_km=1000,
+                tolerance_percent=10,
+                reason="Regla de otro componente",
+                created_by=quota.created_by,
+                updated_by=quota.updated_by,
+            )
+        )
     versions = {row["family"]: row["version"] for row in policies}
     stale = request(
         "PUT",
-        BASE + "/consumo",
+        path,
         json={"component": "ACEITE MOTOR", "policy_type": "pieces", "expected_versions": {}},
     )
     assert stale.status_code == 409
+    liquid = request(
+        "PUT",
+        path,
+        json={
+            "component": "ACEITE MOTOR",
+            "policy_type": "liquid",
+            "unit": "GLN",
+            "tolerance_percent": 35,
+            "expected_versions": versions,
+        },
+    )
+    assert liquid.status_code == 200, liquid.text
+    policies = liquid.json()["output_quota_policies"]
+    assert policies[0]["quota_quantity"] is None
+    assert policies[0]["tolerance_percent"] == 35
+    versions = {row["family"]: row["version"] for row in policies}
     clear = request(
         "PUT",
-        BASE + "/consumo",
+        path,
         json={"component": "ACEITE MOTOR", "policy_type": "pieces", "expected_versions": versions},
     )
     assert clear.status_code == 200, clear.text
@@ -339,7 +419,13 @@ def test_consumption_save_and_clear_uses_existing_rules(db):
     with factory() as session:
         assert session.scalar(select(RecalculationJob.id))
         settings = session.scalar(select(ComponentWorkspaceSettings))
+        quotas = {q.component: q for q in session.scalars(select(RepeatedOutputQuotaPolicy))}
+        quota, other = quotas["ACEITE MOTOR"], quotas["FILTRO QA"]
         assert settings.consumption_policy["policy_type"] == "pieces"
+        assert settings.version == initial_version + 2
+        assert quota.tolerance_percent == 35 and not quota.is_active
+        assert quota.version == policies[0]["version"] + 1
+        assert other.is_active and other.version == 1 and other.tolerance_percent == 10
 
 
 def test_component_default_applies_without_synthetic_policy_writes_and_can_be_overridden(db):
@@ -354,6 +440,9 @@ def test_component_default_applies_without_synthetic_policy_writes_and_can_be_ov
     values = request("GET", "/ficha/catalogo-tecnico").json()["values"]
     fpt = next(v["id"] for v in values if v["attribute"] == "engine_make" and v["label"] == "FPT")
     change(action="compatibility", alternatives=[[{"attribute": "engine_make", "values": [fpt]}]])
+    with factory() as session:
+        subject = session.scalar(select(CompatibilitySubject))
+        assert (subject.component, subject.system, subject.version) == ("ACEITE MOTOR", "MOTOR", 2)
     result = calculate_compatibility(url, batch)
     assert result.result_count == 21
     with factory() as session:
