@@ -8,6 +8,7 @@ from allin_persistence import AuditEvent, RecalculationJob
 from allin_persistence.office_models import StockSnapshot
 from allin_persistence.performance_models import PublishedQueryData
 from allin_persistence.publications import latest_run
+from allin_persistence.published_queries import published_identity_prefix
 from allin_persistence.stock import stock_origin, stock_publication, stock_scope_key
 from allin_persistence.text_search import search_condition, search_fields_condition
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -121,20 +122,19 @@ def stock_review_scope_exists(metadata, warehouse, sector):
     )
 
 
-def _published_stock_scope(f, kind):
+def _published_stock_scope(session, f, kind):
     scope = stock_scope_key(f["scope_warehouse"], f["sector"])
     prefix = f"{f['horizon']:03}|{scope}|"
-    location = and_(P.kind == kind, P.identity >= prefix, P.identity < prefix + "~")
+    location = and_(P.kind == kind, published_identity_prefix(session, prefix))
     if kind == "stock-review" and stock_review_scope_exists(
         f["metadata"], f["scope_warehouse"], f["sector"]
     ):
-        horizon = f"{f['horizon']:03}|"
+        horizon_prefix = f"{f['horizon']:03}|"
         location = or_(
             location,
             and_(
                 P.kind == "stock-review-global",
-                P.identity >= horizon,
-                P.identity < horizon + "~",
+                published_identity_prefix(session, horizon_prefix),
             ),
         )
     return location
@@ -150,8 +150,8 @@ def _inventory_filters(stmt, f):
     return stmt
 
 
-def statement(f, kind):
-    location = _published_stock_scope(f, kind)
+def statement(session, f, kind):
+    location = _published_stock_scope(session, f, kind)
     stmt = select(P).where(P.calculation_run_id == f["origin"], location)
     if f["query"].strip():
         stmt = stmt.where(
@@ -242,7 +242,7 @@ def retry_preparation(session: DatabaseSession, job_id: UUID):
 @router.get("/resumen")
 def summary(session: DatabaseSession, f: Filters):
     metadata = f["metadata"]
-    rows = statement(f, "stock-product").subquery()
+    rows = statement(session, f, "stock-product").subquery()
     state = rows.c.payload["state"].as_string()
     counts = session.execute(
         select(
@@ -275,7 +275,7 @@ def products(
     limit: int = Query(50, ge=1, le=50),
 ):
     metadata = f["metadata"]
-    stmt = statement(f, "stock-product" if view == "coverage" else "stock-inventory")
+    stmt = statement(session, f, "stock-product" if view == "coverage" else "stock-inventory")
     priority = case(
         (P.payload["state"].as_string() == "shortage", 0),
         (P.payload["state"].as_string() == "review", 1),
@@ -300,7 +300,7 @@ def review(
 ):
     return page(
         session,
-        statement(f, "stock-review").order_by(
+        statement(session, f, "stock-review").order_by(
             case((P.kind == "stock-review-global", 0), else_=1), P.identity
         ),
         f["metadata"],
@@ -329,7 +329,7 @@ def detail(
     }
     for kind in ("stock-product", "stock-inventory"):
         item = session.scalar(
-            statement(clean, kind)
+            statement(session, clean, kind)
             .where(P.payload["code"].as_string() == code, P.payload["unit"].as_string() == unit)
             .limit(1)
         )
@@ -353,8 +353,7 @@ def needs(
     stmt = select(P).where(
         P.calculation_run_id == f["origin"],
         P.kind == "stock-need",
-        P.identity >= prefix,
-        P.identity < prefix + "~",
+        published_identity_prefix(session, prefix),
         P.payload["code"].as_string() == code,
         P.payload["unit"].as_string() == unit,
     )
@@ -396,7 +395,7 @@ def alternatives(
     limit: int = Query(25, ge=1, le=25),
 ):
     clean = {**f, "query": "", "component": None}
-    stmt = statement(clean, "stock-alternative").where(
+    stmt = statement(session, clean, "stock-alternative").where(
         P.payload["target_code"].as_string() == code, P.payload["target_unit"].as_string() == unit
     )
     return page(session, stmt.order_by(P.identity), f["metadata"], offset, limit)
