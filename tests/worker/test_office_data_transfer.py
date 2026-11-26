@@ -13,6 +13,7 @@ from allin_persistence import Actor, Base
 from allin_persistence.office_models import LocalAccount, LoginSession
 from dotenv import dotenv_values
 from sqlalchemy import create_engine, select
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 sys.path.insert(0, str(Path("scripts/office").resolve()))
@@ -82,6 +83,13 @@ def test_data_switch_preflight_checks_checksum_and_schema(tmp_path, monkeypatch)
     archive.with_suffix(".zip.sha256").write_text("0" * 64, "ascii")
     with pytest.raises(SystemExit, match="no coincide con su SHA-256"):
         run_preflight(monkeypatch, tmp_path, archive, 20 * 1024**3)
+
+
+def test_data_switch_preflight_reports_capacity_in_gib(tmp_path, monkeypatch):
+    archive = data_package(tmp_path, 1024)
+    with pytest.raises(SystemExit) as error:
+        run_preflight(monkeypatch, tmp_path, archive, 2 * 1024**3)
+    assert "10.0 GiB requeridos, 2.0 GiB disponibles" in str(error.value)
 
 
 def test_office_accounts_keep_passwords_roles_and_imported_actors(tmp_path):
@@ -178,15 +186,60 @@ def staging_office(tmp_path, monkeypatch):
     def restore(url, pg_bin, archive, sources, data):
         assert url.endswith("127.0.0.1:5434/appallin_1_2_0")
         assert url.startswith("postgresql+psycopg://owner:")
+        assert make_url(url).password == "disposable"
         assert pg_bin == tmp_path / "runtime/pgsql/bin"
         assert archive.is_file()
         assert sources == p["data"] / "sources"
         assert data == p["data"] and data.is_dir()
         return {"counts": {"rows": 1, "actors": 2}}
 
-    monkeypatch.setattr(transfer.psycopg, "connect", lambda *, dbname, **_: Connection(dbname))
+    def connect(*, dbname, **options):
+        assert options.get("autocommit") is (True if dbname == "postgres" else None)
+        return Connection(dbname)
+
+    monkeypatch.setattr(transfer.psycopg, "connect", connect)
     monkeypatch.setattr(transfer, "restore_data", restore)
     return SimpleNamespace(version=version, paths=p, original_url=original_url, commands=commands)
+
+
+@pytest.mark.parametrize("found", ["state", "data", "old_env"])
+def test_stage_reports_an_existing_candidate_before_opening_the_database(
+    tmp_path, monkeypatch, found
+):
+    version = "1.2.0"
+    existing = transfer.paths(tmp_path, version)[found]
+    existing.parent.mkdir(parents=True)
+    existing.touch()
+    monkeypatch.setattr(
+        transfer.psycopg, "connect", lambda **_: pytest.fail("unexpected connection")
+    )
+
+    with pytest.raises(ValueError, match="Ya existe una preparacion de datos"):
+        transfer.stage(tmp_path, data_package(tmp_path, 1024), version)
+
+
+def test_stage_accepts_a_database_name_exactly_at_postgres_limit(
+    tmp_path, monkeypatch, staging_office
+):
+    version = "1.2.0-" + "a" * 48
+    ordinary = staging_office.paths["env"].read_bytes()
+    commands = []
+
+    def create_candidate(_paths, old_url, name, _owner):
+        assert len(name) == 63
+        commands.append(name)
+        return {}
+
+    monkeypatch.setattr(transfer, "_create_staging_database", create_candidate)
+    monkeypatch.setattr(transfer, "restore_data", lambda *_: {"counts": {}})
+    monkeypatch.setattr(transfer, "_assign_restored_objects", lambda *_: None)
+    monkeypatch.setattr(transfer, "_copy_office_accounts", lambda *_: 0)
+    archive = data_package(tmp_path, 1024)
+    assert transfer.stage(tmp_path, archive, version)["stage"] == "pass"
+    assert len(commands) == 1
+    assert staging_office.paths["env"].read_bytes() == ordinary
+    with pytest.raises(ValueError, match="nombre nuevo debe ser distinto"):
+        transfer.stage(tmp_path, archive, version + "a")
 
 
 def test_stage_prepares_candidate_while_the_live_configuration_is_unchanged(
