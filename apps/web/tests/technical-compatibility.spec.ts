@@ -1019,14 +1019,15 @@ test('Flota protects browser history with a technical draft and replays an appro
   const engine = page.getByRole('combobox', { name: 'Valor de Motor', exact: true });
   await engine.selectOption('cummins');
 
-  await page.goBack();
+  await page.evaluate(() => window.history.back());
   const guard = page.getByRole('dialog', { name: 'Cambios sin guardar', exact: true });
   await expect(guard).toBeVisible();
   await guard.getByRole('button', { name: 'Seguir editando', exact: true }).click();
   await expect(engine).toHaveValue('cummins');
   await expect(technical).toHaveAttribute('aria-selected', 'true');
 
-  await page.goBack();
+  await page.evaluate(() => window.history.back());
+  await expect(guard).toBeVisible();
   await guard.getByRole('button', { name: 'Descartar y salir', exact: true }).click();
   await expect(summary).toHaveAttribute('aria-selected', 'true');
   await page.evaluate(() => {
@@ -1035,13 +1036,13 @@ test('Flota protects browser history with a technical draft and replays an appro
       document.documentElement.dataset.auditPopEvents = String(++forwards);
     });
   });
-  await page.goForward();
+  await page.evaluate(() => window.history.forward());
   await expect(technical).toHaveAttribute('aria-selected', 'true');
   await expect(engine).toHaveCount(0);
   await expect(page.locator('html')).toHaveAttribute('data-audit-pop-events', '1');
   await page.getByRole('button', { name: 'Editar Motor', exact: true }).click();
   await engine.selectOption('cummins');
-  await page.goBack();
+  await page.evaluate(() => window.history.back());
   await expect(guard).toBeVisible();
   expect(writes).toHaveLength(0);
 });
