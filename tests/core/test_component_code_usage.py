@@ -1,6 +1,7 @@
 from dataclasses import replace
 from datetime import date
 
+import pytest
 from allin_core.component_code_usage import build_component_code_usages, empty_code_usage
 from allin_core.component_progress import RecordedComponentChange
 from allin_core.preventive_status import OdometerReading
@@ -238,3 +239,57 @@ def test_closed_installed_code_can_use_confirmed_anchors_at_equal_odometer():
     assert rows["FILTER.N"]["distance_km"] == 0
     assert rows["OTHER.N"]["status"] == "revisar"
     assert empty_code_usage("FILTER.N")["distance_km"] is None
+
+
+def test_code_usage_applies_cutoff_to_erp_and_app_evidence_inclusively():
+    base = usage_context(
+        [
+            sale(2, **{"Fecha Movimiento": "2026-09-04"}),
+            sale(3, **{"Fecha Movimiento": "2026-09-05", "Orden Mantenimiento": "ERP-FUTURA"}),
+        ]
+    )
+    limited = replace(base, cutoff=date(2026, 9, 4))
+    result = build_component_code_usages(
+        limited, [confirmation(4, "OTHER.N", 1180), confirmation(5, "APP-FUTURO.N", 1200)]
+    )
+    rows = {row["code"]: row for row in result}
+    assert set(rows) == {"FILTER.N", "OTHER.N"}
+    assert rows["FILTER.N"]["start"]["date"] == "2026-09-04"
+    assert rows["FILTER.N"]["start"]["kind"] == "erp_evidence"
+    assert rows["OTHER.N"]["start"]["date"] == "2026-09-04"
+    assert rows["OTHER.N"]["start"]["kind"] == "app_confirmation"
+
+
+@pytest.mark.parametrize("anchor", [0, -1, float("inf"), float("nan")])
+def test_unknown_odometer_sorts_before_a_real_subkilometer_change(anchor):
+    base = context(
+        sales=[],
+        readings=[OdometerReading(date(2026, 9, 5), 1.5)],
+        cutoff=date(2026, 9, 5),
+    )
+    changes = [confirmation(4, "FILTER.N", anchor, "A"), confirmation(4, "OTHER.N", 0.5, "B")]
+    rows = {row["code"]: row for row in build_component_code_usages(base, changes)}
+    assert rows["FILTER.N"]["start"]["odometer_km"] is None
+    assert rows["FILTER.N"]["end"]["odometer_km"] == 0.5
+    assert rows["FILTER.N"]["status"] == "revisar"
+    assert rows["OTHER.N"]["status"] == "en_uso" and rows["OTHER.N"]["distance_km"] == 1
+
+
+def test_same_day_and_odometer_with_missing_work_order_stays_unresolved():
+    base = usage_context([])
+    manual = {
+        "padron": "QA-1",
+        "component": "Filtro",
+        "system": "Motor",
+        "id": "install",
+        "condition": "new",
+        "performed_on": "2026-09-05",
+        "odometer_km": 1200,
+        "code": "FILTER.N",
+    }
+    c = replace(base, interventions=[manual])
+    result = build_component_code_usages(c, [confirmation(5, "OTHER.N", 1200)])
+    assert [item["code"] for item in result] == ["FILTER.N", "OTHER.N"]
+    assert all(item["status"] == "revisar" and item["distance_km"] is None for item in result)
+    assert result[0]["start"]["work_order"] is None
+    assert result[0]["end"]["work_order"] == "APP-5"
