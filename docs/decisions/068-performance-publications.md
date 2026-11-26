@@ -343,8 +343,13 @@ reutilizando productos con entradas verificables. La auditoría de referencia es
   La preparación valida la captura y la publicación preventiva fijadas antes de
   reutilizar una cobertura. En tres reintentos sintéticos de la misma pareja válida
   con una sesión SQLite nueva, la lectura pasó de 2 a 4 SELECT. Las dos consultas
-  agregadas buscan la captura y el cálculo preventivo por sus claves primarias.
+  agregadas buscan la instantánea de Stock y el cálculo preventivo por sus claves
+  primarias.
   Los reintentos realizaron solo lecturas y conservaron la cobertura existente.
+  Una prueba aislada que reunió ambas búsquedas en un SELECT redujo de 4 a 3 las
+  consultas de sesión nueva y conservó los cinco rechazos por fuentes inválidas.
+  Con ambas filas ya cargadas, la variante usó 3 SELECT y las búsquedas actuales
+  usaron 2. La adopción queda pendiente de medir en PostgreSQL.
   Cuando la cobertura cambia, se prepara la demanda una vez por horizonte y se guarda
   una sola revisión global por horizonte. Cada alcance reutiliza esa base y publica sus
   incidencias propias. Se comparten las comprobaciones de compatibilidad durante la
