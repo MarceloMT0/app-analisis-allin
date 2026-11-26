@@ -93,9 +93,6 @@ def contributions(groups, total_cost):
 
 
 def warehouse_in_site(warehouse, site):
-    mapped = {w for values in SITE_WAREHOUSES.values() for w in values}
-    return (
-        warehouse not in mapped
-        if site == MISSING_SITE
-        else warehouse in SITE_WAREHOUSES.get(site, [])
-    )
+    if site != MISSING_SITE:
+        return warehouse in SITE_WAREHOUSES.get(site, [])
+    return warehouse not in {w for values in SITE_WAREHOUSES.values() for w in values}

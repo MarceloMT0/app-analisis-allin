@@ -534,6 +534,17 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   retroceso antes de reutilizar la respuesta. En el worker, medir cuántas
   veces inventario y cobertura piden el mismo saldo por alcance, código y unidad.
 
+- **Filtro de almacenes de Stock por sede (2026-11-26).** Las sedes concretas
+  consultan sus almacenes directamente. Solo «Sin sede» necesita la unión de
+  todos los almacenes declarados. Con 60.000 posiciones sintéticas por alcance
+  y nueve repeticiones alternadas, la mediana del filtro que usa el worker,
+  incluido el sector, pasó de 68,94 a 32,75 ms en Cogorno y de 92,36 a 31,78 ms para
+  una sede sin almacenes declarados. «Sin sede» pasó de 73,15 a 74,44 ms.
+  Coincidieron todos los resultados, incluido el filtro directo de almacén
+  por sector. El ensayo mide la selección de posiciones en memoria. Las
+  pruebas comparan la cobertura para sedes asignadas, sin mapeo y «Sin sede».
+  Ver [pruebas de Stock](../../tests/core/test_stock.py).
+
 - **Sondeo de oficina.** El sincronizador une la captura con el trabajo y solo
   lee los registros que necesitan actualizarse. Con 22 capturas sintéticas,
   23 consultas y 22 capturas materializadas pasaron a una consulta y dos

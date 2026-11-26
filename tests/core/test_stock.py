@@ -244,5 +244,7 @@ def test_site_pool_keeps_global_demand_and_isolates_other_depot_issues():
     assert cogorno["prepare"] == "10"
     berlin = build_scope(rows, [need()], {"kind": "all"}, "@site:BERLIN")["coverage"][0]
     assert berlin["stock"] == "8" and berlin["shortage"] == "2"
+    no_depots = build_scope(rows, [need()], {"kind": "all"}, "@site:SEDE NUEVA")["coverage"][0]
+    assert no_depots["stock"] == "0" and no_depots["shortage"] == "10"
     unassigned = build_scope(rows, [need()], {"kind": "all"}, "@site:__none__")["coverage"][0]
     assert unassigned["state"] == "review"
