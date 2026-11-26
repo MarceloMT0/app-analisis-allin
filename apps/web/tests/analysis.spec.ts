@@ -221,3 +221,66 @@ test('Análisis por componente se adapta a móvil', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'ACEITE MOTOR' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test('component changes and filter resets publish one complete URL update per action', async ({
+  page,
+}) => {
+  await fixture(page);
+  const base = '/app/datos/salidas?view=componente';
+  await page.goto(
+    `${base}&component=ACEITE%20MOTOR&system=MOTOR&offset=25&dateFrom=2026-02-01&dateTo=2026-09-02&family=FAMILIA%20QA&padron=500&condition=NUEVO&unit=GLN&site=CENTRAL&rankingMetric=cost`,
+  );
+  const components = page.getByLabel('Componente controlado');
+  await expect(components).toHaveValue('ACEITE MOTOR\u001fMOTOR');
+  const locationWrites: string[] = [];
+  await page.exposeFunction('recordComponentLocation', (location: string) => {
+    locationWrites.push(location);
+  });
+  await page.evaluate(() => {
+    const replace = history.replaceState.bind(history);
+    history.replaceState = (state, title, url) => {
+      if (url) {
+        const instrumented = window as typeof window & {
+          recordComponentLocation: (location: string) => void;
+        };
+        instrumented.recordComponentLocation(String(url));
+      }
+      replace(state, title, url);
+    };
+  });
+  await components.selectOption({ label: 'FILTRO AIRE · ADMISIÓN' });
+  await expect(page.getByRole('heading', { name: 'FILTRO AIRE', exact: true })).toBeVisible();
+  await expect.poll(() => locationWrites.length).toBe(1);
+  const selected = new URL(page.url()).searchParams;
+  expect(selected.get('component')).toBe('FILTRO AIRE');
+  expect(selected.get('system')).toBe('ADMISIÓN');
+  expect(selected.get('site')).toBe('CENTRAL');
+  expect(selected.get('rankingMetric')).toBe('cost');
+  for (const key of ['offset', 'dateFrom', 'dateTo', 'family', 'padron', 'condition', 'unit']) {
+    expect(selected.has(key)).toBe(false);
+  }
+
+  await page.getByRole('button', { name: /^Limpiar/ }).click();
+  await expect.poll(() => locationWrites.length).toBe(2);
+  const cleared = new URL(page.url()).searchParams;
+  expect(cleared.get('component')).toBe('FILTRO AIRE');
+  expect(cleared.get('system')).toBe('ADMISIÓN');
+  expect(cleared.get('rankingMetric')).toBe('cost');
+  expect(cleared.has('site')).toBe(false);
+
+  const from = page.getByLabel('Desde', { exact: true });
+  const to = page.getByLabel('Hasta', { exact: true });
+  await expect(from).toHaveAttribute('min', '2026-01-01');
+  await expect(to).toHaveAttribute('max', '2026-09-02');
+  await from.fill('2026-03-01');
+  await to.fill('2026-07-31');
+  await expect(from).toHaveAttribute('max', '2026-07-31');
+  await expect(to).toHaveAttribute('min', '2026-03-01');
+  await page.getByRole('combobox', { name: 'Agrupar', exact: true }).selectOption('family');
+  await page.getByRole('combobox', { name: 'Medir por', exact: true }).selectOption('outputs');
+  const ranking = new URL(page.url()).searchParams;
+  expect(ranking.get('rankingDimension')).toBe('family');
+  expect(ranking.has('rankingMetric')).toBe(false);
+  expect(ranking.get('dateFrom')).toBe('2026-03-01');
+  expect(ranking.get('dateTo')).toBe('2026-07-31');
+});
