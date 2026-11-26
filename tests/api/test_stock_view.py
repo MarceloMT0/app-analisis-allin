@@ -5,14 +5,14 @@ from decimal import Decimal
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
-from allin_persistence import Actor, CalculationRun, RecalculationJob
+from allin_persistence import Actor, AuditEvent, CalculationRun, RecalculationJob
 from allin_persistence.office_models import SourceCapture, StockRow, StockSnapshot
 from allin_persistence.performance_models import (
     CalculationInputSnapshot,
     CalculationProductReference,
     PublishedQueryData,
 )
-from allin_persistence.stock import enqueue_stock, stock_origin
+from allin_persistence.stock import enqueue_stock, stock_origin, stock_scope_key
 from allin_worker import main as worker
 from allin_worker.stock import prepare_stock, publish_coverage_inputs
 from sqlalchemy import event, select
@@ -295,6 +295,34 @@ def test_stock_publication_is_fixed_and_validates_without_fallback(db):
     )
 
 
+def test_stock_component_identity_requires_two_exact_strings(db):
+    factory, _, batch = db
+    identity, _, _ = seed_stock(factory, batch, count=2)
+    path = "/stock/productos"
+    params = {"calculation_id": str(identity)}
+    for identity_scope, expected in (
+        (["C", ""], ["P000.N"]),
+        (["C", "M"], ["P001.N"]),
+        (["c", ""], []),
+        (["C" * 300, "M" * 300], []),
+    ):
+        response = request(
+            "GET", path, params={**params, "component_scope": json.dumps(identity_scope)}
+        )
+        assert response.status_code == 200, response.text
+        assert [row["code"] for row in response.json()["items"]] == expected
+    for invalid in (
+        "no es json",
+        json.dumps({"C": "", "M": ""}),
+        json.dumps(["C"]),
+        json.dumps(["C", "", "M"]),
+        json.dumps(["C", 1]),
+        json.dumps(["C" * 301, ""]),
+    ):
+        response = request("GET", path, params={**params, "component_scope": invalid})
+        assert response.status_code == 422, response.text
+
+
 def test_stock_positions_keep_exact_location_and_pagination(db):
     factory, _, batch = db
     identity, _, _ = seed_stock(factory, batch, 2)
@@ -312,6 +340,109 @@ def test_stock_positions_keep_exact_location_and_pagination(db):
         response = request("GET", route, params={**params, **scope})
         assert response.status_code == 200, response.text
         assert response.json()["items"] == []
+
+
+def test_stock_detail_preserves_publication_location_and_horizon_without_list_filters(db):
+    factory, _, batch = db
+    identity, _, _ = seed_stock(factory, batch, count=2)
+    with factory.begin() as session:
+        session.add(
+            PublishedQueryData(
+                calculation_run_id=stock_origin(session, identity),
+                kind="stock-inventory",
+                identity=f"090|{stock_scope_key('A', '1')}|fallback",
+                payload={
+                    "code": "FALLBACK.N",
+                    "unit": "UN",
+                    "description": "Sólo inventario",
+                    "condition": "Nuevo",
+                    "has_demand": False,
+                    "recent_movement": True,
+                },
+            )
+        )
+    params = {
+        "calculation_id": str(identity),
+        "unit": "UN",
+        "warehouse": "A",
+        "sector": "1",
+        "query": "SIN COINCIDENCIA",
+        "component_scope": '["AJENO","OTRO"]',
+        "state": "covered",
+        "condition": "Usado",
+        "demand": "yes",
+        "no_recent": "true",
+    }
+    for code in ("P000.N", "FALLBACK.N"):
+        response = request("GET", "/stock/detalle", params={**params, "code": code})
+        assert response.status_code == 200, response.text
+        assert response.json()["calculation_id"] == str(identity)
+        assert response.json()["item"]["code"] == code
+        assert response.json()["item"]["unit"] == "UN"
+    for code, unmatched in (
+        ("P000.N", {"unit": "KG"}),
+        ("P000.N", {"sector": "2"}),
+        ("FALLBACK.N", {"horizon": 60}),
+    ):
+        response = request("GET", "/stock/detalle", params={**params, "code": code, **unmatched})
+        assert response.status_code == 404, response.text
+
+
+def test_stock_alternatives_match_product_unit_location_and_paging(db):
+    factory, _, batch = db
+    identity, _, _ = seed_stock(factory, batch, count=2)
+    with factory.begin() as session:
+        origin = stock_origin(session, identity)
+        for position, (target, unit, warehouse, horizon) in enumerate(
+            [
+                ("P000.N", "UN", "A", 90),
+                ("P000.N", "UN", "A", 90),
+                ("P001.N", "UN", "A", 90),
+                ("P000.N", "KG", "A", 90),
+                ("P000.N", "UN", "B", 90),
+                ("P000.N", "UN", "A", 60),
+            ]
+        ):
+            session.add(
+                PublishedQueryData(
+                    calculation_run_id=origin,
+                    kind="stock-alternative",
+                    identity=f"{horizon:03}|{stock_scope_key(warehouse, '')}|{position:09}",
+                    payload={
+                        "target_code": target,
+                        "target_unit": unit,
+                        "code": f"ALT-{position}",
+                        "unit": unit,
+                        "description": "Alternativa preparada",
+                        "condition": "Nuevo",
+                        "stock": "6",
+                        "compatible_buses": ["805"],
+                    },
+                )
+            )
+    path = "/stock/detalle/alternativas"
+    params = {
+        "calculation_id": str(identity),
+        "warehouse": "A",
+        "code": "P000.N",
+        "unit": "UN",
+        "query": "FILTRO AJENO",
+        "component_scope": '["OTRO","MOTOR"]',
+    }
+    response = request("GET", path, params=params)
+    assert response.status_code == 200, response.text
+    assert response.json()["total"] == 2
+    assert response.json()["offset"] == 0
+    assert [item["code"] for item in response.json()["items"]] == ["ALT-0", "ALT-1"]
+    response = request("GET", path, params={**params, "offset": 1, "limit": 1})
+    assert response.status_code == 200, response.text
+    assert response.json()["total"] == 2
+    assert [item["code"] for item in response.json()["items"]] == ["ALT-1"]
+    for outside in ({"offset": -1}, {"limit": 0}):
+        assert request("GET", path, params={**params, **outside}).status_code == 422
+    response = request("GET", path, params={**params, "offset": 0, "limit": 1})
+    assert response.status_code == 200, response.text
+    assert [item["code"] for item in response.json()["items"]] == ["ALT-0"]
 
 
 def test_inventory_combines_condition_demand_and_recent_movement_filters(db):
@@ -443,3 +574,49 @@ def test_fixed_pair_queue_retry_and_worker_recovery(db, monkeypatch, capsys):
     with factory() as session:
         job = session.get(RecalculationJob, job_id)
         assert job.status == "completed" and job.calculation_run_id == identity
+
+
+def test_stock_retry_preserves_noneligible_jobs_and_audits_a_single_retry(db):
+    factory, _, batch = db
+    actor, failed, completed, other = [uuid4() for _ in range(4)]
+    now = datetime.now(UTC)
+    with factory.begin() as session:
+        session.add(Actor(id=actor, display_name="QA reintento"))
+        for identity, kind, status in (
+            (failed, "stock_coverage", "failed"),
+            (completed, "stock_coverage", "completed"),
+            (other, "preventive_status", "failed"),
+        ):
+            session.add(
+                RecalculationJob(
+                    id=identity,
+                    batch_id=batch,
+                    requested_by=actor,
+                    job_type=kind,
+                    status=status,
+                    started_at=now,
+                    completed_at=now,
+                    error_message="Mensaje anterior",
+                )
+            )
+    path = "/stock/reintentar"
+    for identity in (uuid4(), completed, other):
+        assert request("POST", path, params={"job_id": str(identity)}).status_code == 409
+    response = request("POST", path, params={"job_id": str(failed)})
+    assert response.status_code == 200, response.text
+    assert response.json() == {"status": "pending"}
+    assert request("POST", path, params={"job_id": str(failed)}).status_code == 409
+    with factory() as session:
+        retry = session.get(RecalculationJob, failed)
+        assert (retry.status, retry.started_at, retry.completed_at, retry.error_message) == (
+            "pending",
+            None,
+            None,
+            None,
+        )
+        assert session.get(RecalculationJob, completed).status == "completed"
+        assert session.get(RecalculationJob, other).status == "failed"
+        events = session.scalars(select(AuditEvent)).all()
+        assert [(event.entity_type, event.entity_id, event.action) for event in events] == [
+            ("stock_preparation", str(failed), "retry_requested")
+        ]
