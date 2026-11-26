@@ -55,6 +55,57 @@ def test_global_intersection_local_condition_distinct_counts_and_drill(db):
     assert {"padron": "814", "family": "QA"} in options["padrones"]
 
 
+def test_panel_movement_period_includes_both_requested_boundary_days(db):
+    factory, _, batch = db
+    run = seed(factory, batch, 6)
+    params = {
+        "calculation_id": str(run),
+        "date_from": "2026-10-02",
+        "date_to": "2026-10-02",
+    }
+    result = request("GET", BASE + "/resumen", params=params)
+    assert result.status_code == 200, result.text
+    assert result.json()["kpis"]["outputs"] == 2
+    assert result.json()["details"]["latest"] == "2026-10-02"
+
+
+def test_panel_padron_ranking_keeps_the_vehicle_and_family_identities(db):
+    factory, _, batch = db
+    run = seed(factory, batch, 6)
+    result = request(
+        "GET",
+        BASE + "/ranking",
+        params={"calculation_id": str(run), "dimension": "padron", "metric": "outputs"},
+    )
+    assert result.status_code == 200, result.text
+    assert {
+        (row["padron"], row["family"], row["outputs"]) for row in result.json()["items"]
+    } == {("805", "QA", 3), ("814", "QA", 3)}
+
+
+def test_panel_cards_check_component_and_condition_filters_in_their_own_domains(db):
+    factory, _, batch = db
+    run = seed(factory, batch, 2)
+    common = {"calculation_id": str(run)}
+    for scope in ({"component_scope": '["FILTRO",""]'}, {"system": ""}):
+        result = request(
+            "GET", BASE + "/tarjeta", params={**common, "domain": "preventive", **scope}
+        )
+        assert result.status_code == 422
+        assert result.json()["detail"] == (
+            "Esta tarjeta no admite filtros de componente, sistema o condición."
+        )
+    historical = request(
+        "GET", BASE + "/tarjeta", params={**common, "domain": "historical", "condition": "NUEVO"}
+    )
+    assert historical.status_code == 200, historical.text
+    incompatible = request(
+        "GET", BASE + "/tarjeta", params={**common, "domain": "parts", "condition": "NUEVO"}
+    )
+    assert incompatible.status_code == 422
+    assert incompatible.json()["detail"] == "Esta tarjeta no admite condición."
+
+
 def test_published_current_historical_and_projection_scopes_are_independent(db):
     factory, _, batch = db
     run = seed(factory, batch, 2)
