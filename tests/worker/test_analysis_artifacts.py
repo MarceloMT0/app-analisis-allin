@@ -71,6 +71,7 @@ def test_analysis_blocks_preserve_exact_order_and_rebuild_a_missing_vehicle(monk
     monkeypatch.setattr("allin_worker.analysis_artifacts.write_phase_blocks", write)
     archive = AnalysisArtifacts(SimpleNamespace(session=None, run=SimpleNamespace(id=None)))
     manifest = archive.store(value)
+    assert manifest["order"] == [["B", 1], ["A", 2]]
     assert archive.restore(value) == value
     assert archive.restore(manifest) == value
 
