@@ -18,10 +18,11 @@ from allin_persistence.published_queries import (
     identity,
     prepare_publication,
     projection_query_origin,
+    published_identity_prefix,
     query_rows,
     unresolved_projection_need_ids,
 )
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 
@@ -233,6 +234,15 @@ def _verify_published_detail_identity(session, page):
             },
         )
     session.flush()
+
+    matched = session.scalars(
+        select(PublishedQueryData.identity).where(
+            PublishedQueryData.calculation_run_id == run.id,
+            PublishedQueryData.kind == "projection-line",
+            published_identity_prefix(session, exact_padron + "|"),
+        )
+    )
+    assert set(matched) == {exact_padron + "|000000", exact_padron + "|OTRO|000000"}
 
     if page == "projection":
         result = projection_vehicle(exact_padron, session, run.id, offset=0, limit=10)
