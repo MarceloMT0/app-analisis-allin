@@ -104,3 +104,37 @@ def test_critical_scope_selects_all_published_planned_components_without_manual_
         ).status_code
         == 422
     )
+
+
+def test_manual_comparison_checks_both_selectors_and_the_exact_length_limit(db):
+    path = "/ficha/componentes/comparacion"
+    for field in ("component", "system"):
+        response = request("GET", path, params={"scope": "preventive_plan", field: "QA"})
+        assert response.status_code == 422
+        assert response.json()["detail"] == "Elige planes preventivos o componentes individuales."
+
+    accepted = request("GET", path, params={"component": "A" * 200, "system": "B" * 200})
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["items"] == []
+    assert accepted.json()["total"] == 0
+
+    for component, system in (("A" * 201, "B"), ("A", "B" * 201)):
+        response = request("GET", path, params={"component": component, "system": system})
+        assert response.status_code == 422
+        assert response.json()["detail"] == "El nombre del componente o sistema es demasiado largo."
+
+
+def test_ficha_reports_empty_counts_before_first_publication(db):
+    components = request("GET", "/ficha/componentes")
+    assert components.status_code == 200, components.text
+    assert components.json()["total"] == 0
+    assert components.json()["code_search_available"] is False
+
+    vehicle = request("GET", "/ficha/padrones/1")
+    assert vehicle.status_code == 200, vehicle.text
+    assert vehicle.json()["vehicle"]["component_attention_count"] == 0
+
+    empty = request("GET", "/ficha/padrones", params={"query": "MISSING"})
+    assert empty.status_code == 200, empty.text
+    assert empty.json()["items"] == []
+    assert empty.json()["total"] == 0
