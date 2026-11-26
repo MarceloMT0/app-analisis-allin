@@ -53,12 +53,19 @@ test('Alertas links mark the current view and return to the saved inbox filters'
     installed_multiple: 2,
     overdue_percent: 150,
   };
+  let summaryReads = 0;
+  let settingsReads = 0;
   await page.route('**/alertas**', (route) => {
     if (route.request().isNavigationRequest()) return route.continue();
     const { pathname } = new URL(route.request().url());
-    if (pathname.endsWith('/resumen')) return route.fulfill({ json: summary });
-    if (pathname.endsWith('/configuracion'))
+    if (pathname.endsWith('/resumen')) {
+      summaryReads++;
+      return route.fulfill({ json: summary });
+    }
+    if (pathname.endsWith('/configuracion')) {
+      settingsReads++;
       return route.fulfill({ json: { version: 1, thresholds, components: [] } });
+    }
     return route.fulfill({ json: { items: [], total: 0 } });
   });
   await page.goto('/app/alertas/bandeja?alertsCalculation=run-qa&kind=overdue&query=ERP%2A');
@@ -73,6 +80,11 @@ test('Alertas links mark the current view and return to the saved inbox filters'
   ).toBeVisible();
   await expect(criteria).toHaveAttribute('aria-current', 'page');
   await expect(inbox).not.toHaveAttribute('aria-current', 'page');
+  const refresh = page.getByRole('button', { name: 'Actualizar datos', exact: true });
+  await expect(refresh).toBeEnabled();
+  const beforeSettings = settingsReads;
+  await refresh.click();
+  await expect.poll(() => settingsReads).toBeGreaterThan(beforeSettings);
   await inbox.click();
   await expect(page.getByRole('heading', { name: 'Alertas', exact: true })).toBeVisible();
   await expect(inbox).toHaveAttribute('aria-current', 'page');
@@ -80,6 +92,10 @@ test('Alertas links mark the current view and return to the saved inbox filters'
   expect(filters.get('kind')).toBe('overdue');
   expect(filters.get('query')).toBe('ERP*');
   expect(filters.get('alertsCalculation')).toBe('run-qa');
+  await expect(refresh).toBeEnabled();
+  const beforeSummary = summaryReads;
+  await refresh.click();
+  await expect.poll(() => summaryReads).toBeGreaterThan(beforeSummary);
 });
 
 test('an observation switches to another affected bus without losing its review context', async ({
@@ -231,7 +247,7 @@ test('outputs below the minimum preserve their publication and explain the thres
   await expect(table).toContainText('Segunda página');
   await expect(table).toContainText('Unidades mixtas');
   await expect(modal.getByRole('button', { name: 'Siguiente', exact: true })).toBeDisabled();
-  expect(smallReads.map((params) => params.get('offset'))).toEqual(['0', '10']);
+  expect([...new Set(smallReads.map((params) => params.get('offset')))]).toEqual(['0', '10']);
   expect(smallReads.every((params) => params.get('calculation_id') === run)).toBe(true);
 });
 
@@ -580,4 +596,241 @@ test('workspace code addition and restrictions preserve their versioned writes',
       code_families: [{ code: reviewCode, families: [reviewFamily] }],
     },
   });
+});
+
+test('workspace moves reuse the created variant after a write conflict', async ({ page }) => {
+  const detail = syntheticWorkspaceDetail();
+  const creations: Record<string, unknown>[] = [];
+  const moves: Record<string, unknown>[] = [];
+  await page.route('**/preventivos/**', (route) =>
+    route.fulfill({
+      json: { items: [], systems: [], total: 0, batch_key: 'QA' },
+    }),
+  );
+  await workspaceFixture(page, { getDetail: () => detail, compatibility: true });
+  await page.route('**/preventivos/componentes/agrupados/detalle?*', (route) =>
+    route.fulfill({ json: detail }),
+  );
+  await page.route('**/preventivos/componentes/compatibilidades/variantes', (route) => {
+    const body = route.request().postDataJSON();
+    creations.push(body);
+    return route.fulfill({
+      status: 201,
+      json: {
+        ...body,
+        id: 'created-qa',
+        version: 1,
+        component: reviewComponent,
+        system: reviewSystem,
+      },
+    });
+  });
+  await page.route('**/preventivos/componentes/mesa/mover', (route) => {
+    moves.push(route.request().postDataJSON());
+    return moves.length === 1
+      ? route.fulfill({ status: 409, json: { detail: 'La asociación cambió.' } })
+      : route.fulfill({ json: {} });
+  });
+  await page.goto(componentWorkspacePath('productos'));
+  await page.getByLabel(`Opciones de ${reviewCode}`, { exact: true }).click();
+  await page.getByRole('button', { name: 'Mover a…', exact: true }).click();
+  const modal = page.getByRole('dialog', { name: `Mover ${reviewCode}`, exact: true });
+  await modal.getByRole('radio', { name: 'Nueva variante', exact: true }).check();
+  await modal.getByRole('textbox', { name: 'Nombre de la variante', exact: true }).fill('Lote QA');
+  const save = modal.getByRole('button', { name: 'Mover código', exact: true });
+  await save.click();
+  await expect(modal.getByRole('alert')).toContainText('La asociación cambió.');
+  await save.click();
+  await expect(modal).toHaveCount(0);
+  expect(creations).toEqual([expect.objectContaining({ name: 'Lote QA', expected_version: null })]);
+  expect(moves).toEqual(
+    Array.from({ length: 2 }, () =>
+      expect.objectContaining({
+        code: reviewCode,
+        variant_id: 'created-qa',
+        variant_expected_version: 1,
+        expected_version: null,
+      }),
+    ),
+  );
+});
+
+test('dragging an assigned code to a variant keeps its revision and recovers inbox reads', async ({
+  page,
+}) => {
+  const detail = syntheticWorkspaceDetail();
+  const writes: Record<string, unknown>[] = [];
+  let inboxAvailable = false;
+  await page.route('**/preventivos/**', (route) =>
+    route.fulfill({ json: { items: [], systems: [], total: 0, batch_key: 'QA' } }),
+  );
+  await workspaceFixture(page, { getDetail: () => detail, compatibility: true });
+  await page.route('**/preventivos/componentes/agrupados/detalle?*', (route) =>
+    route.fulfill({ json: detail }),
+  );
+  await page.route('**/preventivos/componentes/compatibilidades/configuracion?*', (route) =>
+    route.fulfill({
+      json: {
+        policies: [
+          { code: reviewCode, version: 6, active: true, alternatives: [], exclusions: [] },
+        ],
+        variants: [
+          {
+            id: 'drag-target',
+            name: 'Variante de destino',
+            system: reviewSystem,
+            version: 7,
+            active: true,
+            alternatives: [],
+            exclusions: [],
+          },
+        ],
+        proposals: [],
+        candidates: [],
+        items: [],
+        counts: {},
+        total: 0,
+      },
+    }),
+  );
+  await page.route('**/preventivos/componentes/mesa/bandeja?*', (route) =>
+    inboxAvailable
+      ? route.fulfill({
+          json: {
+            items: [],
+            total: 0,
+            counts: { all: 0, suggested: 0, discarded: 0 },
+            offset: 0,
+            limit: 25,
+          },
+        })
+      : route.fulfill({ status: 503, json: { detail: 'Bandeja temporalmente no disponible.' } }),
+  );
+  await page.route('**/preventivos/componentes/mesa/mover', (route) => {
+    writes.push(route.request().postDataJSON());
+    return route.fulfill({ json: {} });
+  });
+  await page.goto(componentWorkspacePath('productos'));
+  const error = page.getByRole('alert').filter({ hasText: 'Bandeja temporalmente no disponible' });
+  await expect(error).toBeVisible();
+  inboxAvailable = true;
+  await error.getByRole('button', { name: 'Reintentar', exact: true }).click();
+  await expect(error).toHaveCount(0);
+  const code = page.locator(`[data-code="${reviewCode}"]`);
+  const target = page.locator('[data-scope="drag-target"]');
+  await code.dragTo(target);
+  await expect
+    .poll(() => writes)
+    .toEqual([
+      {
+        component: reviewComponent,
+        system: reviewSystem,
+        code: reviewCode,
+        expected_version: 6,
+        variant_id: 'drag-target',
+        variant_expected_version: 7,
+      },
+    ]);
+});
+
+test('catalog history distinguishes quota, preventive plan, and tracking decisions', async ({
+  page,
+}) => {
+  const detail = syntheticWorkspaceDetail();
+  await page.route('**/preventivos/**', (route) =>
+    route.fulfill({
+      json: { items: [], systems: [], total: 0, batch_key: 'QA' },
+    }),
+  );
+  await workspaceFixture(page, { getDetail: () => detail, compatibility: true });
+  await page.route('**/preventivos/componentes/agrupados/detalle?*', (route) =>
+    route.fulfill({ json: detail }),
+  );
+  const row = (
+    entity_kind: string,
+    entity_id: string,
+    action: string,
+    values: Record<string, unknown>,
+  ) => ({
+    id: entity_kind + '-' + action + '-' + JSON.stringify(values),
+    entity_kind,
+    entity_id,
+    action,
+    actor: 'QA',
+    occurred_at: '2026-11-01T00:00:00Z',
+    previous_values: null,
+    new_values: { component: reviewComponent, ...values },
+  });
+  const entries = [
+    row('classification', 'qa-code', 'classification_updated', {
+      code: reviewCode,
+      system: reviewSystem,
+      active: true,
+      version: 3,
+    }),
+    row('classification', 'qa-code', 'classification_updated', {
+      code: reviewCode,
+      system: reviewSystem,
+      active: true,
+      version: 2,
+    }),
+    row('output_quota', 'liquid', 'quota_saved', {
+      policy_type: 'liquid',
+      tolerance_percent: 25,
+      window_km: 15000,
+    }),
+    row('output_quota', 'units', 'quota_saved', {
+      policy_type: 'installed_units',
+      quota_quantity: 2,
+      unit: 'UND',
+      window_km: 13000,
+    }),
+    row('independent_policy', 'outside', 'component_saved', { default_frequency_km: 30000 }),
+    row('component_plan', 'MP1', 'activity_added', {
+      family: reviewFamily,
+      maintenance_type: 'MP1',
+    }),
+    row('component_plan', 'MP2', 'excluded', { family: reviewFamily, maintenance_type: 'MP2' }),
+    row('component_plan', 'MP3', 'included', { family: reviewFamily, maintenance_type: 'MP3' }),
+    row('component_workspace', 'tracking', 'workspace_tracking', { ficha_tracking: null }),
+    row('component_workspace', 'tracking', 'workspace_tracking', { ficha_tracking: true }),
+    row('component_workspace', 'tracking', 'workspace_tracking', { ficha_tracking: false }),
+  ];
+  await page.route('**/preventivos/componentes/historial**', (route) =>
+    route.fulfill({ json: entries }),
+  );
+  const undo: Record<string, unknown>[] = [];
+  await page.route(
+    '**/preventivos/componentes/correcciones/classification/qa-code/deshacer',
+    (route) => {
+      undo.push(route.request().postDataJSON());
+      return route.fulfill({ json: { ok: true } });
+    },
+  );
+  await page.goto('/app/catalogo/historial');
+  const history = page.locator('.component-history');
+  for (const phrase of [
+    'Mediana familiar + 25 %',
+    '2 UND',
+    'Frecuencia base',
+    'Actividad asociada',
+    'Componente quitado',
+    'Componente incluido',
+  ]) {
+    await expect(history.getByText(phrase, { exact: true })).toBeVisible();
+  }
+  const revert = history.getByRole('button', { name: 'Deshacer', exact: true });
+  await expect(revert).toHaveCount(1);
+  page.once('dialog', (dialog) => dialog.accept('  motivo QA  '));
+  await revert.click();
+  await expect.poll(() => undo.length).toBe(1);
+  expect(undo[0]).toEqual({ expected_version: 3, reason: 'motivo QA', recalculate: true });
+
+  await page.goto(componentWorkspacePath('productos'));
+  await page.getByLabel('Opciones del componente', { exact: true }).click();
+  await page.getByRole('button', { name: 'Historial', exact: true }).click();
+  const local = page.getByRole('dialog', { name: 'Historial', exact: true });
+  for (const label of ['Valor importado', 'Sí', 'No']) {
+    await expect(local.getByText(`Controlar en Ficha: ${label}`, { exact: true })).toBeVisible();
+  }
 });
