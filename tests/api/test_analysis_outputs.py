@@ -197,6 +197,7 @@ def test_outputs_filters_before_paging_exact_sort_wildcards_and_read_only(db):
         detail = request("GET", f"{BASE}/{exact['id']}", params={"calculation_id": str(identity)})
         assert detail.status_code == 200 and detail.json()["item"] == exact
         assert request("GET", BASE, params={"query": "OT-62"}).json()["total"] == 1
+        assert request("GET", BASE, params={"query": "814 OT-62"}).json()["total"] == 1
         assert request("GET", BASE, params={"query": "814"}).json()["total"] == 32
         assert request("GET", BASE, params={"query": "*no existe*"}).json()["total"] == 0
         ascending = request("GET", BASE, params={"sort": "date_asc", "limit": 100}).json()["items"]
@@ -290,6 +291,7 @@ def test_publication_selection_and_reused_product_never_mix_batches(db):
     product = request("GET", BASE, params={"calculation_id": str(c)}).json()
     assert product["batch_key"] == "NEW" and product["source_calculation_id"] == str(a)
     assert product["items"] == old["items"] and product["total"] == 1
+    assert product["options"]["min_date"] == product["options"]["max_date"] == "2026-10-01"
     assert (
         request("GET", f"{BASE}/{old['items'][0]['id']}", params={"calculation_id": str(c)}).json()[
             "item"

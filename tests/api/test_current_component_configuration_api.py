@@ -4,6 +4,7 @@ from threading import Event, Lock
 from types import SimpleNamespace
 from uuid import uuid4
 
+from allin_api.component_configuration import _workspace_settings
 from allin_api.routes import components
 from allin_persistence import (
     Actor,
@@ -155,6 +156,39 @@ def test_retired_family_json_is_ignored_in_current_configuration(db):
         settings.version += 1
         session.commit()
     assert detail()["item"]["status"] == "correct"
+
+
+def test_configuration_reads_each_independent_frequency_source(db):
+    factory, _, _ = db
+    exception = {
+        "id": str(uuid4()),
+        "conditions": [{"attribute": "padron", "values": ["1"]}],
+        "frequency_km": 18000,
+    }
+    values = (
+        {"default_frequency_km": 15000},
+        {"variant_frequencies": {str(uuid4()): 16000}},
+        {"code_frequencies": {"QA.N": 17000}},
+        {"frequency_exceptions": {"component": [exception]}},
+        {},
+    )
+    with factory.begin() as session:
+        actor = Actor(id=uuid4(), display_name="QA frecuencias")
+        subjects = [
+            CompatibilitySubject(component=f"QA {index}", system="MOTOR", exclusions=[])
+            for index in range(len(values))
+        ]
+        session.add_all([actor, *subjects])
+        session.flush()
+        session.add_all(
+            ComponentWorkspaceSettings(subject_id=subject.id, updated_by=actor.id, **fields)
+            for subject, fields in zip(subjects, values, strict=True)
+        )
+        settings = _workspace_settings(session, ({}, {}))
+    assert set(settings) == {(subject.component, subject.system) for subject in subjects[:-1]}
+    for subject, fields in zip(subjects[:-1], values[:-1], strict=True):
+        configuration = settings[(subject.component, subject.system)]
+        assert {key: configuration[key] for key in fields} == fields
 
 
 def test_a_concurrent_edit_cannot_cache_a_review_with_an_old_catalog(db, monkeypatch):

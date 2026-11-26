@@ -10,6 +10,7 @@ from allin_persistence import (
     ImportedSourceRow,
     ImportedVehicle,
 )
+from allin_persistence.erp_summary import prepare_erp
 from allin_worker.compatibility import calculate_compatibility, seed_oils
 from sqlalchemy import event, select
 from test_compatibility_api import db as db
@@ -61,6 +62,16 @@ def test_all_active_compatible_products_across_codes_without_writes_or_page_limi
                     },
                 )
             )
+        session.add(
+            ImportedSourceRow(
+                batch_id=batch,
+                source_alias="Salidas",
+                source_row_number=2,
+                payload={"Codigo Producto": "OIL15", "Descripcion": "ACEITE 15W40 EN SALIDAS"},
+            )
+        )
+        session.flush()
+        assert prepare_erp(session, batch)
         session.commit()
     seed_oils(url, apply=True)
     compatibility = calculate_compatibility(url, batch)
@@ -93,6 +104,8 @@ def test_all_active_compatible_products_across_codes_without_writes_or_page_limi
         assert len(body["items"]) == 105
         codes = {row["code"] for row in body["items"]}
         assert "OIL15" in codes and "ALT-104" in codes
+        descriptions = {row["code"]: row["description"] for row in body["items"]}
+        assert descriptions["OIL15"] == "ACEITE 15W40 EN SALIDAS"
         assert not {"ALT-003", "OIL10", "OTHER"} & codes
         assert all(row["description"] for row in body["items"])
         assert not any(

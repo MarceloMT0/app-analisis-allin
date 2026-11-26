@@ -50,6 +50,7 @@ def test_mileage_filters_and_daily_history(db):
             )
         for day in range(1, 12):
             add_reading(session, batch, "805", day, "100.125", day + 10)
+        session.add(ImportedVehicle(batch_id=batch, padron="999", family="", source_row_number=999))
         add_reading(session, batch, "805", 11, "-125.250", 22)
         add_reading(session, batch, "814", 10, "0", 23)
         add_reading(session, batch, "820", 11, "17", 24)
@@ -59,9 +60,12 @@ def test_mileage_filters_and_daily_history(db):
     result = request("GET", BASE, params=pinned)
     assert result.status_code == 200, result.text
     first = result.json()
-    assert first["total"] == 38
+    assert first["total"] == 39
+    assert first["families"] == ["AG", "MISMA FAMILIA", "VW"]
     assert len(first["items"]) == 25
-    assert len(request("GET", BASE, params={**pinned, "offset": 25}).json()["items"]) == 13
+    assert len(request("GET", BASE, params={**pinned, "offset": 25}).json()["items"]) == 14
+    empty_page = request("GET", BASE, params={**pinned, "query": "ausente"}).json()
+    assert empty_page["total"] == 0 and empty_page["items"] == []
     negative = request(
         "GET", BASE, params={**pinned, "query": "8*5", "observation": "negative"}
     ).json()
@@ -71,7 +75,7 @@ def test_mileage_filters_and_daily_history(db):
     previous = request("GET", BASE, params={**pinned, "observation": "behind"}).json()
     assert previous["latest_reading_date"] == "2026-10-11"
     assert [(row["padron"], row["accumulated_km"]) for row in previous["items"]] == [("814", 0)]
-    assert request("GET", BASE, params={**pinned, "observation": "missing"}).json()["total"] == 35
+    assert request("GET", BASE, params={**pinned, "observation": "missing"}).json()["total"] == 36
     exact_day = request(
         "GET",
         BASE,
@@ -111,13 +115,17 @@ def test_mileage_keeps_pinned_batch_and_validates_inputs(db):
         session.add(other)
         session.flush()
         new = add_publication(session, other.id, other.published_at)
-        session.add(ImportedVehicle(batch_id=other.id, padron="1", source_row_number=2))
+        session.add(
+            ImportedVehicle(batch_id=other.id, padron="1", family="OTRO LOTE", source_row_number=2)
+        )
         add_reading(session, other.id, "1", 11, "500", 3)
         session.commit()
 
     assert request("GET", BASE).json()["calculation_id"] == str(new)
     pinned = {"calculation_id": str(old)}
-    assert request("GET", BASE, params=pinned).json()["items"][0]["accumulated_km"] == 150
+    original = request("GET", BASE, params=pinned).json()
+    assert original["items"][0]["accumulated_km"] == 150
+    assert original["families"] == ["MISMA FAMILIA"]
     assert request("GET", f"{BASE}/1", params=pinned).json()["accumulated_km"] == 150
     assert request("GET", f"{BASE}/missing", params=pinned).status_code == 404
     assert request("GET", BASE, params={"calculation_id": str(uuid4())}).status_code == 404

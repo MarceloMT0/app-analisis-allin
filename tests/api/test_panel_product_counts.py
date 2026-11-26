@@ -124,5 +124,6 @@ def test_panel_keeps_flags_totals_and_queue_on_the_selected_publication(session_
     response = asyncio.run(_request("GET", path, params={"calculation_id": str(previous.id)}))
     assert response.status_code == 200, response.text
     older_panel = response.json()
-    assert (older_panel["fleet_total"], older_panel["alert_total"]) == (0, 1)
+    assert older_panel["fleet_total"] == 0
+    assert older_panel["alert_total"] == older_panel["attention_total"] == 1
     assert older_panel["latest_job_status"] == "failed"

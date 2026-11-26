@@ -1,9 +1,9 @@
 from datetime import UTC, datetime
 
 import pytest
-from allin_persistence import CalculationRun, DerivedPreventiveStatus
+from allin_persistence import CalculationRun, DerivedPreventiveStatus, ImportedVehicle
 from allin_persistence.published_queries import prepare_publication
-from sqlalchemy import event
+from sqlalchemy import event, select
 from test_compatibility_api import db as db
 from test_compatibility_api import request
 from test_component_fleet_sheet import comparison_vehicle
@@ -19,6 +19,8 @@ def test_critical_scope_selects_all_published_planned_components_without_manual_
     )
     source["sheet"]["components"][-1]["planned"] = False
     with factory() as session:
+        vehicle = session.scalar(select(ImportedVehicle).where(ImportedVehicle.padron == "1"))
+        vehicle.operational_status = "OPERATIVO"
         run = CalculationRun(
             batch_id=batch,
             calculation_type="preventive_status",
@@ -96,6 +98,14 @@ def test_critical_scope_selects_all_published_planned_components_without_manual_
         ).json()["total"]
         == 0
     )
+    for status, total in (("operativo", 1), ("inactivo", 0)):
+        filtered = request(
+            "GET",
+            "/ficha/componentes/comparacion",
+            params={"scope": "preventive_plan", "operational_status": status},
+        )
+        assert filtered.status_code == 200, filtered.text
+        assert filtered.json()["total"] == total
     assert (
         request(
             "GET",

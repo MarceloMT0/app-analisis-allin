@@ -431,6 +431,15 @@ def test_recent_calendar_outputs_keep_zeros_and_exclude_uncertain_peers(db):
     liquid = liquid_id(KEY)
     last = date(2026, 10, 28)
     with factory.begin() as session:
+        session.execute(
+            update(LiquidDailyDistance)
+            .where(
+                LiquidDailyDistance.calculation_run_id == run,
+                LiquidDailyDistance.day == last,
+                LiquidDailyDistance.padron != "1",
+            )
+            .values(distance_km=1500)
+        )
         metadata = session.scalar(
             select(PublishedQueryData).where(PublishedQueryData.calculation_run_id == run)
         )
