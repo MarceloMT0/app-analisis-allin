@@ -528,6 +528,27 @@ verificó las 3.953 funciones por debajo de 10. Un cruce de sus 14.790
 candidatos reunió 12.800 detecciones, 294 equivalencias y 22 sustituciones
 inválidas. Restaban 1.674 candidatos.
 
+En `54a3dbf` pasaron 1.776 pruebas de Python. Una cadena de Vida
+histórica con contenido dañado vuelve a coincidir con el cálculo completo
+al reconstruir su bloque, con el mismo origen. También se verificó que
+Compatibilidad reconoce un grado SAE multigrado con espacios sin
+registrar una segunda lectura del grado.
+
+En `574460d` pasaron compilación, formato y las 552 pruebas de Chromium.
+Anular MP bloquea el envío después de un conflicto. Seguimiento de
+alertas bloquea el reenvío después de un resultado incierto y permite
+reintentar cuando el servidor confirma el rechazo. Mutator detectó las
+47 variantes del archivo de formularios que contiene las correcciones.
+
+El corte `30aacbd` pasó las 1.817 pruebas instrumentadas de Python.
+Crapper verificó sus 3.956 funciones por debajo de 10. El primer cruce
+de 14.802 candidatos de Mutator registró 13.381 detecciones, 326
+equivalencias y 22 sustituciones inválidas. Restaban 1.073 candidatos.
+El resumen de Proyección volvió a abrir publicaciones que aún carecían
+del contador de códigos pendientes. Capacidad descarta muestras dañadas,
+conserva el cero válido y elige el lote vigente con el mismo criterio
+que la API.
+
 Una campaña general posterior ejecutó 220 variantes de la API, el worker
 y Persistencia en fuentes fijadas. Hubo 149 detecciones y 71
 supervivientes. El caso de arranque que primero falló al importar
