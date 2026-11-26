@@ -30,6 +30,45 @@ def save_slot(mp, included, **changes):
     )
 
 
+def test_default_plan_offers_only_active_typed_activities_of_its_family(db):
+    factory, _, batch = db
+    rows = [
+        ("BETA", "MP4", "Actividad de otra familia", "CAMBIO", "SI"),
+        ("ALFA", "MP2", "Inspeccionar sello", "INSPECCIÓN", "SI"),
+        ("ALFA", "MP2", "Actividad inactiva", "CAMBIO", "NO"),
+        ("ALFA", "MP2", "", "CAMBIO", "SI"),
+        ("ALFA", "MP2", "Actividad sin tipo", "", "SI"),
+        ("ALFA", "MP2", "Actividad genérica", "SIN TIPO", "SI"),
+    ]
+    with factory.begin() as session:
+        session.add_all(
+            ImportedSourceRow(
+                batch_id=batch,
+                source_alias="PlanComponentes",
+                source_row_number=i,
+                payload={
+                    "FAMILIA": family,
+                    "MP_APLICA": mp,
+                    "CODIGO_PRODUCTO": "FILTRO-1",
+                    "ACTIVIDADES": activity,
+                    "TIPOS_ACTIVIDAD": activity_type,
+                    "ACTIVO_PLAN": active,
+                },
+            )
+            for i, (family, mp, activity, activity_type, active) in enumerate(rows, 20)
+        )
+
+    response = request(
+        "GET", PATH, params={"component": SCOPE["component"], "system": SCOPE["system"]}
+    )
+    assert response.status_code == 200, response.text
+    plan = response.json()
+    assert plan["families"] == {"ALFA": ["MP2"], "BETA": ["MP4"]}
+    assert (plan["family"], plan["maintenance_type"]) == ("ALFA", "MP2")
+    assert not plan["included"] and plan["items"] == []
+    assert plan["activities"] == [{"activity": "Inspeccionar sello", "activity_type": "INSPECCIÓN"}]
+
+
 def test_scope_reversible_and_activity_can_be_associated_to_multiple_mps(db):
     factory, _, batch = db
     original = {
