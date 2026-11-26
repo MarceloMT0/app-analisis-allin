@@ -429,6 +429,63 @@ def test_retirement_cli_archives_before_applying_and_uses_the_same_actor(
         assert command.snapshot(session) == []
 
 
+@pytest.mark.parametrize(
+    "database_url",
+    [
+        "postgresql://office.invalid:5434/allin_analisis",
+        "postgresql://localhost:5432/allin_analisis",
+        "postgresql://localhost:5434/office",
+    ],
+)
+def test_retirement_cli_rejects_other_database_targets(
+    load_cli, monkeypatch, tmp_path, database_url
+):
+    command = load_cli("retire_family_frequency_exceptions")
+    monkeypatch.setattr(command, "ROOT", tmp_path)
+    monkeypatch.setattr(command, "get_settings", lambda: SimpleNamespace(database_url=database_url))
+    monkeypatch.setattr(command, "build_engine", lambda _: pytest.fail("unexpected database"))
+    monkeypatch.setattr(sys, "argv", ["retirement.py"])
+    with pytest.raises(ValueError, match="autorizado para localhost:5434/allin_analisis"):
+        command.main()
+    assert not (tmp_path / "data").exists()
+
+
+@pytest.mark.parametrize("exists", [False, True])
+def test_retirement_cli_writes_utf8_under_its_default_archive_directory(
+    load_cli, monkeypatch, tmp_path, db, exists
+):
+    from test_retire_family_frequencies import seed
+
+    command = load_cli("retire_family_frequency_exceptions")
+    factory, _, _ = db
+    actor, identities = seed(factory)
+    with factory.begin() as session:
+        session.get(CompatibilitySubject, identities[0]).component = "VÁLVULA HIDRÁULICA"
+    stamp = datetime(2026, 11, 26, 19, tzinfo=UTC)
+    archive_root = (
+        tmp_path / "data/local/family-frequency-retirement" / stamp.strftime("%Y%m%dT%H%M%S%fZ")
+    )
+    if exists:
+        archive_root.mkdir(parents=True)
+    monkeypatch.setattr(command, "ROOT", tmp_path)
+    monkeypatch.setattr(command, "datetime", SimpleNamespace(now=lambda _tz: stamp))
+    monkeypatch.setattr(
+        command,
+        "get_settings",
+        lambda: SimpleNamespace(
+            database_url="postgresql://localhost:5434/allin_analisis",
+            allin_local_user_id=actor,
+        ),
+    )
+    monkeypatch.setattr(command, "build_engine", lambda _: factory.kw["bind"])
+    monkeypatch.setattr(sys, "argv", ["retirement.py"])
+    command.main()
+    report = json.loads((archive_root / "result.json").read_text("utf-8"))
+    archive = archive_root / "family-frequency-exceptions.before.json"
+    assert "VÁLVULA HIDRÁULICA" in archive.read_text("utf-8")
+    assert report["applied"] is False and report["components_planned"] == 2
+
+
 def test_activate_alerts_keeps_the_lima_cutoff_and_reads_technical_catalog_once(load_cli, db):
     command = load_cli("activate_operational_alerts")
     factory, _, batch_id = db

@@ -134,3 +134,28 @@ def test_stale_archive_aborts_before_any_changes(db):
         assert not list(session.scalars(select(RecalculationJob)))
         assert session.get(ComponentWorkspaceSettings, identities[0]).version == 4
         assert session.get(ComponentWorkspaceSettings, identities[1]).default_frequency_km == 45000
+
+
+def test_retirement_refreshes_settings_already_loaded_before_the_lock(db):
+    factory, _, batch_id = db
+    actor, identities = seed(factory)
+    identity = identities[0]
+    with factory() as reader:
+        expected = retirement.snapshot(reader)
+        cached = reader.get(ComponentWorkspaceSettings, identity)
+        assert cached.family_frequencies == {"A": {"CODE": None}, "B": {"CODE": 10000}}
+        with factory.begin() as writer:
+            row = writer.get(ComponentWorkspaceSettings, identity)
+            row.family_frequencies = {"NUEVA": {"CODE": 12000}}
+            row.version += 1
+
+        with pytest.raises(ValueError, match="cambiaron"):
+            retirement.retire(
+                reader, expected, reader.get(Actor, actor), reader.get(ImportBatch, batch_id)
+            )
+        reader.rollback()
+
+        assert reader.get(ComponentWorkspaceSettings, identity).family_frequencies == {
+            "NUEVA": {"CODE": 12000}
+        }
+        assert not list(reader.scalars(select(AuditEvent)))
