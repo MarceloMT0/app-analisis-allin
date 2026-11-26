@@ -1390,6 +1390,15 @@ un recálculo, ese marcador deja la caché de cadenas vacía y el worker la
 reconstruye a partir de las entradas fijadas. Así se pueden actualizar lotes
 ya publicados con ese formato y abrir sus publicaciones anteriores.
 
+Un bloque de cadena dañado se reconstruye a partir de las mismas entradas y
+conserva su origen publicado. En SQLite sintético, el camino parcial con
+bloques sanos mantuvo las firmas, cuatro `SELECT` y dos `INSERT` de artefactos.
+Con el bloque dañado, el parcial coincidió con el cálculo completo y añadió
+un solo `UPDATE` de reparación. El ensayo aislado con 8.192 intervalos conservó
+los bytes comprimidos y un pico mediano de memoria Python de 15,08 MB. Las
+medianas de decodificación de 69,43 y 67,44 ms quedaron dentro de la dispersión
+de siete pares de mediciones.
+
 Se reprodujo la generación de la huella de fase con un prefijo común y de las
 huellas de las 67.925 cadenas sobre los mismos 335.924 eventos de los 309
 buses. El ensayo leyó las entradas archivadas de la copia 8002/5434 en una
