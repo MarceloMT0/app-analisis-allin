@@ -2,19 +2,49 @@ import gzip
 import json
 import os
 import sys
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from hashlib import sha256
 from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
 from allin_core.historical_life import HistoricalLifeEvent
 from allin_core.maintenance_package import PlanSourceRow
-from allin_persistence import CalculationRun, ImportBatch
+from allin_persistence import Base, CalculationRun, ImportBatch, build_session_factory
 from allin_persistence.performance_models import CalculationProductReference, PhaseArtifact
 from allin_worker import phase_cache
 from allin_worker.phase_cache import CachedPhases, canonical, decode
-from test_compatibility_api import db as db
+from sqlalchemy import create_engine, event
+
+
+@pytest.fixture
+def db():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(
+        engine,
+        tables=[
+            model.__table__
+            for model in (ImportBatch, CalculationRun, PhaseArtifact, CalculationProductReference)
+        ],
+    )
+    factory = build_session_factory(engine)
+    with factory.begin() as session:
+        now = datetime.now(UTC)
+        batch = ImportBatch(
+            batch_key="QA",
+            source_path="synthetic",
+            status="published",
+            source_created_at=now,
+            published_at=now,
+            manifest={},
+        )
+        session.add(batch)
+        session.flush()
+    try:
+        yield factory, batch.id
+    finally:
+        engine.dispose()
 
 
 def _new_cache(session, batch_id, *, force=False):
@@ -42,6 +72,11 @@ def _damaged_artifact(payload, damage):
         return b"not a gzip stream"
     if damage == "decimal":
         return gzip.compress(b'{"@":"Decimal","value":"dato-corrupto"}', mtime=0)
+    if damage == "class-fields":
+        return gzip.compress(
+            b'{"@":"class","name":"allin_core.maintenance_package.PlanSourceRow","fields":[]}',
+            mtime=0,
+        )
     return _broken_deflate(payload)
 
 
@@ -81,9 +116,29 @@ def test_phase_timings_record_completed_and_failed_calls(monkeypatch):
     assert observer.metrics == {"synthetic": {"ms": 375.0, "calls": 2}}
 
 
+def test_run_report_keeps_phase_metrics_when_native_memory_is_unavailable(db, monkeypatch, caplog):
+    factory, batch_id = db
+    with factory.begin() as session:
+        phases = _new_cache(session, batch_id)
+        try:
+            phases.call("analysis", (), lambda: 1, precomputed_signature="report")
+
+            def unavailable():
+                raise OSError("process information unavailable")
+
+            monkeypatch.setattr(phase_cache, "peak_memory_bytes", unavailable)
+            with caplog.at_level("INFO", logger="allin.worker.performance"):
+                phases.report()
+            assert str(phases.run.id) in caplog.text
+            assert "'analysis':" in caplog.text
+            assert "peak_memory_bytes=None" in caplog.text
+        finally:
+            phases.close()
+
+
 @pytest.mark.parametrize("invalid", ["phase", "status", "undated"])
 def test_artifacts_require_the_exact_phase_and_a_confirmed_publication(db, invalid):
-    factory, _, batch_id = db
+    factory, batch_id = db
     with factory.begin() as session:
         earlier = _new_cache(session, batch_id)
         try:
@@ -120,7 +175,7 @@ def test_artifacts_require_the_exact_phase_and_a_confirmed_publication(db, inval
 
 
 def test_phase_signatures_are_scoped_to_a_batch_unless_explicitly_shared(db):
-    factory, _, first_id = db
+    factory, first_id = db
     with factory.begin() as session:
         other = ImportBatch(
             batch_key="QA2",
@@ -154,7 +209,7 @@ def test_phase_signatures_are_scoped_to_a_batch_unless_explicitly_shared(db):
 
 
 def test_artifact_timings_measure_encoding_compression_and_persistence(db, monkeypatch):
-    factory, _, batch_id = db
+    factory, batch_id = db
     with factory.begin() as session:
         cache = _new_cache(session, batch_id)
         timings = {}
@@ -179,6 +234,22 @@ def test_artifact_timings_measure_encoding_compression_and_persistence(db, monke
             assert cache.metrics["analysis"]["ms"] == 1750.0
         finally:
             cache.close()
+
+
+def test_forced_calculation_can_save_the_first_artifact(db):
+    factory, batch_id = db
+    with factory.begin() as session:
+        forced = _new_cache(session, batch_id, force=True)
+        try:
+            assert (
+                forced.call("analysis", (), lambda: "first", precomputed_signature="new") == "first"
+            )
+            assert forced.metrics["analysis"]["reason"] == "forced"
+            artifact = session.get(PhaseArtifact, "new")
+            assert artifact.source_run_id == forced.run.id
+            assert decode(json.loads(gzip.decompress(artifact.payload))) == "first"
+        finally:
+            forced.close()
 
 
 def test_historical_event_fast_path_keeps_the_canonical_tuple_bytes():
@@ -243,9 +314,47 @@ def test_canonical_map_preserves_typed_bytes_without_serializing_each_text_key(m
     assert not text_keys
 
 
-@pytest.mark.parametrize("damage", ["header", "deflate", "decimal"])
+def test_artifact_format_orders_non_ascii_tuple_keys_and_preserves_scalar_types():
+    values = {("á",): datetime(2026, 11, 17, 12, 59, tzinfo=UTC), ("z",): 1}
+    serialized = json.loads(canonical(values))
+    assert [key["items"] for key, _ in serialized["items"]] == [["z"], ["á"]]
+    decoded = decode(serialized)
+    assert decoded == values
+    assert type(decoded[("á",)]) is datetime
+    with pytest.raises(ValueError, match="Out of range float"):
+        canonical(float("nan"))
+    with pytest.raises(TypeError, match="Unsupported artifact value: type"):
+        canonical(PlanSourceRow)
+    with pytest.raises(KeyError, match="module.OutsideRegistry"):
+        decode({"@": "class", "name": "module.OutsideRegistry", "fields": {}})
+
+
+def test_unregistered_phase_fingerprints_the_allin_core_and_worker_sources(tmp_path, monkeypatch):
+    import allin_core
+
+    core = tmp_path / "core"
+    worker = tmp_path / "worker"
+    core.mkdir()
+    worker.mkdir()
+    (core / "b.py").write_bytes(b"seconds = 2\n")
+    (core / "a.py").write_bytes(b"first = 1\n")
+    (worker / "w.py").write_bytes(b"worker = 3\n")
+    (core / "notes.txt").write_text("ignored", encoding="utf8")
+    monkeypatch.setattr(allin_core, "__file__", str(core / "__init__.py"))
+    monkeypatch.setattr(phase_cache, "__file__", str(worker / "phase_cache.py"))
+    phase_cache.rules_fingerprint.cache_clear()
+    try:
+        assert (
+            phase_cache.phase_rules("synthetic", ())
+            == sha256(b"a.pyfirst = 1\nb.pyseconds = 2\nw.pyworker = 3\n").hexdigest()
+        )
+    finally:
+        phase_cache.rules_fingerprint.cache_clear()
+
+
+@pytest.mark.parametrize("damage", ["header", "deflate", "decimal", "class-fields"])
 def test_damaged_phase_is_rebuilt_and_full_comparison_preserves_the_repaired_origin(db, damage):
-    factory, _, batch_id = db
+    factory, batch_id = db
     phase, dependencies = "synthetic", ("frozen",)
     initial = [date(2026, 9, 3)]
     repaired = [date(2026, 9, 4)]
@@ -295,9 +404,9 @@ def test_damaged_phase_is_rebuilt_and_full_comparison_preserves_the_repaired_ori
         assert session.get(PhaseArtifact, signature).source_run_id == replacement.run.id
 
 
-@pytest.mark.parametrize("damage", ["deflate", "decimal"])
+@pytest.mark.parametrize("damage", ["deflate", "decimal", "class-fields"])
 def test_previous_payload_ignores_damaged_artifacts(db, damage):
-    factory, _, batch_id = db
+    factory, batch_id = db
     phase, contents = "synthetic", [date(2026, 9, 3)]
     with factory.begin() as session:
         phases = _new_cache(session, batch_id)
@@ -315,7 +424,7 @@ def test_previous_payload_ignores_damaged_artifacts(db, damage):
 
 
 def test_previous_payload_keeps_explicit_origin_with_a_newer_published_phase(db, monkeypatch):
-    factory, _, batch_id = db
+    factory, batch_id = db
     with factory.begin() as session:
         original = _new_cache(session, batch_id)
         try:
@@ -325,6 +434,7 @@ def test_previous_payload_keeps_explicit_origin_with_a_newer_published_phase(db,
 
         newer = _new_cache(session, batch_id)
         try:
+            newer.run.published_at = original.run.published_at + timedelta(seconds=1)
             newer.call("synthetic", ("newer",), lambda: [date(2026, 9, 4)])
             assert newer.previous_payload("synthetic", with_source=True) == (
                 newer.run.id,
@@ -343,9 +453,9 @@ def test_previous_payload_keeps_explicit_origin_with_a_newer_published_phase(db,
             newer.close()
 
 
-@pytest.mark.parametrize("damage", ["deflate", "decimal"])
+@pytest.mark.parametrize("damage", ["deflate", "decimal", "class-fields"])
 def test_load_repairs_damaged_artifacts_without_moving_artifact_origin(db, damage):
-    factory, _, batch_id = db
+    factory, batch_id = db
     phase, dependencies = "synthetic", ("frozen",)
     initial = [date(2026, 9, 3)]
     repaired = [date(2026, 9, 4)]
@@ -370,3 +480,64 @@ def test_load_repairs_damaged_artifacts_without_moving_artifact_origin(db, damag
             assert artifact.source_run_id == first.run.id
         finally:
             reader.close()
+
+
+def test_reference_reuse_avoids_fetching_payload_and_resolves_published_product_origin(db):
+    factory, batch_id = db
+    signature = "reference-only"
+    with factory.begin() as session:
+        origin = _new_cache(session, batch_id)
+        origin.close()
+        stored = _new_cache(session, batch_id)
+        try:
+            assert stored.call("analysis", (), lambda: [1, 2], precomputed_signature=signature) == [
+                1,
+                2,
+            ]
+            session.add(
+                CalculationProductReference(
+                    calculation_run_id=stored.run.id,
+                    product="analysis",
+                    source_run_id=origin.run.id,
+                    signature=signature,
+                )
+            )
+            origin_id = origin.run.id
+        finally:
+            stored.close()
+
+    with factory.begin() as session:
+        phases = _new_cache(session, batch_id)
+        queries = []
+
+        def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+            if statement.lstrip().upper().startswith("SELECT"):
+                queries.append(statement)
+
+        connection = session.connection()
+        event.listen(connection, "before_cursor_execute", capture)
+        try:
+            assert (
+                phases.call(
+                    "analysis",
+                    (),
+                    lambda: pytest.fail("stored artifact should be reused by reference"),
+                    product="analysis",
+                    reuse_value=None,
+                    precomputed_signature=signature,
+                )
+                is None
+            )
+            assert phases.reused("analysis")
+            assert phases.metrics["analysis"]["status"] == "reused"
+            assert phases.metrics["analysis"]["reason"] == "matching signature"
+            assert len(queries) == 3
+            artifact_query = next(
+                query for query in queries if "calculation_phase_artifacts" in query
+            )
+            assert "payload" not in artifact_query
+            reference = session.get(CalculationProductReference, (phases.run.id, "analysis"))
+            assert reference.source_run_id == origin_id
+        finally:
+            event.remove(connection, "before_cursor_execute", capture)
+            phases.close()

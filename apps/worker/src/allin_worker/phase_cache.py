@@ -195,7 +195,10 @@ def decode(value):
         return value
     kind = value["@"]
     if kind == "class":
-        return registry()[value["name"]](**{k: decode(v) for k, v in value["fields"].items()})
+        attributes = value["fields"]
+        if not isinstance(attributes, dict):
+            raise ValueError("Invalid dataclass fields in phase artifact")
+        return registry()[value["name"]](**{k: decode(v) for k, v in attributes.items()})
     if kind == "map":
         return {decode(k): decode(v) for k, v in value["items"]}
     if kind in ("tuple", "set"):
