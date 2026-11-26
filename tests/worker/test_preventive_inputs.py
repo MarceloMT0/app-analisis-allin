@@ -161,6 +161,27 @@ def test_frequency_view_signatures_change_only_with_effective_values():
     assert specific["500"] != change_reason["500"]
 
 
+def test_analysis_signature_uses_effective_frequencies_without_their_rationale():
+    code = "QA.N"
+    same_as_code = ("500", code)
+    specific = ("501", code)
+    without_default = ("502", "QA.X")
+    frequencies = {
+        code: (22000, "Frecuencia del código"),
+        same_as_code: (22000, "Excepción técnica del componente"),
+        specific: (23000, "Excepción técnica del componente"),
+        without_default: (24000, "Excepción técnica del componente"),
+    }
+
+    expected = {code: 22000, specific: 23000, without_default: 24000}
+    different_rationale = frequencies | {specific: (23000, "Excepción técnica de la variante")}
+    removed_frequency = frequencies | {same_as_code: (None, "Sin frecuencia definida")}
+
+    assert worker._analysis_frequency_inputs(frequencies) == expected
+    assert worker._analysis_frequency_inputs(different_rationale) == expected
+    assert worker._analysis_frequency_inputs(removed_frequency) == expected | {same_as_code: None}
+
+
 def test_preventives_disposes_the_engine_when_the_batch_is_rejected(monkeypatch):
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
