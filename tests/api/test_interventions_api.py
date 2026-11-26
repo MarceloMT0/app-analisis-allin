@@ -1,8 +1,9 @@
 import hashlib
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from uuid import UUID, uuid4
 
+from allin_api.routes import interventions
 from allin_contracts.interventions import InterventionWrite
 from allin_persistence import (
     CalculationRun,
@@ -191,6 +192,51 @@ def test_odometer_reference_uses_only_readings_through_work_date(db):
     response = request("GET", BASE + "/referencias/1")
     assert response.status_code == 200, response.text
     assert response.json() == {"calculation_id": None, "components": []}
+
+
+def test_odometer_preview_accepts_today_and_rejects_future_and_blank_input(db, monkeypatch):
+    factory, _, batch = db
+    today = date(2026, 11, 26)
+
+    class FrozenDate(date):
+        @classmethod
+        def today(cls):
+            return today
+
+    monkeypatch.setattr(interventions, "date", FrozenDate)
+    with factory.begin() as session:
+        for row, (padron, day, distance) in enumerate(
+            [
+                ("1", today - timedelta(days=1), 100),
+                ("1", today, 25),
+                ("1", today + timedelta(days=1), 1000),
+                ("2", today, 900),
+            ],
+            start=2,
+        ):
+            session.add(
+                ImportedOdometerReading(
+                    batch_id=batch,
+                    padron=padron,
+                    reading_date=day,
+                    distance_km=distance,
+                    source_row_number=row,
+                )
+            )
+    path = BASE + "/kilometraje"
+    response = request("GET", path, params={"padron": " 1 ", "performed_on": today})
+    assert response.status_code == 200, response.text
+    assert response.json()["padron"] == "1"
+    assert response.json()["reading_date"] == today.isoformat()
+    assert response.json()["odometer_km"] == 125
+    assert response.json()["exact_date"] is True
+    for padron, day, status in [
+        ("1", today + timedelta(days=1), 422),
+        ("", today, 422),
+        ("UNKNOWN", today, 404),
+    ]:
+        response = request("GET", path, params={"padron": padron, "performed_on": day})
+        assert response.status_code == status, response.text
 
 
 def setup(factory, batch):
