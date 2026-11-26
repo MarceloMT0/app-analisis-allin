@@ -958,7 +958,8 @@ def test_windows_vendor_download_can_retry_an_interrupted_stream(load_cli, monke
     command = load_cli("build_release")
     asset = b"synthetic vendor archive"
     checksum = hashlib.sha512(asset).hexdigest()
-    monkeypatch.setattr(command, "CACHE", tmp_path)
+    cache_root = tmp_path / "offline" / "candidate"
+    monkeypatch.setattr(command, "CACHE", cache_root)
     monkeypatch.setattr(command, "VENDORS", {"caddy.zip": ("2.11.7", "caddy-archive")})
     attempted = []
     progress = []
@@ -983,7 +984,7 @@ def test_windows_vendor_download_can_retry_an_interrupted_stream(load_cli, monke
     monkeypatch.setattr(command.urllib.request, "urlopen", fetch)
     with pytest.raises(OSError, match="fake transfer interrupted"):
         command.download()
-    assert list((tmp_path / "vendors").iterdir()) == []
+    assert list((cache_root / "vendors").iterdir()) == []
 
     cache = command.download()
     assert (cache / "caddy.zip").read_bytes() == asset
