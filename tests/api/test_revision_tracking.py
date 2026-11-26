@@ -1,8 +1,10 @@
 """Revision correctness and a structural budget for large derived publications."""
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
 from allin_persistence import (
     Actor,
     CalculationRun,
@@ -12,8 +14,9 @@ from allin_persistence import (
 )
 from allin_persistence.performance_models import PublishedQueryData
 from allin_persistence.published_queries import prepare_publication
-from allin_persistence.revisions import revision_key
+from allin_persistence.revisions import _bump_domain_versions, revision_key
 from sqlalchemy import event
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 from test_compatibility_api import db as db
 
@@ -97,6 +100,50 @@ def test_multi_domain_flush_uses_one_upsert_and_keeps_rollback(db):
     factory, _, _ = db
     with factory() as session:
         _verify_revision_flush(session, 1)
+
+
+def test_new_subject_and_tracking_only_settings_bump_their_own_domains(db):
+    factory, _, _ = db
+    domains = ("tracking", "frequency", "classification", "compatibility", "catalog")
+    with factory.begin() as session:
+        assert revision_key(session, ("unseen-domain",)) == (("unseen-domain", 0),)
+        before = dict(revision_key(session, domains))
+        actor = Actor(id=uuid4(), display_name="QA")
+        subject = CompatibilitySubject(component="FILTRO-REVISION", system="MOTOR")
+        session.add_all([actor, subject])
+        session.flush()
+        expected = dict(before)
+        expected["catalog"] += 1
+        expected["compatibility"] += 1
+        assert dict(revision_key(session, domains)) == expected
+
+        session.add(
+            ComponentWorkspaceSettings(
+                subject_id=subject.id, ficha_tracking=False, updated_by=actor.id
+            )
+        )
+        session.flush()
+        expected["tracking"] += 1
+        assert dict(revision_key(session, domains)) == expected
+
+
+@pytest.mark.parametrize(
+    "dialect, insert_type",
+    [
+        (postgresql.dialect(), postgresql.Insert),
+        (sqlite.dialect(), sqlite.Insert),
+    ],
+)
+def test_revision_upsert_uses_the_connection_native_dialect(dialect, insert_type):
+    statements = []
+    connection = SimpleNamespace(dialect=dialect, execute=statements.append)
+    _bump_domain_versions(connection, ("classification", "frequency"))
+    (statement,) = statements
+    assert isinstance(statement, insert_type)
+    compiled = statement.compile(dialect=dialect)
+    assert compiled.params["domain_m0"] == "classification"
+    assert compiled.params["domain_m1"] == "frequency"
+    assert [compiled.params[key] for key in ("version_m0", "version_m1", "version_1")] == [1, 1, 1]
 
 
 def _verify_revision_flush(session, expected_writes):
