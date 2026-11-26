@@ -439,6 +439,9 @@ def test_ficha_lists_identity_and_published_component_sheet(session_factory) -> 
 def test_plan_checklist_is_loaded_from_family_and_saved_with_exceptions(session_factory) -> None:
     with session_factory() as session:
         batch_id = session.scalar(select(ImportBatch.id))
+        actor = Actor(id=uuid4(), display_name="QA catálogo")
+        session.add(actor)
+        session.flush()
         session.add_all(
             [
                 ImportedSourceRow(
@@ -479,10 +482,28 @@ def test_plan_checklist_is_loaded_from_family_and_saved_with_exceptions(session_
                     payload={
                         "Codigo Producto": "FILTRO.N",
                         "Activo en Ficha": "SI",
-                        "Componente Controlado": "Filtro controlado",
+                        "Componente Controlado": "Filtro importado",
                         "Sistema": "Motor",
                         "Descripcion ERP": "Filtro principal",
                     },
+                ),
+                ComponentClassificationOverride(
+                    code="FILTRO.N",
+                    component="FILTRO CONTROLADO",
+                    system="MOTOR",
+                    reason="Clasificación vigente",
+                    is_active=True,
+                    created_by=actor.id,
+                    updated_by=actor.id,
+                ),
+                ComponentFrequencyOverride(
+                    component="FILTRO CONTROLADO",
+                    family="FAMILIA A",
+                    frequency_km=0,
+                    reason="Fila histórica retirada",
+                    is_active=False,
+                    created_by=actor.id,
+                    updated_by=actor.id,
                 ),
             ]
         )
@@ -502,7 +523,7 @@ def test_plan_checklist_is_loaded_from_family_and_saved_with_exceptions(session_
     assert [group["activity"] for group in plan.json()["part_groups"]] == [
         "Cambiar filtro principal"
     ]
-    assert plan.json()["part_groups"][0]["items"][0]["component"] == "Filtro controlado"
+    assert plan.json()["part_groups"][0]["items"][0]["component"] == "FILTRO CONTROLADO"
     assert [item["source_row"] for item in plan.json()["independent_tasks"]] == [13]
     route = "/preventivos/padrones/500/plan-mantenimiento"
     default_plan = asyncio.run(_request("GET", route))

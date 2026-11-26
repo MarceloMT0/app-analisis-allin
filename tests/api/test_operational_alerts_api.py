@@ -1,4 +1,4 @@
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -7,13 +7,15 @@ from allin_api.routes import alerts as alert_routes
 from allin_contracts.alerts import AlertThresholds
 from allin_persistence import (
     Actor,
+    AlertAction,
     AlertCase,
     CalculationRun,
     CompatibilitySubject,
+    DerivedAlertOccurrence,
     DerivedPreventiveStatus,
     RecalculationJob,
 )
-from allin_persistence.alert_models import OperationalAlertSettings
+from allin_persistence.alert_models import AlertSimulation, OperationalAlertSettings
 from allin_persistence.operational_alerts import source_revisions
 from allin_persistence.performance_models import CalculationInputSnapshot, PublishedQueryData
 from allin_worker.operational_alerts import calculate_alerts
@@ -131,6 +133,7 @@ def test_list_pinning_attention_conflict_and_no_automatic_reopen(alert_db):
     listed = request("GET", "/alertas", params={"calculation_id": calc})
     assert listed.status_code == 200, listed.text
     item = listed.json()["items"][0]
+    assert item["persists"] is False
     scoped = {
         "calculation_id": calc,
         "kind": "overdue",
@@ -180,6 +183,82 @@ def test_list_pinning_attention_conflict_and_no_automatic_reopen(alert_db):
         == item["id"]
     )
     assert request("GET", "/alertas", params={"calculation_id": str(uuid4())}).status_code == 404
+
+
+def test_alert_history_orders_actions_and_keeps_them_with_their_case(alert_db):
+    factory, _, _, subject = alert_db
+    summary = request("GET", "/alertas/resumen").json()
+    calc = summary["calculation_id"]
+    assert summary["components"] == [
+        {"id": str(subject), "component": "RADIADOR", "system": "MOTOR"}
+    ]
+    assert summary["mp_total"] == 0
+    assert summary["pending_update"] is False
+    with factory.begin() as session:
+        original = session.scalar(select(AlertCase).where(AlertCase.subject_id == subject))
+        occurrence = session.scalar(
+            select(DerivedAlertOccurrence).where(
+                DerivedAlertOccurrence.alert_case_id == original.id
+            )
+        )
+        other = AlertCase(
+            padron="2", alert_code="QA_MP", source_key="qa-extra-mp", kind="overdue", episode=1
+        )
+        actor = session.scalar(select(Actor).where(Actor.display_name == "QA"))
+        another_actor = Actor(id=uuid4(), display_name="QA otra persona")
+        session.add_all([other, another_actor])
+        session.flush()
+        session.add(
+            DerivedAlertOccurrence(
+                calculation_run_id=occurrence.calculation_run_id,
+                alert_case_id=other.id,
+                title="QA seguimiento MP",
+                family=occurrence.family,
+                event_date=occurrence.event_date,
+                condition_state="detected",
+                search_text="MP DE PRUEBA",
+                payload={**occurrence.payload, "metrics": {"target": "mp"}},
+            )
+        )
+        at = datetime.now(UTC)
+        for item, writer, status, age in (
+            (original, actor, "reviewed", 2),
+            (original, another_actor, "in_progress", 1),
+            (other, another_actor, "pending", 0),
+        ):
+            session.add(
+                AlertAction(
+                    alert_case_id=item.id,
+                    actor_id=writer.id,
+                    status=status,
+                    occurred_at=at - timedelta(days=age),
+                )
+            )
+        metadata = session.scalar(
+            select(PublishedQueryData).where(
+                PublishedQueryData.kind == "operational-alerts-ready",
+                PublishedQueryData.calculation_run_id == occurrence.calculation_run_id,
+            )
+        )
+        metadata.payload = {**metadata.payload, "revisions": {"qa_changed": 8}}
+        original_id, mp_id = original.id, other.id
+
+    listed = request("GET", "/alertas", params={"calculation_id": calc})
+    assert listed.status_code == 200, listed.text
+    assert {row["id"]: row["status"] for row in listed.json()["items"]} == {
+        str(original_id): "in_progress",
+        str(mp_id): "pending",
+    }
+    detail = request("GET", f"/alertas/{original_id}", params={"calculation_id": calc})
+    assert detail.status_code == 200, detail.text
+    assert [(row["status"], row["actor"]) for row in detail.json()["history"]] == [
+        ("in_progress", "QA otra persona"),
+        ("reviewed", "QA"),
+    ]
+    updated = request("GET", "/alertas/resumen")
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["mp_total"] == 1
+    assert updated.json()["pending_update"] is True
 
 
 def test_pending_alert_summary_distinguishes_activation_and_work_queue(db):
@@ -367,9 +446,61 @@ def test_simulation_matches_save_and_rejects_changed_drafts(alert_db):
     body["thresholds"] = draft
     response = request("PUT", "/alertas/configuracion", json=body)
     assert response.status_code == 200, response.text
+    assert response.json()["version"] == settings["version"] + 1
     assert request("PUT", "/alertas/configuracion", json=body).status_code == 409
     calculate_alerts(url, batch)
     assert request("GET", "/alertas/resumen").json()["total"] == 0
+
+
+@pytest.mark.parametrize(
+    ("changed", "detail"),
+    [
+        ("missing", "ya no está vigente"),
+        ("pending", "ya no está vigente"),
+        ("actor", "ya no está vigente"),
+        ("revisions", "ya no está vigente"),
+        ("source", "ya no está vigente"),
+        ("no_source", "ya no está vigente"),
+        ("scope", "otra configuración"),
+        ("version", "otra configuración"),
+    ],
+)
+def test_saved_settings_require_the_same_completed_preview(alert_db, changed, detail):
+    factory, _, _, subject = alert_db
+    settings = request("GET", "/alertas/configuracion").json()
+    draft = {"thresholds": settings["thresholds"], "expected_version": settings["version"]}
+    response = request("POST", "/alertas/configuracion/simular", json=draft)
+    assert response.status_code == 202, response.text
+    identifier = UUID(response.json()["id"])
+    with factory.begin() as session:
+        simulation = session.get(AlertSimulation, identifier)
+        simulation.status = "pending" if changed == "pending" else "completed"
+        if changed == "actor":
+            simulation.actor_id = session.scalar(select(Actor.id).where(Actor.display_name == "QA"))
+        elif changed == "revisions":
+            simulation.revisions = {"unexpected": 7}
+        elif changed == "source":
+            simulation.source_run_id = session.scalar(
+                select(CalculationRun.id).where(
+                    CalculationRun.calculation_type == "component_compatibility"
+                )
+            )
+        elif changed == "no_source":
+            session.get(CalculationRun, simulation.source_run_id).status = "failed"
+        elif changed == "scope":
+            simulation.request = {**simulation.request, "subject_id": str(subject)}
+        elif changed == "version":
+            simulation.request = {**simulation.request, "expected_version": settings["version"] + 1}
+    if changed == "missing":
+        identifier = uuid4()
+    response = request(
+        "PUT",
+        "/alertas/configuracion",
+        json={**draft, "simulation_id": str(identifier), "reason": "QA exact preview"},
+    )
+    assert response.status_code == 409, response.text
+    assert detail in response.json()["detail"]
+    assert request("GET", "/alertas/configuracion").json()["version"] == settings["version"]
 
 
 def test_dependency_deferral_groups_without_losing_the_original_trigger(db):

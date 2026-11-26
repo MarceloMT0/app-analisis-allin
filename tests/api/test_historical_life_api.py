@@ -16,7 +16,7 @@ from allin_persistence import (
     build_session_factory,
 )
 from allin_persistence.performance_models import CalculationProductReference
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.pool import StaticPool
 
 
@@ -184,6 +184,54 @@ def test_historical_scope_filters_and_exact_published_summary(historical_databas
     ).json()
     assert [row["valid_intervals"] for row in all_codes["items"]] == [4, 2, 1]
     assert all(row["code"] != "SIN-INTERVALOS.N" for row in all_codes["items"])
+
+
+def test_historical_comparisons_and_exclusions_use_exact_groups(historical_database):
+    factory, run, _ = historical_database
+    with factory.begin() as session:
+        snapshot = session.scalar(
+            select(DerivedHistoricalLifeSnapshot).where(
+                DerivedHistoricalLifeSnapshot.calculation_run_id == run,
+                DerivedHistoricalLifeSnapshot.component == "ALTERNADOR",
+                DerivedHistoricalLifeSnapshot.system == "ELECTRICO",
+            )
+        )
+        summaries = snapshot.payload["summaries"]
+        extra = [
+            HistoricalLifeSummaryRead(
+                family=family, code=code, condition=condition, excluded_intervals=excluded
+            ).model_dump()
+            for family, code, condition, excluded in (
+                ("FAMILIA A", "ALT.N", "NO RESUELTA", 2),
+                ("FAMILIA A", "ALT.R", "NUEVO", 1),
+                ("FAMILIA A", "ALT.OLD", "NUEVO", 3),
+                ("FAMILIA B", "ALT.OLD", "NUEVO", 8),
+            )
+        ]
+        snapshot.payload = {**snapshot.payload, "summaries": [*summaries, *extra]}
+
+    params = {
+        "component": "ALTERNADOR",
+        "system": "ELECTRICO",
+        "family": "FAMILIA A",
+        "code": "ALT.N",
+        "group_by": "family_code",
+    }
+    exact = request("/analisis/vida-historica", params)
+    assert exact.status_code == 200, exact.text
+    assert [(r["family"], r["code"], r["condition"]) for r in exact.json()["comparisons"]] == [
+        ("FAMILIA A", "ALT.N", "NUEVO"),
+        ("FAMILIA A", "ALT.N", "GLOBAL"),
+    ]
+    assert {row["code"] for row in exact.json()["items"]} == {"ALT.N"}
+
+    ordered = request("/analisis/vida-historica", {**params, "code": "", "condition": "NUEVO"})
+    assert ordered.status_code == 200, ordered.text
+    assert [(r["code"], r["excluded_intervals"]) for r in ordered.json()["items"]] == [
+        ("ALT.N", 0),
+        ("ALT.OLD", 3),
+        ("ALT.R", 1),
+    ]
 
 
 def test_site_summary_keeps_global_and_specific_intervals_disjoint(historical_database):
@@ -386,7 +434,7 @@ def test_pinned_history_rejects_unknown_unpublished_and_wrong_kind(historical_da
 
 
 def test_missing_historical_publication_reports_pending(historical_database):
-    factory, _, _ = historical_database
+    factory, run, _ = historical_database
     with factory() as session:
         marker = (
             session.query(DerivedHistoricalLifeSnapshot).filter_by(component="", system="").one()
@@ -394,3 +442,8 @@ def test_missing_historical_publication_reports_pending(historical_database):
         session.delete(marker)
         session.commit()
     assert request("/analisis/vida-historica").status_code == 503
+    with factory.begin() as session:
+        session.get(CalculationRun, run).status = "failed"
+    unavailable = request("/analisis/vida-historica")
+    assert unavailable.status_code == 503, unavailable.text
+    assert unavailable.json()["detail"] == "No hay cálculo publicado."
