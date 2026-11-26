@@ -244,6 +244,10 @@ def test_search_detail_and_register_maintenance(session_factory) -> None:
         "app",
         "excel",
     }
+    assert [item["work_order"] for item in detail.json()["maintenance_history"]] == [
+        "OT-100",
+        "OT-OLD",
+    ]
     app_record = next(
         item for item in detail.json()["maintenance_history"] if item["source"] == "app"
     )
@@ -555,6 +559,38 @@ def test_rejects_stale_update_version(session_factory) -> None:
     assert response.status_code == 409
 
 
+@pytest.mark.parametrize("status", ["draft", "confirmed"])
+def test_resaving_the_same_maintenance_status_keeps_queue_size(session_factory, status):
+    created = asyncio.run(
+        _request(
+            "POST",
+            "/preventivos/mantenimientos",
+            json={
+                "padron": "500",
+                "maintenance_type": "MP2",
+                "performed_on": "2026-09-04",
+                "work_order": "OT-SAME-STATUS",
+                "status": status,
+            },
+        )
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    response = asyncio.run(
+        _request(
+            "PATCH",
+            f"/preventivos/mantenimientos/{body['id']}/estado",
+            json={"status": status, "expected_version": body["version"]},
+        )
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == status
+    with session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(RecalculationJob)) == int(
+            status == "confirmed"
+        )
+
+
 def test_panel_reads_only_summary_columns_without_per_vehicle_queries(session_factory):
     """A list must not deserialize the full component sheets and maintenance packages."""
     with session_factory() as session:
@@ -850,6 +886,68 @@ def test_detail_reuses_calculated_status_in_vehicle_summary(session_factory) -> 
     assert detail.json()["vehicle"]["next_maintenance_type"] == "MP2"
     assert detail.json()["vehicle"]["remaining_km"] == 5000
     assert detail.json()["preventive_status"]["state"] == "Al dia"
+
+
+@pytest.mark.parametrize("recommended, selected", [("MP2", "MP2"), ("MP9", "MP1")])
+def test_plan_recommendation_comes_from_current_run_and_vehicle(
+    session_factory, recommended, selected
+):
+    now = datetime.now(UTC)
+    with session_factory.begin() as session:
+        batch_id = session.scalar(select(ImportBatch.id))
+        for position in (1, 2):
+            session.add(
+                ImportedSourceRow(
+                    batch_id=batch_id,
+                    source_alias="PlanComponentes",
+                    source_row_number=position + 10,
+                    payload={
+                        "FAMILIA": "FAMILIA A",
+                        "ACTIVO_PLAN": "SI",
+                        "DESCRIPCION_ERP": f"Inspección {position}",
+                        "TIPOS_ACTIVIDAD": "INSPECCION",
+                        "ACTIVIDADES": "Inspeccionar",
+                        "MP_APLICA": f"MP{position}",
+                    },
+                )
+            )
+        runs = [
+            CalculationRun(
+                batch_id=batch_id,
+                calculation_type="preventive_status",
+                status="published",
+                rules_version="qa",
+                operations_cutoff_at=now,
+                published_at=now - timedelta(days=age),
+            )
+            for age in (1, 0)
+        ]
+        session.add_all(runs)
+        session.flush()
+        for run, padron, recommendation in (
+            (runs[0], "500", "MP1"),
+            (runs[1], "501", "MP1"),
+            (runs[1], "500", recommended),
+        ):
+            session.add(
+                DerivedPreventiveStatus(
+                    calculation_run_id=run.id,
+                    batch_id=batch_id,
+                    padron=padron,
+                    family="FAMILIA A",
+                    operational_status="OPERATIVO",
+                    current_odometer_km=0,
+                    last_maintenance_type="MP1",
+                    next_maintenance_type=recommendation,
+                    base_state="qa",
+                    display_state="qa",
+                    issues=[],
+                )
+            )
+    response = asyncio.run(_request("GET", "/preventivos/padrones/500/plan-mantenimiento"))
+    assert response.status_code == 200, response.text
+    assert response.json()["available_mps"] == ["MP1", "MP2"]
+    assert response.json()["maintenance_type"] == selected
 
 
 def test_alert_action_is_separate_and_audited(session_factory) -> None:
@@ -2055,6 +2153,63 @@ def test_alert_lists_batch_latest_actions_without_per_alert_queries(session_fact
             )
     finally:
         event.remove(engine, "before_cursor_execute", observed)
+
+
+def test_alert_reads_scope_and_audits_previous_and_latest_values(session_factory):
+    now = datetime.now(UTC)
+    with session_factory.begin() as session:
+        batch_id = session.scalar(select(ImportBatch.id))
+        runs = [
+            CalculationRun(
+                batch_id=batch_id,
+                calculation_type="preventive_status",
+                status="published",
+                rules_version="qa",
+                operations_cutoff_at=now,
+                published_at=now - timedelta(days=age),
+            )
+            for age in (1, 0)
+        ]
+        cases = [
+            AlertCase(padron=padron, alert_code=code, source_key=f"qa:{code}")
+            for padron, code in (("500", "OWN"), ("500", "OLD"), ("501", "OTHER"))
+        ]
+        session.add_all([*runs, *cases])
+        session.flush()
+        for run, case, title, age in (
+            (runs[0], cases[0], "Versión anterior", 2),
+            (runs[1], cases[0], "Versión actual", 1),
+            (runs[0], cases[1], "Solo anterior", 2),
+            (runs[1], cases[2], "Otro padrón", 1),
+        ):
+            session.add(
+                DerivedAlertOccurrence(
+                    calculation_run_id=run.id,
+                    alert_case_id=case.id,
+                    title=title,
+                    severity="review",
+                    created_at=now - timedelta(days=age),
+                )
+            )
+        own_id = cases[0].id
+
+    own = asyncio.run(_request("GET", "/preventivos/padrones/500/alertas"))
+    all_alerts = asyncio.run(_request("GET", "/preventivos/alertas"))
+    assert own.status_code == all_alerts.status_code == 200
+    assert [row["alert_code"] for row in own.json()] == ["OWN"]
+    assert [row["alert_code"] for row in all_alerts.json()] == ["OWN", "OTHER"]
+
+    for status, previous in (("reviewed", "pending"), ("resolved", "reviewed")):
+        action = asyncio.run(
+            _request("POST", f"/preventivos/alertas/{own_id}/acciones", json={"status": status})
+        )
+        assert action.status_code == 200, action.text
+        assert action.json()["title"] == "Versión actual"
+        with session_factory() as session:
+            audit = session.scalar(
+                select(AuditEvent).where(AuditEvent.new_values["status"].as_string() == status)
+            )
+            assert audit.previous_values["status"] == previous
 
 
 def test_package_descriptions_follow_selected_batch_and_include_other_recorded_codes(
