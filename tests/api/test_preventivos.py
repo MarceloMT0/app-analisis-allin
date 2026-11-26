@@ -38,7 +38,7 @@ from allin_persistence import (
     RecalculationJob,
     build_session_factory,
 )
-from allin_persistence.performance_models import PublishedQueryData
+from allin_persistence.performance_models import PublishedQueryData, RecalculationTrigger
 from allin_worker.calculate_preventivos import _status_row
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session
@@ -119,6 +119,7 @@ async def _request(method: str, path: str, **kwargs) -> httpx.Response:
 
 
 def test_detail_exposes_only_published_package_and_its_provenance(session_factory):
+    publication_time = datetime(2026, 9, 3, 16, tzinfo=UTC)
     with session_factory() as session:
         batch = session.scalar(select(ImportBatch))
         run = CalculationRun(
@@ -127,7 +128,8 @@ def test_detail_exposes_only_published_package_and_its_provenance(session_factor
             status="published",
             rules_version="test",
             operations_cutoff_at=datetime.now(UTC),
-            published_at=datetime.now(UTC),
+            started_at=publication_time - timedelta(hours=2),
+            published_at=publication_time,
         )
         session.add(run)
         session.flush()
@@ -158,6 +160,15 @@ def test_detail_exposes_only_published_package_and_its_provenance(session_factor
     assert package["calculation_id"] == str(run_id)
     assert package["batch_key"] == "test-batch"
     assert package["changes"] == []
+    for calculated in (package, detail.json()["preventive_status"]):
+        calculated_at = datetime.fromisoformat(calculated["calculated_at"]).replace(tzinfo=UTC)
+        assert calculated_at == publication_time
+    with session_factory.begin() as session:
+        session.delete(session.scalar(select(DerivedPreventiveStatus)))
+    empty = asyncio.run(_request("GET", "/preventivos/padrones/500"))
+    assert empty.status_code == 200, empty.text
+    assert empty.json()["preventive_status"] is None
+    assert empty.json()["next_maintenance_package"] is None
     with session_factory() as session:
         session.get(CalculationRun, run_id).status = "failed"
         session.commit()
@@ -535,6 +546,12 @@ def test_plan_checklist_is_loaded_from_family_and_saved_with_exceptions(session_
         audit = session.scalar(select(AuditEvent))
         assert len(audit.new_values["execution_items"]) == 2
 
+    automatic = {key: value for key, value in payload.items() if key != "execution_items"}
+    automatic["work_order"] = "OT-AUTO"
+    response = asyncio.run(_request("POST", "/preventivos/mantenimientos", json=automatic))
+    assert response.status_code == 201, response.text
+    assert [item["completed"] for item in response.json()["execution_items"]] == [True, True]
+
 
 def test_rejects_stale_update_version(session_factory) -> None:
     created = asyncio.run(
@@ -586,9 +603,9 @@ def test_resaving_the_same_maintenance_status_keeps_queue_size(session_factory, 
     assert response.status_code == 200, response.text
     assert response.json()["status"] == status
     with session_factory() as session:
-        assert session.scalar(select(func.count()).select_from(RecalculationJob)) == int(
-            status == "confirmed"
-        )
+        expected = int(status == "confirmed")
+        assert session.scalar(select(func.count()).select_from(RecalculationJob)) == expected
+        assert session.scalar(select(func.count()).select_from(RecalculationTrigger)) == expected
 
 
 def test_panel_reads_only_summary_columns_without_per_vehicle_queries(session_factory):
