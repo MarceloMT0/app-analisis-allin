@@ -100,8 +100,11 @@ def _previous_source(session, base_id, record_sources):
 
 
 def _affected_source_rows(source, unchanged):
-    if not source or not unchanged:
+    if not source:
         return None
+    if not unchanged:
+        # A trusted review index can confirm there is no code evidence to read.
+        return None if source["codes"] else []
     code_rows = source["code_rows"]
     selected = sorted(
         row for code, rows in code_rows.items() if code not in unchanged for row in rows

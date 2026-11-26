@@ -875,6 +875,15 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   lotes compatibles con su límite de parámetros. Queda por medir la doble
   normalización de descripciones al preparar las huellas y los resúmenes.
 
+- **Revisión de ERP con índice sin códigos (2026-11-26).** Un índice de
+  revisión que ya reúne las huellas y fechas de Salidas permite publicar
+  el resumen vacío sin volver a leer esas filas. Un lote sintético con
+  2.500 filas sin código pasó de un `SELECT` y 2.500 filas materializadas a
+  cero. Coincidieron el resumen vacío, la marca de preparación y las
+  huellas. La preparación completa sin índice conserva el recorrido
+  necesario para calcular esas huellas. Ver [pruebas de preparación de
+  ERP](../../tests/worker/test_erp_summary.py).
+
 - **Lectura de recibos ERP.** Salidas y Stock comparten una lectura por archivo
   y seleccionan por separado el último intento aplicable. Con 1.024 recibos
   sintéticos, las lecturas ERP bajaron de 2.048 a 1.024 y la mediana de cinco

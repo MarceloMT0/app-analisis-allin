@@ -235,3 +235,52 @@ def test_erp_summary_reads_only_changed_rows_at_the_half_batch_boundary(invalida
             assert partial.manifest["erp_sources"] == complete.manifest["erp_sources"]
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize("previous_publication", [False, True])
+def test_erp_summary_preserves_fingerprints_for_precomputed_rows_without_codes(
+    previous_publication,
+):
+    engine = create_engine("sqlite://")
+    try:
+        Base.metadata.create_all(engine)
+        with build_session_factory(engine)() as session:
+            present, _ = _import_sales(
+                session, "previous-codes", [{"Codigo Producto": "A", "Descripcion": "Filtro"}]
+            )
+            assert prepare_erp(session, present.id, record_sources=True)
+            blank = [
+                {"Codigo Producto": " ", "Fecha Movimiento": "2026-09-03", "Sede": site}
+                for site in ("BERLIN", "COGORNO")
+            ]
+            indexed, index = _import_sales(session, "indexed-blanks", blank)
+            scanned, _ = _import_sales(session, "scanned-blanks", blank)
+            reads = []
+
+            def capture(conn, cursor, sql, parameters, context, many):
+                if sql.startswith(f"SELECT {ImportedSourceRow.__tablename__}.source_row_number"):
+                    reads.append(sql)
+
+            event.listen(engine, "before_cursor_execute", capture)
+            try:
+                assert prepare_erp(
+                    session,
+                    indexed.id,
+                    base_id=present.id if previous_publication else None,
+                    record_sources=True,
+                    source=index,
+                )
+                assert reads == []
+                assert prepare_erp(session, scanned.id, record_sources=True)
+                assert len(reads) == 1
+            finally:
+                event.remove(engine, "before_cursor_execute", capture)
+
+            assert indexed.manifest["erp_sources"] == scanned.manifest["erp_sources"]
+            assert indexed.manifest["erp_sources"]["dates"] == {"2026-09-03": 2}
+            for batch in (indexed, scanned):
+                assert evidence_for_codes(session, batch.id, ["A"]) == {}
+                assert raw_descriptions(session, batch.id, ["A"]) == {}
+                assert session.get(QueryPreparation, (batch.id, "erp")).row_count == 0
+    finally:
+        engine.dispose()
