@@ -26,8 +26,24 @@ test('vehicle components share ordering and wildcard matching over code descript
     filterVehicleComponents(source, 'REV*15W40', ['MOTOR'], ['Vencido'], { Q2: 'REV 15W40' }),
   ).toEqual([source[1]]);
   expect(filterVehicleComponents(source, '*q1', [], ['Vigente'])).toEqual([source[0]]);
+  expect(filterVehicleComponents(source, 'MOTOR Q2', [], [])).toEqual([source[1]]);
   expect(filterVehicleComponents(source, '   ', ['Sin sistema'], [])).toEqual([source[2]]);
   expect(filterVehicleComponents(source, '  Bomba ', ['MOTOR'], [])).toEqual([]);
+});
+
+test('the original order gives unrecognized states precedence and resolves equal attention by name', () => {
+  const unknown = {
+    component: 'Zeta',
+    state: 'Estado anterior',
+    system: 'LEGACY',
+    catalog_codes: [],
+  };
+  expect(filterVehicleComponents([unknown, source[1]], '', [], [])).toEqual([unknown, source[1]]);
+  expect(filterVehicleComponents([source[1], unknown], '', [], [])).toEqual([unknown, source[1]]);
+
+  const zeta = { ...source[1], system: 'ZETA' };
+  const caja = { ...source[1], system: 'CAJA' };
+  expect(summarizeVehicleSystems([zeta, caja]).map(({ name }) => name)).toEqual(['CAJA', 'ZETA']);
 });
 
 test('one vehicle inventory counts states by system and leaves attention as the default view', () => {
