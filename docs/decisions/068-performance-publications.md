@@ -463,6 +463,13 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   recorridos de ambas rutas con varias sedes, comas, valores vacíos,
   paginación y reintentos.
 
+- **Búsqueda de demanda en publicaciones históricas (2026-11-26).** El
+  respaldo de 90 días recorre la demanda publicada una vez cuando se aplica
+  un filtro de texto. Cuenta las coincidencias antes de paginar. Las búsquedas
+  vacías y el comodín aislado evitan el recorrido. Las publicaciones con
+  resultados preparados siguen filtrando y paginando en la base de datos.
+  Pasaron ocho pruebas HTTP, que cubren comodines, páginas y fuentes fijadas.
+
 - **Enlace mixto del Panel, pendiente (2026-11-26).** Al abrir un enlace con
   `componentScope`, la normalización intenta proponerlo para todas las
   tarjetas del período. Si hay tarjetas incompatibles, se rechaza esa

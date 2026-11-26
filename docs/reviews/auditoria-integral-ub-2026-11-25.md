@@ -360,6 +360,15 @@ aunque el contador se registre en la línea de inicio de la sentencia. Las
 campañas de ejecución de variantes registran por separado qué cambios detectan
 las pruebas.
 
+El registro consolidado de la copia `1598282` cruzó los identificadores
+del inventario con los informes de ejecución y la huella de cada archivo.
+Pudo confirmar 3.374 detecciones, 46 equivalencias y dos sustituciones
+sintácticamente inválidas. Quedaban 11.366 candidatos sin cerrar en ese
+registro. Entre ellos había 350 supervivientes, 185 comprobaciones
+parciales y 15 resultados por confirmar. Las campañas que comprobaron
+un cuerpo idéntico en un archivo con otros cambios conservan su evidencia
+por separado. El cierre global de Mutator sigue pendiente.
+
 La campaña completa de Catálogo, Workspace y criterios de Alertas
 ejecutó 1.240 variantes en 19 módulos. Detectó 1.177 y comprobó 63
 equivalencias para las entradas admitidas. En Análisis y Panel se detectaron las 136
@@ -388,9 +397,10 @@ build, el formato y las 524 pruebas estándar con un solo Chromium.
 
 Las 15 funciones originales de mantenimiento, importación y operaciones
 tenían 78 variantes en sus cuerpos actuales. Se detectaron 72 y se
-documentaron seis equivalencias. Cinco detecciones se identificaron por
-agotamiento del tiempo de espera de una prueba. El cuerpo actual de
-`ImportReport` no generó variantes.
+documentaron seis equivalencias. Las cinco variantes que inicialmente
+agotaban el tiempo de espera fallaron después en aserciones concretas
+de los controles de Excel y los diálogos de mantenimiento. El cuerpo
+actual de `ImportReport` no generó variantes.
 Las selecciones adicionales ejecutaron 184 variantes, con 182 detecciones
 y dos equivalentes. La comparación
 de equivalencia de esos dos casos se limita a valores que son `undefined`
@@ -402,10 +412,20 @@ objetos y valores sin dato.
 Una tanda de pruebas sin navegador ejecutó 942 variantes generadas por
 Mutator en 43 fuentes de la web. Usó 84 pruebas sin fixtures de Playwright,
 con sus aserciones originales, sobre una copia estable. Detectó 667 y
-registró 266 que sobrevivieron a esa selección. Nueve requieren
-clasificación adicional, siete por bloqueo del cálculo de geometría y
-dos porque la sustitución mezcla operadores de TypeScript con sintaxis inválida.
-Las cifras de las campañas pueden solaparse por archivo y variante.
+registró 266 que sobrevivieron a esa selección. Otras siete bloquearon
+el cálculo de geometría y dos produjeron sintaxis inválida al mezclar
+operadores de TypeScript. Una campaña específica de geometría verificó
+85 variantes. Detectó 84, incluidas las siete de bloqueo mediante
+aserciones concretas, y comprobó una equivalencia de orden. El catálogo
+del Panel, sus vistas guardadas y la restauración de filtros cubrieron
+otras 16 variantes con ocho pruebas de Node.
+
+Las pruebas de búsqueda, filtros repetidos y paginación ejecutaron 136
+variantes sobre seis archivos. Detectaron 133. El cambio de operador en
+`textSearch` trata la cadena vacía igual que la ausencia de texto para las
+entradas admitidas. Dos cambios de umbral en el offset solo distinguen
+entre cero y cero con signo, que representan la misma página al serializar
+la consulta. Las cifras de las campañas pueden solaparse por variante.
 
 Las pruebas HTTP del Panel comprueban la inclusión de ambos límites de fecha,
 la identidad de familia y padrón en el ranking y los filtros admitidos por
@@ -414,24 +434,39 @@ archivo de agregación de tarjetas se ejecutaron sus 51 variantes. Se
 detectaron 49 y los dos valores por defecto restantes eran equivalentes
 porque el código lee otros elementos de esas tuplas.
 
-Las pruebas HTTP de Publicaciones detectaron sus 15 variantes, incluidos
-el estado de importación, el recálculo independiente y la fuente congelada
-de otro lote. El worker probó las 48 variantes de `worker_lock`, `main`,
+Las pruebas HTTP detectaron las 43 variantes elegidas de Publicaciones,
+Stock y kilometraje de intervención. Cubrieron el estado de importación,
+el rechazo de una fuente congelada de otro lote, el reintento de Stock
+y los límites de fechas e identidad. Pasaron las 28 pruebas de esos tres
+archivos. El worker probó las 48 variantes de `worker_lock`, `main`,
 `movement_publication` y `phase_blocks`. Detectó 46 y comprobó las otras dos
 por la cardinalidad de los identificadores reservados y de los pares de
 bloques. Las 20 pruebas cubrieron también la espera durante el mantenimiento,
 las conexiones invalidadas y la reconstrucción selectiva del bloque afectado.
 
+Una prueba posterior reprodujo el rechazo inesperado de una caché de fases
+con un decimal inválido dentro de un artefacto gzip válido. El lector común
+ahora lo clasifica como contenido dañado. Cada ruta de lectura puede volver
+a calcular, descartar o reparar el artefacto. Pasaron 18 pruebas y Mutator
+detectó las 12 variantes seleccionadas en `9d4ed54`.
+
+En una publicación histórica de 90 días, la búsqueda de demanda ignoraba
+el filtro de la URL. La corrección `27a8524` aplica el contrato de búsqueda a
+código, descripción y componente, antes de contar y paginar. Pasaron ocho
+pruebas HTTP. Mutator detectó los siete sitios pendientes seleccionados de
+la versión anterior y la variante del ajuste. La función quedó en CRAP 7,0957.
+
 Dryer señaló once pares en `1598282`. Siete corresponden a las migraciones
-históricas descritas más abajo. Los otros cuatro coinciden en forma y operan
-con reglas independientes. El historial de Catálogo traduce acciones de un
+históricas descritas más abajo. Tres pares coinciden en forma y responden a
+decisiones independientes. El historial de Catálogo traduce acciones de un
 plan y Campañas valida la pestaña de una ruta. Compatibilidad comprueba la
-versión de la edición y las condiciones de la variante en funciones separadas.
+versión de la edición y el estado activo de la regla en funciones separadas.
 El aviso de una operación del plan y el estado publicado del MP proceden de
-resultados diferentes. La Ficha de Flota espera hasta obtener datos y
-Programación conserva el historial previo cuando falla la lectura. Salidas y
-Repeticiones comparten el grupo de enlaces de sus detalles desde `e611eca`,
-verificado con 20 recorridos y 18 variantes detectadas.
+resultados diferentes. El cuarto par se unificó después en `f7d336c`. Ficha
+y Programación usan el mismo aviso de lectura y conservan sus propios
+títulos y datos al reintentar. Salidas y Repeticiones comparten el grupo de
+enlaces de sus detalles desde `e611eca`, verificado con 20 recorridos y 18
+variantes detectadas.
 
 El recorrido web instrumentado de `5bc39af` aprobó 379 pruebas.
 Tres aserciones fallaron porque Vite inició y canceló una primera
