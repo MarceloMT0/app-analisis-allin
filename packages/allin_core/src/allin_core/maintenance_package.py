@@ -50,21 +50,16 @@ class MaintenancePackage:
 
 def parse_plan_mps(value: Any) -> list[str]:
     # Preserve legacy's explicit MP list; an MP6 does not implicitly include MP1.
-    values = {
-        token.upper() for token in re.findall(r"MP\s*\d+", normalize_identifier(value).upper())
-    }
-    return sorted(
-        (value.replace(" ", "") for value in values),
-        key=lambda value: int(re.search(r"\d+", value).group()),
-    )
+    numbers = set(re.findall(r"MP\s*(\d+)", normalize_identifier(value).upper()))
+    return [f"MP{number}" for number in sorted(numbers, key=int)]
 
 
 def plan_quantity(row: dict[str, Any], mp: str) -> tuple[float | None, str | None]:
     raw = row.get("CANTIDAD")
-    for token, quantity in re.findall(
-        r"(MP\s*\d+)\s*:\s*([\d.,]+)", normalize_identifier(row.get("CANTIDAD_POR_MP")), re.I
+    for number, quantity in re.findall(
+        r"MP\s*(\d+)\s*:\s*([\d.,]+)", normalize_identifier(row.get("CANTIDAD_POR_MP")), re.I
     ):
-        if token.upper().replace(" ", "") == mp:
+        if f"MP{number}" == mp:
             raw = quantity
             break
     if raw is None or raw == "":
