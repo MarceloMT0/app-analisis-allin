@@ -1,7 +1,7 @@
 import gzip
 import json
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
 from types import SimpleNamespace
@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from allin_core.component_progress import ComponentContext
 from allin_core.source_fingerprints import odometer_digest
+from allin_worker import event_artifacts
 from allin_worker.event_artifacts import EventArtifacts
 from allin_worker.event_block_codec import decode_event_block, encode_event_block
 from allin_worker.phase_cache import canonical, decode
@@ -55,9 +56,10 @@ def test_event_block_codec_preserves_typed_keys_payloads_and_old_blocks():
     assert decode_event_block(json.loads(canonical(block))) == block
 
 
-def test_event_blocks_preserve_interleaved_evidence_and_reuse_it_after_new_km(monkeypatch):
+@pytest.fixture
+def event_context():
     cutoff = date(2026, 11, 18)
-    original = ComponentContext(
+    return ComponentContext(
         cutoff=cutoff,
         km={"A": [(cutoff, 10.0, 10.0)], "B": [(cutoff, 20.0, 20.0)]},
         latest={("A", "FILTRO", "MOTOR"): [cutoff, "OT-1", "A"]},
@@ -74,6 +76,13 @@ def test_event_blocks_preserve_interleaved_evidence_and_reuse_it_after_new_km(mo
         output_interval_events=None,
         insufficient_outputs=[{"padron": p, "order": n} for n, p in enumerate(("A", "B", "A"))],
     )
+
+
+def test_event_blocks_preserve_interleaved_evidence_and_reuse_it_after_new_km(
+    monkeypatch, event_context
+):
+    original = event_context
+    cutoff = original.cutoff
     archive = EventArtifacts(SimpleNamespace(session=None))
     blobs = {}
     monkeypatch.setattr(archive, "_save", blobs.update)
@@ -118,6 +127,101 @@ def test_event_blocks_preserve_interleaved_evidence_and_reuse_it_after_new_km(mo
     assert archive.restore(decode(json.loads(canonical(adjusted)))) == (with_minimum, {}, {})
     with pytest.raises(ValueError, match="recuperar el ajuste"):
         archive.restore({**adjusted, "base": "missing"})
+
+
+def test_event_blocks_keep_storage_contract_and_repair_only_the_bad_block(
+    monkeypatch, event_context
+):
+    token = object()
+    run_id = "test-publication"
+    archive = EventArtifacts(SimpleNamespace(session=token, run=SimpleNamespace(id=run_id)))
+    source = replace(
+        event_context,
+        historical_events=[*event_context.historical_events, event_context.historical_events[-1]],
+    )
+    blobs = {}
+    writes, reads = [], []
+
+    def write(session, run, phase, upload_table, staged, repair, *, binary):
+        assert (session, run, phase, upload_table, binary) == (
+            token,
+            run_id,
+            "event_block",
+            "allin_event_block_upload",
+            True,
+        )
+        writes.append((len(staged), set(repair)))
+        blobs.update(staged)
+
+    def read(session, phase, signatures):
+        assert (session, phase) == (token, "event_block")
+        reads.append(set(signatures))
+        return {key: blobs[key] for key in signatures if key in blobs}
+
+    monkeypatch.setattr(event_artifacts, "write_phase_blocks", write)
+    monkeypatch.setattr(event_artifacts, "read_phase_blocks", read)
+    ticks = iter(range(30))
+    monkeypatch.setattr(event_artifacts, "perf_counter", lambda: next(ticks))
+    keys = {"A": "a", "B": "b"}
+    manifest = archive.store((source, keys, keys))
+    assert manifest["order"]["historical_events"] == [["A", 1], ["B", 1], ["A", 2]]
+    assert writes == [(4, set())]
+    assert archive.timings == {
+        "block_encode_ms": 1000,
+        "block_persist_ms": 1000,
+        "vehicle_blocks_kept": 0,
+        "km_blocks_kept": 0,
+        "blocks_staged": 4,
+        "block_bytes_staged": sum(map(len, blobs.values())),
+    }
+    assert all(
+        blob == gzip.compress(gzip.decompress(blob), compresslevel=1, mtime=0)
+        for blob in blobs.values()
+    )
+    kept = archive.read(manifest, {"A"}, {"B"})
+    vehicle, km = manifest["vehicles"]["A"], manifest["km"]["B"]
+    assert reads == [{vehicle, km}]
+    assert kept.km == {"B": source.km["B"]}
+    assert kept.historical_events == [source.historical_events[i] for i in (0, 2, 3)]
+    assert archive.timings["block_fetch_ms"] == archive.timings["block_read_ms"] == 1000
+
+    del blobs[vehicle]
+    with pytest.raises(ValueError, match="No se pudo leer el bloque"):
+        archive.read(manifest, {"A"}, {"B"})
+    assert archive.repair == {vehicle}
+    assert archive.restore(archive.store((source, keys, keys)))[0] == source
+    assert writes[-1] == (4, {vehicle})
+
+
+def test_event_minimums_keep_only_changed_fields_and_validate_ranges(monkeypatch, event_context):
+    archive = EventArtifacts(SimpleNamespace(session=None))
+    baseline = event_context
+    current = replace(
+        baseline,
+        cutoff=baseline.cutoff + timedelta(days=1),
+        km=dict(baseline.km),
+        historical_events=[*baseline.historical_events[:2]],
+        output_interval_events=[baseline.historical_events[0]],
+    )
+    ticks = iter((2, 3))
+    monkeypatch.setattr(event_artifacts, "perf_counter", lambda: next(ticks))
+    archive.preserve_minimums("baseline", baseline, current)
+    delta = archive.store((current, {}, {}))
+    assert delta["changes"] == {
+        "cutoff": ("value", current.cutoff),
+        "historical_events": ("sequence", [[0, 2]], []),
+        "output_interval_events": ("value", current.output_interval_events),
+    }
+    assert archive.timings["minimum_delta_ms"] == 1000
+    assert event_artifacts._apply_context_delta(baseline, delta["changes"]) == current
+    assert archive.split({"format": "event-vehicles-v1"})
+    assert not archive.split({"format": "other"})
+
+    history = baseline.historical_events
+    for span in ([-1, 1], [0, 0], [2, 2]):
+        with pytest.raises(ValueError, match="Rango inválido"):
+            event_artifacts._restore_sequence_delta(history, [span])
+    assert event_artifacts._restore_sequence_delta(history, [[0, 3]]) == history
 
 
 def test_shared_sales_index_preserves_provenance_order_and_excludes_site_for_events():
