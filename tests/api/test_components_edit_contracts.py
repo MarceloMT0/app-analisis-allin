@@ -730,7 +730,10 @@ def test_group_system_edit_moves_the_existing_compatibility_subject_and_advances
     current = request(
         "GET", path, params={"component": body["component"], "system": body["system"]}
     )
-    after = next(p for p in current.json()["policies"] if p["code"] == "OIL15")
+    assert current.status_code == 200, current.text
+    policies = {policy["code"]: policy for policy in current.json()["policies"]}
+    assert "OIL15" in policies
+    after = policies["OIL15"]
     assert after["subject_id"] == before["subject_id"]
     assert after["system"] == body["system"]
     assert after["subject_version"] == before["subject_version"] + 1
