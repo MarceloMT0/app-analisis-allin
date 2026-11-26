@@ -391,6 +391,12 @@ supervivientes. El caso de arranque que primero falló al importar
 se reprodujo con la web compilada y falló al pedir las rutas de la SPA,
 confirmando el efecto de la variante.
 
+La tanda posterior del worker ejecutó 140 variantes. Detectó 88 y registró
+52 supervivientes. La variante que agotaba el tiempo al verificar una
+captura avanzaba cero días. El ensayo con SQLite verificó que la lectura
+original avanza hasta el día posterior al cierre y que la variante queda
+en el primer día.
+
 La campaña completa de Catálogo, Workspace y criterios de Alertas
 ejecutó 1.240 variantes en 19 módulos. Detectó 1.177 y comprobó 63
 equivalencias para las entradas admitidas. En Análisis y Panel se detectaron las 136
@@ -484,6 +490,14 @@ detectó diez variantes de reutilización de alertas, con tres pruebas de
 huellas y rechazo de evidencia de otro lote o incompleta.
 Dos pruebas del plan de componentes detectaron ocho variantes sobre la
 familia inicial y las actividades activas con tipo definido.
+Cinco consultas de la Mesa verificaron la selección del sistema sin
+emitir escrituras. Se detectaron tres variantes y se comprobó que una
+cuarta conserva el resultado para los dos formatos de grupo admitidos.
+Tres casos de escritura detectaron siete variantes de compatibilidad,
+desvinculación y consumo. Verificaron los cambios de versión y que las
+reglas de otra variante o componente se conservan.
+Las pruebas del recorrido de navegación de los smoke detectaron las
+ocho variantes de sus controles de escritorio y móvil.
 
 Una prueba posterior reprodujo el rechazo inesperado de una caché de fases
 con un decimal inválido dentro de un artefacto gzip válido. El lector común
@@ -512,6 +526,13 @@ La campaña completa del modelo del Panel ejecutó 32 variantes. Detectó
 restante admite solamente cadenas válidas que nunca están vacías.
 Las pruebas del lector ampliado detectaron sus 15 variantes, incluidas
 las que distinguen tablas, cronologías y gráficos de líneas.
+El cálculo diario del Panel avisaba de un recorte aunque hubiera
+devuelto todos los períodos, cuando había exactamente 500. En
+`f2af445` el aviso aparece al omitir períodos. Pasaron 39 pruebas y
+se detectaron ocho variantes. Los casos también distinguieron un
+mes sin observaciones de un costo registrado en cero o desconocido.
+El corte pasó además un caso HTTP de agrupación y volvió a dejar las
+3.942 funciones por debajo de CRAP 10 con cobertura de fuente exacta.
 En el corte de 73 pruebas instrumentadas del Panel y sus lectores, 72
 pasaron en la primera ejecución. Chromium interrumpió la navegación
 inicial del caso restante antes de registrar solicitudes HTTP. Ese
