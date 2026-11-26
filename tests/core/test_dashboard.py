@@ -1,3 +1,5 @@
+from datetime import date, timedelta
+
 import pytest
 from allin_contracts.dashboard import CATALOG
 from allin_core.dashboard import MissingDashboardFacts, describe, recurrence, statistics
@@ -414,6 +416,37 @@ def test_pareto_only_accumulates_positive_costs_and_sums_the_hidden_rows():
     )
     limited = describe(card, rows, {"top": 1})
     assert limited["rows"][1] == {"label": "Otros", "value": 2, "cumulative": 100}
+
+
+@pytest.mark.parametrize("periods", [500, 501])
+def test_daily_series_warns_only_when_it_omits_periods(periods):
+    card = {**spec(), "visual": "line", "measure": "cost", "dimension": "day"}
+    start = date(2025, 1, 1)
+    end = start + timedelta(days=periods - 1)
+    result = describe(card, [{"date": str(start), "cost": None}, {"date": str(end), "cost": 3}], {})
+
+    assert result["total"] == len(result["rows"]) == 500
+    assert result["rows"][-1]["label"] == str(start + timedelta(days=499))
+    assert result["rows"][-1]["value"] == (3 if periods == 500 else 0)
+    assert result["rows"][0]["value"] is None
+    assert result["rows"][1]["value"] == 0
+    truncated = any("primeros 500 períodos" in warning for warning in result["warnings"])
+    assert truncated == (periods > 500)
+
+
+def test_monthly_cost_series_distinguishes_empty_periods_zero_cost_and_unknown_cost():
+    card = {**spec(), "visual": "line", "measure": "cost", "dimension": "month"}
+    rows = [{"date": "2025-12-15", "cost": 0}, {"date": "2026-02-10", "cost": None}]
+    result = describe(card, rows, {})
+
+    assert [
+        (row["label"], row["value"], row["n"], row["priced"], row["unpriced"])
+        for row in result["rows"]
+    ] == [
+        ("2025-12", 0, 1, 1, 0),
+        ("2026-01", 0, 0, 0, 0),
+        ("2026-02", None, 1, 0, 1),
+    ]
 
 
 def test_leader_keeps_the_highest_identity_in_the_result_and_its_row():

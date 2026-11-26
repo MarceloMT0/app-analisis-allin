@@ -677,13 +677,13 @@ def _fill_empty_periods(output, dim, field, warnings):
                 ),
             )
         )
+        if key == last:
+            break
         if len(filled) >= 500:
             warnings.append(
                 "La serie muestra los primeros 500 períodos; "
                 "reduce el período para ver más detalle."
             )
-            break
-        if key == last:
             break
         cursor = _period_after(cursor, dim)
     return filled
