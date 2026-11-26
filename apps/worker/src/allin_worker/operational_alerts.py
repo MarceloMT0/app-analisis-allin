@@ -537,11 +537,13 @@ def _write_alert_occurrence(
         session.add(AlertEvidence(occurrence_id=occurrence.id, ordinal=n, payload=json_safe(item)))
 
 
-def _undetected_alert(case, old, liquid_end):
+def _undetected_alert(case, old, liquid_end, cutoff):
     candidate = deepcopy(old.payload)
     candidate["condition_state"] = (
         "indeterminate" if case.kind == "liquid" and not liquid_end else "not_detected"
     )
+    if candidate["condition_state"] == "not_detected":
+        candidate.update(last_known_condition="not_detected", sources_cutoff=cutoff)
     return candidate
 
 
@@ -575,7 +577,13 @@ def _publish_previous_alerts(add, previous, previous_rows, latest, observations,
             else None
         )
         if candidate is None:
-            add(case, _undetected_alert(case, old, manifest.get("liquid_coverage_end")), old)
+            add(
+                case,
+                _undetected_alert(
+                    case, old, manifest.get("liquid_coverage_end"), manifest["cutoff"]
+                ),
+                old,
+            )
             continue
         current = _continuing_alert(
             case, old, candidate, previous.published_at.date(), manifest["cutoff"]
