@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { applyViewQuery, sameReadScope } from '../src/queryFilters';
+import { applyViewQuery, queryParams, sameReadScope } from '../src/queryFilters';
 
 test('view query patches keep exact blanks and repeated selections while clearing dependent state', () => {
   const params = new URLSearchParams(
@@ -29,4 +29,14 @@ test('previous rows are retained only when paging within the same read scope', (
   expect(sameReadScope(first, second.replace('&family=A', ''))).toBe(false);
   expect(sameReadScope(first, second.replace('&site=', ''))).toBe(false);
   expect(sameReadScope(undefined, second)).toBe(false);
+});
+
+test('API filters preserve full text and keep each repeated value intact', () => {
+  expect([
+    ...queryParams({ query: 'MOTOR DIÉSEL', family: ['LÍNEA, A', '', 'B'], unused: '' }),
+  ]).toEqual([
+    ['query', 'MOTOR DIÉSEL'],
+    ['family', 'LÍNEA, A'],
+    ['family', 'B'],
+  ]);
 });
