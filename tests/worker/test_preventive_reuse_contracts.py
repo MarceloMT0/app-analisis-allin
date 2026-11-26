@@ -219,6 +219,7 @@ def test_replacement_choices_share_fleet_evidence_and_refresh_only_relevant_dest
                 previous_date = phases.run.published_at
                 choices = ReplacementChoices(phases)
                 results = _selected(choices, inputs, profiles)
+                assert _selected(choices, inputs, profiles) == results
                 assert (
                     tuple((movement.code, origin) for movement, origin in results.values())
                     == expected
