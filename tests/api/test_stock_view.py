@@ -1,6 +1,6 @@
 import json
 import sys
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -260,6 +260,98 @@ def test_prepared_pagination_filters_global_totals_and_exact_scope(db):
         ).json()["total"]
         == 1
     )
+
+
+def test_stock_order_and_totals_use_all_published_states(db):
+    factory, _, batch = db
+    identity, _, _ = seed_stock(factory, batch, count=1)
+    scope = stock_scope_key("", "")
+    rows = (
+        ("P000.N", "Zulu", "shortage"),
+        ("P001.N", "Sierra", "review"),
+        ("P002.N", "Lima", "unknown"),
+        ("P003.N", "Alfa", "covered"),
+    )
+    with factory.begin() as session:
+        for number, (code, description, state) in enumerate(rows):
+            session.merge(
+                PublishedQueryData(
+                    calculation_run_id=identity,
+                    kind="stock-product",
+                    identity=f"090|{scope}|{number:09}",
+                    payload={"code": code, "description": description, "state": state},
+                )
+            )
+
+    params = {"calculation_id": str(identity)}
+    path = "/stock/productos"
+    expected = [state for _, _, state in rows]
+    for filters, states in (
+        ({}, expected),
+        ({"sort": "code"}, expected),
+        ({"sort": "description"}, expected[::-1]),
+        ({"state": "review"}, ["review"]),
+    ):
+        result = request("GET", path, params={**params, **filters})
+        assert result.status_code == 200, result.text
+        assert result.json()["offset"] == 0
+        assert [row["state"] for row in result.json()["items"]] == states
+
+    for filters, count in (({}, 4), ({"query": "*inexistente*"}, 0)):
+        summary = request("GET", "/stock/resumen", params={**params, **filters}).json()
+        assert summary["products"] == count
+        assert [summary[state] for state in expected] == [count // 4] * 4
+
+    for path, extra in (
+        ("/stock/productos", {}),
+        ("/stock/por-revisar", {}),
+        ("/stock/detalle/posiciones", {"code": "P000.N"}),
+        ("/stock/detalle/necesidades", {"code": "P000.N", "unit": "UN"}),
+    ):
+        for pagination in ({"offset": 0}, {"offset": -1}, {"limit": 0}):
+            result = request("GET", path, params={**params, **extra, **pagination})
+            assert result.status_code == (200 if pagination == {"offset": 0} else 422), result.text
+            if result.status_code == 200:
+                assert result.json()["offset"] == 0
+
+
+def test_stock_options_show_latest_stock_job_and_keep_the_selected_publication(db):
+    factory, _, batch = db
+    path = "/stock/opciones"
+    assert request("GET", path).json()["status"] == "no_stock"
+    first, _, _ = seed_stock(factory, batch, count=1)
+    latest, _, _ = seed_stock(factory, batch, count=2)
+    without_job = request("GET", path).json()
+    assert without_job["status"] == "pending"
+    assert without_job["job_id"] is None
+    assert without_job["latest_calculation_id"] == str(latest)
+
+    now = datetime.now(UTC)
+    actor, failed = uuid4(), uuid4()
+    with factory.begin() as session:
+        session.add(Actor(id=actor, display_name="QA opciones Stock"))
+        for identity, kind, status, age in (
+            (uuid4(), "stock_coverage", "completed", 2),
+            (failed, "stock_coverage", "failed", 1),
+            (uuid4(), "preventive_status", "completed", 0),
+        ):
+            session.add(
+                RecalculationJob(
+                    id=identity,
+                    batch_id=batch,
+                    requested_by=actor,
+                    job_type=kind,
+                    status=status,
+                    requested_at=now - timedelta(minutes=age),
+                )
+            )
+
+    current = request("GET", path, params={"calculation_id": str(first)}).json()
+    assert current["calculation_id"] == str(first)
+    assert current["latest_calculation_id"] == str(latest)
+    assert current["job_id"] == str(failed)
+    assert current["status"] == "failed"
+    assert current["error"] == "No se pudo preparar la cobertura. Revisa la actualización."
 
 
 def test_stock_publication_is_fixed_and_validates_without_fallback(db):
