@@ -37,11 +37,11 @@ const sequence = ['MP1', 'MP2', 'MP3', 'MP4'].map((current, i, all) => ({
   override_version: null as number | null,
 }));
 
-async function fixture(page: Page, many = false) {
+async function fixture(page: Page, many = false, initialSubstitutes = ['OLD.N']) {
   const writes: { path: string; body: Record<string, unknown> }[] = [];
   const reads: string[] = [];
   let override = false,
-    substitutes = ['OLD.N'],
+    substitutes = initialSubstitutes,
     substituteVersion = 1;
   const tasks = Array.from({ length: many ? 27 : 1 }, (_, index) => ({
     ...activity,
@@ -317,6 +317,42 @@ test('substitute draft is protected, references remain independent, and pages fi
     );
     await expect(page.locator('.family-plan-sequence')).toBeVisible();
   }
+});
+
+test('a substitute code containing a separator can be replaced with two distinct codes', async ({
+  page,
+}) => {
+  const { writes } = await fixture(page, false, ['A|B']);
+  await page.goto(root);
+  await page.getByRole('button', { name: 'Abrir ACEITE MOTOR', exact: true }).click();
+  const detail = page.locator('.plan-entry-detail');
+  await detail.locator('.plan-substitutes > summary').click();
+  await detail.getByRole('button', { name: 'Quitar sustituto A|B', exact: true }).click();
+  const input = detail.getByLabel('Código ERP sustituto de OIL.N');
+  for (const code of ['A', 'B']) {
+    await input.fill(code);
+    await detail.getByRole('button', { name: 'Agregar', exact: true }).click();
+  }
+  await expect(
+    detail.getByRole('button', { name: 'Quitar sustituto A', exact: true }),
+  ).toBeVisible();
+  await expect(
+    detail.getByRole('button', { name: 'Quitar sustituto B', exact: true }),
+  ).toBeVisible();
+  const save = detail.getByRole('button', { name: 'Guardar sustitutos', exact: true });
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(save).toHaveCount(0);
+  expect(writes).toEqual([
+    {
+      path: '/preventivos/componentes/planes/sustitutos',
+      body: {
+        primary_code: 'OIL.N',
+        substitute_codes: ['A', 'B'],
+        expected_version: 1,
+      },
+    },
+  ]);
 });
 
 test('errors and invalid MP are recoverable, return links reject external routes', async ({

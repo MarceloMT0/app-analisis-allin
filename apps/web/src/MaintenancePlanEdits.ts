@@ -9,7 +9,7 @@ function isUncertain(error: unknown) {
 }
 
 function substitutionChanged(codes: string[], stored?: string[]) {
-  return [...codes].sort().join('|') !== [...(stored ?? [])].sort().join('|');
+  return JSON.stringify([...codes].sort()) !== JSON.stringify([...(stored ?? [])].sort());
 }
 
 function invalidSubstitute(code: string, primary: string, existing: string[]) {
