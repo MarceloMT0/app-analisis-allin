@@ -37,6 +37,14 @@ def _broken_deflate(payload):
     return payload[:10] + b"\xff" + payload[11:]
 
 
+def _damaged_artifact(payload, damage):
+    if damage == "header":
+        return b"not a gzip stream"
+    if damage == "decimal":
+        return gzip.compress(b'{"@":"Decimal","value":"dato-corrupto"}', mtime=0)
+    return _broken_deflate(payload)
+
+
 def test_cache_report_includes_native_process_memory():
     assert phase_cache.peak_memory_bytes() > 0
 
@@ -235,7 +243,7 @@ def test_canonical_map_preserves_typed_bytes_without_serializing_each_text_key(m
     assert not text_keys
 
 
-@pytest.mark.parametrize("damage", ["header", "deflate"])
+@pytest.mark.parametrize("damage", ["header", "deflate", "decimal"])
 def test_damaged_phase_is_rebuilt_and_full_comparison_preserves_the_repaired_origin(db, damage):
     factory, _, batch_id = db
     phase, dependencies = "synthetic", ("frozen",)
@@ -249,9 +257,7 @@ def test_damaged_phase_is_rebuilt_and_full_comparison_preserves_the_repaired_ori
             first.close()
         signature = first.metrics[phase]["signature"]
         artifact = session.get(PhaseArtifact, signature)
-        artifact.payload = (
-            _broken_deflate(artifact.payload) if damage == "deflate" else b"not a gzip stream"
-        )
+        artifact.payload = _damaged_artifact(artifact.payload, damage)
 
         replacement = _new_cache(session, batch_id)
         metrics = {}
@@ -289,7 +295,8 @@ def test_damaged_phase_is_rebuilt_and_full_comparison_preserves_the_repaired_ori
         assert session.get(PhaseArtifact, signature).source_run_id == replacement.run.id
 
 
-def test_previous_payload_ignores_broken_deflate(db):
+@pytest.mark.parametrize("damage", ["deflate", "decimal"])
+def test_previous_payload_ignores_damaged_artifacts(db, damage):
     factory, _, batch_id = db
     phase, contents = "synthetic", [date(2026, 9, 3)]
     with factory.begin() as session:
@@ -301,7 +308,7 @@ def test_previous_payload_ignores_broken_deflate(db):
                 contents[0],
             )
             artifact = session.get(PhaseArtifact, phases.metrics[phase]["signature"])
-            artifact.payload = _broken_deflate(artifact.payload)
+            artifact.payload = _damaged_artifact(artifact.payload, damage)
             assert phases.previous_payload(phase, entry=0, with_source=True) is None
         finally:
             phases.close()
@@ -336,7 +343,8 @@ def test_previous_payload_keeps_explicit_origin_with_a_newer_published_phase(db,
             newer.close()
 
 
-def test_load_repairs_broken_deflate_without_moving_artifact_origin(db):
+@pytest.mark.parametrize("damage", ["deflate", "decimal"])
+def test_load_repairs_damaged_artifacts_without_moving_artifact_origin(db, damage):
     factory, _, batch_id = db
     phase, dependencies = "synthetic", ("frozen",)
     initial = [date(2026, 9, 3)]
@@ -348,13 +356,14 @@ def test_load_repairs_broken_deflate_without_moving_artifact_origin(db):
         finally:
             first.close()
         artifact = session.get(PhaseArtifact, first.metrics[phase]["signature"])
-        artifact.payload = _broken_deflate(artifact.payload)
+        artifact.payload = _damaged_artifact(artifact.payload, damage)
 
         reader = _new_cache(session, batch_id)
         try:
             assert reader.call(phase, dependencies, lambda: initial, reuse_value=None) is None
             assert reader.load(phase, rebuild=lambda: repaired) == repaired
             assert reader.metrics[phase]["artifact_recovered"]
+            assert artifact.payload == gzip.compress(canonical(repaired), compresslevel=5, mtime=0)
             assert (
                 reader.load(phase, rebuild=lambda: pytest.fail("should reuse repair")) == repaired
             )

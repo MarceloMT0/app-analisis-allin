@@ -12,7 +12,7 @@ import zlib
 from contextvars import ContextVar
 from dataclasses import fields, is_dataclass
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache, wraps
 from json.encoder import encode_basestring
 from pathlib import Path
@@ -205,10 +205,11 @@ def decode(value):
 
 def _read_artifact(payload):
     try:
-        raw = gzip.decompress(payload)
+        return decode(json.loads(gzip.decompress(payload)))
     except zlib.error as error:
         raise gzip.BadGzipFile("Invalid DEFLATE stream in phase artifact") from error
-    return decode(json.loads(raw))
+    except InvalidOperation as error:
+        raise ValueError("Invalid Decimal in phase artifact") from error
 
 
 def canonical(value):
