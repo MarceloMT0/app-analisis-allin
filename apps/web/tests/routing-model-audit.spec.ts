@@ -95,6 +95,34 @@ test('routing distinguishes canonical list titles, catalog detail identity and o
   expect(resolveRoute('/app/componentes/codigos?edit_code=QA.N').entity).toBe('QA.N');
 });
 
+test('list labels and detail validity depend on the matched view and resource', () => {
+  const { resolveRoute } = routing;
+  expect(resolveRoute('/app/flota/estado-piezas?entity_component=NOT-AN-ENTITY')).toMatchObject({
+    valid: true,
+    entity: '',
+    displayView: 'Estado de piezas',
+  });
+  expect(resolveRoute('/app/flota/vehiculos/detalle?entity_component=NOT-A-BUS')).toMatchObject({
+    valid: true,
+    entity: 'detalle',
+  });
+  expect(resolveRoute('/app/flota/estado-piezas-inexistente')).toMatchObject({
+    valid: false,
+    displayView: undefined,
+  });
+  expect(resolveRoute('/app/componentes/codigos/ajeno?edit_code=QA')).toMatchObject({
+    valid: false,
+  });
+  expect(resolveRoute('/app/datos/stock?view=custom')).toMatchObject({
+    valid: true,
+    displayView: 'Stock y cobertura',
+  });
+  expect(resolveRoute('/app/analisis/resumen')).toMatchObject({
+    valid: true,
+    displayView: 'Resumen de salidas',
+  });
+});
+
 test('navigation restores repeated list filters and keeps the original catalogue return', () => {
   const { navigate, backToQuery } = routing;
   navigate('/app/flota/vehiculos?family=A&family=B&offset=25&lista=1', false);
@@ -133,4 +161,13 @@ test('same-view navigation keeps existing filters with no saved history and work
   } finally {
     if (storage) Object.defineProperty(globalThis, 'sessionStorage', storage);
   }
+});
+
+test('a catalog detail opened without a prior browser entry can switch components', () => {
+  const { navigate } = routing;
+  navigate('/app/catalogo/componentes/detalle?entity_component=QA&entity_system=MOTOR', false);
+  history.state = null;
+  navigate('/app/catalogo/componentes/detalle?entity_component=QB&entity_system=AIRE', false);
+  expect(location.search).toBe('?entity_component=QB&entity_system=AIRE');
+  expect(history.state?.allinOrigin).toBeUndefined();
 });

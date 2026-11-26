@@ -419,14 +419,11 @@ function canKeepCurrentList(current: ResolvedRoute, target: ResolvedRoute) {
 function restoreListQuery(url: URL, target: ResolvedRoute) {
   try {
     const saved = sessionStorage.getItem(`allin.navigation.v2:${viewStorageKey(target)}`);
-    const current = resolveRoute(snapshot());
     if (saved !== null) {
       const explicit = new URLSearchParams(url.search);
       url.search = saved;
       explicit.forEach((value, key) => url.searchParams.set(key, value));
-      if (url.pathname === '/app/ficha/vehiculos' && current.base !== url.pathname)
-        url.searchParams.delete('lista');
-    } else if (canKeepCurrentList(current, target)) {
+    } else if (canKeepCurrentList(resolveRoute(snapshot()), target)) {
       const params = new URLSearchParams(window.location.search);
       listEntityKeys.forEach((key) => params.delete(key));
       url.search = params.toString();
