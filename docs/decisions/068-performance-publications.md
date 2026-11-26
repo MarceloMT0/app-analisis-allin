@@ -906,6 +906,18 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   intacto. Sustituir el libro durante la lectura dejó el trabajo fallido aunque
   el nuevo libro tuviera el mismo número de filas.
 
+- **Lectura de ámbitos de Stock en PostgreSQL 17.** En una muestra de
+  120.000 filas de producto, el ámbito consultado tenía 1.000 filas. Con
+  colación `C`, el prefijo literal conserva el recorrido del índice y
+  los 1.023 bloques de búfer. La mediana de cinco consultas pasó de 1,42
+  a 2,03 ms. Con ICU `es-PE`, el rango anterior devolvía cero filas. La
+  lectura corregida devuelve las 1.000 en 35,18 ms, con recorrido de tabla
+  y 1.672 bloques de búfer. La comparación con `substr` devolvió las
+  mismas filas en 37,58 ms. Una oportunidad concreta es medir un índice
+  compatible con el prefijo literal en instalaciones ICU que publiquen
+  muchos ámbitos. La corrección usa las claves almacenadas actualmente.
+  Ver [pruebas de lectura de Stock](../../tests/api/test_stock_view.py).
+
 - **Análisis por componente.** El total de movimientos recientes usa el
   conteo de salidas calculado por los indicadores de la misma selección. Se
   conserva el límite de 40 movimientos en la lista. Los filtros normalizan

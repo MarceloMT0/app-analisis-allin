@@ -570,6 +570,23 @@ que recibe la API. Un fallo anterior de Chromium al cargar un módulo y
 la expectativa modificada pasaron dos repeticiones aisladas antes de la
 ronda completa.
 
+En `22e4263` pasaron 1.881 pruebas instrumentadas de Python. Crapper
+volvió a verificar 3.957 funciones por debajo de 10. La siguiente
+suite Python pasó 1.946 pruebas en `b72893d`. Incluyó la corrección que
+conserva los cupos vigentes al omitirlos en una edición del grupo.
+Después se verificó que un renombre conserva el identificador del cupo,
+registra la nueva versión y revierte la edición si hay una colisión.
+
+Las pruebas nativas de PostgreSQL 17 reprodujeron lecturas incompletas
+de claves publicadas en Proyección y Stock con la colación `es-PE`.
+Ficha y Proyección también reproducían una colisión entre padrones
+cuando uno era prefijo de otro seguido de `|`. Las consultas nuevas
+aplican el prefijo literal y, donde procede, contrastan el padrón
+completo. Los tres recorridos de Stock pasaron con `C` e ICU `es-PE`,
+incluidos los límites de ámbito, la paginación y las filas por revisar.
+Los tiempos y los planes están en la
+[memoria de rendimiento](../decisions/068-performance-publications.md#registro-de-optimizaciones-y-oportunidades).
+
 Una campaña general posterior ejecutó 220 variantes de la API, el worker
 y Persistencia en fuentes fijadas. Hubo 149 detecciones y 71
 supervivientes. El caso de arranque que primero falló al importar
