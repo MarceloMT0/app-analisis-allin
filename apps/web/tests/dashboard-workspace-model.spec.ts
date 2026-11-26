@@ -1,17 +1,24 @@
 import { expect, test } from '@playwright/test';
-import { cardVisualType, parseCardFilters, unavailableDomain } from '../src/analysisCardCatalog';
+import {
+  cardVisualType,
+  documentCatalog,
+  parseCardFilters,
+  unavailableDomain,
+} from '../src/analysisCardCatalog';
 import { transferFilters } from '../src/analysisContainers';
 import { initial } from '../src/analysisDashboardLayout';
 import {
   activeDashboardFilters,
   dashboardContainerChange,
   dashboardDates,
+  dashboardFilterQuery,
   dashboardMetricKey,
   localDashboardFilter,
   patchDashboardFilter,
   readDashboardBookmark,
   readDashboardFilters,
 } from '../src/dashboardWorkspaceModel';
+import { extendedCardRequest } from '../src/extendedDashboardReader';
 import { legacyDashboardOrigin, legacyDashboardRequest } from '../src/legacyDashboardReader';
 
 const publication = { min_date: '2022-06-02', max_date: '2026-10-28' };
@@ -147,6 +154,105 @@ test('card filters keep period, maintenance and unit scopes tied to the selected
     unit: 'UN',
     offset: 0,
   });
+});
+
+test('an old Panel link applies its component only to compatible historical readers', () => {
+  const inherited = '["FILTRO",""]';
+  const explicit = {
+    evolution: { componentScope: '["EJE","MOTOR"]' },
+    components: { condition: 'NUEVO' },
+    families: {},
+  };
+  const params = new URLSearchParams({
+    dashboardView: 'maintenance',
+    analysisCalculation: context.calculation,
+    period: 'custom',
+    dateFrom: context.from,
+    dateTo: context.to,
+    componentScope: inherited,
+    cardFilters: JSON.stringify(explicit),
+  });
+  for (const scope of ['S1', '__none__']) params.append('site', scope);
+  params.append('family', 'A, B');
+  params.append('padron', '805');
+
+  for (const view of ['maintenance', 'supplies']) {
+    params.set('dashboardView', view);
+    const bookmark = readDashboardBookmark(params);
+    expect(bookmark.viewId).toBe(view);
+    const { locals, error } = readDashboardFilters(bookmark.params, bookmark.legacyScope);
+    expect(error).toBe('');
+    expect(locals).toEqual(explicit);
+    const read = { ...context, ...dashboardDates(bookmark), ...bookmark };
+    const movement = legacyDashboardRequest(
+      'outputs',
+      read,
+      localDashboardFilter('outputs', locals, bookmark.legacyScope),
+      'outputs',
+      true,
+    );
+    const movementParams = new URLSearchParams(movement.params);
+    expect(movementParams.get('component_scope')).toBe(inherited);
+    expect(movementParams.getAll('site')).toEqual(['S1', '__none__']);
+    expect(movementParams.getAll('family')).toEqual(['A, B']);
+    expect(movementParams.getAll('padron')).toEqual(['805']);
+    expect(movementParams.get('calculation_id')).toBe(context.calculation);
+    expect(movementParams.get('date_from')).toBe(context.from);
+    for (const id of ['doc_01_quantity', 'doc_06_history'] as const) {
+      const list = extendedCardRequest(
+        id,
+        documentCatalog[id],
+        read,
+        localDashboardFilter(id, locals, bookmark.legacyScope),
+        false,
+      );
+      expect(list.get('date_from')).toBe(context.from);
+      expect(list.get('date_to')).toBe(context.to);
+      expect(list.get('component_scope')).toBe(id === 'doc_01_quantity' ? inherited : null);
+    }
+    expect(localDashboardFilter('evolution', locals, bookmark.legacyScope)).toEqual(
+      explicit.evolution,
+    );
+    expect(localDashboardFilter('components', locals, bookmark.legacyScope)).toEqual(
+      explicit.components,
+    );
+    expect(localDashboardFilter('families', locals, bookmark.legacyScope)).toEqual({});
+    expect(localDashboardFilter('doc_13_buses', locals, bookmark.legacyScope)).toEqual({});
+  }
+  expect(params.get('componentScope')).toBe(inherited);
+  expect(params.get('cardFilters')).toBe(JSON.stringify(explicit));
+});
+
+test('editing one inherited scope keeps the other cards and permits clearing one or all', () => {
+  const inherited = '["FILTRO",""]';
+  const edits = patchDashboardFilter(
+    {},
+    'outputs',
+    localDashboardFilter('outputs', {}, inherited),
+    { condition: 'NUEVO' },
+    inherited,
+  );
+  const saved = dashboardFilterQuery(edits, inherited);
+  expect(saved.componentScope).toBe(inherited);
+  const restored = parseCardFilters(saved.cardFilters);
+  expect(localDashboardFilter('cost', restored, saved.componentScope)).toEqual({
+    componentScope: inherited,
+  });
+  expect(localDashboardFilter('outputs', restored, saved.componentScope)).toEqual({
+    componentScope: inherited,
+    condition: 'NUEVO',
+  });
+
+  const reset = patchDashboardFilter(restored, 'outputs', restored.outputs!, null, inherited);
+  const cleared = dashboardFilterQuery(reset, inherited);
+  expect(cleared.componentScope).toBe(inherited);
+  const overrides = parseCardFilters(cleared.cardFilters);
+  expect(overrides.outputs).toEqual({});
+  expect(localDashboardFilter('outputs', overrides, cleared.componentScope)).toEqual({});
+  expect(localDashboardFilter('cost', overrides, cleared.componentScope)).toEqual({
+    componentScope: inherited,
+  });
+  expect(dashboardFilterQuery({}, null)).toEqual({ cardFilters: null, componentScope: null });
 });
 
 test('legacy readers keep exact empty fields and monthly links clip the active period', () => {

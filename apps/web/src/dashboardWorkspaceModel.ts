@@ -62,11 +62,8 @@ export function readDashboardFilters(params: URLSearchParams, legacyScope: strin
   }
 }
 
-export function migrateDashboardScope(locals: CardFilters, scope: string) {
-  const next = { ...locals };
-  for (const id of kinds.filter(isHistorical)) next[id] = { ...next[id], componentScope: scope };
-  parseCardFilters(JSON.stringify(next));
-  return next;
+function inheritedDashboardScope(id: Kind, scope: string | null) {
+  return scope && isHistorical(id) && hasComponent(id) ? scope : null;
 }
 
 export function localDashboardFilter(
@@ -74,7 +71,11 @@ export function localDashboardFilter(
   filters: CardFilters,
   legacyScope: string | null,
 ): CardFilter {
-  return filters[id] || (legacyScope && isHistorical(id) ? { componentScope: legacyScope } : {});
+  // Resolve old bookmarks per reader without expanding the shared scope into the URL.
+  const local = filters[id];
+  if (local) return local;
+  const scope = inheritedDashboardScope(id, legacyScope);
+  return scope ? { componentScope: scope } : {};
 }
 
 export function activeDashboardFilters(resolve: (id: Kind) => CardFilter) {
@@ -85,10 +86,10 @@ export function activeDashboardFilters(resolve: (id: Kind) => CardFilter) {
   ).length;
 }
 
-export function dashboardFilterQuery(filters: CardFilters) {
+export function dashboardFilterQuery(filters: CardFilters, legacyScope: string | null = null) {
   return {
     cardFilters: Object.keys(filters).length ? JSON.stringify(filters) : null,
-    componentScope: null,
+    componentScope: legacyScope,
   };
 }
 
@@ -97,10 +98,13 @@ export function patchDashboardFilter(
   id: Kind,
   local: CardFilter,
   patch: CardFilter | null,
+  legacyScope: string | null = null,
 ) {
   const next = { ...current };
-  if (patch === null) delete next[id];
-  else
+  if (patch === null) {
+    if (inheritedDashboardScope(id, legacyScope)) next[id] = {};
+    else delete next[id];
+  } else
     next[id] = {
       ...local,
       ...patch,

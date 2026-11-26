@@ -865,6 +865,193 @@ test('new catalog, saved geometry and explicit current versus future scopes', as
   expect(writes).toEqual([]);
 });
 
+test('an old component bookmark keeps mixed Panel cards usable and the link compact', async ({
+  page,
+}) => {
+  const { reads, writes } = await fixture(page);
+  const eligible = 'doc_01_quantity';
+  const historical = 'doc_06_history';
+  const inherited = '["FILTRO",""]';
+  const override = '["ACEITE MOTOR","MOTOR"]';
+  const locals = JSON.stringify({ outputs: { componentScope: override } });
+  await page.addInitScript(
+    ({ storage, eligible, historical }) => {
+      localStorage.setItem(
+        storage,
+        JSON.stringify({
+          version: 1,
+          widgets: [
+            { id: 'outputs', x: 0, y: 0, w: 4, h: 2 },
+            { id: eligible, x: 4, y: 0, w: 4, h: 3 },
+            { id: historical, x: 8, y: 0, w: 4, h: 3 },
+          ],
+        }),
+      );
+    },
+    { storage, eligible, historical },
+  );
+  await page.route('**/analisis/panel/elemento?**', (route) => {
+    const url = new URL(route.request().url());
+    reads.push(url);
+    const card = url.searchParams.get('card');
+    if (card === historical && url.searchParams.has('component_scope'))
+      return route.fulfill({
+        status: 422,
+        json: { detail: 'Esta tarjeta no admite un filtro de componente o sistema.' },
+      });
+    return route.fulfill({
+      json: {
+        available: true,
+        reason: null,
+        value: 4,
+        unit: 'UN',
+        rows: [
+          { label: card === historical ? 'Registro preventivo QA' : 'Movimiento QA', value: 4 },
+        ],
+        columns: ['label', 'value'],
+        sample: 1,
+        total: 1,
+        warnings: [],
+        offset: 0,
+        limit: 25,
+        priced: 1,
+        unpriced: 0,
+        context: 'QA períodos',
+        cutoff: null,
+      },
+    });
+  });
+
+  const bookmark = new URLSearchParams({
+    analysisCalculation: A,
+    period: 'custom',
+    dateFrom: '2026-09-01',
+    dateTo: '2026-10-28',
+    family: 'VW',
+    padron: '805',
+    componentScope: inherited,
+    cardFilters: locals,
+  });
+  const original = root + '?' + bookmark;
+  await page.goto(original);
+  const periodCard = page.locator(`[data-widget="${eligible}"]`);
+  const historyCard = page.locator(`[data-widget="${historical}"]`);
+  await expect(periodCard.getByText('Movimiento QA', { exact: true })).toBeVisible();
+  await expect(historyCard.getByText('Registro preventivo QA', { exact: true })).toBeVisible();
+  const latest = (card: string) =>
+    reads.filter((url) => url.searchParams.get('card') === card).at(-1)!;
+  expect(latest(eligible).searchParams.get('component_scope')).toBe(inherited);
+  expect(latest(historical).searchParams.has('component_scope')).toBe(false);
+  expect(latest(historical).searchParams.get('date_from')).toBe('2026-09-01');
+  expect(
+    reads
+      .filter((url) => url.pathname.endsWith('/resumen'))
+      .at(-1)
+      ?.searchParams.get('component_scope'),
+  ).toBe(override);
+  const current = new URL(page.url());
+  expect(Buffer.byteLength(current.pathname + current.search)).toBe(Buffer.byteLength(original));
+  expect(current.searchParams.get('componentScope')).toBe(inherited);
+  expect(current.searchParams.get('cardFilters')).toBe(locals);
+
+  const view = page.getByRole('combobox', { name: 'Vista', exact: true });
+  await view.selectOption('maintenance');
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get('dashboardView') === 'maintenance' &&
+      url.searchParams.get('componentScope') === inherited &&
+      url.searchParams.get('cardFilters') === locals,
+  );
+  await view.selectOption('personal');
+  await expect(historyCard.getByText('Registro preventivo QA', { exact: true })).toBeVisible();
+  expect(new URL(page.url()).searchParams.get('componentScope')).toBe(inherited);
+  expect(writes).toEqual([]);
+});
+
+test('editing an old component bookmark preserves other scopes and saves a draft compactly', async ({
+  page,
+}) => {
+  const { writes } = await fixture(page);
+  const inherited = '["FILTRO",""]';
+  await page.addInitScript((key) => {
+    if (localStorage.getItem(key)) return;
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        version: 1,
+        widgets: [
+          { id: 'outputs', x: 0, y: 0, w: 6, h: 3 },
+          { id: 'cost', x: 6, y: 0, w: 6, h: 3 },
+        ],
+      }),
+    );
+  }, storage);
+  const initial = new URLSearchParams({ analysisCalculation: A, componentScope: inherited });
+  await page.goto(root + '?' + initial);
+  const output = page.locator('[data-widget=outputs] .dashboard-local-chip');
+  const cost = page.locator('[data-widget=cost] .dashboard-local-chip');
+  const openFilters = () =>
+    page.getByRole('button', { name: 'Filtros de Movimientos', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Filtros de Movimientos', exact: true });
+  const close = () => dialog.getByRole('button', { name: 'Listo', exact: true }).click();
+  const costTitle = 'Filtros de Costo referencial conocido';
+  const openCostFilters = () => page.getByRole('button', { name: costTitle, exact: true }).click();
+  const costDialog = page.getByRole('dialog', { name: costTitle, exact: true });
+  const costComponent = costDialog.getByRole('button', {
+    name: 'Componente controlado',
+    exact: true,
+  });
+  const closeCost = () => costDialog.getByRole('button', { name: 'Listo', exact: true }).click();
+  const customize = () => page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  const save = () =>
+    page.getByRole('button', { name: 'Guardar distribución', exact: true }).click();
+  const conditions = (condition: string) =>
+    JSON.stringify({ outputs: { componentScope: inherited, condition } });
+  const bookmarkHas = (cardFilters: string, url: URL) =>
+    url.searchParams.get('componentScope') === inherited &&
+    url.searchParams.get('cardFilters') === cardFilters;
+
+  await expect(cost).toContainText('FILTRO');
+  await openFilters();
+  await dialog.getByLabel('Condición', { exact: true }).selectOption('REPARADO');
+  await close();
+  await expect(page).toHaveURL((url) => bookmarkHas(conditions('REPARADO'), url));
+  await expect(cost).toContainText('FILTRO');
+
+  await customize();
+  await openFilters();
+  await dialog.getByLabel('Condición', { exact: true }).selectOption('NUEVO');
+  await expect(dialog.getByLabel('Condición', { exact: true })).toHaveValue('NUEVO');
+  await close();
+  await openCostFilters();
+  await expect(costComponent).toContainText('FILTRO');
+  await closeCost();
+  await expect(page).toHaveURL((url) => bookmarkHas(conditions('REPARADO'), url));
+  await save();
+  await expect(page).toHaveURL((url) => bookmarkHas(conditions('NUEVO'), url));
+
+  await openFilters();
+  await dialog.getByRole('button', { name: 'Restablecer filtros', exact: true }).click();
+  await close();
+  await expect(page).toHaveURL((url) => bookmarkHas('{"outputs":{}}', url));
+  await page.reload();
+  await expect(cost).toContainText('FILTRO');
+  await expect(output).toHaveCount(0);
+
+  await customize();
+  await page.getByRole('button', { name: 'Quitar todos los filtros locales', exact: true }).click();
+  await expect(page.getByText(/^Hay filtros en/)).toHaveCount(0);
+  await openCostFilters();
+  await expect(costComponent).toContainText('Todos los componentes');
+  await closeCost();
+  await expect(page).toHaveURL((url) => bookmarkHas('{"outputs":{}}', url));
+  await save();
+  await expect(page).toHaveURL(
+    (url) => !url.searchParams.has('componentScope') && !url.searchParams.has('cardFilters'),
+  );
+  expect(writes).toEqual([]);
+});
+
 test('an extended demand card opens its canonical reader with the selected period and query', async ({
   page,
 }) => {

@@ -29,7 +29,6 @@ import {
   dashboardMetric,
   dashboardMetricKey,
   localDashboardFilter,
-  migrateDashboardScope,
   patchDashboardFilter,
   readDashboardBookmark,
   readDashboardFilters,
@@ -62,15 +61,6 @@ function useDashboardFilters(bookmark: DashboardBookmark) {
     () => readDashboardFilters(params, legacyScope),
     [params, legacyScope],
   );
-  useEffect(() => {
-    if (!legacyScope || error) return;
-    try {
-      const next = migrateDashboardScope(locals, legacyScope);
-      updateDetailQuery({ componentScope: null, cardFilters: JSON.stringify(next) });
-    } catch {
-      /* Keep invalid bookmarks visible; never broaden their scope. */
-    }
-  }, [legacyScope]);
   return { locals, filterError: error };
 }
 
@@ -114,6 +104,8 @@ function refreshDashboard(
   void client.invalidateQueries({ queryKey: ['analysis-dashboard'] });
 }
 
+type DashboardFilterDraft = { locals: CardFilters; legacyScope: string | null };
+
 function useDashboardLayoutState(
   locals: CardFilters,
   preset: DashboardBookmark['preset'],
@@ -126,17 +118,17 @@ function useDashboardLayoutState(
   const [editing, setEditing] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [picker, setPicker] = useState<ContainerSelection | null>(null);
-  const [draftFilters, setDraftFilters] = useState<CardFilters | null>(null);
+  const [draftFilters, setDraftFilters] = useState<DashboardFilterDraft | null>(null);
   const baseTiles = preset?.tiles || saved;
   const tiles = editing ? draft : baseTiles;
-  const currentFilters = draftFilters ?? locals;
+  const savedFilters = { locals, legacyScope };
+  const current = draftFilters ?? savedFilters;
   const dirty =
     editing &&
     (JSON.stringify(draft) !== JSON.stringify(baseTiles) ||
-      JSON.stringify(currentFilters) !== JSON.stringify(locals));
+      JSON.stringify(current) !== JSON.stringify(savedFilters));
   const release = useDraft(dirty);
-  const readableLegacy = draftFilters === null ? legacyScope : null;
-  const localFor = (id: Kind) => localDashboardFilter(id, currentFilters, readableLegacy);
+  const localFor = (id: Kind) => localDashboardFilter(id, current.locals, current.legacyScope);
   return {
     notice,
     setNotice,
@@ -153,7 +145,8 @@ function useDashboardLayoutState(
     draftFilters,
     setDraftFilters,
     tiles,
-    currentFilters,
+    currentFilters: current.locals,
+    legacyScope: current.legacyScope,
     release,
     localFor,
     preset,
@@ -162,9 +155,13 @@ function useDashboardLayoutState(
 
 type DashboardLayoutState = ReturnType<typeof useDashboardLayoutState>;
 
-function applyDashboardFilters(layout: DashboardLayoutState, filters: CardFilters) {
-  if (layout.editing) layout.setDraftFilters(filters);
-  else updateDetailQuery(dashboardFilterQuery(filters));
+function applyDashboardFilters(
+  layout: DashboardLayoutState,
+  filters: CardFilters,
+  legacyScope = layout.legacyScope,
+) {
+  if (layout.editing) layout.setDraftFilters({ locals: filters, legacyScope });
+  else updateDetailQuery(dashboardFilterQuery(filters, legacyScope));
 }
 
 function rememberDashboardLayout(tiles: Tile[], sessionOnly: boolean) {
@@ -178,7 +175,8 @@ function saveDashboardLayout(layout: DashboardLayoutState, sessionOnly = false) 
     layout.setSaved(structuredClone(layout.draft));
     updateDetailQuery({
       dashboardView: null,
-      ...(layout.draftFilters && dashboardFilterQuery(layout.draftFilters)),
+      ...(layout.draftFilters &&
+        dashboardFilterQuery(layout.draftFilters.locals, layout.draftFilters.legacyScope)),
     });
     layout.setDraftFilters(null);
     layout.setEditing(false);
@@ -277,7 +275,7 @@ function storeContainerChange(
 function stageContainerChange(layout: DashboardLayoutState, change: DashboardContainerChange) {
   layout.setDraft(change.next);
   if (!layout.editing) layout.setEditing(true);
-  layout.setDraftFilters(change.updated);
+  layout.setDraftFilters({ locals: change.updated, legacyScope: layout.legacyScope });
   layout.setNotice(
     'Contenido cambiado en el borrador. Guarda la distribución para conservarlo en Mi distribución.',
   );
@@ -435,7 +433,7 @@ function LocalFilterStatus({
       {localCount > 0 && (
         <div className="dashboard-local-summary">
           Hay filtros en {localCount} tarjetas{' '}
-          <button className="text-button" onClick={() => applyDashboardFilters(layout, {})}>
+          <button className="text-button" onClick={() => applyDashboardFilters(layout, {}, null)}>
             Quitar todos los filtros locales
           </button>
         </div>
@@ -637,6 +635,7 @@ function DashboardLocalDialog({
                 filterCard,
                 layout.localFor(filterCard),
                 patch,
+                layout.legacyScope,
               ),
             )
           }
