@@ -1,22 +1,83 @@
-from datetime import date
+from contextlib import contextmanager
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
+from typing import NamedTuple
 from uuid import uuid4
 
 import pytest
 from allin_core import OdometerReading, PreventiveStatus
+from allin_core.erp_events import salidas_netas_por_anulacion
 from allin_core.maintenance_package import PlanSourceRow
+from allin_core.minimum_change import apply_component_minimums
 from allin_core.source_fingerprints import VERSION
 from allin_imports import build_batch_manifest
-from allin_persistence import Actor, Base, CompatibilitySubject, ComponentWorkspaceSettings
+from allin_persistence import (
+    Actor,
+    Base,
+    CalculationRun,
+    CompatibilitySubject,
+    ComponentWorkspaceSettings,
+    ImportBatch,
+    RecalculationJob,
+)
 from allin_persistence import compatibility as compatibility_store
-from allin_persistence.performance_models import CalculationInputSnapshot
+from allin_persistence.performance_models import CalculationInputSnapshot, PhaseArtifact
 from allin_worker import calculate_preventivos as worker
 from allin_worker import phase_cache
 from allin_worker.import_batch import import_batch
 from allin_worker.preventive_inputs import source_fingerprints
+from allin_worker.vehicle_sales import prepare_vehicle_sales
 from sqlalchemy import create_engine, event, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 from test_import_batch import _create_source_workbooks
+
+
+@pytest.fixture
+def preventive_database():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(engine, expire_on_commit=False)
+    try:
+        yield factory
+    finally:
+        engine.dispose()
+
+
+def _published_batch(session, key):
+    now = datetime.now(UTC)
+    batch = ImportBatch(
+        batch_key=key,
+        source_path="synthetic",
+        source_created_at=now,
+        status="published",
+        manifest={},
+        published_at=now,
+    )
+    session.add(batch)
+    session.flush()
+    return batch.id
+
+
+@contextmanager
+def _publish_phases(session, batch_id):
+    now = datetime.now(UTC)
+    run = CalculationRun(
+        batch_id=batch_id,
+        calculation_type=worker.CALCULATION_TYPE,
+        status="calculating",
+        rules_version="QA",
+        operations_cutoff_at=now,
+    )
+    session.add(run)
+    session.flush()
+    phases = phase_cache.CachedPhases(session, run)
+    try:
+        yield phases
+        run.status = "published"
+        run.published_at = now
+        session.flush()
+    finally:
+        phases.close()
 
 
 @pytest.mark.parametrize("changed", [None, "sales", "odometer"])
@@ -180,6 +241,193 @@ def test_analysis_signature_uses_effective_frequencies_without_their_rationale()
     assert worker._analysis_frequency_inputs(frequencies) == expected
     assert worker._analysis_frequency_inputs(different_rationale) == expected
     assert worker._analysis_frequency_inputs(removed_frequency) == expected | {same_as_code: None}
+
+
+def test_workspace_output_quotas_convert_only_liquid_units(preventive_database):
+    with preventive_database.begin() as session:
+        actor = Actor(id=uuid4(), display_name="QA")
+        session.add(actor)
+        for component, kind, unit in (
+            ("ACEITE", "liquid", "L"),
+            ("LLANTA", "installed_units", "UN"),
+            ("FILTRO", "pieces", "UN"),
+        ):
+            subject = CompatibilitySubject(component=component, system="QA")
+            session.add(subject)
+            session.flush()
+            session.add(
+                ComponentWorkspaceSettings(
+                    subject_id=subject.id,
+                    updated_by=actor.id,
+                    consumption_policy={
+                        "policy_type": kind,
+                        "unit": unit,
+                        "quota_quantity": 2,
+                        "window_km": 15000,
+                        "tolerance_percent": 20,
+                        "minimum_samples": 10,
+                    },
+                )
+            )
+        policies = worker._output_quota_policies(
+            session, datetime.now(UTC), [SimpleNamespace(family="QA")]
+        )
+    assert {(p.component, p.family): p.convert_volume_units for p in policies} == {
+        ("ACEITE", "QA"): True,
+        ("LLANTA", "QA"): False,
+    }
+
+
+def test_sheet_tracking_reuses_unchanged_scope_and_applies_removals():
+    scope = ("FILTRO", "MOTOR")
+    master = [
+        PlanSourceRow(
+            2, {"Componente Controlado": "FILTRO", "Sistema": "MOTOR", "Activo en Ficha": "SI"}
+        )
+    ]
+    results = [SimpleNamespace(padron="500")]
+    sheets = {"500": {"components": [{"component": "FILTRO", "system": "MOTOR"}]}}
+
+    def build_sheet(*args):
+        pytest.fail("These tracking changes do not build any component")
+
+    phases = SimpleNamespace(force=False)
+    assert (
+        worker._tracked_sheets(phases, results, sheets, master, {scope: True}, build_sheet)
+        is sheets
+    )
+    hidden = worker._tracked_sheets(phases, results, sheets, master, {scope: False}, build_sheet)
+    assert hidden["500"]["components"] == []
+    assert sheets["500"]["components"]
+
+
+def test_component_view_reuses_one_vehicle_and_refreshes_its_package_sources(preventive_database):
+    class Vehicle(NamedTuple):
+        padron: str
+
+    first_vehicle, second_vehicle = Vehicle("500"), Vehicle("501")
+    frequencies = {"QA.N": (22000, "Frecuencia del código")}
+    rebuilt = []
+
+    def build_package(vehicle, _families):
+        rebuilt.append(vehicle.padron)
+        return {"padron": vehicle.padron, "sources": sources}
+
+    def build_sheet(vehicle, _master):
+        return {"padron": vehicle.padron}
+
+    with preventive_database.begin() as session:
+        batch = _published_batch(session, "qa-views")
+        for sources, overrides in (
+            ([{"sha256": "before"}], {}),
+            ([{"sha256": "after"}], {("501", "QA.N"): (20000, "Excepción técnica")}),
+        ):
+            with _publish_phases(session, batch) as phases:
+                phases.metrics["events"] = {"signature": "identical events"}
+                context = SimpleNamespace(
+                    operational_frequencies=frequencies | overrides, interventions={}
+                )
+                packages, _ = worker._prepare_component_views(
+                    phases,
+                    [first_vehicle, second_vehicle],
+                    (),
+                    context,
+                    10,
+                    sources,
+                    [],
+                    build_package,
+                    build_sheet,
+                )
+        assert phases.metrics["component_views"]["status"] == "partial"
+        assert phases.metrics["component_views"]["conserved"] == 1
+        assert phases.metrics["component_views"]["rebuilt"] == 1
+    assert packages["500"]["sources"] == [{"sha256": "after"}]
+    assert rebuilt == ["500", "501", "501"]
+
+
+def test_effective_minimums_reuse_imported_event_base_across_batches(preventive_database):
+    cutoff = date(2026, 9, 3)
+    scope = ("FILTRO", "MOTOR")
+    imported = [
+        PlanSourceRow(
+            2, {"Codigo Producto": "QA.N", "Componente Controlado": "FILTRO", "Sistema": "MOTOR"}
+        )
+    ]
+    source = worker._EventSource("unchanged sales", {}, [], {}, cutoff)
+    empty_index = prepare_vehicle_sales([], set(), cutoff)
+
+    def prepare(phases, minimum):
+        return worker._prepare_component_events(
+            phases,
+            source,
+            imported,
+            apply_component_minimums(imported, {scope: minimum}),
+            has_minimum_overrides=True,
+            recorded_changes=[],
+            independent_policies={},
+            liquid_families=set(),
+            get_sales=list,
+            get_readings=dict,
+            sales_index=lambda: empty_index,
+            reconcile=salidas_netas_por_anulacion,
+        )
+
+    with preventive_database.begin() as session:
+        batch = _published_batch(session, "qa-events-first")
+        with _publish_phases(session, batch) as phases:
+            unmodified = prepare(phases, 1)
+            assert "events_base" not in phases.metrics
+        with _publish_phases(session, batch) as phases:
+            assert prepare(phases, 2) == unmodified
+            base_signature = phases.metrics["events_base"]["signature"]
+            base_run = phases.run.id
+        next_batch = _published_batch(session, "qa-events-next")
+        with _publish_phases(session, next_batch) as phases:
+            assert prepare(phases, 3) == unmodified
+            assert phases.metrics["events_base"]["status"] == "reused"
+            assert phases.metrics["events_base"]["signature"] == base_signature
+        assert session.get(PhaseArtifact, base_signature).source_run_id == base_run
+
+
+def test_late_calculation_error_preserves_published_run(preventive_database):
+    with preventive_database() as session:
+        batch = _published_batch(session, "qa-run-error")
+        with _publish_phases(session, batch) as phases:
+            run = phases.run
+        session.commit()
+        worker._record_calculation_failure(session, run, RuntimeError("late cleanup error"))
+        session.refresh(run)
+        assert run.status == "published"
+        assert run.failed_at is None
+        assert run.error_message is None
+
+
+def test_late_job_error_preserves_completed_job(preventive_database, monkeypatch):
+    with preventive_database.begin() as session:
+        actor = Actor(id=uuid4(), display_name="QA")
+        batch = _published_batch(session, "qa-job-error")
+        job = RecalculationJob(
+            batch_id=batch, requested_by=actor.id, job_type="preventive_status", status="pending"
+        )
+        session.add_all([actor, job])
+
+    def finish_then_fail(_url, claimed):
+        completed_at = datetime.now(UTC)
+        with preventive_database.begin() as session:
+            saved = session.get(RecalculationJob, claimed.id)
+            assert saved.status == "running"
+            saved.status = "completed"
+            saved.completed_at = completed_at
+        raise RuntimeError("late cleanup error")
+
+    monkeypatch.setattr(worker, "_calculate_claimed_job", finish_then_fail)
+    with pytest.raises(RuntimeError, match="late cleanup error"):
+        worker._run_next_job("synthetic", preventive_database)
+    with preventive_database() as session:
+        completed = session.get(RecalculationJob, job.id)
+        assert completed.status == "completed"
+        assert completed.completed_at is not None
+        assert completed.error_message is None
 
 
 def test_preventives_disposes_the_engine_when_the_batch_is_rejected(monkeypatch):
