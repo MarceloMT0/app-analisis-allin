@@ -438,6 +438,16 @@ registro intermedio confirmó 9.187 detecciones, 189 equivalencias y
 4.170 sin ejecución registrada para la fuente exacta, 372 supervivientes,
 830 muestras y 14 por confirmar.
 
+Las 1.393 pruebas de Python de `8009c31` pasaron en una copia estable.
+En `c50dbba` se midieron 3.944 funciones con CRAP y complejidad por debajo
+de 10. Dryer conservó diez coincidencias. Además de los siete pares
+históricos, las otras tres corresponden a decisiones independientes
+de navegación e historial, precedencia de referencias y estado inicial
+de una regla, y avisos y estados de un plan. Mutator inventarió 14.777
+candidatos. Un cruce posterior confirmó 9.865 detecciones,
+205 equivalencias y 22 sustituciones inválidas. En ese punto quedaban
+4.685 abiertos.
+
 Una campaña general posterior ejecutó 220 variantes de la API, el worker
 y Persistencia en fuentes fijadas. Hubo 149 detecciones y 71
 supervivientes. El caso de arranque que primero falló al importar
@@ -644,6 +654,28 @@ Chromium. El navegador reprodujo la detección de cuatro de los
 mutantes de gestos. Se cerraron otras 137 variantes de la página de
 componente y el selector de tarjetas, con 133 detectadas y cuatro
 equivalentes.
+
+El editor de Planes comparaba los códigos unidos con un separador.
+`5594b2c` distingue un código con `|` de dos códigos separados y
+conserva la comparación sin depender del orden. Se reprodujo el botón
+Guardar ausente antes del ajuste. Pasaron seis recorridos de Chromium
+normales y seis instrumentados. Mutator detectó las 22 variantes del
+lector ampliado del Panel y las 148 del módulo de respaldos de Oficina.
+
+En Líquidos, `453962e` acota al calendario admitido las ventanas del
+ranking, histórico y su caché de recorridos. Se verificaron enero del
+año 0001, el cierre del año 9999 y los rangos habituales. Pasaron 86
+casos de cinco especificaciones y la caché. Se detectaron 203 variantes
+del núcleo y las 21 de la caché. La variante restante del núcleo es
+equivalente porque la condición anterior ya excluye el cero.
+
+En Stock, `c50dbba` comprueba las fuentes fijadas antes de reutilizar
+una cobertura exacta. Los casos de corrida fallida, sin fecha de
+publicación o de otro producto se rechazan incluso si existe una
+cobertura anterior. Se midieron dos consultas adicionales por clave
+primaria en una sesión nueva de SQLite, sin escrituras ni escaneo de
+hechos de Stock y Demanda. Las solicitudes que materializan o asocian
+una cobertura ya comprobaban esas dos filas.
 
 La comparación de OpenAPI entre `0f0186b` y `f7d336c` conservó las 137 rutas y
 sus esquemas. Coincidieron las 144 respuestas de la matriz HTTP sintética
