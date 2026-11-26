@@ -900,6 +900,12 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   búsqueda de una tabla. Al buscar en la última de 500 hojas sintéticas, la
   mediana de ocho pares pasó de 14,58 a 7,14 ms. Con diez hojas rondó 0,5 ms.
 
+- **Huella del Stock manual.** La revisión comprueba la huella de carga al
+  comenzar y al terminar de leer el archivo. Con 1.001 filas sintéticas se
+  conservaron las dos lecturas SHA y el mismo informe cuando el archivo seguía
+  intacto. Sustituir el libro durante la lectura dejó el trabajo fallido aunque
+  el nuevo libro tuviera el mismo número de filas.
+
 - **Análisis por componente.** El total de movimientos recientes usa el
   conteo de salidas calculado por los indicadores de la misma selección. Se
   conserva el límite de 40 movimientos en la lista. Los filtros normalizan
