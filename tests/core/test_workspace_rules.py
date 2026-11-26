@@ -1,8 +1,10 @@
+from decimal import Decimal
+
+import pytest
 from allin_core.component_workspace import resolve_frequency, unified_suggestions, uniform_frequency
 
 
 def test_technical_frequency_exception_known_missing_and_overlap():
-    import pytest
     from allin_core.component_workspace import (
         resolve_vehicle_frequency,
         validate_frequency_exceptions,
@@ -18,8 +20,10 @@ def test_technical_frequency_exception_known_missing_and_overlap():
         "variant_frequencies": {"v": 10000},
         "frequency_exceptions": {"v": [rule]},
     }
+
     def field(value):
         return {"gearbox_make": {"state": "known", "value_id": value}}
+
     assert resolve_vehicle_frequency(settings, "A", "v", field("meritor"))["km"] == 15000
     assert resolve_vehicle_frequency(settings, "A", "v", field("zf"))["km"] == 10000
     assert resolve_vehicle_frequency(settings, "A", None, field("meritor"))["km"] == 20000
@@ -57,6 +61,18 @@ def test_frequency_inheritance_explicit_children_and_restore():
     assert resolve_frequency({}, "A") == (None, "undefined")
     assert uniform_frequency([15000, 20000]) is None
     assert uniform_frequency([15000, None]) is None
+
+
+@pytest.mark.parametrize("invalid", [0, -1, float("inf"), float("nan")])
+def test_invalid_code_frequency_keeps_inheritance_and_breaks_a_uniform_summary(invalid):
+    settings = {"code_frequencies": {"A": invalid}, "variant_frequencies": {"v": 0.75}}
+    assert resolve_frequency(settings, "A", "v") == (0.75, "variant")
+    assert uniform_frequency([0.75, invalid]) is None
+
+
+def test_uniform_frequency_accepts_matching_positive_subkilometer_values():
+    assert uniform_frequency(iter([0.75, Decimal("0.75"), "0.75"])) == 0.75
+    assert uniform_frequency([]) is None
 
 
 def test_unified_suggestions_one_card_specific_before_base_and_ambiguous_choices():
