@@ -328,8 +328,9 @@ migraciones pasaron en PostgreSQL 17 temporal el 26 de noviembre. Alembic
 comprobó el esquema en ambas instalaciones.
 
 La suite de Python pasó 1.115 pruebas en el corte `0d66573` y 1.129 en
-`176d005`. Las correcciones posteriores de Demanda y caché de fases tienen
-sus propias comprobaciones focales. La ejecución web instrumentada
+`176d005`. El corte `4bae7c0`, con las correcciones de Demanda y caché de
+fases y las pruebas posteriores, aprobó 1.145 pruebas en dos grupos.
+La ejecución web instrumentada
 pasó 486 pruebas en `57338f5` y 511 en `75b1db2`. Los cambios web
 posteriores se verifican en sus propios cortes para reunir cobertura
 solo de fuentes idénticas. En Oficina, un rechazo con detalle vacío se
@@ -355,7 +356,10 @@ el corte `892bf8c` alcanzó cero funciones con CRAP de 10 o más. La medición d
 `1598282` volvió a pasar en las 3.943 funciones. Tras compartir el aviso de
 lectura del vehículo, `f7d336c` pasó en sus 3.942 funciones. La complejidad
 ciclomática quedó por debajo de 10 en todos los casos, con CRAP máximo de
-9,7879. Dryer señaló diez pares en ese corte.
+9,7879. Dryer señaló diez pares en ese corte. El Panel actualizado de
+`3e7886a` también pasó las 3.942 funciones, con CRAP máximo de 9,728.
+La cobertura de ramas que se obtuvo solo en pruebas focales queda en un
+registro propio para mantener la medición uniforme de sentencias.
 
 Mutator inventarió 14.788 candidatos en `1598282`. Al reunir la cobertura de
 sentencias y las posiciones instrumentadas de la suite web, 10.691 candidatos
@@ -374,11 +378,18 @@ parciales y 15 resultados por confirmar. Las campañas que comprobaron
 un cuerpo idéntico en un archivo con otros cambios conservan su evidencia
 por separado. El cierre global de Mutator sigue pendiente.
 
-En el corte `f7d336c` se inventariaron 14.789 candidatos. El cruce por
-identificador y archivo exacto confirmó 3.512 detecciones, 46 equivalencias
-y dos sustituciones inválidas. Quedaban 11.229 candidatos sin cerrar en
-el registro consolidado, incluidos 357 supervivientes y 184 pruebas
-parciales. Las migraciones tienen su campaña completa documentada más abajo.
+En el corte `3e7886a` se inventariaron 14.786 candidatos. El cruce por
+identificador y archivo exacto confirmó 3.718 detecciones, 109 equivalencias
+y dos sustituciones inválidas. Quedaban 10.957 candidatos sin cerrar en el
+registro consolidado. Entre ellos, 10.400 carecían de una prueba confirmada
+para el archivo exacto, 366 sobrevivieron, 178 tenían una comprobación
+parcial y 13 seguían por confirmar.
+
+Una campaña general posterior ejecutó 220 variantes de la API, el worker
+y Persistencia en fuentes fijadas. Hubo 149 detecciones y 71
+supervivientes. El caso de arranque que primero falló al importar
+se reprodujo con la web compilada y falló al pedir las rutas de la SPA,
+confirmando el efecto de la variante.
 
 La campaña completa de Catálogo, Workspace y criterios de Alertas
 ejecutó 1.240 variantes en 19 módulos. Detectó 1.177 y comprobó 63
@@ -399,6 +410,9 @@ Las 11 funciones restantes de la misma tanda se verificaron con pruebas de
 transporte, adaptadores, estado de filtros, navegación y Oficina. El último
 recorrido detectó las 11 variantes pendientes de la sesión y del manejo del
 historial, incluido el regreso aprobado mientras se limpia un borrador.
+Dos variantes del historial se confirmaron además con eventos simulados
+sin esperas de Chromium. Una abandona el borrador antes de confirmar.
+La otra vuelve a bloquear un regreso ya aprobado.
 
 La primera suite web estándar pasó 516 de 517 casos. El caso restante de
 Alertas quedó bloqueado al descargar `main.tsx` por `ERR_NO_BUFFER_SPACE`,
@@ -468,6 +482,8 @@ la intersección de filtros, el sistema vacío y la publicación fijada.
 Detectaron 11 variantes y dejaron `scope_conditions` en CRAP 7. El worker
 detectó diez variantes de reutilización de alertas, con tres pruebas de
 huellas y rechazo de evidencia de otro lote o incompleta.
+Dos pruebas del plan de componentes detectaron ocho variantes sobre la
+familia inicial y las actividades activas con tipo definido.
 
 Una prueba posterior reprodujo el rechazo inesperado de una caché de fases
 con un decimal inválido dentro de un artefacto gzip válido. El lector común
@@ -491,6 +507,15 @@ lector compatible hereda el marcador sin expandirlo en la URL. Los
 filtros explícitos y el borrador conservan el alcance de las otras
 tarjetas al cambiar de vista o guardar. Pasaron diez pruebas de Node
 y dos de Chromium, con seis variantes de Mutator detectadas.
+La campaña completa del modelo del Panel ejecutó 32 variantes. Detectó
+31, incluida la métrica que restaura cada enlace. La selección de período
+restante admite solamente cadenas válidas que nunca están vacías.
+Las pruebas del lector ampliado detectaron sus 15 variantes, incluidas
+las que distinguen tablas, cronologías y gráficos de líneas.
+En el corte de 73 pruebas instrumentadas del Panel y sus lectores, 72
+pasaron en la primera ejecución. Chromium interrumpió la navegación
+inicial del caso restante antes de registrar solicitudes HTTP. Ese
+recorrido pasó las tres repeticiones aisladas en el mismo código.
 
 Dryer señaló once pares en `1598282`. Siete corresponden a las migraciones
 históricas descritas más abajo. Tres pares coinciden en forma y responden a
