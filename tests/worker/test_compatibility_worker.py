@@ -24,6 +24,22 @@ from allin_persistence.performance_models import (
 from allin_worker import compatibility as worker
 from sqlalchemy import event, select
 from test_compatibility_api import db as db
+from test_compatibility_api import request
+
+
+def _published_pairs(session, run_id):
+    return {
+        (row.padron, row.code): row
+        for row in session.scalars(
+            select(DerivedCompatibility).where(DerivedCompatibility.calculation_run_id == run_id)
+        )
+    }
+
+
+def _published_results(session, run_id):
+    return {
+        pair: (row.state, row.payload) for pair, row in _published_pairs(session, run_id).items()
+    }
 
 
 def test_seed_oils_shares_the_catalog_across_proposals_and_saved_policies(db, monkeypatch):
@@ -90,18 +106,8 @@ def test_compatibility_rebuilds_when_previous_fingerprints_cannot_be_used(
     worker.seed_oils(url, apply=True)
     previous = worker.calculate_compatibility(url, batch)
 
-    def published_results(session, run_id):
-        return {
-            (row.padron, row.code): (row.state, row.payload)
-            for row in session.scalars(
-                select(DerivedCompatibility).where(
-                    DerivedCompatibility.calculation_run_id == run_id
-                )
-            )
-        }
-
     with factory.begin() as session:
-        expected = published_results(session, previous.calculation_run_id)
+        expected = _published_results(session, previous.calculation_run_id)
         assert len(expected) == previous.result_count == 14
         snapshot = session.get(CalculationInputSnapshot, previous.calculation_run_id)
         payload = dict(snapshot.payload)
@@ -125,7 +131,7 @@ def test_compatibility_rebuilds_when_previous_fingerprints_cannot_be_used(
     )
     assert sorted(evaluated) == ["OIL10"] * 7 + ["OIL15"] * 7
     with factory() as session:
-        assert published_results(session, current.calculation_run_id) == expected
+        assert _published_results(session, current.calculation_run_id) == expected
 
 
 @pytest.mark.parametrize(
@@ -164,19 +170,9 @@ def test_compatibility_reuses_valid_pairs_with_the_current_policy_snapshot(
     if missing_fingerprint and missing_fingerprint[0] == "policy_evaluation":
         assert evaluated == ["OIL15"] * 7
 
-    def rows(session, run):
-        return {
-            (row.padron, row.code): row
-            for row in session.scalars(
-                select(DerivedCompatibility).where(
-                    DerivedCompatibility.calculation_run_id == run.calculation_run_id
-                )
-            )
-        }
-
     with factory() as session:
-        previous = rows(session, initial)
-        published = rows(session, current)
+        previous = _published_pairs(session, initial.calculation_run_id)
+        published = _published_pairs(session, current.calculation_run_id)
         assert published.keys() == previous.keys()
         for key, row in published.items():
             older = previous[key]
@@ -348,3 +344,56 @@ def test_compatibility_reports_phase_time_and_reused_pair_counts(db, monkeypatch
         "inputs_ms=125.00 evaluation_ms=250.00 insert_publish_ms=375.00 "
         "reused_pairs=14 evaluated_pairs=0"
     ) in caplog.text
+
+
+def test_technical_correction_recalculates_its_vehicle_and_matches_full_compatibility(
+    db, monkeypatch
+):
+    factory, url, batch = db
+    worker.seed_oils(url, apply=True)
+    before = worker.calculate_compatibility(url, batch)
+    with factory() as session:
+        cummins = session.scalar(
+            select(TechnicalValue).where(
+                TechnicalValue.attribute == "engine_make", TechnicalValue.label == "CUMMINS"
+            )
+        ).id
+    response = request(
+        "PATCH",
+        "/ficha/padrones/1/datos-tecnicos",
+        json={"changes": [{"attribute": "engine_make", "value_id": str(cummins)}]},
+    )
+    assert response.status_code == 200, response.text
+
+    evaluated = []
+    evaluate = worker.evaluate
+
+    def observe(profile, policy, *args):
+        evaluated.append((profile["padron"]["value"], policy["code"]))
+        return evaluate(profile, policy, *args)
+
+    monkeypatch.setattr(worker, "evaluate", observe)
+    partial = worker.calculate_compatibility(url, batch)
+    assert set(evaluated) == {("1", "OIL10"), ("1", "OIL15")} and len(evaluated) == 2
+    evaluated.clear()
+    full = worker.calculate_compatibility(url, batch, force_full=True)
+    assert len(evaluated) == full.result_count == 14
+
+    with factory() as session:
+        before_results = _published_results(session, before.calculation_run_id)
+        partial_results = _published_results(session, partial.calculation_run_id)
+        assert partial_results == _published_results(session, full.calculation_run_id)
+        assert before_results["1", "OIL15"][0] == "compatible"
+        assert partial_results["1", "OIL15"][0] == "incompatible"
+        assert before_results["1", "OIL10"][0] == "incompatible"
+        assert partial_results["1", "OIL10"][0] == "compatible"
+        assert all(
+            partial_results[pair] == value
+            for pair, value in before_results.items()
+            if pair[0] != "1"
+        )
+        before_snapshot = session.get(CalculationInputSnapshot, before.calculation_run_id)
+        partial_snapshot = session.get(CalculationInputSnapshot, partial.calculation_run_id)
+        assert dict(partial_snapshot.payload["revisions"])["technical"] == (
+            dict(before_snapshot.payload["revisions"])["technical"] + 1
+        )
