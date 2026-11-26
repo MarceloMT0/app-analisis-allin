@@ -60,6 +60,9 @@ def test_declarations_keep_own_rules_and_resolve_only_missing_rules_from_the_com
         )
         session.add_all([variant, config])
         session.flush()
+        defaults = declarations(session, subject_ids=(subject.id,))
+        assert {row["code"] for row in defaults} == {"OIL15", "OIL10", "OTHER"}
+        assert all(row["inherited_component"] for row in defaults)
         audit = {"subject_id": subject.id, "updated_by": actor.id, "reason": "QA"}
         session.add_all(
             [
@@ -94,8 +97,8 @@ def test_declarations_keep_own_rules_and_resolve_only_missing_rules_from_the_com
     ("attribute", "values", "error"),
     [
         ("padron", [" "], "padrón no puede estar vacío"),
-        ("motor", ["UNKNOWN"], "atributo o valor de catálogo inválido"),
-        ("motor", ["FUEL"], "atributo o valor de catálogo inválido"),
+        ("engine_make", ["UNKNOWN"], "atributo o valor de catálogo inválido"),
+        ("engine_make", ["FUEL"], "atributo o valor de catálogo inválido"),
     ],
 )
 def test_conditions_reject_empty_padrones_and_unrelated_catalog_values(attribute, values, error):
