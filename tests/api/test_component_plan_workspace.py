@@ -1,5 +1,14 @@
+from datetime import timedelta
+from uuid import uuid4
+
 from allin_api.routes.preventivos import _build_maintenance_catalog
-from allin_persistence import AuditEvent, ImportedSourceRow, RecalculationJob
+from allin_persistence import (
+    AuditEvent,
+    ImportBatch,
+    ImportedSourceRow,
+    ImportedVehicle,
+    RecalculationJob,
+)
 from allin_persistence.component_plan import ComponentPlanSetting
 from sqlalchemy import select
 from test_compatibility_api import db as db
@@ -28,6 +37,117 @@ def save_slot(mp, included, **changes):
             **changes,
         },
     )
+
+
+def test_family_plan_lists_a_sequence_even_without_activities_or_vehicles(db):
+    factory, _, batch = db
+    path = "/preventivos/componentes/planes"
+    empty = request("GET", path)
+    assert empty.status_code == 200, empty.text
+    assert empty.json()["family"] == ""
+    assert empty.json()["vehicle_count"] == 0
+    with factory.begin() as session:
+        session.add(
+            ImportedSourceRow(
+                batch_id=batch,
+                source_alias="PlanSecuencia",
+                source_row_number=2,
+                payload={
+                    "FAMILIA": "SOLO SECUENCIA",
+                    "MP_ACTUAL": "MP2",
+                    "MP_SIGUIENTE_BASE": "MP3",
+                    "INTERVALO_KM": 1000,
+                },
+            )
+        )
+    response = request("GET", path)
+    assert response.status_code == 200, response.text
+    plan = response.json()
+    assert plan["family"] == "SOLO SECUENCIA"
+    assert plan["families"] == ["SOLO SECUENCIA"]
+    assert plan["maintenance_types"] == ["MP2", "MP3"]
+    assert plan["activities"] == []
+    assert plan["vehicle_count"] == 0
+    assert plan["sequence_steps"][0]["interval_km"] == 1000
+
+
+def test_family_plan_counts_only_vehicles_of_the_selected_family_and_batch(db):
+    factory, _, batch = db
+    path = "/preventivos/componentes/planes"
+    with factory.begin() as session:
+        current = session.get(ImportBatch, batch)
+        older = uuid4()
+        session.add(
+            ImportBatch(
+                id=older,
+                batch_key="QA-OLDER",
+                source_path="synthetic",
+                status="published",
+                source_created_at=current.source_created_at - timedelta(days=1),
+                manifest={},
+                published_at=current.published_at - timedelta(days=1),
+            )
+        )
+        session.flush()
+        for fleet_batch, family, padron in (
+            (older, SCOPE["family"], "QA-OLD"),
+            (batch, "OTRA FLOTA", "QA-OTHER"),
+        ):
+            session.add(
+                ImportedVehicle(
+                    batch_id=fleet_batch,
+                    source_row_number=100,
+                    padron=padron,
+                    family=family,
+                    fuel="GNV",
+                )
+            )
+        for index, family in enumerate((SCOPE["family"], "ZETA"), 100):
+            session.add(
+                ImportedSourceRow(
+                    batch_id=batch,
+                    source_alias="PlanComponentes",
+                    source_row_number=index,
+                    payload={
+                        "FAMILIA": family,
+                        "MP_APLICA": "MP4",
+                        "CODIGO_PRODUCTO": "OIL15",
+                        "TIPOS_ACTIVIDAD": "CAMBIO",
+                        "ACTIVIDADES": f"Plan {family}",
+                        "ACTIVO_PLAN": "SI",
+                        "UNIDAD": "LT",
+                        "CANTIDAD": 2,
+                    },
+                )
+            )
+        session.add(
+            ImportedSourceRow(
+                batch_id=batch,
+                source_alias="PlanSecuencia",
+                source_row_number=2,
+                payload={
+                    "FAMILIA": "ALFA",
+                    "MP_ACTUAL": "MP1",
+                    "MP_SIGUIENTE_BASE": "MP2",
+                    "INTERVALO_KM": 500,
+                },
+            )
+        )
+
+    response = request("GET", path)
+    assert response.status_code == 200, response.text
+    plan = response.json()
+    assert plan["families"] == ["ALFA", SCOPE["family"], "ZETA"]
+    assert plan["family"] == SCOPE["family"]
+    assert plan["vehicle_count"] == 7
+    assert plan["maintenance_types"] == ["MP4"]
+    assert [entry["activity"] for entry in plan["activities"]] == [f"Plan {SCOPE['family']}"]
+    previous = request("GET", path, params={"family": "  zeta  "})
+    assert previous.status_code == 200, previous.text
+    assert previous.json()["family"] == "ZETA"
+    assert previous.json()["vehicle_count"] == 0
+    assert [entry["activity"] for entry in previous.json()["activities"]] == ["Plan ZETA"]
+    assert request("GET", path, params={"family": "INEXISTENTE"}).status_code == 404
 
 
 def test_default_plan_offers_only_active_typed_activities_of_its_family(db):
