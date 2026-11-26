@@ -109,6 +109,26 @@ def test_office_archive_extracts_and_verifies_synthetic_data(tmp_path):
         office.verify_bundle(extracted)
 
 
+def test_office_archive_checks_resolved_destination_before_extracting(tmp_path, monkeypatch):
+    destination = tmp_path / "extracted"
+    archive = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("sample.dump", b"sample data")
+    resolve = Path.resolve
+
+    def resolved(path, *args, **kwargs):
+        return resolve(
+            tmp_path / "other" / "sample.dump" if path == destination / "sample.dump" else path,
+            *args,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(Path, "resolve", resolved)
+    with pytest.raises(ValueError, match="Archivo con ruta no permitida"):
+        office.safe_extract(archive, destination)
+    assert not destination.exists()
+
+
 def test_office_bundle_rejects_links_even_within_the_backup_folder(tmp_path, monkeypatch):
     folder = tmp_path / "bundle"
     folder.mkdir()
@@ -289,7 +309,11 @@ def test_office_cli_initializes_and_reimports_the_same_recovery_key(tmp_path, mo
     )
     recovery = tmp_path / "recovery-key"
     monkeypatch.setattr(config, "get_settings", lambda: SimpleNamespace())
-    request = ["--root", str(root), "--pg-bin", str(tmp_path), "--recovery-file", str(recovery)]
+    base = ["--root", str(root), "--pg-bin", str(tmp_path)]
+    monkeypatch.setattr(sys, "argv", ["office_data", "key-init", *base])
+    with pytest.raises(ValueError, match="Guarda la clave de recuperacion"):
+        office.main()
+    request = [*base, "--recovery-file", str(recovery)]
     monkeypatch.setattr(sys, "argv", ["office_data", "key-init", *request])
 
     office.main()
@@ -313,6 +337,21 @@ def test_office_cli_initializes_and_reimports_the_same_recovery_key(tmp_path, mo
     monkeypatch.setattr(sys, "argv", ["office_data", "key-import", *request])
     office.main()
     assert office.protect(protected.read_bytes(), decrypt=True) == key
+    other_recovery = tmp_path / "unused-recovery-key"
+    monkeypatch.setattr(
+        sys, "argv", ["office_data", "key-init", *base, "--recovery-file", str(other_recovery)]
+    )
+    with pytest.raises(ValueError, match="archivo de recuperacion ya existe"):
+        office.main()
+    assert not other_recovery.exists()
+
+
+def test_office_cli_requires_postgres_tools(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["office_data", "backup"])
+    with pytest.raises(SystemExit) as error:
+        office.main()
+    assert error.value.code == 2
+    assert "required: --pg-bin" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", ["export", "restore", "backup"])
@@ -402,7 +441,7 @@ def test_office_restores_a_fresh_database_and_compares_counts(tmp_path, monkeypa
     with zipfile.ZipFile(archive, "w") as bundle:
         bundle.write(source, "database.dump")
         bundle.writestr("data-manifest.json", json.dumps(manifest))
-    root = tmp_path / "sources"
+    root = tmp_path / "configured" / "sources"
     happened = []
 
     def pg_restore(bin_dir, command, url, *arguments):
@@ -440,6 +479,37 @@ def test_office_restores_a_fresh_database_and_compares_counts(tmp_path, monkeypa
     )
     assert root.is_dir()
     assert happened == ["restore", "counts", "dispose"]
+    happened.clear()
+    office.restore_data("postgresql://localhost/fixture", tmp_path, archive, root, tmp_path)
+    assert happened == ["restore", "counts", "dispose"]
+
+
+def test_office_dumps_the_same_snapshot_that_enumerated_files(tmp_path, monkeypatch):
+    db = object()
+    calls = []
+    monkeypatch.setattr(office, "_prepare_export", lambda _: ("snapshot-id", [], {"counts": {}}))
+    monkeypatch.setattr(office, "_copy_import_sources", lambda *_: ([], ["pending"]))
+    monkeypatch.setattr(office, "pg_run", lambda *args: calls.append(args))
+
+    assert office._dump_snapshot(db, "fixture", tmp_path, tmp_path) == {
+        "counts": {},
+        "sources": [],
+        "pending_sources": ["pending"],
+    }
+    assert calls == [
+        (
+            tmp_path,
+            "pg_dump",
+            "fixture",
+            "--format=custom",
+            "--no-owner",
+            "--no-acl",
+            "--snapshot",
+            "snapshot-id",
+            "--file",
+            tmp_path / "database.dump",
+        )
+    ]
 
 
 def test_office_restore_keeps_pending_inputs_and_rebases_published_batch(tmp_path):
@@ -611,3 +681,11 @@ def test_backup_reports_the_original_failure_before_the_temporary_file_exists(
     assert not list(local.glob("*.zip"))
     assert not (local / "last-backup.json").exists()
     assert not external.exists()
+
+
+def test_office_backup_reports_missing_configuration_in_a_new_work_directory(tmp_path):
+    root = tmp_path / "install"
+    with pytest.raises(FileNotFoundError) as missing:
+        office.backup(root, tmp_path, "synthetic")
+    assert Path(missing.value.filename) == root / "shared" / "config" / "backup.json"
+    assert (root / "shared" / "backups").is_dir()
