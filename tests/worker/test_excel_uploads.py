@@ -3,7 +3,7 @@
 import asyncio
 import hashlib
 from collections import defaultdict
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
 
 import httpx
@@ -11,6 +11,7 @@ import pytest
 from allin_api.config import get_settings
 from allin_api.database import get_session
 from allin_api.main import app
+from allin_core.source_fingerprints import VERSION as SOURCE_VERSION
 from allin_imports import PREVENTIVOS_SOURCE_SPECS, build_batch_manifest
 from allin_imports.upload import job_directory
 from allin_persistence import (
@@ -20,8 +21,10 @@ from allin_persistence import (
     AuditEvent,
     Base,
     CalculationRun,
+    ExcelImportJob,
     ImportBatch,
     ImportedOdometerReading,
+    ImportedSourceRow,
     MaintenanceRecord,
     build_session_factory,
 )
@@ -30,14 +33,16 @@ from allin_worker.calculate_preventivos import calculate_preventivos
 from allin_worker.import_batch import import_batch
 from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
+from openpyxl.utils.datetime import to_excel
 from openpyxl.worksheet.table import Table
 from sqlalchemy import create_engine, func, select
+from test_compatibility_api import db as db
 
 KM = "BD_Kilometraje_Allin.xlsx"
 PREFIX = "/preventivos/importaciones/excel"
 
 
-def _sources(folder):
+def _sources(folder, *, sales_date=date(2026, 9, 1)):
     specs_by_file = defaultdict(list)
     for spec in PREVENTIVOS_SOURCE_SPECS:
         specs_by_file[spec.file_name].append(spec)
@@ -46,7 +51,7 @@ def _sources(folder):
         "RECORRIDO": 1000,
         "FECHA": date(2026, 9, 1),
         "FECHA_PREVENTIVO": date(2026, 8, 1),
-        "Fecha Movimiento": date(2026, 9, 1),
+        "Fecha Movimiento": sales_date,
         "TIPO_PREVENTIVO": "MP1",
         "STATUS": "OPERATIVO",
     }
@@ -105,11 +110,11 @@ def request(method, path="", **kwargs):
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch):
+def env(tmp_path, monkeypatch, request):
     root = tmp_path / "batches"
     base = root / "initial"
     base.mkdir(parents=True)
-    _sources(base)
+    _sources(base, **getattr(request, "param", {}))
     (base / "manifest.json").write_text(
         build_batch_manifest(base).model_dump_json(), encoding="utf-8"
     )
@@ -183,6 +188,172 @@ def _latest(factory):
             .order_by(ImportBatch.published_at.desc())
             .limit(1)
         )
+
+
+@pytest.mark.parametrize("unsynchronized", ["sha256", "size_bytes"])
+def test_review_checks_the_uploaded_hash_and_size_independently(tmp_path, unsynchronized):
+    _sources(tmp_path)
+    source = next(file for file in build_batch_manifest(tmp_path).files if file.file_name == KM)
+    original = {"sha256": source.sha256, "size_bytes": source.size_bytes}
+    changed = {"sha256": "0" * 64, "size_bytes": source.size_bytes + 1}
+    upload = {KM: {**original, unsynchronized: changed[unsynchronized]}}
+    with pytest.raises(ValueError, match="archivo cambio despues de cargarlo"):
+        excel_imports._verified_review_manifest(tmp_path, [KM], upload)
+    assert not (tmp_path / "manifest.json").exists()
+    _, files = excel_imports._verified_review_manifest(tmp_path, [KM], {KM: original})
+    assert {item["file_name"] for item in files if item["origin"] == "uploaded"} == {KM}
+    assert (tmp_path / "manifest.json").is_file()
+
+
+def test_review_reuses_only_the_latest_completed_report_for_the_same_base_and_reader(db):
+    factory, _, batch = db
+    now = datetime.now(UTC)
+    actor_id = UUID(int=500)
+    with factory.begin() as session:
+        base = session.get(ImportBatch, batch)
+        base.manifest = {"reader_version": excel_imports.READER_VERSION}
+        other = ImportBatch(
+            batch_key="other-review-base",
+            status="published",
+            source_path="synthetic",
+            source_created_at=now,
+            published_at=now,
+            manifest=base.manifest,
+        )
+        session.add_all([Actor(id=actor_id, display_name="QA revisión"), other])
+        session.flush()
+        assert excel_imports._previous_review(session, None) == {}
+        assert excel_imports._previous_review(session, base) == {}
+        for offset, state, result, title in (
+            (1, "completed", batch, "anterior"),
+            (2, "completed", batch, "vigente"),
+            (3, "failed", batch, "fallido"),
+            (4, "completed", other.id, "otro lote"),
+        ):
+            session.add(
+                ExcelImportJob(
+                    result_batch_id=result,
+                    requested_by=actor_id,
+                    selected_files=[KM],
+                    completed_at=now + timedelta(minutes=offset),
+                    status=state,
+                    report={"summary": title},
+                )
+            )
+        assert excel_imports._previous_review(session, base) == {"summary": "vigente"}
+        base.manifest = {"reader_version": "older-reader"}
+        assert excel_imports._previous_review(session, base) == {}
+
+
+def test_review_compares_only_the_previous_batch_dates_for_the_same_source(db):
+    factory, _, batch = db
+    now = datetime.now(UTC)
+    with factory.begin() as session:
+        base = session.get(ImportBatch, batch)
+        foreign = ImportBatch(
+            batch_key="foreign-date",
+            status="published",
+            source_path="synthetic",
+            source_created_at=now,
+            published_at=now,
+            manifest={},
+        )
+        session.add(foreign)
+        session.flush()
+        for row, scope, day in (
+            (1, batch, date(2026, 9, 2)),
+            (2, foreign.id, date(2026, 9, 8)),
+        ):
+            session.add(
+                ImportedOdometerReading(
+                    batch_id=scope,
+                    source_row_number=row,
+                    padron="500",
+                    reading_date=day,
+                    distance_km=1000,
+                )
+            )
+        for row, scope, alias, day in (
+            (101, batch, "Salidas", "2026-09-03T04:00:00"),
+            (102, batch, "Flota", "2026-09-07"),
+            (103, foreign.id, "Salidas", "2026-09-08"),
+            (104, batch, "Salidas", to_excel(date(2026, 9, 4)) + 0.5),
+            (105, batch, "Salidas", "20260902"),
+        ):
+            session.add(
+                ImportedSourceRow(
+                    batch_id=scope,
+                    source_alias=alias,
+                    source_row_number=row,
+                    payload={"Fecha Movimiento": day},
+                )
+            )
+        report = {
+            "tables": [
+                {"source": "Kilometraje", "last_valid_date": "2026-09-02"},
+                {"source": "Salidas", "last_valid_date": "2026-09-01"},
+                {"source": "HistoricoPreventivo", "last_valid_date": "2026-09-02"},
+            ],
+            "warnings": [],
+        }
+        excel_imports._compare_source_dates(session, base, report)
+        assert [table["previous_last_valid_date"] for table in report["tables"]] == [
+            "2026-09-02",
+            "2026-09-04",
+            None,
+        ]
+        assert report["warnings"] == ["Salidas: la ultima fecha retrocede desde 2026-09-04."]
+        no_valid_rows = {"tables": [{"source": "Salidas", "last_valid_date": None}], "warnings": []}
+        excel_imports._compare_source_dates(session, base, no_valid_rows)
+        assert no_valid_rows["warnings"] == []
+
+
+@pytest.mark.parametrize(
+    "env", [{"sales_date": to_excel(date(2026, 9, 1))}], indirect=True, ids=["serial-sales"]
+)
+def test_partial_review_accepts_numeric_excel_dates_from_the_published_sales_workbook(env):
+    root, url, factory, prior, _ = env
+    job_id = _upload(env, [(date(2026, 9, 2), "500", 1100)])
+    assert excel_imports.process_next_excel_import(url, root) is True
+    job = request("GET", f"/{job_id}").json()
+    assert job["status"] == "ready", job["error_message"]
+    sales = next(table for table in job["report"]["tables"] if table["source"] == "Salidas")
+    assert sales["previous_last_valid_date"] == sales["last_valid_date"] == "2026-09-01"
+    assert _latest(factory) == prior
+
+
+def test_review_reads_the_compatible_published_sales_dates_without_raw_rows(db):
+    from sqlalchemy import event
+
+    factory, _, batch = db
+    statements = []
+
+    def observe(_connection, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+
+    with factory.begin() as session:
+        base = session.get(ImportBatch, batch)
+        base.manifest = {
+            "erp_sources": {
+                "source_version": SOURCE_VERSION,
+                "dates": {"2026-09-02": 3, "2026-09-03": 2},
+            }
+        }
+        session.flush()
+        report = {
+            "tables": [{"source": "Salidas", "last_valid_date": "2026-09-03"}],
+            "warnings": [],
+        }
+        engine = session.get_bind()
+        event.listen(engine, "before_cursor_execute", observe)
+        try:
+            excel_imports._compare_source_dates(session, base, report)
+        finally:
+            event.remove(engine, "before_cursor_execute", observe)
+
+        assert report["tables"][0]["previous_last_valid_date"] == "2026-09-03"
+        assert report["warnings"] == []
+        assert len(statements) == 1 and "import_odometer_readings" in statements[0]
 
 
 @pytest.mark.parametrize("warning", [False, True])

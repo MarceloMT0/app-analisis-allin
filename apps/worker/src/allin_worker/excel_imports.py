@@ -6,6 +6,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
 
+from allin_core import parse_excel_date
+from allin_core.source_fingerprints import VERSION as SOURCE_VERSION
 from allin_imports import build_batch_manifest, load_and_verify_batch_manifest
 from allin_imports.prepared_rows import VERSION as READER_VERSION
 from allin_imports.source_specs import PREVENTIVOS_SOURCE_SPECS
@@ -18,7 +20,7 @@ from allin_persistence import (
     ImportedSourceRow,
 )
 from allin_persistence.publications import latest_batch_statement
-from sqlalchemy import func, select, update
+from sqlalchemy import Integer, case, cast, func, select, update
 
 from allin_worker.calculate_preventivos import calculate_preventivos, worker_resources
 from allin_worker.import_batch import import_batch
@@ -128,6 +130,40 @@ def _inspect_review(folder, selected_files, manifest, previous_manifest, counts,
     return report
 
 
+def _legacy_sales_days(session, batch_id):
+    payload = ImportedSourceRow.payload
+    day = payload["Fecha Movimiento"]
+    if session.get_bind().dialect.name == "sqlite":
+        kind = func.json_type(payload, '$."Fecha Movimiento"')
+        text, number = kind == "text", kind.in_(("integer", "real"))
+        serial = cast(day.as_float(), Integer)
+    else:
+        kind = func.jsonb_typeof(day)
+        text, number = kind == "string", kind == "number"
+        serial = func.trunc(day.as_float())
+    # Match the date parser's text prefix and truncate serials before transferring distinct days.
+    statement = (
+        select(case((text, func.substr(day.as_string(), 1, 10))), case((number, serial)))
+        .where(ImportedSourceRow.batch_id == batch_id, ImportedSourceRow.source_alias == "Salidas")
+        .distinct()
+        .execution_options(yield_per=1000)
+    )
+    return session.execute(statement)
+
+
+def _previous_sales_date(session, base):
+    evidence = base.manifest.get("erp_sources")
+    if isinstance(evidence, dict) and evidence.get("source_version") == SOURCE_VERSION:
+        dates = evidence.get("dates")
+        if isinstance(dates, dict):
+            return max(dates, default=None)
+    parsed = (
+        parse_excel_date(text if text is not None else serial)
+        for text, serial in _legacy_sales_days(session, base.id)
+    )
+    return max((day.isoformat() for day in parsed if day is not None), default=None)
+
+
 def _compare_source_dates(session, base, report):
     if base is None:
         return
@@ -136,14 +172,9 @@ def _compare_source_dates(session, base, report):
             ImportedOdometerReading.batch_id == base.id
         )
     )
-    old_salidas = session.scalar(
-        select(func.max(ImportedSourceRow.payload["Fecha Movimiento"].as_string())).where(
-            ImportedSourceRow.batch_id == base.id, ImportedSourceRow.source_alias == "Salidas"
-        )
-    )
     old_dates = {
         "Kilometraje": str(old_km) if old_km else None,
-        "Salidas": old_salidas[:10] if old_salidas else None,
+        "Salidas": _previous_sales_date(session, base),
     }
     for table in report["tables"]:
         before = old_dates.get(table["source"])

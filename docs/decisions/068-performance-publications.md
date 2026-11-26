@@ -317,6 +317,12 @@ reutilizando productos con entradas verificables. La auditoría de referencia es
   Si el preparado falla, se relee el Excel verificado. Si cambió el Excel, hace falta
   una revisión nueva. Una fuente idéntica con lector compatible copia sus filas crudas
   y normalizadas al nuevo lote y aprovecha el informe anterior compatible.
+  Para comparar la fecha anterior de Salidas, la revisión usa los días de la
+  evidencia ERP publicada cuando coincide la versión de origen. En un ensayo de
+  8.192 filas sintéticas con fechas de texto y seriales, SQLite y PostgreSQL 17
+  recuperaron la fecha correcta. La ruta heredada mantuvo dos SELECT para KM y
+  Salidas y devolvió tres candidatos de fecha de Salidas. Con la evidencia ERP,
+  quedó un SELECT de KM y la comparación obtuvo la misma fecha.
   Los Excel de Salidas y KM siguen siendo instantáneas completas. Las huellas conservan
   multiplicidad y fila de origen. El resumen ERP copia los códigos verificados y
   recompone los afectados con las filas del lote nuevo, incluida la primera descripción
