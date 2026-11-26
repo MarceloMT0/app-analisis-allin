@@ -281,10 +281,16 @@ test('secondary reader retries independently, preserves zero/null, supports mobi
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('0 GLN');
   await expect(dialog).toContainText('0 km');
-  const href = await dialog
-    .getByRole('link', { name: 'Abrir componente', exact: false })
-    .getAttribute('href');
-  expect(href).toContain('outputsReturn=');
+  const trail = new URL(page.url());
+  const actions = dialog.locator('div.data-output-detail-actions');
+  const bus = actions.getByRole('link', { name: 'Abrir ficha del bus', exact: true });
+  const component = actions.getByRole('link', { name: 'Abrir componente', exact: true });
+  await expect(bus).toHaveClass('button secondary');
+  await expect(component).toHaveClass('text-button');
+  for (const link of [bus, component]) {
+    const href = new URL((await link.getAttribute('href'))!, trail);
+    expect(href.searchParams.get('outputsReturn')).toBe(trail.pathname + trail.search);
+  }
   for (const width of [1440, 1024, 390, 320]) {
     await page.setViewportSize({ width, height: 1000 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
@@ -340,6 +346,7 @@ test('movement details keep zero readings and their attributed source without ca
   await expect(detail.getByText('Sin unidad', { exact: true })).toBeVisible();
   await expect(detail.getByText('Sin OT', { exact: true })).toBeVisible();
   await expect(detail.getByText('Sin clasificar', { exact: true })).toBeVisible();
+  await expect(detail.locator('div.data-output-detail-actions')).toHaveCount(1);
   await expect(detail.getByRole('link')).toHaveCount(0);
   await detail.getByText('Detalle de sedes de la salida', { exact: true }).click();
   await expect(detail.getByText('Filas de origen: 42', { exact: true })).toBeVisible();

@@ -308,6 +308,16 @@ test('case-specific evidence, zero/null, isolated retry, safe return and mobile 
   await expect(dialog).toContainText('Líquido sobre lo habitual');
   await expect(dialog.locator('.repetitions-hero')).toContainText('0 GLN');
   await expect(dialog.locator('.repetitions-event-context').first()).toContainText('0 km');
+  const trail = new URL(page.url());
+  const actions = dialog.locator('footer.repetitions-actions');
+  const bus = actions.getByRole('link', { name: 'Abrir ficha del bus', exact: true });
+  const component = actions.getByRole('link', { name: 'Configurar componente', exact: true });
+  await expect(bus).toHaveClass('button secondary');
+  await expect(component).toHaveClass('text-button');
+  for (const link of [bus, component]) {
+    const href = new URL((await link.getAttribute('href'))!, trail);
+    expect(href.searchParams.get('repeatedReturn')).toBe(trail.pathname + trail.search);
+  }
   await dialog.getByText('Referencia del caso', { exact: true }).click();
   await expect(dialog).toContainText('Mediana de flota');
   for (const width of [1440, 1024, 390, 320]) {

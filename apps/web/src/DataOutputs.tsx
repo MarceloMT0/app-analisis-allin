@@ -25,7 +25,6 @@ import {
   outputQueryError,
   outputReaderRequest,
   readOutputFilters,
-  relatedOutputLocations,
   type OutputFilterValues,
 } from './dataOutputsRead';
 import './styles/data-outputs.css';
@@ -101,28 +100,6 @@ function OutputSiteSources({ row }: { row: AnalysisOutput }) {
   );
 }
 
-function OutputDetailLinks({
-  row,
-  calculation,
-  returnTo,
-}: {
-  row: AnalysisOutput;
-  calculation: string;
-  returnTo: string;
-}) {
-  const links = relatedOutputLocations(
-    { padron: row.padron || null, component: row.component || null, system: row.system },
-    calculation,
-    'outputsReturn',
-    returnTo,
-  );
-  return (
-    <div className="data-output-detail-actions">
-      <OutputEntityLinks links={links} componentAction="Abrir componente" />
-    </div>
-  );
-}
-
 function OutputDetail({
   id,
   calculation,
@@ -172,7 +149,7 @@ function OutputDetail({
             <OutputProduct row={row} />
             <OutputFacts row={row} />
             <OutputSiteSources row={row} />
-            <OutputDetailLinks row={row} calculation={calculation} returnTo={returnTo} />
+            <OutputEntityLinks entity={row} calculation={calculation} returnTo={returnTo} />
           </>
         )}
       </div>

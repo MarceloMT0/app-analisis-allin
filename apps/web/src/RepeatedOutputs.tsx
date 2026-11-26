@@ -27,7 +27,6 @@ import {
   outputPageSize,
   outputQueryError,
   readOutputScope,
-  relatedOutputLocations,
   type OutputScopeKeys,
 } from './dataOutputsRead';
 import { nonnegativePageOffset } from './pageOffset';
@@ -338,27 +337,6 @@ function CaseReference({ item }: { item: RepeatedOutputCase }) {
   );
 }
 
-function CaseDetailLinks({
-  item,
-  calculation,
-  returnTo,
-}: {
-  item: RepeatedOutputCase;
-  calculation: string;
-  returnTo: string;
-}) {
-  const links = relatedOutputLocations(
-    { padron: item.padron, component: item.component || '', system: item.system },
-    calculation,
-    'repeatedReturn',
-    returnTo,
-  );
-  return (
-    <footer className="repetitions-actions">
-      <OutputEntityLinks links={links} componentAction="Configurar componente" />
-    </footer>
-  );
-}
 function CaseDetail({
   id,
   calculation,
@@ -430,7 +408,12 @@ function CaseDetail({
             <CaseIssues item={item} />
             <CaseEvidence item={item} eventsOffset={eventsOffset} paginate={paginate} />
             <CaseReference item={item} />
-            <CaseDetailLinks item={item} calculation={calculation} returnTo={returnTo} />
+            <OutputEntityLinks
+              variant="repetition"
+              entity={item}
+              calculation={calculation}
+              returnTo={returnTo}
+            />
           </>
         )}
       </div>
