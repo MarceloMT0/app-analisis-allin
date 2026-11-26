@@ -5,6 +5,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+from allin_core import IndependentComponentPolicy
 from allin_core import erp_events as erp
 from allin_core.component_progress import build_component_context
 from allin_core.historical_life import build_historical_life, historical_minimum_intervals
@@ -106,6 +107,39 @@ def test_rounded_zero_distance_does_not_count_as_a_liquid_interval():
     assert intervals[0].issue == "Kilometraje sin avance o con retroceso."
     assert intervals[1].valid and intervals[1].distance_km == 0.5
     assert summary(snapshots)["valid_intervals"] == 1
+
+
+def test_positive_subkilometer_anchors_form_a_valid_historical_interval():
+    events = [event("2026-01-01", 0.25), event("2026-01-02", 0.75)]
+    fleet = {"500": ["500", "", "", "FAMILIA A"]}
+    intervals, snapshots = build_historical_life(context(events), fleet, [])
+    (interval,) = intervals
+    assert interval.valid and interval.distance_km == 0.5
+    assert summary(snapshots)["valid_intervals"] == 1
+
+
+@pytest.mark.parametrize(
+    "planned, independent, expected",
+    [(None, None, None), (None, 180000, 180000), (40000, 180000, 40000)],
+)
+def test_historical_reference_resolves_plan_before_independent_control(
+    planned, independent, expected
+):
+    events = [event("2026-01-01", 1000), event("2026-02-01", 2000)]
+    fleet = {"500": ["500", "", "", "FAMILIA A"]}
+    ctx = replace(
+        context(events),
+        exact_frequency={("FAMILIA A", "ALT.N"): planned} if planned is not None else {},
+        independent_policies=(
+            {"ALTERNADOR": IndependentComponentPolicy("ALTERNADOR", independent)}
+            if independent is not None
+            else {}
+        ),
+    )
+    _, snapshots = build_historical_life(ctx, fleet, [])
+    row = summary(snapshots, code="ALT.N")
+    assert (row["frequency_min_km"], row["frequency_max_km"]) == (expected, expected)
+    assert row["missing_references"] == int(expected is None)
 
 
 def test_exact_code_reference_keeps_an_explicitly_unresolved_vehicle_frequency():
@@ -479,6 +513,36 @@ def test_quantity_sample_minimum_and_missing_unit_do_not_remove_life_intervals()
     assert row["quantity_missing_intervals"] == 1
     assert row["quantity_rates"][0]["intervals"] == 3
     assert row["quantity_rates"][0]["rate_per_15000_km"] is None
+
+
+@pytest.mark.parametrize(
+    "quantity, unit, issue",
+    [
+        (0, "L", ""),
+        (-1, "L", ""),
+        (float("nan"), "L", ""),
+        (float("inf"), "L", ""),
+        (3, "", ""),
+        (3, "L", "Anulación sin unidad"),
+    ],
+)
+def test_unusable_start_quantity_does_not_claim_liquid_consumption(quantity, unit, issue):
+    fleet = {"500": ["500", "", "", "FAMILIA A"]}
+    events = [event("2026-01-01", 1000), event("2026-02-01", 2000)]
+    ctx = replace(
+        context(events),
+        output_interval_quantities={
+            ("500", events[0][0], events[0][1], "ALTERNADOR", "ELECTRICO"): [
+                {"unit": unit, "quantity": quantity, "issue": issue}
+            ],
+        },
+    )
+    policy = OutputQuotaPolicy("ALTERNADOR", "FAMILIA A", "liquid", "L", 0, 15000)
+    _, snapshots = build_historical_life(ctx, fleet, [policy], minimum_intervals=1)
+    row = summary(snapshots)
+    assert row["valid_intervals"] == 1
+    assert row["quantity_missing_intervals"] == 1
+    assert row["quantity_rates"] == []
 
 
 def test_liquid_quantity_cancellations_do_not_cross_units_or_duplicate_master_targets():
