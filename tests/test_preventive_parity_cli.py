@@ -347,19 +347,109 @@ def test_progress_parity_checks_published_distance_and_percentage(monkeypatch):
 
     progress = {
         "frequency_km": 1000,
-        "distance_km": 500.125,
-        "percent": 50.0,
+        "distance_km": 503.125,
+        "percent": 50.3,
         "evidence": {"odometer_km": 250.0},
         "over_plan": False,
     }
     totals = Counter()
-    command._check_progress({"progress": progress}, 1000, 750.125, totals)
+    command._check_progress({"progress": progress}, 1000, 753.125, totals)
     assert totals == {"parts": 1, "calculable": 1, "over_plan": 0}
 
     progress["percent"] = 49.9
     with pytest.raises(AssertionError):
-        command._check_progress({"progress": progress}, 1000, 750.125, Counter())
+        command._check_progress({"progress": progress}, 1000, 753.125, Counter())
+    progress.update(percent=0, distance_km=0.001)
+    command._check_progress({"progress": progress}, 1000, 250.0, Counter())
     progress.update(percent=None, frequency_km=None)
     empty = Counter()
     command._check_progress({"progress": progress}, 0, 0, empty)
     assert empty == {"parts": 1, "not_calculable": 1, "over_plan": 0}
+
+
+def test_progress_parity_bounds_erp_movements_and_skips_unused_fact_rows(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import check_component_progress_parity as command
+
+    cutoff = date(2026, 11, 3)
+    sales = [
+        SimpleNamespace(values={"Fecha Movimiento": value, "reference": identity})
+        for value, identity in ((cutoff, 1), (date(2026, 11, 4), 2), ("sin fecha", 3))
+    ]
+    selected, facts = [], []
+
+    def reconcile(rows, fleet):
+        selected.append([row["reference"] for row in rows])
+        return [], []
+
+    def events(sources, fleet, km, net, audit, include_fact_rows):
+        facts.append(include_fact_rows)
+        return [], [], []
+
+    reference = SimpleNamespace(
+        salidas_netas_por_anulacion=reconcile,
+        build_salidas_eventos=events,
+        build_family_component_frequency_lookup=command.erp.build_family_component_frequency_lookup,
+        build_last_change_index=command.erp.build_last_change_index,
+    )
+    monkeypatch.setattr(command.erp, "salidas_netas_por_anulacion", reconcile)
+    monkeypatch.setattr(command.erp, "build_salidas_eventos", events)
+    sources = {"PlanComponentes": [], "Maestro": []}
+    report, _ = command._verify_erp(sources, sales, {}, {}, cutoff, reference)
+    assert selected == [[1], [1]]
+    assert facts == [False, False]
+    assert report["approved_condition_differences"] == 0
+
+
+def test_progress_parity_tracks_matching_packages_and_uses_the_plan_frequency(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import check_component_progress_parity as command
+
+    cutoff = date(2026, 11, 3)
+    published = {
+        "status": "no_family_plan",
+        "changes": [
+            {
+                "code": "X.N",
+                "component": "FILTRO",
+                "progress": {"frequency_km": None, "percent": None, "over_plan": False},
+            }
+        ],
+        "pending": [],
+        "inspection_groups": [],
+        "cutoff_date": cutoff.isoformat(),
+        "cutoff_odometer_km": 100,
+        "last_reading_date": cutoff.isoformat(),
+        "progress_version": "test",
+    }
+    seen = []
+
+    def enrich(package, padron, context):
+        seen.append((package["status"], padron))
+        return published
+
+    def resolve(family, code, component, fallback, *frequencies):
+        assert (family, code, component, fallback, frequencies) == (
+            "F",
+            "X.N",
+            "FILTRO",
+            0,
+            ({}, {}),
+        )
+        return fallback, "QA"
+
+    monkeypatch.setattr(command, "enrich_package", enrich)
+    reference = SimpleNamespace(
+        build_km_lookup=command.erp.build_km_lookup,
+        km_at_date_fast=command.erp.km_at_date_fast,
+        resolve_component_frequency=resolve,
+    )
+    status = SimpleNamespace(
+        padron="815", family="F", next_maintenance_type="MP1", next_maintenance_package=published
+    )
+    counts = command._verify_packages([status], {}, None, reference, ({}, {}), {}, cutoff)
+    assert seen == [("no_family_plan", "815")]
+    assert counts["persisted_packages_checked"] == counts["not_calculable"] == 1
+    assert not command._compare_persisted_package({}, published)
+    with pytest.raises(AssertionError, match="cutoff_odometer_km"):
+        command._compare_persisted_package(published, {**published, "cutoff_odometer_km": 101})
