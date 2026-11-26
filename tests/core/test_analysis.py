@@ -211,3 +211,44 @@ def test_analysis_keeps_optional_amounts_unknown_when_float_conversion_overflows
     assert rows[0].frequency_km is None
     assert rows[0].reference_price is None
     assert rows[0].estimated_cost is None
+
+
+@pytest.mark.parametrize(("frequency", "expected_frequency"), [(0, None), (1, 1.0)])
+def test_analysis_keeps_frequency_and_units_with_grouped_source_rows(frequency, expected_frequency):
+    day = date(2026, 9, 1)
+    master = source(
+        3,
+        **{
+            "Codigo Producto": "A.N",
+            "Frecuencia Km": frequency,
+            "Precio Referencial": "12.5",
+            "Moneda": "PEN",
+        },
+    )
+    movement = {
+        "Fecha Movimiento": day,
+        "Orden Mantenimiento": "OT-1",
+        "Padron": "500",
+        "Codigo Producto": "A.N",
+        "Descripcion": "ACEITE",
+    }
+    sales = [
+        source(4, **movement, Cantidad=2, Unidad="gl", Sede="Berlín"),
+        source(5, **movement, Cantidad=3, Unidad="UN", Sede="Cogorno", **{"Unidad Medida": "GL"}),
+        source(6, Cantidad=100, **{**movement, "Fecha Movimiento": "fecha inválida"}),
+    ]
+
+    (row,) = build_analysis_movements(
+        [], [master], sales, {"500": ["500", "", "OPERATIVO"]}, {}, day
+    )
+
+    assert row.family == ""
+    assert row.frequency_km == expected_frequency
+    assert (row.unit, row.movement_count, row.quantity) == ("GL", 2, 5)
+    assert (row.reference_price, row.currency, row.estimated_cost) == (12.5, "PEN", 62.5)
+    assert [
+        (site["site"], site["movement_count"], site["source_rows"]) for site in row.site_slices
+    ] == [
+        ("BERLIN", 1, [{"row": 4, "site_raw": "Berlín"}]),
+        ("COGORNO", 1, [{"row": 5, "site_raw": "Cogorno"}]),
+    ]
