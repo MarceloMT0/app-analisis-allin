@@ -15,7 +15,8 @@ from sqlalchemy import insert, select
 
 def review_stock(session, job, folder):
     path = folder / "stock.xlsx"
-    if sha256(path) != job.uploaded_files["stock.xlsx"]["sha256"]:
+    uploaded_sha = job.uploaded_files["stock.xlsx"]["sha256"]
+    if sha256(path) != uploaded_sha:
         raise ValueError("El archivo cambió después de cargarlo.")
     validate_archive(path)
     metadata = StockUploadMetadata.model_validate(job.report["stock_metadata"])
@@ -32,6 +33,8 @@ def review_stock(session, job, folder):
             "Reporte parcial: no permite confirmar disponibilidad completa "
             "ni interpretar ausencias como cero."
         )
+    if sha256(path) != uploaded_sha:
+        raise ValueError("El archivo cambió durante la revisión.")
     job.report = {
         "stock_metadata": metadata.model_dump(mode="json"),
         "row_count": len(rows),
@@ -39,7 +42,7 @@ def review_stock(session, job, folder):
         "units": sorted({p["source_unit"] for p in positions}),
         "warnings": warnings,
         "errors": [],
-        "sha256": sha256(path),
+        "sha256": uploaded_sha,
     }
     job.status = "ready"
 
