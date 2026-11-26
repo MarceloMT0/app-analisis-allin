@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test';
+import { cardVisualType, parseCardFilters, unavailableDomain } from '../src/analysisCardCatalog';
+import { transferFilters } from '../src/analysisContainers';
 import { initial } from '../src/analysisDashboardLayout';
 import {
   activeDashboardFilters,
@@ -76,10 +78,75 @@ test('local filter edits reset only extended pages, and card replacement does no
 test('the active filter count distinguishes one selected value from empty fields', () => {
   expect(activeDashboardFilters((id) => (id === 'outputs' ? { system: '' } : {}))).toBe(0);
   expect(activeDashboardFilters((id) => (id === 'outputs' ? { system: undefined } : {}))).toBe(0);
+  expect(activeDashboardFilters((id) => (id === 'repeated' ? { caseTypes: [] } : {}))).toBe(0);
   expect(activeDashboardFilters((id) => (id === 'outputs' ? { system: 'MOTOR' } : {}))).toBe(1);
   expect(
     activeDashboardFilters((id) => (id === 'repeated' ? { caseTypes: ['REPEATED'] } : {})),
   ).toBe(1);
+});
+
+test('a saved Panel URL selects only a known curated view and keeps its scope', () => {
+  const bookmark = (view: string) =>
+    readDashboardBookmark(
+      new URLSearchParams(
+        `dashboardView=${view}&analysisCalculation=publicada&site=S1&site=__none__`,
+      ),
+    );
+  expect(bookmark('fleet').preset?.title).toBe('Flota y componentes');
+  expect(bookmark('fleet').viewId).toBe('fleet');
+  for (const view of ['', 'retirada', 'constructor']) {
+    expect(bookmark(view)).toMatchObject({
+      viewId: null,
+      preset: null,
+      calculation: 'publicada',
+      site: ['S1', '__none__'],
+    });
+  }
+});
+
+test('a new card fits below the existing layout and starts with no stale local filter', () => {
+  const output = initial[0];
+  const cost = { ...initial[1], y: 3, h: 8 };
+  const current = { outputs: { condition: 'NUEVO' }, latest: { system: 'ANTERIOR' } };
+  const added = dashboardContainerChange([cost, output], current, {}, null, 'latest', false);
+  expect(added.next).toEqual([cost, output, { id: 'latest', x: 0, y: 11, w: 4, h: 2 }]);
+  expect(added.updated).toEqual({ outputs: { condition: 'NUEVO' } });
+  expect(dashboardContainerChange([], {}, {}, null, 'latest', false).next).toEqual([
+    { id: 'latest', x: 0, y: 0, w: 4, h: 2 },
+  ]);
+});
+
+test('the Panel catalog distinguishes chart families and cards awaiting publication', () => {
+  expect(cardVisualType('evolution')).toBe('Gráficos de columnas y líneas');
+  expect(cardVisualType('components')).toBe('Gráficos de barras');
+  expect(cardVisualType('preventive')).toBe('Gráficos de barras');
+  expect(cardVisualType('cost')).toBe('Indicadores');
+  expect(cardVisualType('doc_06_identity')).toBe('Tablas');
+  expect(unavailableDomain('doc_09_states')).toBe(true);
+  expect(unavailableDomain('doc_05_overdue_component_component')).toBe(false);
+  expect(unavailableDomain('cost')).toBe(false);
+});
+
+test('card filters keep period, maintenance and unit scopes tied to the selected reader', () => {
+  const componentScope = '["FILTRO",""]';
+  expect(localDashboardFilter('doc_01_quantity', {}, componentScope)).toEqual({ componentScope });
+  expect(localDashboardFilter('doc_13_buses', {}, componentScope)).toEqual({});
+  const maintenance = { doc_07_vehicles: { maintenance: 'MP1' } };
+  expect(parseCardFilters(JSON.stringify(maintenance))).toEqual(maintenance);
+  expect(() => parseCardFilters('{"attention":{"maintenance":"MP1"}}')).toThrow('MP inválido');
+  expect(() => parseCardFilters('{"doc_13_buses":{"maintenance":"MP1"}}')).toThrow('MP inválido');
+
+  expect(
+    transferFilters('doc_07_states_family', 'doc_05_overdue_component_component', { top: 10 }),
+  ).toEqual({ filter: { top: 10, offset: 0 }, removed: [], kept: ['Top N'] });
+  expect(transferFilters('doc_13_buses', 'doc_13_product', { unit: 'UN' }).removed).toEqual([
+    'Unidad',
+  ]);
+  expect(transferFilters('doc_13_buses', 'demand', { unit: 'UN' }).removed).toEqual(['Unidad']);
+  expect(transferFilters('doc_13_product', 'doc_13_associations', { unit: 'UN' }).filter).toEqual({
+    unit: 'UN',
+    offset: 0,
+  });
 });
 
 test('legacy readers keep exact empty fields and monthly links clip the active period', () => {
