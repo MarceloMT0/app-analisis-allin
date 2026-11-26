@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from threading import Event, Lock
+from types import SimpleNamespace
 from uuid import uuid4
 
 from allin_api.routes import components
@@ -342,6 +343,23 @@ def test_grouped_catalog_detail_uses_current_frequencies_and_active_policy_scope
     assert rows["VIGENTE"]["conflicting"] is False
     assert rows["VIGENTE"]["frequency_km"] == 22000
     assert rows["VIGENTE"]["override_version"] == 1
+
+
+def test_grouped_catalog_frequency_comparison_uses_present_change_values_only(db):
+    factory, _, _ = db
+    family = "MISMA FAMILIA"
+    group = SimpleNamespace(families=[family])
+    usages = [
+        SimpleNamespace(family=family, activity_types=[kind], frequency_km=frequency)
+        for kind, frequency in [("CAMBIO", 15000), ("CAMBIO", None), ("INSPECCION", 18000)]
+    ]
+    items = [SimpleNamespace(plan_usages=usages)]
+    with factory() as session:
+        rows = components._controlled_frequency_rows(session, "ACEITE MOTOR", group, items)
+        assert rows[0].conflicting is False
+        usages.append(SimpleNamespace(family=family, activity_types=["CAMBIO"], frequency_km=16000))
+        rows = components._controlled_frequency_rows(session, "ACEITE MOTOR", group, items)
+        assert rows[0].conflicting is True
 
 
 def test_grouped_catalog_shares_one_build_with_a_waiting_reader(db, monkeypatch):
