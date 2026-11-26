@@ -135,6 +135,52 @@ def test_ordinary_day_boundary_and_life_severity_boundaries() -> None:
     assert "D" not in repeated
 
 
+@pytest.mark.parametrize(
+    ("start", "end", "frequency", "distance", "life", "severity"),
+    [
+        (0.5, 0.5, 0.5, 0, 0, "critical"),
+        (0.5, 0.75, 0.5, 0.25, 50, "medium"),
+        (1, 21, 100, 20, 20, "high"),
+        (0, 1, 10_000, None, None, "review"),
+        (1, 0, 10_000, None, None, "review"),
+        (2, 1, 10_000, None, None, "review"),
+        (1, 2, 0, 1, None, "review"),
+        (1, 2, -1, 1, None, "review"),
+        (1, 2, None, 1, None, "review"),
+    ],
+)
+def test_ordinary_same_day_outputs_keep_exact_distance_frequency_and_severity(
+    start, end, frequency, distance, life, severity
+):
+    rows = [
+        movement(0, odometer=end, work_order="OT-B", quantity=3),
+        movement(0, odometer=start, work_order="OT-A", frequency=frequency, quantity=2),
+    ]
+    (case,) = build_repeated_output_cases(rows, normal_window_days=0)
+    assert [event.work_order for event in case.events] == ["OT-A", "OT-B"]
+    assert case.days_between == 0
+    assert (case.km_between, case.life_percent, case.severity) == (distance, life, severity)
+    assert case.frequency_km == (frequency if frequency and frequency > 0 else None)
+    assert (case.unit, case.quantity_total) == ("UN", 5)
+
+
+@pytest.mark.parametrize(("unit", "second_unit"), [("UN", "PZA"), ("", ""), ("UN", "")])
+def test_ordinary_never_adds_quantities_with_incompatible_or_missing_units(unit, second_unit):
+    (case,) = build_repeated_output_cases(
+        [movement(0, unit=unit, quantity=2), movement(1, unit=second_unit, quantity=3)]
+    )
+    assert case.quantity_total is None and case.unit == ""
+    assert [event.unit for event in case.events] == [unit, second_unit]
+
+
+def test_policy_effective_limit_preserves_capacity_and_applies_configured_tolerance():
+    installed = replace(policy("installed_units"), tolerance_percent=20)
+    liquid_with_base = replace(policy("liquid"), quota_quantity=5)
+    assert installed.effective_limit == 4
+    assert liquid_with_base.effective_limit == 6
+    assert policy("liquid").effective_limit is None
+
+
 def test_installed_units_use_capacity_and_report_close_output_without_ordinary_rule() -> None:
     moves = [
         movement(0, component="RESORTE", quantity=2, odometer=1_000),
@@ -148,6 +194,46 @@ def test_installed_units_use_capacity_and_report_close_output_without_ordinary_r
     quota = next(case for case in cases if case.case_type == "QUOTA_EXCEEDED")
     assert quota.effective_limit == 4
     assert quota.quantity_total == 5
+    assert (quota.tolerance_percent, quota.excess_quantity, quota.usage_percent) == (0, 1, 125)
+
+
+@pytest.mark.parametrize(
+    ("elapsed", "odometer", "expected_distance"),
+    [(20, 100, 0), (20, 101, 1), (21, 101, None), (19, 99, None)],
+)
+def test_installed_units_includes_twentieth_day_and_requires_nondecreasing_distance(
+    elapsed, odometer, expected_distance
+):
+    rows = [
+        movement(0, component="RESORTE", code="A.N", odometer=100, quantity=2),
+        movement(elapsed, component="RESORTE", code="B.N", odometer=odometer),
+    ]
+    cases = build_repeated_output_cases(rows, [policy("installed_units")])
+    if expected_distance is None:
+        assert cases == []
+        return
+    (case,) = cases
+    assert case.case_type == "CLOSE_OUTPUT"
+    assert (case.days_between, case.km_between) == (20, expected_distance)
+    assert (case.quantity_total, case.codes, case.tolerance_percent) == (3, ("A.N", "B.N"), 0)
+
+
+@pytest.mark.parametrize(
+    ("odometer", "window", "reason"),
+    [
+        (0, 10_000, "MISSING_ODOMETER"),
+        (0.5, 0, "MISSING_ODOMETER"),
+        (0.5, 0.5, "INSTALLED_UNIT_QUOTA_EXCEEDED"),
+    ],
+)
+def test_installed_units_records_invalid_distance_without_rejecting_positive_fractions(
+    odometer, window, reason
+):
+    configuration = replace(policy("installed_units"), window_km=window)
+    row = movement(0, component="RESORTE", quantity=5, frequency=None, odometer=odometer)
+    (case,) = build_repeated_output_cases([row], [configuration])
+    assert case.reason_code == reason
+    assert case.event_count == 1 and case.events[0].odometer_km == odometer
 
 
 def test_installed_unit_window_excludes_threshold_and_later_work_orders():
@@ -188,6 +274,7 @@ def test_installed_units_keep_only_relevant_unit_and_odometer_quality_evidence()
         "OT-0",
         "OT-1",
     ]
+    assert by_reason["QUOTA_NOT_EVALUABLE"].tolerance_percent == 0
     quota = by_reason["INSTALLED_UNIT_QUOTA_EXCEEDED"]
     assert quota.incomplete
     assert quota.quantity_total == 5
@@ -240,6 +327,8 @@ def test_liquid_uses_ten_other_buses_and_one_case_per_alerted_ot() -> None:
     assert all(case.median_scope == "family" for case in alerts)
     assert all(case.median_sample_count == 10 for case in alerts)
     assert alerts[0].effective_limit == 6
+    assert alerts[0].excess_quantity == 1
+    assert alerts[0].usage_percent == pytest.approx(7 / 6 * 100)
 
 
 def test_liquid_falls_back_to_fleet_and_excludes_current_bus() -> None:
@@ -292,6 +381,40 @@ def test_general_liquid_policy_converts_volume_and_preserves_original_evidence()
     assert not any(
         case.case_type == "LIQUID_OVERUSE" for case in build_repeated_output_cases(rows, [legacy])
     )
+    liters = replace(current, unit="L")
+    alert = next(
+        case
+        for case in build_repeated_output_cases(rows, [liters])
+        if case.padron == "564" and case.case_type == "LIQUID_OVERUSE"
+    )
+    assert alert.unit == "L"
+    assert alert.median_quantity == pytest.approx(3.785411784)
+    assert alert.quantity_total == pytest.approx(7.570823568)
+
+
+@pytest.mark.parametrize(
+    ("peer_km", "reason", "sample"),
+    [
+        (None, "LIQUID_HISTORY_INSUFFICIENT", 0),
+        (0, "LIQUID_HISTORY_INSUFFICIENT", 0),
+        (0.5, "LIQUID_ABOVE_FAMILY_MEDIAN", 3),
+    ],
+)
+def test_liquid_reference_excludes_missing_or_zero_km_and_accepts_positive_fractions(
+    peer_km, reason, sample
+):
+    base = [
+        movement(
+            -1, padron=f"B{i}", component="ACEITE MOTOR", unit="GL", odometer=peer_km, quantity=5
+        )
+        for i in range(3)
+    ]
+    reading = movement(0, component="ACEITE MOTOR", unit="GL", odometer=1, quantity=7)
+    cases = build_repeated_output_cases(
+        [*base, reading], [replace(policy("liquid"), minimum_samples=3)]
+    )
+    (target,) = [case for case in cases if case.padron == "564"]
+    assert (target.reason_code, target.median_sample_count) == (reason, sample)
 
 
 def test_liquid_requires_distinct_other_buses_and_strict_km_window() -> None:
