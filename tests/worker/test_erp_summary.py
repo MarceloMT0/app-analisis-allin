@@ -1,15 +1,41 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import pytest
 from allin_core.source_fingerprints import SourceScopes
 from allin_persistence import Base, ImportBatch, ImportedSourceRow, build_session_factory
-from allin_persistence.erp_summary import prepare_erp
+from allin_persistence.erp_summary import evidence_for_codes, prepare_erp, raw_descriptions
 from allin_persistence.performance_models import (
     ErpCodeSummary,
     ErpDescriptionSummary,
     QueryPreparation,
 )
 from sqlalchemy import create_engine, event, insert, select
+
+
+def _import_sales(session, key, payloads):
+    batch = ImportBatch(
+        batch_key=key,
+        status="staged",
+        source_created_at=datetime.now(UTC),
+        source_path="synthetic",
+        manifest={},
+    )
+    session.add(batch)
+    session.flush()
+    index = SourceScopes("Salidas")
+    rows = []
+    for order, payload in enumerate(payloads, start=2):
+        index.add(order, payload)
+        rows.append(
+            dict(
+                batch_id=batch.id,
+                source_alias="Salidas",
+                source_row_number=order,
+                payload=payload,
+            )
+        )
+    session.execute(insert(ImportedSourceRow), rows)
+    return batch, index.manifest()["erp"]
 
 
 @pytest.mark.parametrize("has_review_index", [False, True])
@@ -20,34 +46,20 @@ def test_erp_summary_copies_large_unchanged_set_with_equal_evidence(has_review_i
     with factory() as session:
 
         def import_rows(key, description):
-            batch = ImportBatch(
-                batch_key=key,
-                status="staged",
-                source_created_at=datetime.now(UTC),
-                source_path="synthetic",
-                manifest={},
+            return _import_sales(
+                session,
+                key,
+                (
+                    {
+                        "Codigo Producto": f"QA-{code:04}",
+                        "Descripcion": description if code == 0 else f" Filtro  {code} ",
+                        "Fecha Movimiento": "2026-09-03",
+                        "Cantidad": 2,
+                        "Sede": "BERLIN",
+                    }
+                    for code in [*range(1002), 500]
+                ),
             )
-            session.add(batch)
-            session.flush()
-            index = SourceScopes("Salidas")
-            rows = []
-            for order, code in enumerate([*range(1002), 500], start=2):
-                payload = {
-                    "Codigo Producto": f"QA-{code:04}",
-                    "Descripcion": description if code == 0 else f" Filtro  {code} ",
-                    "Fecha Movimiento": "2026-09-03",
-                }
-                index.add(order, payload)
-                rows.append(
-                    dict(
-                        batch_id=batch.id,
-                        source_alias="Salidas",
-                        source_row_number=order,
-                        payload=payload,
-                    )
-                )
-            session.execute(insert(ImportedSourceRow), rows)
-            return batch, index.manifest()["erp"]
 
         base, _ = import_rows("base", "original")
         partial, index = import_rows("partial", "corregido")
@@ -86,3 +98,132 @@ def test_erp_summary_copies_large_unchanged_set_with_equal_evidence(has_review_i
         assert partial.manifest["erp_sources"] == full.manifest["erp_sources"]
         assert session.get(QueryPreparation, (partial.id, "erp")).row_count == 1002
         assert len(copies) == (2 if engine.dialect.name == "postgresql" else 4)
+
+
+def test_erp_reader_distinguishes_pending_evidence_and_prefers_dates_to_missing_cells():
+    engine = create_engine("sqlite://")
+    try:
+        Base.metadata.create_all(engine)
+        with build_session_factory(engine)() as session:
+            batch, _ = _import_sales(
+                session,
+                "descriptions",
+                [
+                    {"Codigo Producto": "A.N", "Descripcion": "A SIN FECHA"},
+                    {
+                        "Codigo Producto": "A.N",
+                        "Descripcion": "Z PRIMER DÍA",
+                        "Fecha Movimiento": "0001-01-01",
+                    },
+                    {"Codigo Producto": "", "Descripcion": "SIN CÓDIGO"},
+                    {"Codigo Producto": "B.N"},
+                ],
+            )
+            assert evidence_for_codes(session, batch.id, ["A.N"]) is None
+            assert raw_descriptions(session, batch.id, ["A.N"]) is None
+            session.add(
+                QueryPreparation(batch_id=batch.id, kind="erp", version="previous", row_count=0)
+            )
+            session.flush()
+            assert evidence_for_codes(session, batch.id, ["A.N"]) is None
+            assert raw_descriptions(session, batch.id, ["A.N"]) is None
+
+            assert prepare_erp(session, batch.id, record_sources=True)
+            assert evidence_for_codes(session, batch.id, ["A.N"]) == {
+                "A.N": [
+                    {
+                        "description": "Z PRIMER DÍA",
+                        "movement_count": 1,
+                        "last_movement_date": date.min,
+                    },
+                    {"description": "A SIN FECHA", "movement_count": 1, "last_movement_date": None},
+                ]
+            }
+            assert raw_descriptions(session, batch.id, ["A.N", "B.N"]) == {
+                "A.N": ["A SIN FECHA", "Z PRIMER DÍA"],
+                "B.N": [],
+            }
+            assert evidence_for_codes(session, batch.id, []) == {}
+            assert batch.manifest["erp_sources"]["dates"] == {"0001-01-01": 1}
+            assert session.get(QueryPreparation, (batch.id, "erp")).row_count == 2
+            assert not prepare_erp(session, batch.id)
+
+            summary_only, _ = _import_sales(
+                session, "summary-only", [{"Codigo Producto": "A.N", "Descripcion": "REAL"}]
+            )
+            session.add(
+                ImportedSourceRow(
+                    batch_id=summary_only.id,
+                    source_alias="Maestro",
+                    source_row_number=2,
+                    payload={"Codigo Producto": "A.N", "Descripcion": "OTRA FUENTE"},
+                )
+            )
+            assert prepare_erp(session, summary_only.id)
+            assert raw_descriptions(session, summary_only.id, ["A.N"]) == {"A.N": ["REAL"]}
+            assert "erp_sources" not in summary_only.manifest
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize("invalidated", [None, "version", "source_version"])
+def test_erp_summary_reads_only_changed_rows_at_the_half_batch_boundary(invalidated):
+    engine = create_engine("sqlite://")
+    try:
+        Base.metadata.create_all(engine)
+        with build_session_factory(engine)() as session:
+            original = [
+                {
+                    "Codigo Producto": code,
+                    "Descripcion": code,
+                    "Fecha Movimiento": "2026-09-03",
+                }
+                for code in ("A", "B", "C", "D")
+            ]
+            corrected = [
+                dict(
+                    row,
+                    Descripcion="Corregida"
+                    if row["Codigo Producto"] in {"B", "D"}
+                    else row["Descripcion"],
+                )
+                for row in original
+            ]
+            base, _ = _import_sales(session, "base-boundary", original)
+            partial, index = _import_sales(session, "partial-boundary", corrected)
+            complete, _ = _import_sales(session, "complete-boundary", corrected)
+            assert prepare_erp(session, base.id, record_sources=True)
+            if invalidated:
+                base.manifest = {
+                    **base.manifest,
+                    "erp_sources": {**base.manifest["erp_sources"], invalidated: "old"},
+                }
+
+            reads = []
+
+            def capture(conn, cursor, sql, parameters, context, many):
+                if sql.startswith(f"SELECT {ImportedSourceRow.__tablename__}.source_row_number"):
+                    reads.append(sql)
+
+            event.listen(engine, "before_cursor_execute", capture)
+            try:
+                assert prepare_erp(
+                    session, partial.id, base_id=base.id, record_sources=True, source=index
+                )
+            finally:
+                event.remove(engine, "before_cursor_execute", capture)
+            (read,) = reads
+            limited = "source_row_number IN" in read or "source_row_number = ANY" in read
+            assert limited is (invalidated is None)
+
+            assert prepare_erp(session, complete.id, record_sources=True)
+            codes = ["A", "B", "C", "D"]
+            assert evidence_for_codes(session, partial.id, codes) == evidence_for_codes(
+                session, complete.id, codes
+            )
+            assert raw_descriptions(session, partial.id, codes) == raw_descriptions(
+                session, complete.id, codes
+            )
+            assert partial.manifest["erp_sources"] == complete.manifest["erp_sources"]
+    finally:
+        engine.dispose()
