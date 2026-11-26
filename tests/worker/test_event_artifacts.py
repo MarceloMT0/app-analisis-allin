@@ -56,6 +56,17 @@ def test_event_block_codec_preserves_typed_keys_payloads_and_old_blocks():
     assert decode_event_block(json.loads(canonical(block))) == block
 
 
+def test_event_evidence_block_preserves_compact_utf8_and_rejects_nonfinite_values():
+    block = {"z": "Verificación", "a": [False, 0, None]}
+    expected = '{"event-evidence-v2":{"a":[false,0,null],"z":"Verificación"}}'.encode()
+    assert encode_event_block(block) == expected
+    assert decode_event_block(json.loads(expected)) == block
+    with pytest.raises(ValueError, match="Out of range float"):
+        encode_event_block({"quantity": float("nan")})
+    with pytest.raises(ValueError, match="Tipo inválido"):
+        decode_event_block({"event-evidence-v2": {"$": "unknown", "v": {}}})
+
+
 @pytest.fixture
 def event_context():
     cutoff = date(2026, 11, 18)
