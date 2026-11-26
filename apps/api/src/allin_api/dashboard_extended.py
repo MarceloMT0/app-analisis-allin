@@ -1,13 +1,13 @@
 """Read-only advanced dashboard endpoint over shared immutable fact products."""
 
-from datetime import date, timedelta
+from datetime import date
 from typing import Annotated
 from uuid import UUID
 
 from allin_contracts.analysis import AnalysisComponentScope
 from allin_contracts.dashboard import CATALOG, DashboardCardRead
 from allin_contracts.sites import SITE_SCOPES
-from allin_core.dashboard import MissingDashboardFacts, describe
+from allin_core.dashboard import MissingDashboardFacts, describe, previous_period_start
 from allin_persistence.performance_models import CalculationInputSnapshot
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import ValidationError
@@ -58,7 +58,7 @@ def _card_source_start(spec, date_from, date_to):
     if date_from is None:
         return None
     if spec.get("operation") in ("variation", "comparison") and date_to is not None:
-        return str(date_from - timedelta(days=(date_to - date_from).days + 1))
+        return str(previous_period_start(date_from, date_to))
     return str(date_from)
 
 

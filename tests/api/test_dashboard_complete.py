@@ -1,6 +1,7 @@
 from datetime import date
 from uuid import uuid4
 
+import pytest
 from allin_contracts.dashboard import CATALOG
 from allin_persistence import DerivedAnalysisMovement
 from allin_persistence.performance_models import CalculationProductReference
@@ -10,6 +11,56 @@ from test_compatibility_api import db as db
 from test_compatibility_api import request
 
 BASE = "/analisis/panel/elemento"
+
+
+@pytest.mark.parametrize(
+    ("dates", "begin", "end", "previous", "current"),
+    [
+        (tuple(date(1, 1, day) for day in range(1, 5)), "0001-01-01", "0001-01-03", 0, 3),
+        (tuple(date(1, 1, day) for day in range(1, 5)), "0001-01-02", "0001-01-03", 1, 2),
+        (
+            (
+                date(2026, 9, 28),
+                date(2026, 9, 29),
+                date(2026, 9, 30),
+                date(2026, 10, 1),
+                date(2026, 10, 2),
+                date(2026, 10, 3),
+            ),
+            "2026-10-01",
+            "2026-10-02",
+            2,
+            2,
+        ),
+    ],
+)
+def test_dashboard_comparison_fetches_only_representable_prior_dates(
+    db, dates, begin, end, previous, current
+):
+    factory, _, batch = db
+    identity = seed(factory, batch, len(dates))
+    with factory.begin() as session:
+        movements = session.scalars(
+            select(DerivedAnalysisMovement)
+            .where(DerivedAnalysisMovement.calculation_run_id == identity)
+            .order_by(DerivedAnalysisMovement.id)
+        )
+        for row, day in zip(movements, dates, strict=True):
+            row.movement_date = day
+
+    response = request(
+        "GET",
+        BASE,
+        params=dict(
+            calculation_id=str(identity), card="doc_01_comparison", date_from=begin, date_to=end
+        ),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["rows"] == [
+        {"label": "Anterior", "value": previous},
+        {"label": "Actual", "value": current},
+    ]
 
 
 def test_catalog_readers_are_bounded_read_only_and_explicit_about_missing_sources(db):

@@ -160,6 +160,19 @@ def test_previous_calendar_period_is_separate_and_zero_is_not_percent_base():
     assert empty["value"] is None
 
 
+@pytest.mark.parametrize(("begin", "previous"), [("0001-01-01", 0), ("0001-01-02", 1)])
+def test_calendar_comparison_keeps_only_representable_previous_dates(begin, previous):
+    card = CATALOG["doc_01_comparison"]
+    rows = [{"date": day} for day in ("0001-01-01", "0001-01-02", "0001-01-03")]
+
+    result = describe(card, rows, {}, date_from=begin, date_to="0001-01-03")
+
+    assert result["rows"] == [
+        {"label": "Anterior", "value": previous},
+        {"label": "Actual", "value": len(rows) - previous},
+    ]
+
+
 def test_every_declared_visual_accepts_empty_facts_without_fake_numbers():
     for card in CATALOG.values():
         try:

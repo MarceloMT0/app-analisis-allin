@@ -274,11 +274,17 @@ def _validate_selection(spec, rows, filters, op, field):
         )
 
 
+def previous_period_start(begin: date, end: date) -> date:
+    """Return the earliest representable day of the equally long prior period."""
+    days = (end - begin).days + 1
+    return date.fromordinal(max(date.min.toordinal(), begin.toordinal() - days))
+
+
 def _previous_period(rows, date_from, date_to):
     if not date_from or not date_to:
         raise MissingDashboardFacts("Selecciona un período con fechas para compararlo.")
     begin, end = date.fromisoformat(date_from), date.fromisoformat(date_to)
-    start = str(begin - timedelta(days=(end - begin).days + 1))
+    start = str(previous_period_start(begin, end))
     return [r for r in rows if start <= str(r.get("date", "")) < date_from]
 
 
