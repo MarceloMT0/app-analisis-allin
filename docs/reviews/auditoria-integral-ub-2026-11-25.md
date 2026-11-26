@@ -549,6 +549,20 @@ del contador de códigos pendientes. Capacidad descarta muestras dañadas,
 conserva el cero válido y elige el lote vigente con el mismo criterio
 que la API.
 
+En `e4e926f` pasaron las 1.833 pruebas instrumentadas de Python. Las
+3.957 funciones medidas quedaron por debajo de CRAP 10. El selector de
+casos del Panel propagó todas las sedes, conservó la selección al cambiar
+de página y distinguió un sistema vacío de un filtro ausente. El corte
+cerró las 86 funciones web identificadas en la ronda de cierre.
+
+El cruce por sitio y huella de archivo de `e4e926f` registró 13.946
+detecciones, 369 equivalencias demostradas y 22 sustituciones inválidas
+entre 14.804 candidatos. En la web se cerraron los 7.268 sitios, con
+6.998 detecciones, 248 equivalencias y las 22 sustituciones inválidas.
+Quedaban 467 casos en la API, el worker o los paquetes de Python al
+consolidar el corte. Las rondas siguientes incorporan las correcciones
+de ERP y de la revisión manual de Stock sobre sus nuevas huellas.
+
 Una campaña general posterior ejecutó 220 variantes de la API, el worker
 y Persistencia en fuentes fijadas. Hubo 149 detecciones y 71
 supervivientes. El caso de arranque que primero falló al importar

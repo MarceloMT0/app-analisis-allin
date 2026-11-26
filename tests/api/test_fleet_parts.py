@@ -107,6 +107,11 @@ def seed(factory, batch):
 def test_parts_code_search_filters_before_count_and_page_without_erp_reads(db):
     factory, _, batch = db
     run, _ = seed(factory, batch)
+    by_name = request("GET", "/ficha/componentes", params={"calculation_id": run, "query": "0108*"})
+    assert by_name.status_code == 200, by_name.text
+    assert by_name.json()["items"] == []
+    assert by_name.json()["code_search_available"] is False
+
     statements = []
     engine = factory.kw["bind"]
 
