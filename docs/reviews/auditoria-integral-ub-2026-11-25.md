@@ -395,6 +395,13 @@ Los resultados incluyen ejecuciones aisladas de pruebas de reglas del núcleo
 con las fuentes fijadas y la línea base validada contra pytest. Solo se
 contaron como detecciones las variantes que hicieron fallar esas pruebas.
 
+En `865f0dd`, Crapper mantuvo las 3.942 funciones por debajo de 10,
+incluidos los procesos hijos del verificador de paridad. Mutator inventarió
+14.785 candidatos. Un cruce posterior confirmó 5.226 detecciones, 111
+equivalencias y dos sustituciones inválidas. Quedaban 9.446 candidatos
+abiertos, incluidos 8.360 sin ejecución para la fuente exacta, 318
+supervivientes, 756 con comprobación parcial y 12 por confirmar.
+
 Una campaña general posterior ejecutó 220 variantes de la API, el worker
 y Persistencia en fuentes fijadas. Hubo 149 detecciones y 71
 supervivientes. El caso de arranque que primero falló al importar
@@ -411,6 +418,13 @@ variantes de `f606817`: 14 detecciones y dos equivalencias. Una campaña
 más amplia de scripts ejecutó 112 variantes que las pruebas cargaron en el
 mismo proceso. Hubo 81 detecciones y 31 supervivientes. Para los comandos
 que las pruebas lanzan en otro proceso se usan copias físicas aisladas.
+La primera campaña con copias físicas registró 80 detecciones y 32
+supervivientes. Al ejecutar también la paridad de avance con su
+referencia versionada resultaron nueve detecciones y nueve supervivientes.
+Se conservaron los identificadores completos de los casos parametrizados.
+La optimización de próximo MP en `865f0dd` dejó 15 candidatos: 14
+detecciones y una equivalencia. Sus tres informes JSON y códigos de salida
+coincidieron con la implementación previa al probar 309 padrones sintéticos.
 
 La campaña completa de Catálogo, Workspace y criterios de Alertas
 ejecutó 1.240 variantes en 19 módulos. Detectó 1.177 y comprobó 63
