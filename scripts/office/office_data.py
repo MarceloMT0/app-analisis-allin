@@ -146,8 +146,9 @@ def safe_extract(archive: Path, destination: Path):
 def verify_bundle(folder):
     manifest = json.loads((folder / "data-manifest.json").read_text("utf-8"))
     for name, expected in manifest["files"].items():
-        target = (folder / name).resolve()
-        if not target.is_relative_to(folder.resolve()) or target.is_symlink():
+        entry = folder / name
+        target = entry.resolve()
+        if not target.is_relative_to(folder.resolve()) or entry.is_symlink():
             raise ValueError("Ruta de respaldo no permitida.")
         if digest(target) != expected:
             raise ValueError(f"Huella no valida: {name}")

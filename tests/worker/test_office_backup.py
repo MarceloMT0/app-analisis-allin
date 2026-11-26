@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import struct
 import zipfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -31,6 +32,29 @@ def test_streaming_backup_recovers_and_rejects_truncation_and_tampering(tmp_path
     altered.write_bytes(sealed.read_bytes()[:-20])
     with pytest.raises(ValueError, match="truncado"):
         office.decrypt(altered, tmp_path / "truncated", key)
+    altered.write_bytes(b"TEST" + sealed.read_bytes()[4:])
+    with pytest.raises(ValueError, match="Formato de respaldo"):
+        office.decrypt(altered, tmp_path / "wrong-format", key)
+    altered.write_bytes(sealed.read_bytes() + b"\x00")
+    with pytest.raises(ValueError, match="Datos inesperados"):
+        office.decrypt(altered, tmp_path / "trailing", key)
+
+
+def test_backup_reader_accepts_an_authenticated_empty_block(tmp_path):
+    key = AESGCM.generate_key(bit_length=256)
+    cipher = AESGCM(key)
+    nonce = bytes(8)
+    header = b"AIB1" + nonce
+    first = struct.pack(">I", 0)
+    last = struct.pack(">I", 1)
+    sealed = cipher.encrypt(nonce + first, b"", header + first)
+    tag = cipher.encrypt(nonce + last, b"", header + b"END" + last + struct.pack(">Q", 0))
+    source = tmp_path / "empty-block"
+    source.write_bytes(header + struct.pack(">I", len(sealed)) + sealed + bytes(4) + tag)
+
+    target = tmp_path / "empty-result"
+    office.decrypt(source, target, key)
+    assert target.read_bytes() == b""
 
 
 def test_machine_protected_key_roundtrip():
@@ -55,6 +79,34 @@ def test_office_archive_extracts_and_verifies_synthetic_data(tmp_path):
     (extracted / "sample.dump").write_bytes(b"incomplete copy")
     with pytest.raises(ValueError, match="Huella no valida: sample.dump"):
         office.verify_bundle(extracted)
+
+
+def test_office_bundle_rejects_links_even_within_the_backup_folder(tmp_path, monkeypatch):
+    folder = tmp_path / "bundle"
+    folder.mkdir()
+    payload = folder / "original.dump"
+    payload.write_bytes(b"test data")
+    alias = folder / "alias.dump"
+    try:
+        alias.symlink_to(payload)
+    except OSError:
+        # Emulate the same path metadata when Windows denies link creation.
+        resolve = Path.resolve
+        is_symlink = Path.is_symlink
+        monkeypatch.setattr(
+            Path,
+            "resolve",
+            lambda path, *args, **kwargs: resolve(
+                payload if path == alias else path, *args, **kwargs
+            ),
+        )
+        monkeypatch.setattr(Path, "is_symlink", lambda path: path == alias or is_symlink(path))
+    (folder / "data-manifest.json").write_text(
+        json.dumps({"files": {alias.name: office.digest(payload)}}), encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match="Ruta de respaldo no permitida"):
+        office.verify_bundle(folder)
 
 
 def test_office_restore_keeps_pending_inputs_and_rebases_published_batch(tmp_path):
