@@ -1,6 +1,7 @@
 from datetime import UTC, date, datetime
 
 import pytest
+from allin_api import dashboard_data
 from allin_api.analysis_panel_cards import aggregate_card
 from allin_persistence import (
     Base,
@@ -113,6 +114,11 @@ def test_historical_card_includes_both_dates_and_separates_excluded_intervals(pu
         publication, "historical", date_from=date(2026, 10, 10), date_to=date(2026, 10, 10)
     )
     assert (invalid_only["value"], invalid_only["excluded"]) == (0, 1)
+    expected = {"2026-10-01", "2026-10-31"}
+    intervals = dashboard_data.fact_rows(
+        session, run, "historical", {"system": "MOTOR"}, "2026-10-01", "2026-10-31", None
+    )
+    assert {row["date"] for row in intervals} == expected
 
 
 def test_composition_groups_empty_operational_states_under_the_missing_label(publication):
@@ -142,11 +148,6 @@ def test_composition_groups_empty_operational_states_under_the_missing_label(pub
 
 def test_parts_card_treats_an_empty_system_as_an_exact_identity(publication):
     session, run = publication
-    session.add(
-        PublishedQueryData(
-            calculation_run_id=run.id, kind="ready", identity="", payload={"version": "qa"}
-        )
-    )
     for padron, system, state in (("QA-001", "", "Vencido"), ("QA-002", "MOTOR", "Vigente")):
         session.add(
             PublishedQueryData(
@@ -157,15 +158,35 @@ def test_parts_card_treats_an_empty_system_as_an_exact_identity(publication):
                     "padron": padron,
                     "family": "QA",
                     "sheet": {
-                        "components": [{"component": "FILTRO QA", "system": system, "state": state}]
+                        "components": [
+                            {
+                                "component": "FILTRO QA",
+                                "system": system,
+                                "state": state,
+                                "progress": {"remaining_km": -1 if state == "Vencido" else 0},
+                            }
+                        ]
                     },
                 },
             )
         )
     session.flush()
+    with pytest.raises(dashboard_data.MissingDashboardFacts, match="fichas preparadas"):
+        dashboard_data.fact_rows(session, run, "parts", {}, None, None, None)
+    session.add(
+        PublishedQueryData(
+            calculation_run_id=run.id, kind="ready", identity="", payload={"version": "qa"}
+        )
+    )
+    session.flush()
 
     assert card(publication, "parts")["value"] == 2
     assert card(publication, "parts", system="")["rows"] == [{"label": "Vencido", "value": 1}]
+    facts = dashboard_data.fact_rows(session, run, "parts", {}, None, None, None)
+    assert {row["padron"]: (row["overdue"], row["excess"]) for row in facts} == {
+        "QA-001": (True, 1),
+        "QA-002": (False, 0),
+    }
 
 
 def projection_summary(publication, *, prepared=True, version="preventive-projection-v2"):
@@ -240,6 +261,10 @@ def test_projection_requires_its_prepared_summary_and_traceable_snapshot(
         card(publication, "projection")
     assert raised.value.status_code == 409
     assert detail in raised.value.detail
+    with pytest.raises(dashboard_data.MissingDashboardFacts, match="necesidades trazables"):
+        dashboard_data.fact_rows(
+            session, publication[1], "demand", {"horizon": 30}, None, None, None
+        )
 
 
 def test_projection_includes_the_horizon_end_and_counts_only_resolved_prices(publication):
@@ -264,3 +289,23 @@ def test_projection_includes_the_horizon_end_and_counts_only_resolved_prices(pub
     assert totals(system="") == (1, 0, 1, None)
     assert totals(unit="KIT") == (1, 0, 1, None)
     assert totals(origin="padron") == (1, 0, 0, 12)
+
+
+def test_dashboard_demand_keeps_deadline_inclusive_and_marks_unpriced_or_pending(publication):
+    session, run = publication
+    projection_summary(publication)
+    projection_need(publication, "QA-001", "2026-10-31", 12)
+    projection_need(publication, "QA-002", "2026-10-01", None)
+    projection_need(publication, "QA-003", "2026-10-30", 40, pending=True)
+    projection_need(publication, "QA-004", "2026-11-01", 80)
+    session.flush()
+    rows = dashboard_data.fact_rows(
+        session, run, "demand", {"horizon": 30, "system": "MOTOR"}, None, None, None
+    )
+    assert {
+        row["padron"]: (row["immediate"], row["problem"], row["price_status"]) for row in rows
+    } == {
+        "QA-001": (False, False, "Con precio"),
+        "QA-002": (True, True, "Sin precio"),
+        "QA-003": (False, True, "Sin precio"),
+    }

@@ -1,6 +1,7 @@
 from allin_api import dashboard_data
-from allin_persistence import CalculationRun, DerivedPreventiveStatus
-from allin_persistence.performance_models import PublishedQueryData
+from allin_persistence import CalculationRun, DerivedPreventiveStatus, ImportedVehicle
+from allin_persistence.performance_models import CalculationProductReference, PublishedQueryData
+from sqlalchemy import select
 from test_analysis_outputs import seed
 from test_compatibility_api import db as db
 
@@ -67,6 +68,12 @@ def test_fleet_facts_share_cutoff_and_keep_selected_package_items(db):
     factory, _, batch = db
     identity = seed(factory, batch, 0)
     with factory.begin() as session:
+        imported = session.scalar(
+            select(ImportedVehicle).where(
+                ImportedVehicle.batch_id == batch, ImportedVehicle.padron == "1"
+            )
+        )
+        imported.plate = "QA-001"
         session.add(
             DerivedPreventiveStatus(
                 calculation_run_id=identity,
@@ -77,16 +84,35 @@ def test_fleet_facts_share_cutoff_and_keep_selected_package_items(db):
                 current_odometer_km=0,
                 last_odometer_date=date(2026, 10, 7),
                 last_maintenance_type="MP1",
+                last_maintenance_date=date(2026, 10, 1),
                 next_maintenance_type="MP2",
                 remaining_km=-5,
-                display_state="Vencido",
-                base_state="Vencido",
+                display_state="Vencido MP1",
+                base_state="Vencido MP1",
                 issues=[{"code": "ANCLA", "message": "Revisar"}],
                 next_maintenance_package={
                     "status": "ready",
                     "changes": [{"code": "A", "system": "MOTOR"}],
                     "tasks": [{"code": "B", "system": "CAJA"}],
                 },
+            )
+        )
+        session.add(
+            DerivedPreventiveStatus(
+                calculation_run_id=identity,
+                batch_id=batch,
+                padron="2",
+                family="F",
+                operational_status="OPERATIVO",
+                current_odometer_km=100,
+                last_maintenance_type="MP1",
+                last_maintenance_date=date(2026, 10, 1),
+                last_maintenance_odometer_km=100,
+                next_maintenance_type="MP2",
+                remaining_km=1,
+                display_state="Revisar",
+                base_state="Revisar",
+                issues=[],
             )
         )
         session.add(
@@ -103,12 +129,57 @@ def test_fleet_facts_share_cutoff_and_keep_selected_package_items(db):
         def facts(domain, filters):
             return dashboard_data.fact_rows(session, run, domain, filters, None, None, "2026-10-10")
 
-        (row,) = facts("fleet", {})
+        (row,) = facts("fleet", {"padron": ["1"]})
         assert (row["days"], row["delay_days"], row["reading_age"], row["excess"]) == (-2, 2, 3, 5)
         assert row["odometer"] == row["daily_average"] == 0
         assert row["state"] == "OPERATIVO" and row["missing_anchor"] and not row["missing_package"]
+        assert row["overdue"] and row["plate"] == "QA-001"
+        (other,) = facts("fleet", {"padron": ["2"]})
+        assert not other["missing_anchor"] and not other["overdue"]
+        assert (other["excess"], other["days"], other["reading_age"]) == (0, None, None)
         assert facts("preventive", {"states": ["al_dia"]}) == []
         assert [r["issue"] for r in facts("issues", {})] == ["ANCLA"]
         assert [(r["kind"], r["code"]) for r in facts("package", {"system": "CAJA"})] == [
             ("tasks", "B")
         ]
+
+
+def test_dashboard_publication_dates_follow_each_product_origin(db):
+    factory, _, batch = db
+    analysis, fichas, selected = [seed(factory, batch, 0) for _ in range(3)]
+    with factory.begin() as session:
+        session.add_all(
+            CalculationProductReference(
+                calculation_run_id=selected,
+                product=product,
+                source_run_id=source,
+                signature=product,
+            )
+            for product, source in (("analysis_queries", analysis), ("ficha_queries", fichas))
+        )
+        for source, kind, day in (
+            (analysis, "analysis-options", "2026-10-06"),
+            (analysis, "other", "2026-12-01"),
+            (fichas, "ficha-vehicle", "2026-10-08"),
+            (fichas, "other", "2026-12-01"),
+            (selected, "analysis-options", "2026-11-01"),
+            (selected, "ficha-vehicle", "2026-11-20"),
+        ):
+            session.add(
+                PublishedQueryData(
+                    calculation_run_id=source,
+                    kind=kind,
+                    identity="",
+                    payload={"max_date": day, "sheet": {"last_reading_date": day}},
+                )
+            )
+
+    with factory() as session:
+        run = session.get(CalculationRun, selected)
+        facts = dashboard_data.fact_rows(session, run, "publication", {}, None, None, "2026-10-10")
+        assert [(row["source"], row["through"]) for row in facts] == [
+            ("Salidas ERP", "2026-10-06"),
+            ("Kilometraje", "2026-10-08"),
+            ("Publicación preventiva", "2026-10-10"),
+        ]
+        assert {row["generated"] for row in facts} == {run.published_at.isoformat()}
