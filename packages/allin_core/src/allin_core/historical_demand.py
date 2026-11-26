@@ -14,9 +14,11 @@ from statistics import median
 from types import SimpleNamespace
 
 from allin_core.compatibility import normalized
-from allin_core.liquid_consumption import gallon_factor
+from allin_core.liquid_consumption import bounded_period_start, gallon_factor
 from allin_core.projection import (
     _COUNT_UNITS,
+    AVERAGE_WINDOW_DAYS,
+    MAX_READING_AGE_DAYS,
     _catalog_matches_scope,
     _compatible_candidate,
     _convert_quantity,
@@ -178,15 +180,23 @@ def _historical_odometer_basis(readings, fleet, cutoff):
     windows = {months: window_start(cutoff, months) for months in (12, 24)}
     exposure_totals = {months: _exposure_by_bus(days, start) for months, start in windows.items()}
     averages = {}
-    recent_start = cutoff - timedelta(days=90)
     for padron in fleet:
-        avg, _, issue = _daily_average(readings.get(padron, []), cutoff)
-        recent = [r for r in readings.get(padron, []) if recent_start <= r.reading_date <= cutoff]
-        if any(not Decimal(str(r.distance_km)).is_finite() or r.distance_km < 0 for r in recent):
+        series = readings.get(padron, [])
+        avg, last_reading, issue = _daily_average(series, cutoff)
+        if (
+            last_reading is not None
+            and (cutoff - last_reading).days <= MAX_READING_AGE_DAYS
+            and _has_invalid_recent_distance(series, last_reading)
+        ):
             avg, issue = None, "Kilometraje reciente no válido"
-        # A negative/invalid daily row must not help a future estimate either.
         averages[padron] = (Decimal(str(avg)) if avg is not None and not issue else None, issue)
     return days, windows, exposure_totals, averages
+
+
+def _has_invalid_recent_distance(series, last_reading):
+    start = bounded_period_start(last_reading, AVERAGE_WINDOW_DAYS)
+    recent = (r for r in series if start <= r.reading_date <= last_reading)
+    return any(not Decimal(str(r.distance_km)).is_finite() or r.distance_km < 0 for r in recent)
 
 
 def _history_movements(movements, start24, cutoff, fleet, catalog, days, exclude):
