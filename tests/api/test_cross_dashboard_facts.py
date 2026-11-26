@@ -1,6 +1,15 @@
 from allin_api import dashboard_data
-from allin_persistence import CalculationRun, DerivedPreventiveStatus, ImportedVehicle
-from allin_persistence.performance_models import CalculationProductReference, PublishedQueryData
+from allin_persistence import (
+    CalculationRun,
+    DerivedPreventiveStatus,
+    ImportedMaintenance,
+    ImportedVehicle,
+)
+from allin_persistence.performance_models import (
+    CalculationInputSnapshot,
+    CalculationProductReference,
+    PublishedQueryData,
+)
 from sqlalchemy import select
 from test_analysis_outputs import seed
 from test_compatibility_api import db as db
@@ -116,11 +125,34 @@ def test_fleet_facts_share_cutoff_and_keep_selected_package_items(db):
             )
         )
         session.add(
+            DerivedPreventiveStatus(
+                calculation_run_id=identity,
+                batch_id=batch,
+                padron="3",
+                family="F",
+                operational_status="OPERATIVO",
+                current_odometer_km=100,
+                last_maintenance_type="MP1",
+                next_maintenance_type="MP2",
+                display_state="Revisar",
+                base_state="Revisar",
+                issues=[],
+            )
+        )
+        session.add(
             PublishedQueryData(
                 calculation_run_id=identity,
                 kind="projection-vehicle",
                 identity="1",
                 payload={"padron": "1", "projected_date": "2026-10-08", "daily_average_km": 0},
+            )
+        )
+        session.add(
+            PublishedQueryData(
+                calculation_run_id=identity,
+                kind="projection-vehicle",
+                identity="3",
+                payload={"padron": "3", "projected_date": "2026-10-12", "daily_average_km": 200},
             )
         )
     with factory() as session:
@@ -137,6 +169,8 @@ def test_fleet_facts_share_cutoff_and_keep_selected_package_items(db):
         (other,) = facts("fleet", {"padron": ["2"]})
         assert not other["missing_anchor"] and not other["overdue"]
         assert (other["excess"], other["days"], other["reading_age"]) == (0, None, None)
+        (future,) = facts("fleet", {"padron": ["3"]})
+        assert (future["days"], future["delay_days"]) == (2, 0)
         assert facts("preventive", {"states": ["al_dia"]}) == []
         assert [r["issue"] for r in facts("issues", {})] == ["ANCLA"]
         assert [(r["kind"], r["code"]) for r in facts("package", {"system": "CAJA"})] == [
@@ -183,3 +217,78 @@ def test_dashboard_publication_dates_follow_each_product_origin(db):
             ("Publicación preventiva", "2026-10-10"),
         ]
         assert {row["generated"] for row in facts} == {run.published_at.isoformat()}
+
+
+def test_dashboard_history_merges_only_the_matching_frozen_checklist(db):
+    from datetime import date
+
+    factory, _, batch = db
+    selected = seed(factory, batch, 0)
+    with factory.begin() as session:
+        imported = session.scalar(
+            select(ImportedVehicle).where(
+                ImportedVehicle.batch_id == batch, ImportedVehicle.padron == "1"
+            )
+        )
+        imported.family = "FAMILIA IMPORTADA"
+        session.add_all(
+            ImportedMaintenance(
+                batch_id=batch,
+                source_row_number=number,
+                padron="1",
+                performed_on=date(2026, 10, number),
+                maintenance_type="MP1",
+                work_order=order,
+            )
+            for number, order in ((1, None), (2, "OT-QA"), (3, None))
+        )
+        session.add(
+            CalculationInputSnapshot(
+                calculation_run_id=selected,
+                signature="test-history",
+                payload={
+                    "operations": {
+                        "operation_maintenance_records": [
+                            {
+                                "id": "confirmed",
+                                "padron": "1",
+                                "status": "confirmed",
+                                "performed_on": "2026-10-01",
+                                "maintenance_type": "MP1",
+                                "work_order": "",
+                                "plan_family": "PLAN VIGENTE",
+                            }
+                        ],
+                        "operation_component_interventions": [
+                            {
+                                "padron": "1",
+                                "code": condition,
+                                "condition": condition,
+                                "is_active": condition == "new",
+                            }
+                            for condition in ("new", "repair")
+                        ],
+                    }
+                },
+            )
+        )
+
+    with factory() as session:
+        run = session.get(CalculationRun, selected)
+        records = dashboard_data.fact_rows(
+            session, run, "maintenance_history", {}, None, None, None
+        )
+        assert sorted(
+            (row["date"], row["work_order"], row["family"], row["origin"]) for row in records
+        ) == [
+            ("2026-10-01", "", "PLAN VIGENTE", "Checklist Allin"),
+            ("2026-10-02", "OT-QA", "FAMILIA IMPORTADA", "Excel · sin checklist"),
+            ("2026-10-03", "", "FAMILIA IMPORTADA", "Excel · sin checklist"),
+        ]
+        interventions = dashboard_data.fact_rows(
+            session, run, "interventions", {}, None, None, None
+        )
+        assert [(row["condition"], row["state"], row["family"]) for row in interventions] == [
+            ("Nuevo", "Activo", "FAMILIA IMPORTADA"),
+            ("Reparado", "Anulado", "FAMILIA IMPORTADA"),
+        ]
