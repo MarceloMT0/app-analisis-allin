@@ -230,6 +230,35 @@ def test_office_candidate_checks_mode_and_authentication_independently(
         command.main()
 
 
+def test_office_database_bootstrap_uses_a_private_url_and_an_autocommit_connection(
+    load_cli, monkeypatch, tmp_path, capsys
+):
+    command = load_cli("bootstrap_database")
+    settings = {"port": 5543, "owner_password": "test-owner", "app_password": "clave:#QA"}
+    config = tmp_path / "database.json"
+    config.write_text(json.dumps(settings), encoding="utf-8-sig")
+    queries = []
+
+    def connect(**options):
+        assert options["autocommit"] is True
+        assert (options["host"], options["port"], options["dbname"]) == (
+            "127.0.0.1",
+            5543,
+            "postgres",
+        )
+        assert options["user"] == "allin_owner"
+        return nullcontext(SimpleNamespace(execute=queries.append))
+
+    monkeypatch.setattr(command.psycopg, "connect", connect)
+    monkeypatch.setattr(sys, "argv", ["bootstrap_database.py", str(config)])
+    command.main()
+    assert queries[1] == "CREATE DATABASE appallin OWNER allin ENCODING 'UTF8'"
+    assert len(queries) == 2
+    private = (tmp_path / "database-url.private").read_text(encoding="utf-8")
+    assert make_url(private).password == settings["app_password"]
+    assert not capsys.readouterr().out
+
+
 def test_generated_dashboard_covers_each_time_scope_and_has_unique_visuals(load_cli):
     cards = load_cli("generate_dashboard_cards").CARDS
     assert len({card["id"] for card in cards}) == len(cards)
@@ -373,7 +402,9 @@ def test_supervisor_releases_started_processes_and_logs(
     load_cli, monkeypatch, tmp_path, startup_failure
 ):
     supervisor = load_cli("serve_local")
-    runtime = tmp_path / "runtime"
+    runtime = tmp_path / "data" / "runtime"
+    if startup_failure:
+        runtime.mkdir(parents=True)
     monkeypatch.setattr(supervisor, "RUNTIME", runtime)
     monkeypatch.setattr(supervisor, "ROOT", tmp_path)
     stop_file = runtime / "stop.request"
@@ -398,7 +429,7 @@ def test_supervisor_releases_started_processes_and_logs(
             if self.force and timeout == 10:
                 raise subprocess.TimeoutExpired("synthetic service", timeout)
 
-    started, logs = [], []
+    started, logs, waits = [], [], []
 
     def start(command, *, cwd, stdout, stderr):
         assert cwd == tmp_path and stdout is stderr
@@ -409,8 +440,9 @@ def test_supervisor_releases_started_processes_and_logs(
         started.append(process)
         return process
 
-    def request_shutdown(_seconds):
+    def request_shutdown(seconds):
         assert marker.is_file()
+        waits.append(seconds)
         stop_file.touch()
 
     monkeypatch.setattr(supervisor.subprocess, "Popen", start)
@@ -423,6 +455,7 @@ def test_supervisor_releases_started_processes_and_logs(
         assert started[1].signals == ["terminate", 10, "kill", 5]
     assert started[0].signals == ["terminate", 10]
     assert all(log.closed for log in logs)
+    assert waits == ([] if startup_failure else [1])
     assert not marker.exists()
     assert not stop_file.exists()
 
@@ -1792,7 +1825,9 @@ def test_electric_oil_normalization_removes_only_the_original_exclusion_once(
         electric = TechnicalValue(attribute="fuel", label="ELECTRICO")
         session.add(electric)
         session.flush()
-        original = [[{"attribute": "fuel", "values": [str(electric.id)]}]]
+        original = [
+            [{"attribute": "fuel", "values": [str(electric.id)], "reference": "Revisión técnica"}]
+        ]
         subject = CompatibilitySubject(
             component="ACEITE MOTOR", system="MOTOR", exclusions=original
         )
@@ -1812,6 +1847,15 @@ def test_electric_oil_normalization_removes_only_the_original_exclusion_once(
         command, "__file__", str(tmp_path / "scripts/normalize_electric_oil_usage.py")
     )
     monkeypatch.setattr(command, "REPORT_DIRECTORY", tmp_path / "data/local/reports", raising=False)
+    locks = []
+    refresh = Session.refresh
+
+    def refresh_actor(session, entity, **options):
+        if isinstance(entity, Actor) and options.get("with_for_update"):
+            locks.append(entity.id)
+        return refresh(session, entity, **options)
+
+    monkeypatch.setattr(Session, "refresh", refresh_actor)
 
     for args, expected_changes in (([], 1), (["--apply"], 1), (["--apply"], 0)):
         monkeypatch.setattr(sys, "argv", ["normalize.py", *args])
@@ -1819,12 +1863,15 @@ def test_electric_oil_normalization_removes_only_the_original_exclusion_once(
         result = json.loads(capsys.readouterr().out)
         assert result["subjects"] == expected_changes
         assert result["applied"] == bool(args)
+        if expected_changes:
+            assert "Revisión técnica" in Path(result["report"]).read_text(encoding="utf-8")
         with factory() as session:
             saved = session.get(CompatibilitySubject, subject_id)
             assert saved.exclusions == ([] if args else original)
             assert saved.version == (2 if args else 1)
             assert session.get(CompatibilitySubject, unrelated_id).exclusions == original
             assert len(list(session.scalars(select(RecalculationJob)))) == (1 if args else 0)
+    assert locks == [actor_id, actor_id]
 
 
 def test_office_backup_key_can_be_recovered_in_a_fresh_installation(

@@ -160,7 +160,10 @@ def test_independent_policy_seed_reads_only_active_overrides_and_complete_codes(
     assert command._master_frequency_index(rows) == {"FILTRO": {"A.N": [12000]}}
 
 
-def test_liquid_policy_seed_resolves_unit_ties_and_is_idempotent(command_for_policy, db):
+@pytest.mark.parametrize(("extra", "expected_unit"), [(False, "GLN"), (True, "LTR")])
+def test_liquid_policy_seed_prefers_common_units_and_is_idempotent(
+    command_for_policy, db, extra, expected_unit
+):
     command = command_for_policy("seed_liquid_analysis_policies")
     factory, _, batch = db
     now = datetime.now(UTC)
@@ -175,7 +178,8 @@ def test_liquid_policy_seed_resolves_unit_ties_and_is_idempotent(command_for_pol
         )
         session.add(run)
         session.flush()
-        for number, unit in enumerate(("LTR", "GLN", "UN"), start=1):
+        units = ["LTR", "GLN", "UN"] + (["LTR"] if extra else [])
+        for number, unit in enumerate(units, start=1):
             session.add(
                 DerivedAnalysisMovement(
                     calculation_run_id=run.id,
@@ -196,18 +200,19 @@ def test_liquid_policy_seed_resolves_unit_ties_and_is_idempotent(command_for_pol
                 )
             )
 
-    assert command.run(apply=False)["proposals"] == 1
+    preview = command.run(apply=False)
+    assert preview["proposals"] == 1 and preview["skipped_existing"] == 0
     assert command.run(apply=True)["created"] == 1
     repeated = command.run(apply=True)
     assert repeated["created"] == 0 and repeated["skipped_existing"] == 1
     with factory() as session:
         records = list(session.scalars(select(RepeatedOutputQuotaPolicy)))
         assert [(row.component, row.family, row.policy_type, row.unit) for row in records] == [
-            ("ACEITE MOTOR", "QA", "liquid", "GLN")
+            ("ACEITE MOTOR", "QA", "liquid", expected_unit)
         ]
-        assert [
-            event.new_values["evidence_count"] for event in session.scalars(select(AuditEvent))
-        ] == [2]
+        audit = session.scalars(select(AuditEvent)).one().new_values
+        assert audit["evidence_count"] == (3 if extra else 2)
+        assert audit["active"] is True and audit["version"] == 1
         assert [row.job_type for row in session.scalars(select(RecalculationJob))] == [
             "preventive_status"
         ]
