@@ -140,13 +140,22 @@ def test_prepared_order_digest_skips_row_hashes_only_at_exact_scope_size(db, mon
         finally:
             original.close()
 
+        without_index = _new_cache(session, batch_id)
+        try:
+            cold = OrderReconciliation(without_index, dict)
+            assert cold.reconcile(rows, fleet) == salidas_netas_por_anulacion(rows, fleet)
+            assert (cold.reused, cold.rebuilt) == (2, 0)
+            assert hashed == [4, 2, 4]
+        finally:
+            without_index.close()
+
         current = _new_cache(session, batch_id)
         try:
             changed = [rows[0], {**rows[1], "Cantidad": 9}]
             second = OrderReconciliation(current, lambda: prepared)
             assert second.reconcile(changed, fleet) == salidas_netas_por_anulacion(changed, fleet)
             second.save()
-            assert hashed == [4, 4]
+            assert hashed == [4, 2, 4, 4]
             metrics = current.metrics["erp_reconciliation"]
             assert (metrics["conserved"], metrics["rebuilt"]) == (1, 1)
             assert metrics["status"] == "partial"
@@ -170,3 +179,70 @@ def test_forced_reconciliation_reads_erp_without_preparing_or_saving_cache(db):
             load_index.assert_not_called()
         finally:
             phases.close()
+
+
+def test_reconciliation_publishes_new_provenance_when_quantities_are_unchanged(db):
+    factory, batch_id = db
+    fleet = {"QA-1": []}
+    original = {**_output("OT-1", 2), "Sede": "LIMA"}
+    revised = {**original, "Sede": "CALLAO"}
+    with factory.begin() as session:
+        signatures = []
+        previous_date = None
+        for row in (original, revised, revised):
+            phases = _new_cache(session, batch_id)
+            try:
+                if previous_date is not None:
+                    phases.run.published_at = previous_date + timedelta(seconds=1)
+                previous_date = phases.run.published_at
+                stage = OrderReconciliation(phases, dict)
+                assert stage.reconcile([row], fleet) == salidas_netas_por_anulacion([row], fleet)
+                stage.save()
+                signatures.append(phases.metrics["erp_reconciliation"]["signature"])
+            finally:
+                phases.close()
+        assert signatures[0] != signatures[1] == signatures[2]
+        assert (stage.reused, stage.rebuilt) == (1, 0)
+
+
+def test_repair_does_not_replace_an_already_valid_snapshot_for_a_smaller_scope(db):
+    factory, batch_id = db
+    rows = [_output("OT-1", 2), _output("OT-2", 4)]
+    fleet = {"QA-1": []}
+    with factory.begin() as session:
+        small = _new_cache(session, batch_id)
+        try:
+            first = OrderReconciliation(small, dict)
+            first.reconcile(rows[:1], fleet)
+            first.save()
+            small_signature = small.metrics["erp_reconciliation"]["signature"]
+        finally:
+            small.close()
+
+        larger = _new_cache(session, batch_id)
+        try:
+            larger.run.published_at = small.run.published_at + timedelta(seconds=1)
+            second = OrderReconciliation(larger, dict)
+            second.reconcile(rows, fleet)
+            second.save()
+            artifact = session.get(PhaseArtifact, larger.metrics["erp_reconciliation"]["signature"])
+            marker = decode(json.loads(gzip.decompress(artifact.payload)))
+            key = (False, "OT-1", "QA-1")
+            signature, _, cancellations = marker[key]
+            marker[key] = signature, [(999, 5.0, 5.0)], cancellations
+            artifact.payload = gzip.compress(canonical(marker), mtime=0)
+        finally:
+            larger.close()
+
+        current = _new_cache(session, batch_id)
+        try:
+            third = OrderReconciliation(current, dict)
+            assert third.reconcile(rows[:1], fleet) == salidas_netas_por_anulacion(rows[:1], fleet)
+            assert third.rebuilt == 1
+            third.save()
+            session.flush()
+            assert current.metrics["erp_reconciliation"]["signature"] == small_signature
+            preserved = session.get(PhaseArtifact, small_signature)
+            assert preserved.source_run_id == small.run.id
+        finally:
+            current.close()
