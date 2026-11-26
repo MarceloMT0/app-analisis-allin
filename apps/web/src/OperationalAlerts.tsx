@@ -10,7 +10,6 @@ import {
   Droplets,
   Gauge,
   Info,
-  RefreshCw,
   Repeat2,
   Search,
   ShieldAlert,
@@ -20,6 +19,7 @@ import { canWrite } from './session';
 import { Empty, ErrorBox, Modal } from './ui';
 import { navigate, resolveRoute, useLocation, useViewActive } from './navigation';
 import { AlertsNavigation } from './AlertsNavigation';
+import { AlertPageHeading } from './AlertPageHeading';
 import { PartsLink } from './FleetPartsNavigation';
 import { useDraft } from './NavigationGuard';
 import { requestNavigation } from './navigationBlocker';
@@ -192,29 +192,6 @@ function useAlertRefresh(pinned: string, publication: AlertPublication, results:
 }
 
 type AlertRefresh = ReturnType<typeof useAlertRefresh>;
-
-function AlertInboxHeading({ busy, onRefresh }: { busy: boolean; onRefresh: () => void }) {
-  return (
-    <header className="page-heading">
-      <div className="page-title-group">
-        <span className="page-title-icon">
-          <Bell size={26} aria-hidden="true" />
-        </span>
-        <div>
-          <h1>Alertas</h1>
-          <p>Prioriza los casos y registra su atención.</p>
-        </div>
-      </div>
-      <button
-        className="button secondary"
-        disabled={busy}
-        onClick={() => requestNavigation(onRefresh)}
-      >
-        <RefreshCw size={18} aria-hidden="true" /> Actualizar datos
-      </button>
-    </header>
-  );
-}
 
 function AlertPublicationNotice({
   pinned,
@@ -562,7 +539,10 @@ export function OperationalAlerts() {
   if (address.settings) return <AlertConfiguration />;
   return (
     <section className="severe-alerts sa-workspace">
-      <AlertInboxHeading
+      <AlertPageHeading
+        icon={Bell}
+        title="Alertas"
+        description="Prioriza los casos y registra su atención."
         busy={publication.latest.isFetching || publication.fixed.isFetching}
         onRefresh={() => void actions.refresh()}
       />

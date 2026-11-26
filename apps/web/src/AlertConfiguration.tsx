@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { RefreshCw, SlidersHorizontal } from 'lucide-react';
+import { SlidersHorizontal } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   alertsApi,
@@ -13,8 +13,8 @@ import { canWrite } from './session';
 import { Empty, ErrorBox } from './ui';
 import { ApiError, number } from './api';
 import { AlertsNavigation } from './AlertsNavigation';
+import { AlertPageHeading } from './AlertPageHeading';
 import { useDraft } from './NavigationGuard';
-import { requestNavigation } from './navigationBlocker';
 import { navigate, useLocation } from './navigation';
 
 const alertSettingsKey = ['operational-alert-settings'] as const;
@@ -103,37 +103,17 @@ function SettingsContent({
   );
 }
 
-function AlertSettingsHeading({ fetching, refresh }: { fetching: boolean; refresh: () => void }) {
-  return (
-    <header className="page-heading">
-      <div className="page-title-group">
-        <span className="page-title-icon">
-          <SlidersHorizontal size={26} aria-hidden="true" />
-        </span>
-        <div>
-          <h1>Criterios de severidad</h1>
-          <p>Ajusta los umbrales y revisa su efecto antes de guardarlos.</p>
-        </div>
-      </div>
-      <button
-        className="button secondary"
-        disabled={fetching}
-        onClick={() => requestNavigation(refresh)}
-      >
-        <RefreshCw size={18} aria-hidden="true" /> Actualizar datos
-      </button>
-    </header>
-  );
-}
-
 export function AlertConfiguration() {
   const subject = new URLSearchParams(useLocation().split('?')[1]).get('alertSubject') || '';
   const settings = useAlertSettings();
   return (
     <section className="severe-alerts sa-workspace sa-settings-workspace">
-      <AlertSettingsHeading
-        fetching={settings.query.isFetching}
-        refresh={() => void settings.query.refetch()}
+      <AlertPageHeading
+        icon={SlidersHorizontal}
+        title="Criterios de severidad"
+        description="Ajusta los umbrales y revisa su efecto antes de guardarlos."
+        busy={settings.query.isFetching}
+        onRefresh={() => void settings.query.refetch()}
       />
       <AlertsNavigation settings />
       <SettingsContent subject={subject} settings={settings} />
