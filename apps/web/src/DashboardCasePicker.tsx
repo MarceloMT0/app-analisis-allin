@@ -39,12 +39,13 @@ function readerScope(
     sort: 'priority',
   });
   applyViewQuery(params, {
+    site: context.site ?? null,
     family: context.family,
     padron: context.padron,
     date_from: context.from || null,
     date_to: context.to || null,
     component_scope: filter.componentScope || null,
-    exact_system: filter.system ?? null,
+    system: filter.system ?? null,
     severity: filter.severities ?? null,
     case_type: domain === 'liquids' ? ['LIQUID_OVERUSE'] : (filter.caseTypes ?? null),
   });

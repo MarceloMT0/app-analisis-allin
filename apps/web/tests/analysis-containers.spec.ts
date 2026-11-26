@@ -273,6 +273,44 @@ const choose = async (page: import('@playwright/test').Page, name: string) => {
     .click();
 };
 
+test('the card case picker offers only cases from selected sites and an exact empty system', async ({
+  page,
+}) => {
+  const id = 'doc_10_cases_padron';
+  await fixture(page, [{ ...initial[0], id, w: 5, h: 4 }]);
+  const scopes: { site: string[]; system: string | null }[] = [];
+  await page.route('**/analisis/salidas-repetidas?**', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const site = params.getAll('site');
+    const system = params.get('system');
+    scopes.push({ site, system });
+    const scoped = site.join(',') === 'COGORNO,CANTA' && system === '';
+    return route.fulfill({
+      json: {
+        total: 1,
+        items: [
+          {
+            id: scoped ? 41 : 42,
+            component: scoped ? 'FILTRO CON ALCANCE' : 'FILTRO FUERA DEL ALCANCE',
+            padron: '805',
+            end_date: '2026-05-03',
+            severity: 'Alta',
+          },
+        ],
+      },
+    });
+  });
+  const params = new URLSearchParams({ cardFilters: JSON.stringify({ [id]: { system: '' } }) });
+  params.append('site', 'COGORNO');
+  params.append('site', 'CANTA');
+  await page.goto(`${root}&${params}`);
+  await page.getByRole('button', { name: `Filtros de ${catalog[id].title}`, exact: true }).click();
+  await expect.poll(() => scopes.at(-1)).toEqual({ site: ['COGORNO', 'CANTA'], system: '' });
+  await page.getByRole('combobox', { name: 'Caso seleccionado', exact: true }).click();
+  await expect(page.getByRole('option', { name: /FILTRO CON ALCANCE/ })).toBeVisible();
+  await expect(page.getByRole('option', { name: /FILTRO FUERA DEL ALCANCE/ })).toHaveCount(0);
+});
+
 test('replace an indicator directly, preserving geometry, global filters, local filters and focus', async ({
   page,
 }) => {
