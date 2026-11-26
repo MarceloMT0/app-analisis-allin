@@ -708,3 +708,45 @@ test('recent liquid ranking waits for shared coverage and retries without loadin
   expect(reads.every(({ pathname }) => pathname.endsWith('/recientes/ranking'))).toBe(true);
   expect(reads.at(-1)?.searchParams.get('liquid_id')).toBe('oil');
 });
+
+test('liquid options and refresh report independent recoverable errors', async ({ page }) => {
+  let optionsError = 'No se pudo consultar el catálogo de líquidos';
+  await page.route('**/preventivos/publicaciones/estado', (route) =>
+    route.fulfill({ json: { publications: {}, active: false, revisions: {} } }),
+  );
+  await page.route('**/ficha/consumo-liquidos/opciones**', (route) => {
+    if (optionsError) return route.fulfill({ status: 503, json: { detail: optionsError } });
+    return route.fulfill({
+      json: {
+        calculation_id: 'qa',
+        available: true,
+        coverage_start: '2026-01-01',
+        coverage_end: '2026-11-17',
+        families: ['VW'],
+        liquids: [{ id: 'oil', component: 'ACEITE MOTOR', system: 'MOTOR', units: ['GLN'] }],
+      },
+    });
+  });
+  await page.route('**/ficha/consumo-liquidos/ranking?*', (route) =>
+    route.fulfill({
+      json: { items: [], total: 0, comparable_count: 0, review_count: 0, offset: 0, limit: 25 },
+    }),
+  );
+  await page.goto('/app/flota/consumo-liquidos');
+  const scope = page.getByRole('region', { name: 'Consumo de líquidos', exact: true });
+  await expect(scope.getByText(optionsError)).toBeVisible();
+  optionsError = '';
+  await scope.getByRole('button', { name: 'Reintentar', exact: true }).click();
+  const empty = scope.getByText('Sin buses comparables para estos filtros', { exact: true });
+  await expect(empty).toBeVisible();
+
+  optionsError = 'No se pudo actualizar esta publicación';
+  await scope.getByRole('button', { name: 'Actualizar datos', exact: true }).click();
+  await expect(scope.getByText(optionsError)).toBeVisible();
+  await expect(empty).toBeVisible();
+  const previous = page.url();
+  optionsError = '';
+  await scope.getByRole('button', { name: 'Reintentar', exact: true }).click();
+  await expect(scope.getByText('No se pudo actualizar esta publicación')).toHaveCount(0);
+  await expect(page).toHaveURL(previous);
+});

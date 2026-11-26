@@ -1,5 +1,6 @@
 import type { LiquidDetailState } from './LiquidConsumption';
 import { liquidMonthChoices } from './liquidEvidence';
+import { fleetOffset as liquidOffset } from './listControls';
 import { navigateViewQuery } from './navigation';
 import type { ViewQueryPatch } from './queryFilters';
 
@@ -14,9 +15,7 @@ const detailKeys = ['vehicle', ...Object.values(detailFields)];
 const rankingKeys = ['offset', ...detailKeys];
 export const clearLiquidDetail = Object.fromEntries(detailKeys.map((key) => [key, null]));
 
-export function liquidOffset(raw: string | null) {
-  return Number.isFinite(Number(raw)) ? Math.max(0, Math.floor(Number(raw))) : 0;
-}
+export { liquidOffset };
 
 export function updateLiquidQuery(patch: ViewQueryPatch, reset = true, push = false) {
   navigateViewQuery(patch, reset ? rankingKeys : [], !push);
