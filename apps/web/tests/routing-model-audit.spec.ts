@@ -117,6 +117,10 @@ test('list labels and detail validity depend on the matched view and resource', 
     valid: true,
     displayView: 'Stock y cobertura',
   });
+  expect(resolveRoute('/app/datos/salidas/repeticiones?view=custom')).toMatchObject({
+    valid: true,
+    displayView: 'Repeticiones',
+  });
   expect(resolveRoute('/app/analisis/resumen')).toMatchObject({
     valid: true,
     displayView: 'Resumen de salidas',

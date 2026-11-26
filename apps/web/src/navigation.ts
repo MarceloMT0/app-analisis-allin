@@ -9,7 +9,13 @@ import {
 } from 'react';
 import { areas, featureLocation, reorganizedLocation } from './reorganization';
 import { hasDrafts, requestNavigation } from './navigationBlocker';
-import { applyViewQuery, type ViewQueryPatch } from './queryFilters';
+import {
+  applyViewQuery,
+  readViewParameter,
+  writeViewParameter,
+  type ViewQueryPatch,
+  type ViewValue,
+} from './queryFilters';
 export { areas };
 
 export const modules = [
@@ -502,16 +508,6 @@ export function useDetailQuery<T extends string | null>(key: string, initial: T,
   ] as const;
 }
 
-function read<T>(params: URLSearchParams, key: string, initial: T): T {
-  if (!params.has(key)) return initial;
-  if (Array.isArray(initial)) return params.getAll(key).filter(Boolean) as T;
-  if (typeof initial === 'number') {
-    const value = Number(params.get(key));
-    return (Number.isFinite(value) && value >= 0 ? value : initial) as T;
-  }
-  return params.get(key) as T;
-}
-
 const navigationEntities = new Set([
   'vehicle',
   'edit_code',
@@ -529,30 +525,7 @@ const retainedOffsets = new Set([
   'inboxOffset',
 ]);
 
-function keepsEmptyList<T>(result: T, initial: T) {
-  return Array.isArray(result) && !result.length && Array.isArray(initial) && initial.length > 0;
-}
-
-function writeViewParameter<T>(
-  params: URLSearchParams,
-  key: string,
-  result: T,
-  initial: T,
-  defaults: string,
-) {
-  params.delete(key);
-  if (keepsEmptyList(result, initial)) {
-    params.append(key, '');
-    return;
-  }
-  if (result === null || result === '' || JSON.stringify(result) === defaults) return;
-  const values = Array.isArray(result) ? result : [result];
-  values.forEach((item) =>
-    params.append(key, typeof item === 'object' ? JSON.stringify(item) : String(item)),
-  );
-}
-
-function commitViewParameter<T>(
+function commitViewParameter<T extends ViewValue>(
   key: string,
   initial: T,
   defaults: string,
@@ -560,8 +533,7 @@ function commitViewParameter<T>(
 ) {
   const url = new URL(window.location.href);
   const params = url.searchParams;
-  const result =
-    typeof next === 'function' ? (next as (previous: T) => T)(read(params, key, initial)) : next;
+  const result = typeof next === 'function' ? next(readViewParameter(params, key, initial)) : next;
   writeViewParameter(params, key, result, initial, defaults);
   const entity = navigationEntities.has(key);
   if (!entity && !retainedOffsets.has(key)) params.delete('offset');
@@ -570,10 +542,18 @@ function commitViewParameter<T>(
 }
 
 /** Query state survives reload, browser history and returning to a saved list. */
-export function useViewState<T>(key: string, initial: T): [T, (value: SetStateAction<T>) => void] {
+export function useViewState(key: string, initial: string): ViewState<string>;
+export function useViewState(key: string, initial: number): ViewState<number>;
+export function useViewState<T extends ViewValue>(key: string, initial: T): ViewState<T>;
+export function useViewState<T extends ViewValue>(key: string, initial: T): ViewState<T> {
   const location = useLocation();
   const raw = new URL(location, window.location.origin).search;
   const defaults = JSON.stringify(initial);
-  const value = useMemo(() => read(new URLSearchParams(raw), key, initial), [raw, key, defaults]);
+  const value = useMemo(
+    () => readViewParameter(new URLSearchParams(raw), key, initial),
+    [raw, key, defaults],
+  );
   return [value, (next) => commitViewParameter(key, initial, defaults, next)];
 }
+
+type ViewState<T> = [T, (value: SetStateAction<T>) => void];

@@ -10,6 +10,42 @@ export function queryParams(values: Record<string, string | readonly string[]> =
 }
 
 export type ViewQueryPatch = Record<string, string | readonly string[] | null>;
+export type ViewValue = string | string[] | number | null;
+
+export function readViewParameter<T extends ViewValue>(
+  params: URLSearchParams,
+  key: string,
+  initial: T,
+): T {
+  if (!params.has(key)) return initial;
+  if (Array.isArray(initial)) return params.getAll(key).filter(Boolean) as T;
+  if (typeof initial === 'number') {
+    const value = Number(params.get(key));
+    return (Number.isFinite(value) && value >= 0 ? value : initial) as T;
+  }
+  return params.get(key) as T;
+}
+
+function keepsEmptyList(result: ViewValue, initial: ViewValue) {
+  return Array.isArray(result) && !result.length && Array.isArray(initial) && initial.length > 0;
+}
+
+export function writeViewParameter<T extends ViewValue>(
+  params: URLSearchParams,
+  key: string,
+  result: T,
+  initial: T,
+  defaults: string,
+) {
+  params.delete(key);
+  if (keepsEmptyList(result, initial)) {
+    params.append(key, '');
+    return;
+  }
+  if (result === null || result === '' || JSON.stringify(result) === defaults) return;
+  const values = Array.isArray(result) ? result : [result];
+  values.forEach((item) => params.append(key, String(item)));
+}
 
 export function applyViewQuery(
   params: URLSearchParams,
