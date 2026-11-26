@@ -104,7 +104,10 @@ test('MP registration reports a failed plan read without retries or an enabled s
     return route.fulfill({ status: 503, json: { detail: 'Plan temporalmente no disponible.' } });
   });
   const dialog = await openRegistration(page);
-  await dialog.getByLabel('Padrón', { exact: true }).fill('QA-001');
+  const padron = dialog.getByLabel('Padrón', { exact: true });
+  await expect(padron).toBeVisible();
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await padron.fill('QA-001');
   const loading = dialog.getByText('Cargando plan de la familia…', { exact: true });
   try {
     await expect(loading).toBeVisible();

@@ -64,7 +64,9 @@ test('Excel confirmation stays locked until its readback removes the old ready j
     return route.fulfill({ status: 202, json: {} });
   });
   await page.goto('/app/datos/importaciones');
-  await page.getByRole('checkbox', { name: /^Confirmo que son bases completas/ }).check();
+  const completeBases = page.getByRole('checkbox', { name: /^Confirmo que son bases completas/ });
+  await expect(completeBases).toBeVisible();
+  await completeBases.check();
   const apply = page.getByRole('button', { name: 'Aplicar actualización' });
   try {
     await apply.evaluate((button: HTMLButtonElement) => {

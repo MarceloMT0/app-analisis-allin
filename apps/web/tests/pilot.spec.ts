@@ -47,6 +47,7 @@ test('MP protects its draft on Cancel, Escape and outside click without closing 
   const bus = page.getByRole('dialog', { name: 'Padrón QA-001', exact: true });
   await bus.getByRole('button', { name: 'Registrar MP', exact: true }).click();
   const form = page.getByRole('dialog', { name: 'Registrar mantenimiento', exact: true });
+  await expect(form).toBeVisible();
   await form.getByLabel('Orden de trabajo', { exact: true }).fill('BORRADOR-QA');
   const guard = page.getByRole('dialog', { name: 'Cambios sin guardar', exact: true });
   for (const method of ['cancel', 'escape', 'outside']) {
@@ -1014,12 +1015,16 @@ test('draft, confirm and void use the server version and refresh history', async
     { source_row: 13, completed: false, observation: 'No hubo acceso.' },
   ]);
   await page.getByRole('button', { name: 'Confirmar', exact: true }).click();
-  await page.getByRole('button', { name: 'Confirmar MP', exact: true }).click();
+  const confirm = page.getByRole('button', { name: 'Confirmar MP', exact: true });
+  await expect(confirm).toBeVisible();
+  await confirm.click();
   await expect(page.getByText('MP confirmado. El cambio quedó registrado.')).toBeVisible();
   expect(writes[1].body.expected_version).toBe(1);
   await page.getByRole('tab', { name: 'Historial' }).click();
   await page.getByRole('button', { name: 'Anular', exact: true }).click();
-  await page.getByRole('button', { name: 'Anular MP', exact: true }).click();
+  const voidMp = page.getByRole('button', { name: 'Anular MP', exact: true });
+  await expect(voidMp).toBeVisible();
+  await voidMp.click();
   await expect(page.getByText('Anulado', { exact: true })).toBeVisible();
   expect(writes[2].body.expected_version).toBe(2);
 });
