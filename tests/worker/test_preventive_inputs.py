@@ -1,3 +1,4 @@
+import gzip
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
@@ -6,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 from allin_core import OdometerReading, PreventiveStatus
+from allin_core.analysis import AnalysisMovement
 from allin_core.erp_events import salidas_netas_por_anulacion
 from allin_core.maintenance_package import PlanSourceRow
 from allin_core.minimum_change import apply_component_minimums
@@ -70,7 +72,7 @@ def _published_batch(session, key):
 
 
 @contextmanager
-def _publish_phases(session, batch_id):
+def _publish_phases(session, batch_id, *, force=False):
     now = datetime.now(UTC)
     run = CalculationRun(
         batch_id=batch_id,
@@ -81,7 +83,7 @@ def _publish_phases(session, batch_id):
     )
     session.add(run)
     session.flush()
-    phases = phase_cache.CachedPhases(session, run)
+    phases = phase_cache.CachedPhases(session, run, force=force)
     try:
         yield phases
         run.status = "published"
@@ -550,6 +552,12 @@ def test_sheet_tracking_reuses_unchanged_scope_and_applies_removals():
 
     phases = SimpleNamespace(force=False)
     assert (
+        worker._tracked_sheets(
+            SimpleNamespace(force=True), results, sheets, master, {}, build_sheet
+        )
+        is sheets
+    )
+    assert (
         worker._tracked_sheets(phases, results, sheets, master, {scope: True}, build_sheet)
         is sheets
     )
@@ -575,9 +583,13 @@ def test_component_view_reuses_one_vehicle_and_refreshes_its_package_sources(pre
 
     with preventive_database.begin() as session:
         batch = _published_batch(session, "qa-views")
-        for sources, overrides in (
-            ([{"sha256": "before"}], {}),
-            ([{"sha256": "after"}], {("501", "QA.N"): (20000, "Excepción técnica")}),
+        with _publish_phases(session, batch) as phases:
+            # Historical artifacts have package and sheet data but no per-vehicle keys.
+            phases.call("component_views", (), lambda: ({}, {}))
+
+        for sources, overrides, expected in (
+            ([{"sha256": "before"}], {}, (0, 2)),
+            ([{"sha256": "after"}], {("501", "QA.N"): (20000, "Excepción técnica")}, (1, 1)),
         ):
             with _publish_phases(session, batch) as phases:
                 phases.metrics["events"] = {"signature": "identical events"}
@@ -595,6 +607,8 @@ def test_component_view_reuses_one_vehicle_and_refreshes_its_package_sources(pre
                     build_package,
                     build_sheet,
                 )
+                metrics = phases.metrics["component_views"]
+                assert (metrics["conserved"], metrics["rebuilt"]) == expected
         assert phases.metrics["component_views"]["status"] == "partial"
         assert phases.metrics["component_views"]["conserved"] == 1
         assert phases.metrics["component_views"]["rebuilt"] == 1
@@ -676,7 +690,85 @@ def test_effective_minimums_reuse_imported_event_base_across_batches(preventive_
             assert prepare(phases, 3) == unmodified
             assert phases.metrics["events_base"]["status"] == "reused"
             assert phases.metrics["events_base"]["signature"] == base_signature
-        assert session.get(PhaseArtifact, base_signature).source_run_id == base_run
+            effective_signature = phases.metrics["events"]["signature"]
+        artifact = session.get(PhaseArtifact, base_signature)
+        assert artifact.source_run_id == base_run
+        assert len(artifact.payload) < len(gzip.decompress(artifact.payload))
+
+        with _publish_phases(session, batch) as phases:
+            assert prepare(phases, 3) == unmodified
+            assert phases.metrics["events"]["status"] == "reused"
+            assert phases.metrics["events"]["signature"] == effective_signature
+
+        with _publish_phases(session, batch, force=True) as phases:
+            assert prepare(phases, 3) == unmodified
+            assert "events_base" not in phases.metrics
+
+
+def test_analysis_applies_effective_frequency_and_repeated_results_reuse_their_original_run(
+    preventive_database, monkeypatch
+):
+    cutoff = date(2026, 9, 3)
+    movement = AnalysisMovement(
+        movement_date=cutoff,
+        movement_month="2026-09",
+        work_order="OT-1",
+        padron="500",
+        family="QA",
+        code="QA.N",
+        description="Filtro QA",
+        quantity=2,
+        unit="UN",
+        condition="NUEVO",
+        movement_count=1,
+        component="FILTRO",
+        system="MOTOR",
+        frequency_km=15000,
+        reference_price=None,
+        currency="PEN",
+        estimated_cost=None,
+        odometer_km=1000,
+    )
+    source = worker._EventSource("unchanged sales", {}, [], {}, cutoff)
+    frequencies = {("500", "QA.N"): (23000, "Excepción técnica")}
+    context = SimpleNamespace(operational_frequencies=frequencies, km={})
+
+    def reconciled_source(*args, **kwargs):
+        return [movement], {"500": "unchanged movements"}
+
+    monkeypatch.setattr(worker, "reconcile_analysis", reconciled_source)
+
+    def analyze(phases):
+        analysis = worker._prepare_analysis(
+            phases,
+            source,
+            [],
+            context,
+            "source-v1",
+            get_sales=list,
+            sales_index=None,
+            reconcile=None,
+        )
+        assert analysis.get_movements()[0].frequency_km == 23000
+        assert set(analysis.movement_signatures) == {"500"}
+        return analysis
+
+    with preventive_database.begin() as session:
+        batch = _published_batch(session, "qa-analysis")
+        with _publish_phases(session, batch) as phases:
+            analysis = analyze(phases)
+            assert worker._prepare_repeated(phases, analysis, []) is not None
+            prior = phases.run.id
+
+        artifact = session.get(PhaseArtifact, analysis.net_signature)
+        assert len(artifact.payload) < len(gzip.decompress(artifact.payload))
+        newer = _published_batch(session, "qa-analysis-next")
+        with _publish_phases(session, newer) as phases:
+            analysis = analyze(phases)
+            assert worker._prepare_repeated(phases, analysis, []) is None
+            assert phases.metrics["repeated"]["status"] == "reused"
+            signature = phases.metrics["repeated"]["signature"]
+        assert session.get(PhaseArtifact, signature).source_run_id == prior
 
 
 def test_late_calculation_error_preserves_published_run(preventive_database):
