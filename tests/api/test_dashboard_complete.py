@@ -1,7 +1,10 @@
+from datetime import date
 from uuid import uuid4
 
 from allin_contracts.dashboard import CATALOG
-from sqlalchemy import event
+from allin_persistence import DerivedAnalysisMovement
+from allin_persistence.performance_models import CalculationProductReference
+from sqlalchemy import event, select
 from test_analysis_outputs import seed
 from test_compatibility_api import db as db
 from test_compatibility_api import request
@@ -71,8 +74,6 @@ def test_complete_card_paging_filters_and_invalid_publications(db):
 
 
 def test_advanced_readers_follow_reused_products_and_never_adopt_a_newer_run(db):
-    from allin_persistence.performance_models import CalculationProductReference
-
     factory, _, batch = db
     a = seed(factory, batch, 30)
     b = seed(factory, batch, 1)
@@ -98,10 +99,100 @@ def test_advanced_readers_follow_reused_products_and_never_adopt_a_newer_run(db)
     )
 
 
+def test_advanced_movement_scope_intersects_published_exact_filters(db):
+    factory, _, batch = db
+    alternatives = [
+        {},
+        {"system": "CABINA"},
+        {"component": "PREFILTRO"},
+        {"condition": "REPARADO"},
+        {"padron": "805"},
+        {"family": "OTHER"},
+        {"movement_date": date(2026, 10, 1)},
+        {"movement_date": date(2026, 10, 3)},
+    ]
+    source = seed(factory, batch, len(alternatives))
+    selected = seed(factory, batch, 1)
+    exact = {
+        "movement_date": date(2026, 10, 2),
+        "padron": "814",
+        "family": "QA",
+        "component": "FILTRO",
+        "system": "",
+        "condition": "NUEVO",
+    }
+    with factory.begin() as session:
+        rows = session.scalars(
+            select(DerivedAnalysisMovement)
+            .where(DerivedAnalysisMovement.calculation_run_id == source)
+            .order_by(DerivedAnalysisMovement.id)
+        )
+        for row, alternative in zip(rows, alternatives, strict=True):
+            for field, value in {**exact, **alternative}.items():
+                setattr(row, field, value)
+        session.add(
+            CalculationProductReference(
+                calculation_run_id=selected,
+                product="analysis",
+                source_run_id=source,
+                signature="same",
+            )
+        )
+
+    common = {
+        "calculation_id": str(selected),
+        "card": "doc_01_movements",
+        "date_from": "2026-10-02",
+        "date_to": "2026-10-02",
+        "padron": ["814"],
+        "family": ["QA"],
+    }
+    for filters, codes in (
+        ({"component_scope": '["FILTRO",""]', "condition": "NUEVO"}, {"OIL-000.N"}),
+        ({"component_scope": '["FILTRO",""]'}, {"OIL-000.N", "OIL-003.N"}),
+        ({"system": "", "condition": "NUEVO"}, {"OIL-000.N", "OIL-002.N"}),
+    ):
+        response = request("GET", BASE, params={**common, **filters})
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["calculation_id"] == str(selected)
+        assert {r["code"] for r in result["rows"]} == codes
+        assert result["total"] == len(codes)
+
+
+def test_advanced_recurrence_uses_the_antecedent_before_the_inclusive_period(db):
+    factory, _, batch = db
+    identity = seed(factory, batch, 3)
+    with factory.begin() as session:
+        rows = session.scalars(
+            select(DerivedAnalysisMovement).order_by(DerivedAnalysisMovement.movement_date)
+        )
+        for row in rows:
+            row.padron = "814"
+            row.component = "FILTRO"
+            row.system = ""
+            row.odometer_km = row.movement_date.day * 100
+
+    response = request(
+        "GET",
+        BASE,
+        params={
+            "calculation_id": str(identity),
+            "card": "doc_03_intervals",
+            "date_from": "2026-10-02",
+            "date_to": "2026-10-02",
+        },
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["total"] == 1
+    assert [(r["start"], r["date"], r["days"], r["distance"]) for r in result["rows"]] == [
+        ("2026-10-01", "2026-10-02", 1, 100)
+    ]
+
+
 def test_cost_of_selected_case_keeps_zero_and_deduplicates_window_events(db):
-    from allin_persistence import DerivedAnalysisMovement, DerivedRepeatedOutputCase
-    from allin_persistence.performance_models import CalculationProductReference
-    from sqlalchemy import select
+    from allin_persistence import DerivedRepeatedOutputCase
     from test_repeated_outputs_view import seed as case_seed
 
     factory, _, batch = db
