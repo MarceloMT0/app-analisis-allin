@@ -193,7 +193,11 @@ def _verified_daily_pair(db, shared, enabled):
         if status.get("status") != "verified" or status.get("target_day") != str(target):
             return ()
         capture = db.scalar(
-            select(SourceCapture).where(SourceCapture.identity == status.get("identity"))
+            select(SourceCapture).where(
+                SourceCapture.identity == status.get("identity"),
+                SourceCapture.source == source,
+                SourceCapture.target_day == target,
+            )
         )
         if not capture or capture.status not in {"verified", "published"}:
             return ()
