@@ -208,11 +208,11 @@ def _wait_for_native_api():
                 certificate.exists()
                 and httpx.get("http://127.0.0.1:18002/health").status_code == 200
             ):
-                break
+                return ssl.create_default_context(cafile=str(certificate))
         except httpx.HTTPError:
             pass
         time.sleep(1)
-    return ssl.create_default_context(cafile=str(certificate))
+    raise RuntimeError("La API de prueba no respondio.")
 
 
 async def _check_native_https(context, password, report):

@@ -1143,6 +1143,40 @@ def test_native_probe_retries_readiness_before_loading_the_local_certificate(
     assert files == [certificate]
 
 
+def test_native_probe_stops_when_health_never_recovers(load_cli, monkeypatch, tmp_path):
+    command = load_cli("probe_native")
+    certificate = tmp_path / "pki/pki/authorities/local/root.crt"
+    certificate.parent.mkdir(parents=True)
+    certificate.write_text("synthetic", encoding="utf-8")
+    monkeypatch.setattr(command, "WORK", tmp_path)
+    health_checks, contexts = [], []
+
+    def health(url):
+        health_checks.append(url)
+        return SimpleNamespace(status_code=503)
+
+    monkeypatch.setattr(command.httpx, "get", health)
+    monkeypatch.setattr(command.ssl, "create_default_context", lambda **kw: contexts.append(kw))
+    monkeypatch.setattr(command.time, "sleep", lambda _: None)
+
+    with pytest.raises(RuntimeError, match="API de prueba no respondio"):
+        command._wait_for_native_api()
+
+    assert health_checks == ["http://127.0.0.1:18002/health"] * 90
+    assert contexts == []
+
+
+def test_native_probe_has_an_inclusive_space_budget(load_cli, monkeypatch, tmp_path):
+    command = load_cli("probe_native")
+    storage = SimpleNamespace(free=32 * 1024**3)
+    monkeypatch.setattr(command.shutil, "disk_usage", lambda _: storage)
+
+    command.require_probe_space(tmp_path)
+    storage.free = 16 * 1024**3
+    with pytest.raises(SystemExit, match=r"requiere 32 GiB libres\. Hay 16\.0 GiB"):
+        command.require_probe_space(tmp_path)
+
+
 def test_electric_oil_normalization_removes_only_the_original_exclusion_once(
     load_cli, monkeypatch, tmp_path, capsys, db
 ):
