@@ -1,7 +1,7 @@
 import { kilometers } from './distanceFormat';
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowUpRight, PackageOpen, RefreshCw } from 'lucide-react';
+import { PackageOpen, RefreshCw } from 'lucide-react';
 import {
   appApi,
   date,
@@ -14,16 +14,18 @@ import { SiteLabels } from './SiteFilter';
 import { siteDisplayName } from './siteDisplay';
 import { usePublicationState } from './publicationState';
 import { Empty, ErrorBox, Modal } from './ui';
-import { PartsLink } from './FleetPartsNavigation';
+import { OutputEntityLinks } from './OutputEntityLinks';
 import { DataOutputsNavigation } from './DataOutputsNavigation';
 import { DataOutputFilters, DataOutputScope } from './DataOutputFilters';
 import { DataOutputsList, OutputProductName, outputQuantity } from './DataOutputsList';
 import {
   outputCalculationValid,
-  outputDatesValid,
   outputDetailId,
+  outputListLocation,
+  outputQueryError,
   outputReaderRequest,
   readOutputFilters,
+  relatedOutputLocations,
   type OutputFilterValues,
 } from './dataOutputsRead';
 import './styles/data-outputs.css';
@@ -108,27 +110,15 @@ function OutputDetailLinks({
   calculation: string;
   returnTo: string;
 }) {
-  const component = new URLSearchParams({
-    entity_component: row.component || '',
-    entity_system: row.system || '',
-    outputsReturn: returnTo,
-  });
-  const bus = new URLSearchParams({ vehicleCalculation: calculation, outputsReturn: returnTo });
+  const links = relatedOutputLocations(
+    { padron: row.padron || null, component: row.component || null, system: row.system },
+    calculation,
+    'outputsReturn',
+    returnTo,
+  );
   return (
     <div className="data-output-detail-actions">
-      {row.padron && (
-        <PartsLink
-          className="button secondary"
-          href={`/app/flota/vehiculos/${encodeURIComponent(row.padron)}?${bus}`}
-        >
-          Abrir ficha del bus <ArrowUpRight size={15} />
-        </PartsLink>
-      )}
-      {row.component && (
-        <PartsLink className="text-button" href={'/app/catalogo/componentes/detalle?' + component}>
-          Abrir componente <ArrowUpRight size={15} />
-        </PartsLink>
-      )}
+      <OutputEntityLinks links={links} componentAction="Abrir componente" />
     </div>
   );
 }
@@ -191,14 +181,13 @@ function OutputDetail({
 }
 
 function updateOutputsQuery(values: Record<string, string | string[]>, replace = false) {
-  const next = new URLSearchParams(window.location.search);
-  next.set('view', 'movimientos');
-  for (const [key, value] of Object.entries(values)) {
-    next.delete(key);
-    if (Array.isArray(value)) value.forEach((entry) => next.append(key, entry));
-    else if (value) next.set(key, value);
-  }
-  navigate('/app/datos/salidas?' + next, false, replace);
+  const location = outputListLocation(
+    '/app/datos/salidas',
+    window.location.search,
+    values,
+    'movimientos',
+  );
+  navigate(location, false, replace);
 }
 
 function filterOutputs(values: Record<string, string | string[]>, replace = false) {
@@ -306,18 +295,15 @@ function OutputPublicationNotice({
   );
 }
 
-function outputFilterError(values: OutputFilterValues, invalidCalculation: boolean) {
-  if (invalidCalculation) return 'La versión indicada no es válida. Abre la versión actual.';
-  if (!outputDatesValid(values.from, values.to))
-    return 'Revisa el período: las fechas deben ser válidas y Desde no puede superar Hasta.';
-  return null;
-}
-
 export default function DataOutputs() {
   const location = useLocation();
   const values = readOutputFilters(new URL(location, window.location.origin).searchParams);
   const invalidCalculation = !outputCalculationValid(values.calculation);
-  const filterError = outputFilterError(values, invalidCalculation);
+  const filterError = outputQueryError(
+    values,
+    invalidCalculation,
+    'Revisa el período: las fechas deben ser válidas y Desde no puede superar Hasta.',
+  );
   const { list, searchPending, resolved } = useOutputsList(values, !filterError);
   const { latest, refreshing, refreshError, refresh } = useOutputsPublication(values, list.refetch);
   const busy = list.isFetching || searchPending || refreshing;

@@ -1,27 +1,61 @@
 import { nonnegativePageOffset } from './pageOffset';
+import { applyViewQuery } from './queryFilters';
 
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const dateFormat = /^\d{4}-\d{2}-\d{2}$/;
 export const outputPageSize = 25;
 
-export function readOutputFilters(params: URLSearchParams) {
+export type OutputScopeKeys = Record<
+  | 'calculation'
+  | 'query'
+  | 'from'
+  | 'to'
+  | 'family'
+  | 'component'
+  | 'padron'
+  | 'exactSystem'
+  | 'offset'
+  | 'selected',
+  string
+>;
+
+export function readOutputScope(params: URLSearchParams, keys: OutputScopeKeys) {
   const text = (key: string) => params.get(key) || '';
   return {
-    calculation: text('outputsCalculation'),
-    query: text('outputsQuery'),
-    from: text('outputsFrom'),
-    to: text('outputsTo'),
-    family: params.getAll('outputsFamily'),
-    system: params.getAll('outputsSystem'),
-    component: params.getAll('outputsComponent'),
-    padron: params.getAll('outputsPadron'),
+    calculation: text(keys.calculation),
+    query: text(keys.query),
+    from: text(keys.from),
+    to: text(keys.to),
+    family: params.getAll(keys.family),
+    component: params.getAll(keys.component),
+    padron: params.getAll(keys.padron),
     site: params.getAll('site'),
-    condition: params.get('outputsCondition'),
-    exactSystem: params.get('outputsExactSystem'),
+    exactSystem: params.get(keys.exactSystem),
     componentScope: params.get('componentScope'),
+    offset: nonnegativePageOffset(params.get(keys.offset)),
+    selected: text(keys.selected),
+  };
+}
+
+const movementScopeKeys: OutputScopeKeys = {
+  calculation: 'outputsCalculation',
+  query: 'outputsQuery',
+  from: 'outputsFrom',
+  to: 'outputsTo',
+  family: 'outputsFamily',
+  component: 'outputsComponent',
+  padron: 'outputsPadron',
+  exactSystem: 'outputsExactSystem',
+  offset: 'outputsOffset',
+  selected: 'output',
+};
+
+export function readOutputFilters(params: URLSearchParams) {
+  return {
+    ...readOutputScope(params, movementScopeKeys),
+    system: params.getAll('outputsSystem'),
+    condition: params.get('outputsCondition'),
     sort: params.get('outputsSort') === 'date_asc' ? 'date_asc' : 'date_desc',
-    offset: nonnegativePageOffset(params.get('outputsOffset')),
-    selected: text('output'),
   };
 }
 
@@ -37,6 +71,56 @@ function validDate(date: string) {
 
 export function outputDatesValid(from: string, to: string) {
   return validDate(from) && validDate(to) && (!from || !to || from <= to);
+}
+
+export function outputQueryError(
+  { from, to }: { from: string; to: string },
+  invalidCalculation: boolean,
+  periodMessage: string,
+) {
+  if (invalidCalculation) return 'La versión indicada no es válida. Abre la versión actual.';
+  return outputDatesValid(from, to) ? null : periodMessage;
+}
+
+export function outputListLocation(
+  path: string,
+  search: string,
+  values: Record<string, string | string[]>,
+  view?: string,
+) {
+  const next = new URLSearchParams(search);
+  if (view) next.set('view', view);
+  const updates = Object.fromEntries(
+    Object.entries(values).map(([key, value]) => [key, value || null]),
+  );
+  applyViewQuery(next, updates, Object.keys(values));
+  return path + (next.size ? '?' + next : '');
+}
+
+export function relatedOutputLocations(
+  {
+    padron,
+    component,
+    system,
+  }: { padron: string | null; component: string | null; system: string | null },
+  calculation: string,
+  returnKey: 'outputsReturn' | 'repeatedReturn',
+  returnTo: string,
+) {
+  const vehicleQuery = new URLSearchParams({
+    vehicleCalculation: calculation,
+    [returnKey]: returnTo,
+  });
+  const catalogQuery = new URLSearchParams({
+    entity_component: component ?? '',
+    entity_system: system || '',
+    [returnKey]: returnTo,
+  });
+  return {
+    vehicle:
+      padron === null ? null : `/app/flota/vehiculos/${encodeURIComponent(padron)}?${vehicleQuery}`,
+    catalog: component === null ? null : '/app/catalogo/componentes/detalle?' + catalogQuery,
+  };
 }
 
 export function outputDetailId(selected: string) {

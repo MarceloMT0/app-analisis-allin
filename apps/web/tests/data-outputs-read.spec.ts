@@ -3,8 +3,11 @@ import {
   outputCalculationValid,
   outputDatesValid,
   outputDetailId,
+  outputListLocation,
+  outputQueryError,
   outputReaderRequest,
   readOutputFilters,
+  relatedOutputLocations,
 } from '../src/dataOutputsRead';
 
 test('movement requests preserve repeated selections, exact blanks and debounced search', () => {
@@ -47,6 +50,56 @@ test('movement requests preserve repeated selections, exact blanks and debounced
     ['component', 'FILTRO'],
     ['padron', '805'],
   ]);
+});
+
+test('output navigation removes empty scalars but keeps exact and repeated values', () => {
+  const movements = '/app/datos/salidas';
+  const repeated = '/app/datos/salidas/repeticiones';
+  expect(
+    outputListLocation(
+      movements,
+      '?view=old&other=keep&outputsQuery=old&outputsOffset=25&output=2&site=A&site=B',
+      { outputsQuery: '', site: ['A, B', ''], outputsOffset: '' },
+      'movimientos',
+    ),
+  ).toBe(movements + '?view=movimientos&other=keep&output=2&site=A%2C+B&site=');
+  expect(
+    outputListLocation(repeated, '?offset=50&caseType=REVIEW', { offset: '', caseType: [] }),
+  ).toBe(repeated);
+  expect(
+    outputListLocation(repeated, '?site=First&dateFrom=2026-09-21', { site: ['Second'] }),
+  ).toBe(repeated + '?dateFrom=2026-09-21&site=Second');
+  const invalidRange = { from: '2026-10-28', to: '2026-10-20' };
+  expect(outputQueryError(invalidRange, true, 'Error período')).toContain('versión');
+  expect(outputQueryError(invalidRange, false, 'Error período')).toBe('Error período');
+  expect(outputQueryError({ from: '', to: '' }, false, 'Error período')).toBe(null);
+});
+
+test('related output links preserve their origin and distinguish empty and absent identities', () => {
+  const calculation = 'published';
+  const returnTo = '/app/datos/salidas/repeticiones?repeatedCase=3&site=A%2CB';
+  const caseLinks = relatedOutputLocations(
+    { padron: '12/4?', component: '', system: null },
+    calculation,
+    'repeatedReturn',
+    returnTo,
+  );
+  const vehicle = new URL(caseLinks.vehicle!, 'http://app.test');
+  const component = new URL(caseLinks.catalog!, 'http://app.test');
+  expect(vehicle.pathname).toBe('/app/flota/vehiculos/12%2F4%3F');
+  expect(vehicle.searchParams.get('vehicleCalculation')).toBe(calculation);
+  expect(vehicle.searchParams.get('repeatedReturn')).toBe(returnTo);
+  expect(component.searchParams.get('entity_component')).toBe('');
+  expect(component.searchParams.get('entity_system')).toBe('');
+  expect(component.searchParams.get('repeatedReturn')).toBe(returnTo);
+  expect(
+    relatedOutputLocations(
+      { padron: null, component: null, system: 'MOTOR' },
+      calculation,
+      'outputsReturn',
+      '/app/datos/salidas',
+    ),
+  ).toEqual({ vehicle: null, catalog: null });
 });
 
 test('movement readers use a live lookup with empty filters, and reject invalid ranges and IDs', () => {

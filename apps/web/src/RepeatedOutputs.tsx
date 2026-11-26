@@ -1,7 +1,7 @@
 import { kilometers } from './distanceFormat';
 import { useEffect, useState } from 'react';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
-import { ArrowUpRight, ChevronRight, ListFilter, RefreshCw, Repeat2, Search } from 'lucide-react';
+import { ChevronRight, ListFilter, RefreshCw, Repeat2, Search } from 'lucide-react';
 import {
   appApi,
   date,
@@ -14,7 +14,7 @@ import {
 import { navigate, useLocation, useViewActive } from './navigation';
 import { SiteFilter, SiteLabels } from './SiteFilter';
 import { MultiSelectFilter } from './MultiSelectFilter';
-import { PartsLink } from './FleetPartsNavigation';
+import { OutputEntityLinks } from './OutputEntityLinks';
 import { AnalysisScopeFilter } from './AnalysisScopeFilter';
 import { Empty, ErrorBox, Modal } from './ui';
 import { searchHint } from './textSearch';
@@ -22,9 +22,13 @@ import { fleetPageCaption, fleetPageState } from './listControls';
 import { usePublicationState } from './publicationState';
 import {
   outputCalculationValid,
-  outputDatesValid,
   outputDetailId,
+  outputListLocation,
   outputPageSize,
+  outputQueryError,
+  readOutputScope,
+  relatedOutputLocations,
+  type OutputScopeKeys,
 } from './dataOutputsRead';
 import { nonnegativePageOffset } from './pageOffset';
 import './styles/repeated-outputs.css';
@@ -343,23 +347,15 @@ function CaseDetailLinks({
   calculation: string;
   returnTo: string;
 }) {
-  const catalog = new URLSearchParams({
-    entity_component: item.component || '',
-    entity_system: item.system || '',
-    repeatedReturn: returnTo,
-  });
-  const bus = new URLSearchParams({ vehicleCalculation: calculation, repeatedReturn: returnTo });
+  const links = relatedOutputLocations(
+    { padron: item.padron, component: item.component || '', system: item.system },
+    calculation,
+    'repeatedReturn',
+    returnTo,
+  );
   return (
     <footer className="repetitions-actions">
-      <PartsLink
-        className="button secondary"
-        href={`/app/flota/vehiculos/${encodeURIComponent(item.padron)}?${bus}`}
-      >
-        Abrir ficha del bus <ArrowUpRight size={15} />
-      </PartsLink>
-      <PartsLink className="text-button" href={'/app/catalogo/componentes/detalle?' + catalog}>
-        Configurar componente <ArrowUpRight size={15} />
-      </PartsLink>
+      <OutputEntityLinks links={links} componentAction="Configurar componente" />
     </footer>
   );
 }
@@ -444,38 +440,33 @@ function CaseDetail({
 
 const casesPath = '/analisis/salidas-repetidas';
 
+const repeatedScopeKeys: OutputScopeKeys = {
+  calculation: 'repeatedCalculation',
+  query: 'query',
+  from: 'dateFrom',
+  to: 'dateTo',
+  family: 'family',
+  component: 'component',
+  padron: 'padron',
+  exactSystem: 'exactSystem',
+  offset: 'offset',
+  selected: 'repeatedCase',
+};
+
 function readRepeatedScope(params: URLSearchParams) {
-  const text = (key: string) => params.get(key) || '';
   return {
-    calculation: text('repeatedCalculation'),
-    query: text('query'),
-    from: text('dateFrom'),
-    to: text('dateTo'),
-    site: params.getAll('site'),
-    family: params.getAll('family'),
-    component: params.getAll('component'),
-    padron: params.getAll('padron'),
+    ...readOutputScope(params, repeatedScopeKeys),
     caseType: params.getAll('caseType'),
     severity: params.getAll('severity'),
-    offset: nonnegativePageOffset(params.get('offset')),
     eventsOffset: nonnegativePageOffset(params.get('repeatedEventsOffset')),
-    selected: text('repeatedCase'),
     sort: params.get('sort') === 'date_desc' ? 'date_desc' : 'priority',
-    exactSystem: params.get('exactSystem'),
-    componentScope: params.get('componentScope'),
   };
 }
 
 type RepeatedScope = ReturnType<typeof readRepeatedScope>;
 
 function updateRepeatedQuery(values: Record<string, string | string[]>, replace = false) {
-  const next = new URLSearchParams(window.location.search);
-  for (const [key, value] of Object.entries(values)) {
-    next.delete(key);
-    if (Array.isArray(value)) value.forEach((entry) => next.append(key, entry));
-    else if (value) next.set(key, value);
-  }
-  navigate(root + (next.size ? '?' + next : ''), false, replace);
+  navigate(outputListLocation(root, window.location.search, values), false, replace);
 }
 
 const closeCase = { repeatedCase: '', repeatedEventsOffset: '' };
@@ -911,18 +902,15 @@ function RepeatedPublicationNotice({
   );
 }
 
-function repeatedQueryError(scope: RepeatedScope, invalidCalculation: boolean) {
-  if (invalidCalculation) return 'La versión indicada no es válida. Abre la versión actual.';
-  if (!outputDatesValid(scope.from, scope.to))
-    return 'Revisa el período: Desde no puede superar Hasta y las fechas deben ser válidas.';
-  return null;
-}
-
 export default function RepeatedOutputs() {
   const location = useLocation();
   const scope = readRepeatedScope(new URL(location, window.location.origin).searchParams);
   const invalidCalculation = !outputCalculationValid(scope.calculation);
-  const queryError = repeatedQueryError(scope, invalidCalculation);
+  const queryError = outputQueryError(
+    scope,
+    invalidCalculation,
+    'Revisa el período: Desde no puede superar Hasta y las fechas deben ser válidas.',
+  );
   const { list, resolved, searchPending } = useRepeatedList(scope, !queryError);
   const publication = useRepeatedPublication(scope, list.refetch);
   const { refreshing, refreshError, refresh } = publication;
