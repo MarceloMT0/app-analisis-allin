@@ -147,6 +147,9 @@ def _verified_period_start(control_db, identity, target: date):
         ).fetchone()
         if not start:
             raise ValueError("Identidad de destinos no configurada.")
+        day = datetime.fromisoformat(start[0]).date()
+        if day > target:
+            raise ValueError("El seguimiento empieza despues del periodo acreditado.")
         days = {
             row[0]
             for row in db.execute(
@@ -154,7 +157,6 @@ def _verified_period_start(control_db, identity, target: date):
                 (identity, str(target)),
             )
         }
-    day = datetime.fromisoformat(start[0]).date()
     while day <= target:
         if str(day) not in days:
             raise ValueError("Falta un periodo de salidas por confirmar.")

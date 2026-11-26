@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import sys
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
@@ -157,6 +158,7 @@ def office_sources(tmp_path, monkeypatch):
         requests[source] = {
             "path": path,
             "day": day,
+            "captured_at": captured_at,
             "receipt_id": receipt_id,
             "evidence": evidence,
             "rows": rows,
@@ -201,6 +203,12 @@ def test_office_sources_keep_independent_receipts_and_evidence(office_sources, m
     assert status["kilometraje"]["status"] == status["stock"]["status"] == "verified"
     assert office.requests["kilometraje"]["path"] == office.root / "km.xlsx"
     assert office.requests["kilometraje"]["receipt_id"] == "km-receipt"
+    assert office.requests["kilometraje"]["captured_at"].isoformat() == "2026-10-28T06:30:00-05:00"
+    assert office.requests["kilometraje"]["evidence"] == {
+        "receipt_status": "success",
+        "data_complete": True,
+        "timestamp_basis": "receipt_end",
+    }
     assert office.requests["stock"]["day"] == office.now.date()
     assert office.requests["stock"]["rows"] == 4 and office.requests["stock"]["digest"] == "a" * 64
     if missing_day:
@@ -339,3 +347,94 @@ def test_disabling_erp_preserves_km_and_never_reads_erp_receipts(office_sources,
 
     assert status["kilometraje"]["status"] == "verified"
     assert status["salidas"]["status"] == status["stock"]["status"] == "disabled"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"status": "error"},
+        {"data_complete": False},
+        {"target_day": "2026-10-26"},
+        {"workbook": "another.xlsb"},
+        {"workbook": {"name": "not-a-path.xlsb"}},
+        {"workbook": ""},
+        {"start": "2026-10-27T06:00:00-05:00"},
+    ],
+)
+def test_each_failed_km_precondition_blocks_only_km(office_sources, change):
+    office = office_sources
+    receipt = json.loads(office.km_receipt.read_text("utf-8"))
+    office.km_receipt.write_text(json.dumps({**receipt, **change}), "utf-8")
+
+    status = collect(office.config, office.now)
+
+    assert status["kilometraje"]["status"] == "pending"
+    assert status["salidas"]["status"] == status["stock"]["status"] == "verified"
+    assert set(office.requests) == {"salidas", "stock"}
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        "DELETE FROM ejecuciones_periodos",
+        "INSERT INTO ejecuciones_periodos VALUES (2,'qa','error','2026-10-26','2026-10-27')",
+        "INSERT INTO ejecuciones_periodos VALUES (2,'qa','confirmado','2026-10-26','2026-10-26')",
+        "DELETE FROM seguimiento_periodos",
+        "UPDATE seguimiento_periodos SET inicio='2026-10-28' WHERE identidad='qa'",
+        "DELETE FROM dias_procesados WHERE fecha='2026-10-27'",
+    ],
+)
+def test_salidas_requires_the_latest_sqlite_attempt_and_coverage_through_yesterday(
+    office_sources, changes
+):
+    office = office_sources
+    with sqlite3.connect(office.control) as db:
+        db.execute(changes)
+
+    status = collect(office.config, office.now)
+
+    assert status["salidas"]["status"] == "pending"
+    assert status["kilometraje"]["status"] == status["stock"]["status"] == "verified"
+    assert set(office.requests) == {"kilometraje", "stock"}
+
+
+def test_salidas_accepts_a_single_confirmed_day(office_sources):
+    office = office_sources
+    with sqlite3.connect(office.control) as db:
+        db.execute("UPDATE seguimiento_periodos SET inicio=?", (office.target,))
+        db.execute("DELETE FROM dias_procesados WHERE fecha!=?", (office.target,))
+
+    status = collect(office.config, office.now)
+
+    assert status["salidas"]["status"] == "verified"
+    assert office.requests["salidas"]["evidence"]["coverage_from"] == office.target
+
+
+def test_bridge_cli_publishes_status_before_signaling_pending_sources(
+    tmp_path, monkeypatch, capsys
+):
+    from allin_worker import capture_bridge as bridge
+
+    shared = tmp_path / "shared" / "bridge"
+    config = tmp_path / "config.json"
+    config.write_text(
+        json.dumps({"shared_root": str(shared), "automation_root": str(tmp_path / "automation")}),
+        "utf-8",
+    )
+    monkeypatch.setattr(sys, "argv", ["capture_bridge", str(config)])
+
+    with pytest.raises(SystemExit) as error:
+        bridge.main()
+
+    assert error.value.code == 2
+    status_file = shared / "bridge-status.json"
+    status = json.loads(status_file.read_text("utf-8"))
+    assert status == json.loads(capsys.readouterr().out)
+    assert all(value["status"] == "pending" for value in status.values())
+    assert not (shared / "bridge-status.pending").exists()
+
+    (shared.parent / "automatic-sources.json").write_text('{"sources":[]}', "utf-8")
+    bridge.main()
+    status = json.loads(status_file.read_text("utf-8"))
+    assert status == json.loads(capsys.readouterr().out)
+    assert all(value["status"] == "disabled" for value in status.values())
