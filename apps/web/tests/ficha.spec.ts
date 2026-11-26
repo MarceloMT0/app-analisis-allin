@@ -1186,6 +1186,36 @@ async function fleetBusFixture(page: Page) {
   return base;
 }
 
+test('Flota replaces a pending vehicle read with a retryable error and then the Ficha', async ({
+  page,
+}) => {
+  await fixture(page);
+  const pending = deferResponse();
+  let available = false;
+  await page.route(/\/ficha\/padrones\/QA-001(?:\?.*)?$/, async (route) => {
+    await pending.promise;
+    if (available) return route.fallback();
+    return route.fulfill({ status: 503, json: { detail: 'La Ficha está temporalmente ocupada.' } });
+  });
+
+  await page.goto('/app/flota/vehiculos/QA-001');
+  const ficha = page.getByRole('region', { name: 'Ficha del padrón QA-001' });
+  const loading = ficha.getByText('Cargando ficha del bus…', { exact: true });
+  try {
+    await expect(loading).toBeVisible();
+  } finally {
+    pending.resolve();
+  }
+  const error = ficha.getByRole('alert');
+  await expect(error).toContainText('La Ficha está temporalmente ocupada.');
+  await expect(loading).toHaveCount(0);
+
+  available = true;
+  await error.getByRole('button', { name: 'Reintentar', exact: true }).click();
+  await expect(ficha.getByText('TEST-001 · FAMILIA QA', { exact: true })).toBeVisible();
+  await expect(error).toHaveCount(0);
+});
+
 test('Flota vehicle summary filters and paginates descriptions and restores its evidence after reload', async ({
   page,
 }) => {

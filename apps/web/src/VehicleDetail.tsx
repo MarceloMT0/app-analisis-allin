@@ -8,6 +8,7 @@ import { MaintenanceForm, MaintenanceTransition } from './Operations';
 import { NextMaintenancePackage } from './NextMaintenancePackage';
 import { MaintenanceHistory } from './VehicleMaintenanceHistory';
 import { VehicleMaintenanceOverview } from './VehicleMaintenanceOverview';
+import { VehicleReadNotice } from './VehicleReadNotice';
 import { useVehicleProjectedProducts, VehicleProjectedProducts } from './VehicleProjectedProducts';
 import { useDetailQuery, useLocation } from './navigation';
 import { PartsLink } from './FleetPartsNavigation';
@@ -58,14 +59,7 @@ function useScheduledVehicleAlerts(padron: string, tab: Tab) {
   });
 }
 
-type DetailRead = ReturnType<typeof useScheduledVehicle>;
 type AlertRead = ReturnType<typeof useScheduledVehicleAlerts>;
-
-function VehicleReadNotice({ detail }: { detail: DetailRead }) {
-  if (detail.isPending) return <Empty title="Cargando vehículo…" />;
-  if (detail.error) return <ErrorBox error={detail.error} retry={() => void detail.refetch()} />;
-  return null;
-}
 
 function VehicleDetailTabs({
   tab,
@@ -203,7 +197,7 @@ export function VehicleDetail({
         description={data?.vehicle.family || 'Consultando información del vehículo'}
         onClose={onClose}
       >
-        <VehicleReadNotice detail={detail} />
+        <VehicleReadNotice detail={detail} pendingTitle="Cargando vehículo…" />
         {data && (
           <div className="detail-body vehicle-detail-layout">
             <VehicleMaintenanceOverview

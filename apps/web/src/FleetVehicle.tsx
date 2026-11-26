@@ -20,11 +20,12 @@ import {
 import { navigate, useLocation, useViewActive } from './navigation';
 import { searchHint } from './textSearch';
 import { fichaStateLabel } from './fichaLabels';
-import { Badge, DetailTabs, Empty, ErrorBox } from './ui';
+import { Badge, DetailTabs, Empty } from './ui';
 import { FilterToolbar } from './FilterToolbar';
 import { MultiSelectFilter } from './MultiSelectFilter';
 import { ComponentSheetDetail } from './ComponentEvidence';
 import { VehicleTechnicalPanel } from './TechnicalCompatibility';
+import { VehicleReadNotice } from './VehicleReadNotice';
 import { VehicleSystemTiles, FichaAssetIcon } from './VehicleModules';
 import { PartsLink } from './FleetPartsNavigation';
 import { usePublicationState } from './publicationState';
@@ -838,11 +839,6 @@ function VehiclePartEvidence({
   );
 }
 
-function VehicleLoading({ detail }: { detail: VehicleRecord }) {
-  if (detail.error) return <ErrorBox error={detail.error} retry={() => void detail.refetch()} />;
-  return detail.isPending ? <Empty title="Cargando ficha del bus…" /> : null;
-}
-
 export default function FleetVehicle({ padron, onBack }: { padron: string; onBack: () => void }) {
   const location = useLocation();
   const filters = useMemo(() => readVehicleLocation(location), [location]);
@@ -855,7 +851,7 @@ export default function FleetVehicle({ padron, onBack }: { padron: string; onBac
     <section className="fleet-vehicle" aria-label={`Ficha del padrón ${padron}`}>
       <VehicleToolbar onBack={onBack} refresh={refresh} busy={detail.isFetching} />
       <VehicleCover data={detail.data} padron={padron} />
-      <VehicleLoading detail={detail} />
+      <VehicleReadNotice detail={detail} pendingTitle="Cargando ficha del bus…" />
       {detail.data && <PublicationNotice calculation={filters.calculation} refresh={refresh} />}
       <VehicleSummaryPanel filters={filters} detail={detail} onTab={tabs.onTab} />
       <FleetVehicleHistory
