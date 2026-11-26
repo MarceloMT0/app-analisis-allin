@@ -11,6 +11,7 @@ from uuid import UUID
 import pytest
 from allin_core.historical_life import HistoricalLifeEvent
 from allin_core.maintenance_package import PlanSourceRow
+from allin_core.preventive_status import SequenceRule, SpecialRule
 from allin_persistence import Base, CalculationRun, ImportBatch, build_session_factory
 from allin_persistence.performance_models import CalculationProductReference, PhaseArtifact
 from allin_worker import phase_cache
@@ -47,7 +48,7 @@ def db():
         engine.dispose()
 
 
-def _new_cache(session, batch_id, *, force=False):
+def _new_cache(session, batch_id, **options):
     now = datetime.now(UTC)
     run = CalculationRun(
         batch_id=batch_id,
@@ -59,7 +60,7 @@ def _new_cache(session, batch_id, *, force=False):
     )
     session.add(run)
     session.flush()
-    return CachedPhases(session, run, force=force)
+    return CachedPhases(session, run, **options)
 
 
 def _broken_deflate(payload):
@@ -327,6 +328,22 @@ def test_artifact_format_orders_non_ascii_tuple_keys_and_preserves_scalar_types(
         canonical(PlanSourceRow)
     with pytest.raises(KeyError, match="module.OutsideRegistry"):
         decode({"@": "class", "name": "module.OutsideRegistry", "fields": {}})
+
+
+def test_artifact_format_orders_frozen_dataclass_keys_by_their_canonical_fields():
+    sequence = SequenceRule("QA", "MP1", "MP2", 10000)
+    special = SpecialRule("QA", "MP1", "MP especial", 60000, 20000, 500)
+    values = {sequence: "sequence", special: "special"}
+    serialized = json.loads(canonical(values))
+    assert [value for _, value in serialized["items"]] == ["special", "sequence"]
+    assert decode(serialized) == values
+
+
+def test_typed_artifact_only_constructs_allowed_dataclasses():
+    tagged = {"@": "class", "name": "datetime.date", "fields": {"year": 2026, "month": 9, "day": 4}}
+    with pytest.raises(KeyError, match=r"datetime\.date"):
+        decode(tagged)
+    assert decode({"@": "date", "value": "2026-09-04"}) == date(2026, 9, 4)
 
 
 def test_unregistered_phase_fingerprints_the_allin_core_and_worker_sources(tmp_path, monkeypatch):
