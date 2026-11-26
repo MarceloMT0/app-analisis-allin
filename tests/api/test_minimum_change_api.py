@@ -188,6 +188,23 @@ def test_minimum_units_follow_only_the_published_component_and_system(db):
     current = seed_analysis(factory, batch, 4)
     scope = SCOPE["component"], SCOPE["system"]
     with factory.begin() as session:
+        session.add(
+            ImportedSourceRow(
+                batch_id=batch,
+                source_alias="PlanComponentes",
+                source_row_number=100,
+                payload={
+                    "FAMILIA": "QA",
+                    "MP_APLICA": "MP1",
+                    "CODIGO_PRODUCTO": "OIL15",
+                    "ACTIVIDADES": "Cambiar aceite",
+                    "TIPOS_ACTIVIDAD": "CAMBIO",
+                    "ACTIVO_PLAN": "SI",
+                    "UNIDAD": "ORIGEN-PLAN",
+                    "CANTIDAD": 1,
+                },
+            )
+        )
         previous = session.scalar(
             select(DerivedAnalysisMovement).where(
                 DerivedAnalysisMovement.calculation_run_id == older
@@ -215,6 +232,7 @@ def test_minimum_units_follow_only_the_published_component_and_system(db):
         ):
             row.code, row.component, row.system, row.unit = values
 
-    response = request("GET", BASE, params=SCOPE)
-    assert response.status_code == 200, response.text
-    assert response.json()["general"]["units"] == ["LITROS-QA", "UNIDADES-QA"]
+    for params in (SCOPE, {"component": SCOPE["component"]}):
+        response = request("GET", BASE, params=params)
+        assert response.status_code == 200, response.text
+        assert response.json()["general"]["units"] == ["LITROS-QA", "UNIDADES-QA"]

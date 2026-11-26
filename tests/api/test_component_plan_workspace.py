@@ -1,9 +1,13 @@
 from datetime import timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
+from allin_api.routes import component_plan
 from allin_api.routes.preventivos import _build_maintenance_catalog
 from allin_persistence import (
+    Actor,
     AuditEvent,
+    CompatibilitySubject,
     ImportBatch,
     ImportedSourceRow,
     ImportedVehicle,
@@ -11,6 +15,7 @@ from allin_persistence import (
 )
 from allin_persistence.component_plan import ComponentPlanSetting
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from test_compatibility_api import db as db
 from test_compatibility_api import request
 
@@ -247,6 +252,7 @@ def test_scope_reversible_and_activity_can_be_associated_to_multiple_mps(db):
     restored = save_slot("MP1", True)
     assert restored.status_code == 200, restored.text
     assert restored.json()["items"] == initial["items"]
+    assert restored.json()["version"] == excluded.json()["version"] + 1
 
     activity = {
         **initial["activities"][0],
@@ -257,6 +263,8 @@ def test_scope_reversible_and_activity_can_be_associated_to_multiple_mps(db):
     }
     invalid = save_slot("MP3", True, items=[{**activity, "activity": "Inexistente"}])
     assert invalid.status_code == 422
+    invalid_mp = save_slot("MP3", True, items=[activity], additional_mp_versions={"MP4": None})
+    assert invalid_mp.status_code == 422 and "MP definidos" in invalid_mp.json()["detail"]
     stale = save_slot("MP3", True, items=[activity], additional_mp_versions={"MP1": None})
     assert stale.status_code == 409
     assert not read_slot("MP3")["included"]
@@ -351,3 +359,76 @@ def test_scope_reversible_and_activity_can_be_associated_to_multiple_mps(db):
         and row["new_values"]["maintenance_type"] == "MP3"
         for row in history.json()
     )
+
+
+def test_plan_keeps_other_component_activities_as_choices_only(db, monkeypatch):
+    factory, _, batch = db
+    with factory.begin() as session:
+        writer = Actor(id=uuid4(), display_name="QA plan")
+        peer = CompatibilitySubject(component="OTRO COMPONENTE", system="CARROCERÍA")
+        session.add_all([writer, peer])
+        session.flush()
+        session.add(
+            ComponentPlanSetting(
+                subject_id=peer.id,
+                family=SCOPE["family"],
+                maintenance_type="MP1",
+                mode="manual",
+                items=[
+                    {
+                        "code": "EXTERNO",
+                        "activity": "Verificar sello",
+                        "activity_type": "INSPECCIÓN",
+                    }
+                ],
+                updated_by=writer.id,
+            )
+        )
+        session.add(
+            ImportedSourceRow(
+                batch_id=batch,
+                source_alias="PlanComponentes",
+                source_row_number=0,
+                payload={
+                    "FAMILIA": SCOPE["family"],
+                    "MP_APLICA": "MP1",
+                    "CODIGO_PRODUCTO": "OIL15",
+                    "ACTIVIDADES": "Inspección del plan",
+                    "TIPOS_ACTIVIDAD": "INSPECCIÓN",
+                    "ACTIVO_PLAN": "SI",
+                },
+            )
+        )
+
+    selected = read_slot("MP1")
+    assert selected["version"] is None
+    assert [(item["source_row"], item["source"]) for item in selected["items"]] == [(0, "imported")]
+    assert {row["activity"] for row in selected["activities"]} == {
+        "Inspección del plan",
+        "Verificar sello",
+    }
+    for invalid in ({"family": "NO DEFINIDA"}, {"maintenance_type": "MP4"}):
+        assert request("GET", PATH, params={**SCOPE, **invalid}).status_code == 422
+
+    monkeypatch.setattr(component_plan, "MAX_PLAN_ITEMS", 2)
+    item = {"code": "OIL15", "activity": "Nueva revisión", "activity_type": "INSPECCIÓN"}
+    invalid_type = save_slot("MP1", True, items=[{**item, "activity_type": "INSPECCIÓN |"}])
+    assert invalid_type.status_code == 422
+    assert "tipo de actividad" in invalid_type.json()["detail"]
+    for name in ("Primera revisión", "Segunda revisión"):
+        stored = save_slot("MP1", True, items=[{**item, "activity": name}])
+        assert stored.status_code == 200, stored.text
+    excess = save_slot("MP1", True, items=[item])
+    assert excess.status_code == 422
+    assert "hasta 2 actividades" in excess.json()["detail"]
+
+    original = component_plan._subject
+
+    def concurrent(session, component, system, create=False):
+        if create:
+            raise IntegrityError("INSERT", {}, SimpleNamespace(sqlstate="23505"))
+        return original(session, component, system, create=create)
+
+    monkeypatch.setattr(component_plan, "_subject", concurrent)
+    conflict = save_slot("MP1", False)
+    assert conflict.status_code == 409 and "componente cambió" in conflict.json()["detail"].lower()
