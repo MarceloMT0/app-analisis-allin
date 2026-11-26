@@ -49,6 +49,7 @@ class OrderReconciliation:
         self.source_index = None
         self.rules_signature = None
         self.entries = {}
+        self.repaired = set()
         self.reused = 0
         self.rebuilt = 0
 
@@ -68,19 +69,24 @@ class OrderReconciliation:
         signature = _order_signature(self.rules_signature, self.source_index.get(scope), group)
         saved = self.entries.get(identity) or self.previous.get(identity)
         if saved and saved[0] == signature:
-            self.reused += int(identity not in self.entries)
-            _, quantities, reconciled = saved
-            resolved = _restore_order(order, padron, group, quantities)
-        else:
-            self.rebuilt += 1
-            resolved, reconciled = erp.salidas_netas_por_anulacion(
-                group, fleet, separate_units=separate_units
-            )
-            quantities = [
-                (row["_source_row"], row["_qty_neta"], row["_qty_original"]) for row in resolved
-            ]
-            saved = signature, quantities, reconciled
-        self.entries[identity] = saved
+            try:
+                _, quantities, reconciled = saved
+                resolved = _restore_order(order, padron, group, quantities)
+            except (KeyError, TypeError, ValueError):
+                self.repaired.add(identity)
+            else:
+                self.reused += int(identity not in self.entries)
+                self.entries[identity] = saved
+                return resolved, reconciled
+
+        self.rebuilt += 1
+        resolved, reconciled = erp.salidas_netas_por_anulacion(
+            group, fleet, separate_units=separate_units
+        )
+        quantities = [
+            (row["_source_row"], row["_qty_neta"], row["_qty_original"]) for row in resolved
+        ]
+        self.entries[identity] = signature, quantities, reconciled
         return resolved, reconciled
 
     def reconcile(self, rows, fleet, *, separate_units=False):
@@ -104,6 +110,7 @@ class OrderReconciliation:
             "erp_reconciliation",
             {key: item[0] for key, item in self.entries.items()},
             self.snapshot,
+            artifact_restore=self._restore_snapshot if self.repaired else None,
         )
         self.phases.metrics["erp_reconciliation"].update(
             status="partial"
@@ -118,3 +125,8 @@ class OrderReconciliation:
 
     def snapshot(self):
         return self.entries
+
+    def _restore_snapshot(self, saved):
+        if any(saved.get(identity) != self.entries[identity] for identity in self.repaired):
+            raise ValueError("La conciliación publicada contiene órdenes sin reparar.")
+        return saved

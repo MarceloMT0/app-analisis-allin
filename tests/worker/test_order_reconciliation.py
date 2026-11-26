@@ -1,21 +1,34 @@
+import gzip
+import json
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 from allin_core.erp_events import salidas_netas_por_anulacion
+from allin_core.source_fingerprints import SourceScopes
+from allin_persistence.performance_models import PhaseArtifact
+from allin_worker import order_reconciliation
 from allin_worker.order_reconciliation import OrderReconciliation
+from allin_worker.phase_cache import canonical, decode
+from test_phase_cache import _new_cache
+from test_phase_cache import db as db
 
 
-def test_order_rules_are_signed_once_for_both_unit_modes_and_cached_orders():
-    output = {
+def _output(order, source_row):
+    return {
         "Padron": "QA-1",
         "Codigo Producto": "FILTRO.N",
         "Cantidad": 5,
         "Fecha Movimiento": "2026-09-01",
-        "Orden Mantenimiento": "OT-1",
+        "Orden Mantenimiento": order,
         "Descripcion": "Filtro QA",
         "Unidad": "L",
-        "_source_row": 2,
+        "_source_row": source_row,
     }
+
+
+def test_order_rules_are_signed_once_for_both_unit_modes_and_cached_orders():
+    output = _output("OT-1", 2)
     cancellation = {
         **output,
         "Cantidad": -3,
@@ -36,6 +49,7 @@ def test_order_rules_are_signed_once_for_both_unit_modes_and_cached_orders():
     assert reconciliation.reconcile(rows, fleet, separate_units=True) == separate
     assert reconciliation.reconcile(rows, fleet) == expected
     assert reconciliation.rebuilt == 2
+    assert reconciliation.reused == 0
     load_index.assert_called_once_with()
     rules.assert_called_once_with("erp_reconciliation", salidas_netas_por_anulacion)
 
@@ -45,3 +59,114 @@ def test_order_rules_are_signed_once_for_both_unit_modes_and_cached_orders():
     next_run = OrderReconciliation(previous, load_index)
     assert next_run.reconcile(rows, fleet) == expected
     assert next_run.reused == 1 and next_run.rebuilt == 0
+
+
+def test_reconciliation_repairs_only_the_order_with_an_unknown_source_row(db):
+    factory, batch_id = db
+    rows = [_output("OT-1", 2), _output("OT-2", 4)]
+    fleet = {"QA-1": []}
+    expected = salidas_netas_por_anulacion(rows, fleet)
+    with factory.begin() as session:
+        first = _new_cache(session, batch_id)
+        try:
+            original = OrderReconciliation(first, dict)
+            assert original.reconcile(rows, fleet) == expected
+            original.save()
+            signature = first.metrics["erp_reconciliation"]["signature"]
+            assert first.metrics["erp_reconciliation"]["status"] == "calculated"
+        finally:
+            first.close()
+        artifact = session.get(PhaseArtifact, signature)
+        saved = decode(json.loads(gzip.decompress(artifact.payload)))
+        damaged = saved.copy()
+        key = (False, "OT-1", "QA-1")
+        order_signature, quantities, cancellations = damaged[key]
+        _, remaining, initial = quantities[0]
+        damaged[key] = order_signature, [(999, remaining, initial)], cancellations
+        artifact.payload = gzip.compress(canonical(damaged), mtime=0)
+
+        current = _new_cache(session, batch_id)
+        try:
+            current.run.published_at = first.run.published_at + timedelta(seconds=1)
+            partial = OrderReconciliation(current, dict)
+            assert partial.reconcile(rows, fleet) == expected
+            partial.save()
+            metrics = current.metrics["erp_reconciliation"]
+            assert metrics["signature"] == signature
+            assert metrics["status"] == "partial"
+            assert (metrics["conserved"], metrics["rebuilt"]) == (1, 1)
+        finally:
+            current.close()
+        session.flush()
+        session.refresh(artifact)
+        assert decode(json.loads(gzip.decompress(artifact.payload))) == saved
+
+        next_run = _new_cache(session, batch_id)
+        try:
+            later = OrderReconciliation(next_run, dict)
+            assert later.reconcile(rows, fleet) == expected
+            assert (later.reused, later.rebuilt) == (2, 0)
+            later.save()
+            assert next_run.metrics["erp_reconciliation"]["status"] == "reused"
+        finally:
+            next_run.close()
+
+
+def test_prepared_order_digest_skips_row_hashes_only_at_exact_scope_size(db, monkeypatch):
+    factory, batch_id = db
+    rows = [_output("OT-1", 2), _output("OT-2", 4)]
+    all_rows = [*rows, {**_output("OT-2", 5), "Fecha Movimiento": "2026-09-04"}]
+    evidence = SourceScopes("Salidas")
+    for row in all_rows:
+        cells = dict(row)
+        evidence.add(cells.pop("_source_row"), cells)
+    prepared = {tuple(scope): value for scope, value in evidence.manifest()["scopes"]}
+    digest_row = order_reconciliation.digest_row
+    hashed = []
+
+    def record(digest, indexed_row):
+        hashed.append(indexed_row[0])
+        return digest_row(digest, indexed_row)
+
+    monkeypatch.setattr(order_reconciliation, "digest_row", record)
+    fleet = {"QA-1": []}
+    with factory.begin() as session:
+        original = _new_cache(session, batch_id)
+        try:
+            first = OrderReconciliation(original, lambda: prepared)
+            assert first.reconcile(rows, fleet) == salidas_netas_por_anulacion(rows, fleet)
+            first.save()
+            assert hashed == [4]
+        finally:
+            original.close()
+
+        current = _new_cache(session, batch_id)
+        try:
+            changed = [rows[0], {**rows[1], "Cantidad": 9}]
+            second = OrderReconciliation(current, lambda: prepared)
+            assert second.reconcile(changed, fleet) == salidas_netas_por_anulacion(changed, fleet)
+            second.save()
+            assert hashed == [4, 4]
+            metrics = current.metrics["erp_reconciliation"]
+            assert (metrics["conserved"], metrics["rebuilt"]) == (1, 1)
+            assert metrics["status"] == "partial"
+        finally:
+            current.close()
+
+
+def test_forced_reconciliation_reads_erp_without_preparing_or_saving_cache(db):
+    factory, batch_id = db
+    with factory.begin() as session:
+        phases = _new_cache(session, batch_id, force=True)
+        try:
+            load_index = Mock(
+                side_effect=AssertionError("forced mode must not read a review index")
+            )
+            stage = OrderReconciliation(phases, load_index)
+            rows, fleet = [_output("OT-1", 2)], {"QA-1": []}
+            assert stage.reconcile(rows, fleet) == salidas_netas_por_anulacion(rows, fleet)
+            stage.save()
+            assert "erp_reconciliation" not in phases.metrics
+            load_index.assert_not_called()
+        finally:
+            phases.close()
