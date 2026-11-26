@@ -129,7 +129,67 @@ test('a maintenance transition protects an edited reason and locks the action af
   await submit.click();
   await expect(transition.getByRole('alert')).toContainText('El MP cambió en otra sesión.');
   await expect(submit).toBeDisabled();
+  const repeated = page
+    .waitForRequest(
+      (request) => request.method() === 'PATCH' && request.url().endsWith('/qa-mp/estado'),
+      { timeout: 750 },
+    )
+    .then(
+      () => true,
+      () => false,
+    );
+  await transition.locator('form').evaluate((form: HTMLFormElement) => form.requestSubmit());
+  expect(await repeated).toBe(false);
   expect(writes).toEqual([{ status: 'voided', expected_version: 5, reason: 'Revisión QA' }]);
+});
+
+test('a follow-up with uncertain outcome rejects a second form submission', async ({ page }) => {
+  await detailFixture(page, 'qa-run');
+  await page.route('**/preventivos/padrones/QA-001/alertas', (route) =>
+    route.fulfill({
+      json: [
+        {
+          id: 'qa-alert',
+          title: 'Lectura pendiente',
+          detail: 'Sin confirmar',
+          padron: 'QA-001',
+          severity: 'high',
+          current_status: 'pending',
+          last_action_at: null,
+        },
+      ],
+    }),
+  );
+  let writes = 0;
+  await page.route('**/preventivos/alertas/qa-alert/acciones', (route) => {
+    expect(route.request().method()).toBe('POST');
+    writes++;
+    return route.fulfill({ status: 503, json: { detail: 'Sin respuesta confirmada' } });
+  });
+  await page.goto(
+    '/app/mantenimiento/programacion?scheduleCalculation=qa-run&vehicle=QA-001&scheduleDetailTab=alerts',
+  );
+  const vehicle = page.getByRole('dialog', { name: 'Padrón QA-001', exact: true });
+  await vehicle
+    .getByRole('button', { name: 'Gestionar alerta Lectura pendiente del padrón QA-001' })
+    .click();
+  const dialog = page.getByRole('dialog', { name: 'Seguimiento de alerta', exact: true });
+  const submit = dialog.getByRole('button', { name: 'Guardar seguimiento' });
+  await submit.click();
+  await expect(dialog.getByRole('alert')).toContainText('Sin respuesta confirmada');
+  await expect(submit).toBeDisabled();
+  const repeated = page
+    .waitForRequest(
+      (request) => request.method() === 'POST' && request.url().endsWith('/qa-alert/acciones'),
+      { timeout: 750 },
+    )
+    .then(
+      () => true,
+      () => false,
+    );
+  await dialog.locator('form').evaluate((form: HTMLFormElement) => form.requestSubmit());
+  expect(await repeated).toBe(false);
+  expect(writes).toBe(1);
 });
 
 test('vehicle projection explains a missing publication without requesting projected products', async ({

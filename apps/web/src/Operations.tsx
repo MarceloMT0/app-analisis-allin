@@ -406,6 +406,7 @@ export function MaintenanceTransition({
       void client.invalidateQueries();
     },
   });
+  const blocked = mutation.isPending || mutation.isError;
   return (
     <Modal
       open
@@ -420,7 +421,7 @@ export function MaintenanceTransition({
         onChangeCapture={() => setDirty(true)}
         onSubmit={(e) => {
           e.preventDefault();
-          mutation.mutate(optionalFormText(new FormData(e.currentTarget), 'reason'));
+          if (!blocked) mutation.mutate(optionalFormText(new FormData(e.currentTarget), 'reason'));
         }}
       >
         <p>{presentation.description}</p>
@@ -432,7 +433,7 @@ export function MaintenanceTransition({
         <MaintenanceActions
           close={close}
           pending={mutation.isPending}
-          disabled={mutation.isPending || mutation.isError}
+          disabled={blocked}
           label={voiding ? 'Anular MP' : 'Confirmar MP'}
           danger={voiding}
         />
@@ -471,6 +472,8 @@ export function AlertActionForm({
       void client.invalidateQueries();
     },
   });
+  const blocked =
+    mutation.isPending || (mutation.error instanceof ApiError && mutation.error.uncertain);
   return (
     <Modal
       open
@@ -483,7 +486,7 @@ export function AlertActionForm({
         className="form"
         onSubmit={(e) => {
           e.preventDefault();
-          mutation.mutate(new FormData(e.currentTarget));
+          if (!blocked) mutation.mutate(new FormData(e.currentTarget));
         }}
       >
         <p>{alert.detail}</p>
@@ -520,12 +523,7 @@ export function AlertActionForm({
           >
             Cancelar
           </button>
-          <button
-            className="button primary"
-            disabled={
-              mutation.isPending || (mutation.error instanceof ApiError && mutation.error.uncertain)
-            }
-          >
+          <button className="button primary" disabled={blocked}>
             {mutation.isPending ? 'Guardando…' : 'Guardar seguimiento'}
           </button>
         </div>
