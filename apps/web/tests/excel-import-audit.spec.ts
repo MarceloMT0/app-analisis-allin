@@ -42,7 +42,10 @@ test('Excel confirmation stays locked until its readback removes the old ready j
   await page.getByRole('checkbox', { name: /^Confirmo que son bases completas/ }).check();
   const apply = page.getByRole('button', { name: 'Aplicar actualización' });
   try {
-    await apply.click();
+    await apply.evaluate((button: HTMLButtonElement) => {
+      button.click();
+      button.click();
+    });
     await expect.poll(() => readback).toBe(true);
     await expect(apply).toBeDisabled({ timeout: 1000 });
   } finally {
@@ -99,6 +102,71 @@ test('an invalid Excel name is rejected before a write or catalog refresh', asyn
   await page.getByRole('button', { name: 'Cargar y revisar' }).click();
   await expect(page.getByText(/Selecciona las bases con sus nombres originales/)).toBeVisible();
   expect(reads).toBe(before);
+});
+
+test('Excel reports each uploaded file in order and clears the progress after validation', async ({
+  page,
+}) => {
+  const secondFile = 'BD_SalidasERP.xlsx';
+  const waiting = [deferResponse(), deferResponse()];
+  const uploads: string[] = [];
+  const selected = [file, secondFile];
+  let validated = false;
+  await page.route('**/preventivos/importaciones/excel', (route) => {
+    if (route.request().method() === 'POST') {
+      expect(route.request().postDataJSON()).toEqual({ selected_files: selected });
+      return route.fulfill({
+        status: 201,
+        json: { ...job, status: 'receiving', selected_files: selected, uploaded_files: [] },
+      });
+    }
+    return route.fulfill({
+      json: {
+        ...files,
+        file_names: selected,
+        jobs: validated ? [{ ...job, selected_files: selected, uploaded_files: uploads }] : [],
+      },
+    });
+  });
+  await page.route('**/preventivos/importaciones/excel/import-qa/archivos/*', async (route) => {
+    expect(route.request().method()).toBe('PUT');
+    const hold = waiting[uploads.length];
+    const name = new URL(route.request().url()).pathname.split('/').at(-1)!;
+    uploads.push(decodeURIComponent(name));
+    await hold.promise;
+    return route.fulfill({ json: {} });
+  });
+  await page.route('**/preventivos/importaciones/excel/import-qa/validar', (route) => {
+    expect(route.request().method()).toBe('POST');
+    expect(uploads).toEqual(selected);
+    validated = true;
+    return route.fulfill({ json: {} });
+  });
+
+  await page.goto('/app/datos/importaciones');
+  const input = page.getByLabel('Elegir Excel actualizados');
+  await expect(input).toBeEnabled();
+  await input.setInputFiles(
+    selected.map((name) => ({
+      name,
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.from('SYNTHETIC'),
+    })),
+  );
+  const firstProgress = page.getByText(`Cargando 1 de 2: ${file}`, { exact: true });
+  const secondProgress = page.getByText(`Cargando 2 de 2: ${secondFile}`, { exact: true });
+  try {
+    await page.getByRole('button', { name: 'Cargar y revisar' }).click();
+    await expect(firstProgress).toBeVisible();
+    await expect.poll(() => uploads).toEqual([file]);
+    waiting[0].resolve();
+    await expect(secondProgress).toBeVisible();
+    expect(validated).toBe(false);
+  } finally {
+    waiting.forEach(({ resolve }) => resolve());
+  }
+  await expect(page.getByText('Listo para tu confirmación', { exact: true })).toBeVisible();
+  await expect(secondProgress).toHaveCount(0);
 });
 
 test('an older Excel report loads by identity and shows published file and site evidence', async ({
