@@ -18,7 +18,7 @@ from allin_persistence import DerivedProjectionSnapshot, ImportBatch
 from allin_persistence.performance_models import PublishedQueryData
 from allin_persistence.products import product_run_id
 from allin_persistence.publications import published_run
-from allin_persistence.published_queries import get_payload, query_rows
+from allin_persistence.published_queries import get_payload, published_identity_prefix, query_rows
 from allin_persistence.text_search import search_condition
 from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import func, or_, select
@@ -205,8 +205,7 @@ def projection_demand(
         }
     prefix = f"{period_days:03}|"
     statement = query_rows(run.id, "projection-demand").where(
-        PublishedQueryData.identity >= prefix,
-        PublishedQueryData.identity < prefix + "~",
+        published_identity_prefix(session, prefix)
     )
     if query.strip():
         statement = statement.where(
@@ -235,8 +234,7 @@ def projection_unresolved(
     run, metadata = _publication(session, calculation_id)
     prefix = f"{period_days:03}|"
     statement = query_rows(run.id, "projection-unresolved").where(
-        PublishedQueryData.identity >= prefix,
-        PublishedQueryData.identity < prefix + "~",
+        published_identity_prefix(session, prefix)
     )
     if query.strip():
         statement = statement.where(
@@ -309,6 +307,7 @@ def projection_vehicle(
             **metadata,
         }
     statement = query_rows(run.id, "projection-line").where(
-        PublishedQueryData.identity >= padron + "|", PublishedQueryData.identity < padron + "~"
+        published_identity_prefix(session, padron + "|"),
+        PublishedQueryData.payload["padron"].as_string() == padron,
     )
     return {"vehicle": vehicle, **_page(session, statement, offset, limit, metadata)}

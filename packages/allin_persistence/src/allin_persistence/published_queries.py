@@ -8,7 +8,7 @@ from allin_core.component_fleet_sheet import (
     build_component_fleet_detail,
     build_component_fleet_index,
 )
-from sqlalchemy import and_, delete, func, insert, or_, select
+from sqlalchemy import delete, func, insert, or_, select
 
 from allin_persistence.models import (
     DerivedAnalysisMovement,
@@ -45,6 +45,14 @@ def projection_query_origin(session, run_id):
     return reference.source_run_id if reference else product_run_id(session, run_id, "projection")
 
 
+def published_identity_prefix(session, prefix: str):
+    """Match a structural prefix literally across database collations."""
+    column = PublishedQueryData.identity
+    if session.get_bind().dialect.name == "postgresql":
+        return func.starts_with(column, prefix)
+    return func.substr(column, 1, len(prefix)) == prefix
+
+
 def unresolved_projection_need_ids(session, source, horizon):
     prefix = f"{horizon:03}|"
     # The worker owns resolution, including ambiguous components and units.
@@ -55,8 +63,7 @@ def unresolved_projection_need_ids(session, source, horizon):
             select(PublishedQueryData.payload["need_id"].as_string()).where(
                 PublishedQueryData.calculation_run_id == source,
                 PublishedQueryData.kind == "projection-unresolved",
-                PublishedQueryData.identity >= prefix,
-                PublishedQueryData.identity < prefix + "~",
+                published_identity_prefix(session, prefix),
             )
         )
     )
@@ -322,14 +329,14 @@ def ficha_sources(session, run_id, selections):
         row.identity: {**row.payload, "sheet": {**row.payload["sheet"], "components": []}}
         for row in session.scalars(query_rows(run_id, "ficha-vehicle"))
     }
-    ranges = [
-        and_(PublishedQueryData.identity >= key + "|", PublishedQueryData.identity < key + "~")
+    prefixes = [
+        published_identity_prefix(session, key + "|")
         for key in {identity(component, system) for component, system in selections}
     ]
-    if ranges:
+    if prefixes:
         for row in session.scalars(
             query_rows(run_id, "ficha-source")
-            .where(or_(*ranges))
+            .where(or_(*prefixes))
             .order_by(PublishedQueryData.identity)
         ):
             sources[row.payload["padron"]]["sheet"]["components"].extend(

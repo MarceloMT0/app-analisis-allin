@@ -44,6 +44,7 @@ from allin_persistence.published_queries import (
     ficha_sources,
     get_payload,
     identity,
+    published_identity_prefix,
     query_rows,
 )
 from allin_persistence.sites import movement_model, output_sites
@@ -92,8 +93,8 @@ def get_insufficient_outputs(
     available = bool(get_payload(session, run.id, "ficha-small-outputs-ready"))
     prefix = identity(component, system) + "|" + normalized_padron + "|"
     statement = query_rows(run.id, "ficha-small-output").where(
-        PublishedQueryData.identity >= prefix,
-        PublishedQueryData.identity < prefix + "~",
+        published_identity_prefix(session, prefix),
+        PublishedQueryData.payload["padron"].as_string() == normalized_padron,
     )
     total = (
         session.scalar(select(func.count()).select_from(statement.subquery())) if available else 0
@@ -335,7 +336,8 @@ def _published_component_page(session, run, query, systems, offset, limit):
         .order_by(system_option)
     )
     items = [
-        row.payload for row in session.scalars(
+        row.payload
+        for row in session.scalars(
             statement.order_by(PublishedQueryData.identity).offset(offset).limit(limit)
         )
     ]
@@ -351,7 +353,8 @@ def _component_page_from_sheets(rows, query, systems, offset, limit):
     pattern = text_search(normalize_identifier(query))
     if not pattern.unrestricted:
         index = [
-            item for item in index
+            item
+            for item in index
             if pattern.matches_fields((item["component"], item["system"]), joined=True)
         ]
     return index[offset : offset + limit], len(index), options
@@ -549,7 +552,7 @@ def _component_code_slice(session, run, component, system, code, items):
 def _prepared_detail_page(session, run, component, system, family, component_state, offset, limit):
     key = identity(component, system)
     statement = query_rows(run.id, "ficha-detail-row").where(
-        PublishedQueryData.identity >= key + "|", PublishedQueryData.identity < key + "~"
+        published_identity_prefix(session, key + "|")
     )
     families = _exact_filter_keys(family)
     states = _exact_filter_keys(component_state)

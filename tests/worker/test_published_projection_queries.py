@@ -1,10 +1,21 @@
 from datetime import UTC, datetime
 from unittest.mock import patch
 
-from allin_persistence import Base, CalculationRun, DerivedProjectionSnapshot, ImportBatch
-from allin_persistence.performance_models import CalculationProductReference
+import pytest
+from allin_api.routes.ficha import _prepared_detail_page, get_insufficient_outputs
+from allin_api.routes.projection import projection_vehicle
+from allin_persistence import (
+    Base,
+    CalculationRun,
+    DerivedProjectionSnapshot,
+    ImportBatch,
+    ImportedVehicle,
+)
+from allin_persistence.performance_models import CalculationProductReference, PublishedQueryData
 from allin_persistence.published_queries import (
+    ficha_sources,
     get_payload,
+    identity,
     prepare_publication,
     projection_query_origin,
     query_rows,
@@ -121,3 +132,109 @@ def _verify_projection_query_origins(session):
     assert prepare_publication(session, unprepared)
     assert session.get(CalculationProductReference, (unprepared.id, "projection_queries")) is None
     assert get_payload(session, unprepared.id, "projection-summary") is None
+
+
+@pytest.mark.parametrize("page", ["projection", "ficha"])
+def test_published_detail_uses_the_exact_padron_when_identities_share_a_prefix(page):
+    engine = create_engine("sqlite://")
+    try:
+        Base.metadata.create_all(engine)
+        with Session(engine) as session:
+            _verify_published_detail_identity(session, page)
+    finally:
+        engine.dispose()
+
+
+def _verify_published_detail_identity(session, page):
+    now = datetime.now(UTC)
+    batch = ImportBatch(
+        batch_key="QA-DETAIL",
+        status="published",
+        source_path="synthetic",
+        source_created_at=now,
+        manifest={},
+    )
+    session.add(batch)
+    session.flush()
+    run = CalculationRun(
+        batch_id=batch.id,
+        calculation_type="preventive_status",
+        status="published",
+        rules_version="QA",
+        operations_cutoff_at=now,
+        published_at=now,
+    )
+    session.add(run)
+    session.flush()
+    exact_padron = "QA%_x"
+    padrones = [exact_padron, exact_padron + "|OTRO", "QA%_X", "QA12x"]
+    key = identity("FILTRO", "MOTOR")
+    other_key = identity("FILTRO", "FRENOS")
+
+    def publish(kind, name, payload):
+        session.add(
+            PublishedQueryData(
+                calculation_run_id=run.id,
+                kind=kind,
+                identity=name,
+                payload=payload,
+            )
+        )
+
+    for position, padron in enumerate(padrones):
+        session.add(
+            ImportedVehicle(batch_id=batch.id, source_row_number=position + 2, padron=padron)
+        )
+        publish("projection-vehicle", padron, {"padron": padron, "line_count": 1})
+        publish("projection-line", padron + "|000000", {"padron": padron})
+        publish(
+            "ficha-small-output",
+            key + "|" + padron + "|000000000",
+            {
+                "padron": padron,
+                "date": "2026-01-01",
+                "work_order": f"OT-{position}",
+                "code": "F",
+                "description": "Filtro",
+                "component": "FILTRO",
+                "system": "MOTOR",
+                "quantity": 1,
+                "minimum_quantity": 2,
+                "units": ["UN"],
+                "movement_count": 1,
+                "source_rows": [position + 2],
+            },
+        )
+    publish("ficha-small-outputs-ready", "", {"version": "insufficient-outputs-v1"})
+    publish("ficha-vehicle", exact_padron, {"padron": exact_padron, "sheet": {}})
+    for scope, system in [(key, "MOTOR"), (other_key, "FRENOS")]:
+        component = {"component": "FILTRO", "system": system}
+        publish("ficha-detail-row", scope + "|000000", {"padron": exact_padron, **component})
+        publish(
+            "ficha-source",
+            scope + "|" + exact_padron,
+            {
+                "padron": exact_padron,
+                "sheet": {"components": [component]},
+            },
+        )
+    session.flush()
+
+    if page == "projection":
+        result = projection_vehicle(exact_padron, session, run.id, offset=0, limit=10)
+        assert result["total"] == 1
+        assert result["items"] == [{"padron": exact_padron}]
+    else:
+        output = get_insufficient_outputs(exact_padron, session, run.id, "FILTRO", "MOTOR", 0, 10)
+        assert output.total == 1
+        assert [item.work_order for item in output.items] == ["OT-0"]
+        rows, total = _prepared_detail_page(session, run, "FILTRO", "MOTOR", [], [], 0, 10)
+        assert rows == [{"padron": exact_padron, "component": "FILTRO", "system": "MOTOR"}]
+        assert total == 1
+        sources = ficha_sources(session, run.id, [("FILTRO", "MOTOR")])
+        assert sources == [
+            {
+                "padron": exact_padron,
+                "sheet": {"components": [{"component": "FILTRO", "system": "MOTOR"}]},
+            }
+        ]
