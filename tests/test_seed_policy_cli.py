@@ -10,6 +10,8 @@ from allin_persistence import (
     AuditEvent,
     CalculationRun,
     CompatibilitySubject,
+    ComponentClassificationOverride,
+    ComponentFrequencyOverride,
     ComponentWorkspaceSettings,
     DerivedAnalysisMovement,
     DerivedPreventiveStatus,
@@ -95,20 +97,67 @@ def test_independent_policy_seed_uses_only_complete_outside_plan_frequencies(
     assert summary["eligible_from_master"] == 1
     assert summary["uniform_base"] == 1
     assert summary["skipped_without_complete_frequency"] == 1
+    assert summary["skipped_existing_policy"] == 0
     assert summary["created"] == 0
     assert command.run(apply=True)["created"] == 1
-    assert command.run(apply=True)["created"] == 0
+    repeated = command.run(apply=True)
+    assert repeated["created"] == 0 and repeated["skipped_existing_policy"] == 1
     with factory() as session:
         records = list(session.scalars(select(IndependentComponentPolicy)))
         assert [(row.component, row.default_frequency_km, row.vary_by_code) for row in records] == [
             ("FILTRO PRUEBA", 12000, False)
         ]
+        assert not records[0].vary_by_family and not records[0].restrict_codes_by_family
         assert [event.action for event in session.scalars(select(AuditEvent))] == [
             "independent_policy_seeded_from_master"
         ]
         assert [row.job_type for row in session.scalars(select(RecalculationJob))] == [
             "preventive_status"
         ]
+
+
+def test_independent_policy_seed_reads_only_active_overrides_and_complete_codes(
+    command_for_policy, db
+):
+    command = command_for_policy("seed_independent_component_frequencies")
+    factory, _, _ = db
+    actor_id = uuid4()
+    with factory.begin() as session:
+        session.add(Actor(id=actor_id, display_name="QA inicialización"))
+        for active, code in ((False, "ARCHIVADO.N"), (True, "VIGENTE.N")):
+            evidence = {
+                "created_by": actor_id,
+                "updated_by": actor_id,
+                "reason": "Prueba de selección",
+                "is_active": active,
+            }
+            session.add_all(
+                [
+                    ComponentClassificationOverride(
+                        code=code, component="FILTRO", system="MOTOR", **evidence
+                    ),
+                    ComponentFrequencyOverride(
+                        component="FILTRO", family=code, frequency_km=12000, **evidence
+                    ),
+                ]
+            )
+        session.flush()
+        classifications, frequencies = command._effective_rules(session)
+        assert [row.code for row in classifications] == ["VIGENTE.N"]
+        assert [row.family for row in frequencies] == ["VIGENTE.N"]
+
+    rows = [
+        SimpleNamespace(
+            values={
+                "Activo en Ficha": "SI",
+                "Codigo Producto": code,
+                "Componente Controlado": component,
+                "Frecuencia Km": 12000,
+            }
+        )
+        for code, component in (("SIN-COMPONENTE.N", ""), ("", "SIN CÓDIGO"), ("A.N", "FILTRO"))
+    ]
+    assert command._master_frequency_index(rows) == {"FILTRO": {"A.N": [12000]}}
 
 
 def test_liquid_policy_seed_resolves_unit_ties_and_is_idempotent(command_for_policy, db):
