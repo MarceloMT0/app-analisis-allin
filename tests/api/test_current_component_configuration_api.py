@@ -1,5 +1,11 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, Lock
+from uuid import uuid4
+
+from allin_api.routes import components
 from allin_persistence import CompatibilitySubject, ComponentWorkspaceSettings, ImportedSourceRow
 from allin_persistence.compatibility import profiles
+from allin_persistence.performance_models import DomainRevision
 from sqlalchemy import event, select
 from test_compatibility_api import db as db
 from test_compatibility_api import request
@@ -139,7 +145,6 @@ def test_retired_family_json_is_ignored_in_current_configuration(db):
 def test_a_concurrent_edit_cannot_cache_a_review_with_an_old_catalog(db, monkeypatch):
     import pytest
     from allin_api.component_configuration import _cache
-    from allin_api.routes import components
     from fastapi import HTTPException
 
     factory, _, batch = db
@@ -162,6 +167,190 @@ def test_a_concurrent_edit_cannot_cache_a_review_with_an_old_catalog(db, monkeyp
             components._catalog(session, components._latest_batch(session))
         assert error.value.status_code == 409
     assert set(_cache.values) == previous_keys
+
+
+def _grouped_catalog():
+    response = request("GET", "/preventivos/componentes/agrupados")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_grouped_catalog_shares_one_build_with_a_waiting_reader(db, monkeypatch):
+    monkeypatch.setattr(components, "_group_list_cache", None)
+    monkeypatch.setattr(components, "_group_build_locks", {})
+    builder_started, reader_waiting, resume_builder = Event(), Event(), Event()
+    builds = []
+    lock_entries = []
+    build_rows = components._controlled_group_rows
+
+    class ObservedLock:
+        def __init__(self):
+            self.lock = Lock()
+
+        def __enter__(self):
+            lock_entries.append(self)
+            if self.lock.locked():
+                reader_waiting.set()
+            self.lock.acquire()
+
+        def __exit__(self, *_):
+            self.lock.release()
+
+        def locked(self):
+            return self.lock.locked()
+
+    def pause_first_reader(session, batch):
+        builds.append(batch.id)
+        if len(builds) == 1:
+            builder_started.set()
+            assert resume_builder.wait(10)
+        return build_rows(session, batch)
+
+    monkeypatch.setattr(components, "Lock", ObservedLock)
+    monkeypatch.setattr(components, "_controlled_group_rows", pause_first_reader)
+    with ThreadPoolExecutor(max_workers=2) as readers:
+        first = readers.submit(_grouped_catalog)
+        try:
+            assert builder_started.wait(10)
+            second = readers.submit(_grouped_catalog)
+            assert reader_waiting.wait(10)
+        finally:
+            resume_builder.set()
+        assert first.result(timeout=10) == second.result(timeout=10)
+
+    expected = first.result()
+    assert {item["component"] for item in expected["items"]} == {"ACEITE MOTOR"}
+    assert _grouped_catalog() == expected
+    flat = request("GET", "/preventivos/componentes").json()
+    assert {item["code"] for item in flat["items"]} == {"OIL15", "OIL10", "OTHER"}
+    assert builds == [db[2]]
+    assert len(lock_entries) == 2
+    assert lock_entries[0] is lock_entries[1]
+
+
+def test_grouped_catalog_retains_running_builds_and_releases_old_locks(db, monkeypatch):
+    factory, _, batch_id = db
+    engine = factory.kw["bind"]
+    old = (uuid4(), (("catalog", 1),), engine)
+    active = (uuid4(), (("catalog", 2),), engine)
+    ongoing = Lock()
+    registry = {old: Lock(), active: ongoing}
+    monkeypatch.setattr(components, "_group_list_cache", None)
+    monkeypatch.setattr(components, "_group_build_locks", registry)
+
+    with ongoing:
+        assert _grouped_catalog()["batch_key"] == "QA"
+        assert old not in registry
+        assert registry[active] is ongoing
+        assert any(key[0] == batch_id for key in registry)
+
+
+def test_grouped_catalog_rejects_a_build_if_the_revision_changes_mid_read(db, monkeypatch):
+    monkeypatch.setattr(components, "_group_list_cache", None)
+    monkeypatch.setattr(components, "_group_build_locks", {})
+    build_rows = components._controlled_group_rows
+
+    def bump_revision_after_build(session, batch):
+        snapshot = build_rows(session, batch)
+        revision = session.get(DomainRevision, "catalog")
+        if revision is None:
+            session.add(DomainRevision(domain="catalog", version=1))
+        else:
+            revision.version += 1
+        session.flush()
+        return snapshot
+
+    with monkeypatch.context() as context:
+        context.setattr(components, "_controlled_group_rows", bump_revision_after_build)
+        rejected = request("GET", "/preventivos/componentes/agrupados")
+    assert rejected.status_code == 409
+    assert "cambió durante la lectura" in rejected.json()["detail"]
+    assert components._group_list_cache is None
+    assert _grouped_catalog()["batch_key"] == "QA"
+
+
+def test_catalog_combines_exact_dimensions_and_erp_search_before_paging(db):
+    factory, _, batch = db
+    entries = [
+        ("QA-101.N", "FILTRO QA", "MOTOR", "FAMILIA A"),
+        ("QA-102.N", "FILTRO QA", "FRENO", "FAMILIA A"),
+        ("QA-103.N", "BOMBA QA", "MOTOR", "FAMILIA A"),
+        ("QA-104.N", "FILTRO QA", "MOTOR", "FAMILIA B"),
+        ("QA-105.N", "FILTRO QA", "MOTOR", "FAMILIA A"),
+    ]
+    with factory.begin() as session:
+        for row_number, (code, component, system, family) in enumerate(entries, 100):
+            for alias, payload in (
+                (
+                    "Maestro",
+                    {
+                        "Codigo Producto": code,
+                        "Descripcion ERP": "Referencia de catálogo",
+                        "Componente Controlado": component,
+                        "Sistema": system,
+                        "Activo en Ficha": "SI",
+                        "Frecuencia Km": 1000,
+                    },
+                ),
+                (
+                    "PlanComponentes",
+                    {
+                        "CODIGO_PRODUCTO": code,
+                        "FAMILIA": family,
+                        "ACTIVO_PLAN": "SI",
+                        "MP_APLICA": "MP2",
+                        "TIPOS_ACTIVIDAD": "CAMBIO",
+                        "ACTIVIDADES": "Cambio programado",
+                        "FRECUENCIA_KM": 1000,
+                    },
+                ),
+            ):
+                session.add(
+                    ImportedSourceRow(
+                        batch_id=batch,
+                        source_alias=alias,
+                        source_row_number=row_number,
+                        payload=payload,
+                    )
+                )
+        session.add(
+            ImportedSourceRow(
+                batch_id=batch,
+                source_alias="Salidas",
+                source_row_number=200,
+                payload={
+                    "Codigo Producto": " qa-101.n ",
+                    "Descripcion": "Consumible azul profundo",
+                    "Fecha Movimiento": "2026-11-01",
+                },
+            )
+        )
+
+    def listing(**params):
+        response = request("GET", "/preventivos/componentes", params=params)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    filters = dict(
+        query="QA-*",
+        component=[" filtro qa "],
+        system=[" motor "],
+        family=[" familia a "],
+        status=["correct"],
+        sort="code_desc",
+        limit=1,
+    )
+    first = listing(**filters)
+    assert first["total"] == 2
+    assert [item["code"] for item in first["items"]] == ["QA-105.N"]
+    assert [item["code"] for item in listing(**filters, offset=1)["items"]] == ["QA-101.N"]
+    assert listing(**{**filters, "status": ["unclassified"]})["total"] == 0
+    assert listing(**{**filters, "component": ["FILTRO*"]})["total"] == 0
+    assert listing(**{**filters, "component": [""]})["total"] == 3
+    assert listing(**{**filters, "component": ["FILTRO QA", "BOMBA QA"]})["total"] == 3
+    by_evidence = listing(**{**filters, "query": "*azul*profundo*"})
+    assert [item["code"] for item in by_evidence["items"]] == ["QA-101.N"]
+    assert set(first["component_systems"]["FILTRO QA"]) == {"FRENO", "MOTOR"}
 
 
 def test_mp_activity_cannot_create_catalog_observations_or_change_classification(db):
