@@ -1,7 +1,9 @@
 from datetime import UTC, date, datetime
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
+from allin_api.routes import alerts as alert_routes
 from allin_contracts.alerts import AlertThresholds
 from allin_persistence import (
     Actor,
@@ -9,6 +11,7 @@ from allin_persistence import (
     CalculationRun,
     CompatibilitySubject,
     DerivedPreventiveStatus,
+    RecalculationJob,
 )
 from allin_persistence.alert_models import OperationalAlertSettings
 from allin_persistence.operational_alerts import source_revisions
@@ -121,13 +124,22 @@ def alert_db(db):
 
 
 def test_list_pinning_attention_conflict_and_no_automatic_reopen(alert_db):
-    factory, url, batch, _ = alert_db
+    factory, url, batch, subject = alert_db
     summary = request("GET", "/alertas/resumen").json()
     assert summary["available"] and summary["counts"]["overdue"] == 1
     calc = summary["calculation_id"]
     listed = request("GET", "/alertas", params={"calculation_id": calc})
     assert listed.status_code == 200, listed.text
     item = listed.json()["items"][0]
+    scoped = {
+        "calculation_id": calc,
+        "kind": "overdue",
+        "subject_id": str(subject),
+        "target": "component",
+    }
+    assert request("GET", "/alertas", params=scoped).json()["items"] == [item]
+    for field, other in (("kind", "repeated"), ("subject_id", str(uuid4())), ("target", "mp")):
+        assert request("GET", "/alertas", params={**scoped, field: other}).json()["total"] == 0
     body = {
         "expected_version": item["version"],
         "calculation_id": calc,
@@ -168,6 +180,62 @@ def test_list_pinning_attention_conflict_and_no_automatic_reopen(alert_db):
         == item["id"]
     )
     assert request("GET", "/alertas", params={"calculation_id": str(uuid4())}).status_code == 404
+
+
+def test_pending_alert_summary_distinguishes_activation_and_work_queue(db):
+    factory, _, batch = db
+    path = "/alertas/resumen"
+    initial = request("GET", path).json()
+    assert initial["available"] is False and initial["status"] == "Pendiente de activación"
+    actor_id = uuid4()
+    with factory.begin() as session:
+        session.add(Actor(id=actor_id, display_name="QA alertas"))
+        session.add(
+            OperationalAlertSettings(
+                scope="global",
+                thresholds=AlertThresholds().model_dump(),
+                activated_at=datetime.now(UTC),
+                compatibility_from=date(2026, 11, 3),
+                repeated_from=date(2026, 10, 3),
+                updated_by=actor_id,
+            )
+        )
+    ready = request("GET", path).json()
+    assert ready["calculation_id"] is None and ready["status"] == "Pendiente de cálculo"
+    with factory.begin() as session:
+        session.add(
+            RecalculationJob(
+                batch_id=batch,
+                requested_by=actor_id,
+                job_type="operational_alerts",
+                status="pending",
+            )
+        )
+    pending = request("GET", path).json()
+    assert pending["available"] is False and pending["status"] == "Actualización pendiente"
+
+
+def test_alert_configuration_requires_component_and_restore_confirmation(alert_db, monkeypatch):
+    _, _, _, subject = alert_db
+    base = "/alertas/configuracion"
+    version = request("GET", base).json()["version"]
+    body = {"thresholds": None, "reason": "Restaurar regla original", "simulation_id": str(uuid4())}
+    request_data = {"subject_id": None, "expected_version": version, "restore": True}
+    simulation = SimpleNamespace(request=request_data)
+    monkeypatch.setattr(alert_routes, "_current_settings_simulation", lambda *args: simulation)
+    global_restore = request("PUT", base, json={**body, "expected_version": version})
+    assert global_restore.status_code == 422, global_restore.text
+    missing = request("PUT", f"{base}/componentes/{uuid4()}", json=body)
+    assert missing.status_code == 404, missing.text
+
+    component_path = f"{base}/componentes/{subject}"
+    request_data.update(subject_id=str(subject), expected_version=None, restore=False)
+    unconfirmed = request("PUT", component_path, json=body)
+    assert unconfirmed.status_code == 422, unconfirmed.text
+    request_data["restore"] = True
+    restored = request("PUT", component_path, json=body)
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["version"] == version
 
 
 def test_evidence_pagination_and_required_resolution_reason(alert_db):
