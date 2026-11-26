@@ -1,5 +1,7 @@
+from dataclasses import replace
 from datetime import date
 
+import pytest
 from allin_core import ComponentCodeFamilies, IndependentComponentPolicy
 from allin_core.component_progress import RecordedComponentChange, build_component_context
 from allin_core.maintenance_package import PlanSourceRow
@@ -144,7 +146,11 @@ def test_tracking_is_by_exact_component_system_and_includes_codes_with_negative_
     )
 
 
-def test_sheet_includes_family_plan_and_uses_shared_progress():
+@pytest.mark.parametrize(
+    "distance, state",
+    [(89.9, "Vigente"), (90, "Proximo"), (95, "Proximo"), (100, "Vencido")],
+)
+def test_sheet_includes_family_plan_and_uses_shared_progress(distance, state):
     plans, masters = sources()
     context = build_component_context(
         plans,
@@ -167,7 +173,7 @@ def test_sheet_includes_family_plan_and_uses_shared_progress():
         {
             "QA-1": [
                 OdometerReading(date(2026, 9, 1), 1000, 1),
-                OdometerReading(date(2026, 9, 2), 95, 2),
+                OdometerReading(date(2026, 9, 2), distance, 2),
             ]
         },
         date(2026, 9, 2),
@@ -181,11 +187,13 @@ def test_sheet_includes_family_plan_and_uses_shared_progress():
         context=context,
     )
     assert sheet["rules_version"] == "vehicle-sheet-v5-explicit-tracking"
-    assert sheet["current_odometer_km"] == 1095
+    assert sheet["current_odometer_km"] == 1000 + distance
+    assert sheet["last_reading_date"] == "2026-09-02"
     assert [item["component"] for item in sheet["components"]] == ["Filtro"]
     component = sheet["components"][0]
-    assert component["state"] == "Proximo"
-    assert component["progress"]["percent"] == 95
+    assert component["state"] == state
+    assert component["planned"] is True
+    assert component["progress"]["percent"] == distance
     assert component["progress"]["evidence"]["work_order"] == "OT-1"
 
 
@@ -229,6 +237,8 @@ def test_sheet_uses_confirmed_app_change_and_marks_non_operational_vehicle():
 def test_threshold_parameter_is_bounded():
     assert component_upcoming_threshold([{"Parametro": "UMBRAL_PROXIMO_PCT", "Valor": 0.2}]) == 0.2
     assert component_upcoming_threshold([{"Parametro": "UMBRAL_PROXIMO_PCT", "Valor": 2}]) == 0.1
+    assert component_upcoming_threshold([{"Parametro": "UMBRAL_PROXIMO_PCT", "Valor": 0}]) == 0.1
+    assert component_upcoming_threshold([{"Parametro": "UMBRAL_PROXIMO_PCT", "Valor": 1}]) == 0.1
 
 
 def test_sheet_uses_independent_policy_for_observed_component_outside_plan():
@@ -302,11 +312,15 @@ def test_independent_policy_adds_missing_record_only_to_compatible_family():
             },
         )
     )
+    masters.append(row(13, **masters[-1].values | {"Codigo Producto": "ALT-AJUSTE.N"}))
     policy = IndependentComponentPolicy(
         component="Alternador",
         default_frequency_km=180000,
         restrict_codes_by_family=True,
-        code_families=(ComponentCodeFamilies(code="ALT.N", families=("QA",)),),
+        code_families=(
+            ComponentCodeFamilies(code="ALT.N", families=("QA",)),
+            ComponentCodeFamilies(code="ALT-AJUSTE.N", families=("OTRA",)),
+        ),
     )
     context = build_component_context(
         plans,
@@ -333,10 +347,148 @@ def test_independent_policy_adds_missing_record_only_to_compatible_family():
 
     incompatible = build_vehicle_component_sheet(
         padron="QA-2",
-        family="OTRA",
+        family="SIN COMPATIBILIDAD",
         operational_status="OPERATIVO",
         plan_rows=plans,
         master_rows=masters,
         context=context,
     )
     assert all(item["component"] != "Alternador" for item in incompatible["components"])
+
+
+def test_planned_component_keeps_its_frequency_under_an_independent_family_gate():
+    plans, masters = sources()
+    policy = IndependentComponentPolicy(
+        component="FILTRO",
+        default_frequency_km=1000,
+        restrict_codes_by_family=True,
+        code_families=(ComponentCodeFamilies(code="FILTER.N", families=("OTRA",)),),
+    )
+    context = build_component_context(
+        plans,
+        masters,
+        [],
+        {"QA-1": ["QA-1", "", "OPERATIVO", "QA"]},
+        {},
+        date(2026, 9, 2),
+        independent_policies=[policy],
+    )
+    context = replace(
+        context,
+        operational_frequencies={("QA-1", "FILTER.N"): (125, "Frecuencia técnica por código")},
+    )
+    sheet = build_vehicle_component_sheet(
+        padron="QA-1",
+        family="QA",
+        operational_status="OPERATIVO",
+        plan_rows=plans,
+        master_rows=masters,
+        context=context,
+    )
+    (component,) = sheet["components"]
+    assert component["planned"] is True
+    assert component["progress"]["frequency_km"] == 125
+    assert component["progress"]["frequency_source"] == "Frecuencia técnica por código"
+
+
+def test_vehicle_sheet_includes_an_external_replacement_at_the_cutoff_for_its_own_padron():
+    _, masters = sources()
+    masters.append(
+        row(
+            12,
+            **masters[1].values | {"Codigo Producto": "VAL.N", "Componente Controlado": "VALVULA"},
+        )
+    )
+    day = date(2026, 9, 2)
+    context = build_component_context(
+        [],
+        masters,
+        [],
+        {"QA-1": ["QA-1", "", "OPERATIVO", "QA"]},
+        {"QA-1": [OdometerReading(day, 1000), OdometerReading(date(2026, 9, 3), 42)]},
+        day,
+    )
+    intervention = {
+        "id": "sintético",
+        "padron": "QA-1",
+        "component": "FILTRO",
+        "system": "MOTOR",
+        "performed_on": day.isoformat(),
+        "odometer_km": 1000,
+        "life_km": 5000,
+        "condition": "new",
+        "code": "",
+        "campaign_name": "",
+        "notes": "Trabajo externo",
+        "updated_at": "2026-09-02",
+    }
+    context = replace(
+        context,
+        interventions=[
+            intervention,
+            dict(
+                intervention,
+                id="posterior",
+                component="AJENO",
+                system="OTRO",
+                performed_on="2026-09-03",
+            ),
+            dict(intervention, id="otro", component="VALVULA", system="OTRO", padron="QA-2"),
+        ],
+    )
+    sheet = build_vehicle_component_sheet(
+        padron="QA-1",
+        family="QA",
+        operational_status="OPERATIVO",
+        plan_rows=[],
+        master_rows=masters,
+        context=context,
+    )
+    (component,) = sheet["components"]
+    assert component["component"] == "Filtro" and component["planned"] is False
+    assert component["progress"]["evidence"]["kind"] == "manual_intervention"
+    assert component["progress"]["distance_km"] == 0
+    assert sheet["last_reading_date"] == day.isoformat()
+
+
+def test_valid_change_with_unconfirmed_technical_rule_stays_under_review():
+    plans, masters = sources()
+    day = date(2026, 9, 2)
+    change = RecordedComponentChange(
+        maintenance_record_id="synthetic",
+        plan_source_row=2,
+        padron="QA-1",
+        performed_on=day,
+        work_order="OT-APP",
+        odometer_km=1000,
+        code="FILTER.N",
+        component="Filtro",
+        system="Motor",
+        quantity=1,
+        unit="UN",
+    )
+    context = build_component_context(
+        plans,
+        masters,
+        [],
+        {"QA-1": ["QA-1", "", "OPERATIVO", "QA"]},
+        {"QA-1": [OdometerReading(day, 1000)]},
+        day,
+        recorded_changes=[change],
+    )
+    context = replace(
+        context,
+        operational_frequencies={("QA-1", "FILTER.N"): (None, "Datos técnicos incompletos")},
+    )
+    sheet = build_vehicle_component_sheet(
+        padron="QA-1",
+        family="QA",
+        operational_status="OPERATIVO",
+        plan_rows=plans,
+        master_rows=masters,
+        context=context,
+    )
+    (component,) = sheet["components"]
+    assert component["state"] == "Revisar"
+    assert component["progress"]["frequency_km"] is None
+    assert component["progress"]["reason"] == "Datos técnicos incompletos"

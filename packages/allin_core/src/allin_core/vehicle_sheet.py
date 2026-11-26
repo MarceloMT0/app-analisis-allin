@@ -174,7 +174,9 @@ def _representative_code(
     observed = _observed_component_code(padron, key, context)
     if observed:
         return observed
-    candidates = set(plan_codes or definition["codes"])
+    if plan_codes:
+        return min(plan_codes)
+    candidates = set(definition["codes"])
     policy = context.independent_policies.get(key[0])
     if policy and policy.restrict_codes_by_family:
         candidates &= _independent_codes_for_family(policy, normalize_family(family))
