@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import zlib
 from contextlib import ExitStack, contextmanager
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -57,7 +58,7 @@ def read_source_index(folder, spec, sha256, expected):
         if info != [INDEX_VERSION, metadata(spec, sha256)]:
             return {}
         return {**value, "scopes": {tuple(key): data for key, data in value["scopes"]}}
-    except (OSError, ValueError, EOFError, KeyError, TypeError):
+    except (OSError, ValueError, EOFError, KeyError, TypeError, zlib.error):
         return {}
 
 
@@ -135,7 +136,7 @@ def _verified_rows(path, spec, sha256, expected_digest):
             header, columns = json.loads(next(stream))
             if header != metadata(spec, sha256):
                 stream = None
-        except (OSError, ValueError, EOFError, StopIteration):
+        except (OSError, ValueError, EOFError, StopIteration, zlib.error):
             stream = None
 
         def rows():
