@@ -430,6 +430,14 @@ sintaxis inválida. Quedaban 6.216 abiertos cuando se registró ese corte.
 Crapper confirmó las 3.942 funciones por debajo de 10 con las fuentes
 exactas y la cobertura ampliada de Alertas.
 
+En `8009c31` se midieron 3.943 funciones. Todas quedaron por debajo
+de CRAP 10 y de complejidad ciclomática 10. El inventario de Mutator fue
+de 14.784 candidatos, con 8.276 coincidencias de línea con LCOV. El
+registro intermedio confirmó 9.187 detecciones, 189 equivalencias y
+22 sustituciones inválidas. Quedaban 5.386 casos abiertos, incluidos
+4.170 sin ejecución registrada para la fuente exacta, 372 supervivientes,
+830 muestras y 14 por confirmar.
+
 Una campaña general posterior ejecutó 220 variantes de la API, el worker
 y Persistencia en fuentes fijadas. Hubo 149 detecciones y 71
 supervivientes. El caso de arranque que primero falló al importar
@@ -605,6 +613,38 @@ nuevos abre otro episodio, el mismo corte conserva el episodio, y la
 indeterminación conserva el último estado comprobado. Pasaron 32 pruebas
 instrumentadas. Mutator detectó 104 de 105 variantes del archivo exacto.
 La restante es equivalente porque todo episodio publicable es positivo.
+
+En Compatibilidad, una publicación previa con huellas ausentes o con
+formato incorrecto podía interrumpir el recálculo. `d938e0e` reconstruye
+los resultados que necesitan una huella válida. Con el lote sintético
+de 14 evaluaciones se comprobó que se reutilizan las 14 si siguen
+vigentes. La ausencia de la huella de un padrón recalcula dos y la
+ausencia de la huella de una política recalcula siete. También se
+verificó la reconstrucción completa con un mapa ausente o inválido.
+
+En Oficina, `2fbc429` corrige la verificación de las entradas del
+respaldo para rechazar también un enlace cuyo destino está dentro de
+la misma carpeta. Con archivos sintéticos se verificaron el cifrado,
+la huella, la exportación y la recuperación local. Mutator detectó
+las 41 variantes de la primera tanda del lector, incluido el contrato
+con la API de protección de claves de Windows.
+
+En el Panel, `8009c31` comparte el cálculo de los intervalos de
+comparación entre el núcleo y el lector HTTP. Se comprobó que el
+primer día representable entra solo en el período actual. Si hay un
+solo día anterior disponible se conserva ese día. Los rangos
+habituales mantienen ambos intervalos completos. Pasaron 118 pruebas
+del Panel. Mutator detectó 301 variantes del núcleo y se comprobaron
+tres equivalencias.
+
+La cuadrícula de Análisis cerró sus 265 variantes, con 262 detectadas
+y tres equivalentes. Se observaron gestos, cancelación y persistencia
+en 23 casos de Node y cuatro recorridos de la app compilada en
+Chromium. El navegador reprodujo la detección de cuatro de los
+mutantes de gestos. Se cerraron otras 137 variantes de la página de
+componente y el selector de tarjetas, con 133 detectadas y cuatro
+equivalentes.
+
 La comparación de OpenAPI entre `0f0186b` y `f7d336c` conservó las 137 rutas y
 sus esquemas. Coincidieron las 144 respuestas de la matriz HTTP sintética
 de Análisis, Ficha, Preventivos y Stock.
