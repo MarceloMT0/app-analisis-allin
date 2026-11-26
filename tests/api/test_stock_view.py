@@ -214,20 +214,25 @@ def test_shared_review_preserves_scope_filters_and_pagination(db):
     assert all_rows["total"] == local["total"] == 2
     assert [row["reason_code"] for row in local["items"]] == ["unresolved", "partial"]
     assert review(warehouse="A", offset=1, limit=1)["items"] == local["items"][1:]
+    assert review(warehouse="A", reason="unresolved")["items"] == local["items"][:1]
+    assert review(site="__none__")["items"] == local["items"]
     assert (
         review(warehouse="A", reason="unresolved", query="Prod*000")["items"] == local["items"][:1]
     )
     assert review(warehouse="A", sector="INEXISTENTE")["total"] == 0
     assert review(warehouse="INEXISTENTE")["total"] == 0
     assert review(horizon=30)["total"] == 0
-    with factory() as s:
+    with factory.begin() as s:
         shared = s.scalars(
             select(PublishedQueryData).where(
                 PublishedQueryData.calculation_run_id == identity,
                 PublishedQueryData.kind == "stock-review-global",
             )
         ).all()
-    assert len(shared) == 1
+        assert len(shared) == 1
+        shared[0].identity = "090|900000000"
+    # Global evidence precedes location-specific evidence even with a later identity.
+    assert review(warehouse="A", sector="1")["items"] == local["items"]
 
 
 def test_prepared_pagination_filters_global_totals_and_exact_scope(db):
@@ -308,6 +313,9 @@ def test_stock_order_and_totals_use_all_published_states(db):
         ("/stock/detalle/posiciones", {"code": "P000.N"}),
         ("/stock/detalle/necesidades", {"code": "P000.N", "unit": "UN"}),
     ):
+        first_page = request("GET", path, params={**params, **extra})
+        assert first_page.status_code == 200, first_page.text
+        assert first_page.json()["offset"] == 0
         for pagination in ({"offset": 0}, {"offset": -1}, {"limit": 0}):
             result = request("GET", path, params={**params, **extra, **pagination})
             assert result.status_code == (200 if pagination == {"offset": 0} else 422), result.text
@@ -324,6 +332,7 @@ def test_stock_options_show_latest_stock_job_and_keep_the_selected_publication(d
     without_job = request("GET", path).json()
     assert without_job["status"] == "pending"
     assert without_job["job_id"] is None
+    assert without_job["calculation_id"] == str(latest)
     assert without_job["latest_calculation_id"] == str(latest)
 
     now = datetime.now(UTC)
