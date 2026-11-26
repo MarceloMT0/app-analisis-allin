@@ -498,6 +498,9 @@ def test_ranking_and_history_count_missing_day_as_zero_without_losing_outputs(db
 
 def test_options_support_fixed_publication_and_reject_invalid_pins(db):
     factory, _, batch = db
+    path = PREFIX + "/opciones"
+    initial = request("GET", path).json()
+    assert initial["calculation_id"] is None and initial["available"] is False
     original = setup(factory, batch)
     newer = setup(factory, batch)
     response = request("GET", PREFIX + "/opciones", params={"calculation_id": str(original)})
@@ -509,6 +512,11 @@ def test_options_support_fixed_publication_and_reject_invalid_pins(db):
         == 404
     )
     assert request("GET", PREFIX + "/opciones", params={"calculation_id": "bad"}).status_code == 422
+    with factory.begin() as session:
+        marker = session.get(PublishedQueryData, (newer, "liquid-consumption-ready", ""))
+        session.delete(marker)
+    unavailable = request("GET", path, params={"calculation_id": str(newer)}).json()
+    assert unavailable["calculation_id"] == str(newer) and unavailable["available"] is False
     with factory() as session:
         run = session.get(CalculationRun, newer)
         run.calculation_type = "component_compatibility"

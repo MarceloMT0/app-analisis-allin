@@ -294,6 +294,14 @@ def test_evidence_is_paginated_and_pinned_to_published_run(historical_database):
     assert response.json()["total"] == 1
     assert response.json()["items"][0]["issue"] == "Revisar datos"
     assert response.json()["items"][0]["start_quantities"] == []
+    filtered = {**params, "family": " familia a ", "code": " alt.n ", "condition": "NUEVO"}
+    exact = request("/analisis/vida-historica/intervalos", filtered)
+    assert exact.status_code == 200, exact.text
+    assert exact.json()["items"] == response.json()["items"]
+    for field, other in (("family", "FAMILIA B"), ("code", "ALT.R"), ("condition", "REPARADO")):
+        empty = request("/analisis/vida-historica/intervalos", {**filtered, field: other})
+        assert empty.status_code == 200, empty.text
+        assert empty.json()["total"] == 0 and empty.json()["items"] == []
     params.update(valid="true", offset=1)
     assert request("/analisis/vida-historica/intervalos", params).json()["items"] == []
     with factory() as session:

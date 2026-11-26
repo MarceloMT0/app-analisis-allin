@@ -448,11 +448,15 @@ def test_office_capacity_and_ingestions_are_visible_only_to_admins(office, monke
             assert (await client.get("/system/capacity")).status_code == 403
             assert (await client.get("/system/ingestions")).status_code == 403
             await login("admin")
+            version = await client.get("/system/version")
+            assert version.json() == {"version": get_settings().allin_version, "maintenance": False}
             assert (await client.get("/system/capacity")).json() == {"status": "not_measured"}
             (shared / "capacity.json").write_text('{"status":"measured"}', encoding="utf-8")
             assert (await client.get("/system/capacity")).json() == {"status": "measured"}
             captures = (await client.get("/system/ingestions")).json()
             assert [(row["id"], row["status"]) for row in captures] == [(capture_id, "stored")]
+            (shared / "maintenance.json").write_text("{}", encoding="utf-8")
+            assert (await client.get("/system/version")).json()["maintenance"] is True
 
     asyncio.run(check())
 
