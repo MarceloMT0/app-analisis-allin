@@ -624,6 +624,7 @@ def test_edit_preserves_own_compatibility_when_assigning_a_variant(db, edit, rea
     assert result.status_code == 200, result.text
     after = next(p for p in request("GET", path).json()["policies"] if p["code"] == "OIL10")
     assert after["alternatives"] == before["alternatives"]
+    assert after["inherit_variant"] is False
     assert after["variant_id"] == saved_variant["id"]
     assert after["reason"] == (reason or "Asignar variante desde Código ERP")
 
