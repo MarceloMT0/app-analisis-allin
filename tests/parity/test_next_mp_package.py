@@ -1,4 +1,5 @@
 import runpy
+import sys
 from pathlib import Path
 
 from allin_core.maintenance_package import (
@@ -7,11 +8,24 @@ from allin_core.maintenance_package import (
     next_maintenance_package,
 )
 
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts/check_next_mp_parity.py"
+
+
+def test_excel_reference_load_does_not_write_bytecode(tmp_path, monkeypatch):
+    load_reference = runpy.run_path(str(SCRIPT))["load_reference"]
+    source = tmp_path / "reference.py"
+    source.write_text("SENTINEL = 'QA'\n", encoding="utf-8")
+    monkeypatch.setitem(load_reference.__globals__, "LEGACY_PATH", source)
+    monkeypatch.setattr(sys, "dont_write_bytecode", False)
+    monkeypatch.setattr(sys, "pycache_prefix", None)
+
+    assert load_reference().SENTINEL == "QA"
+    assert not (tmp_path / "__pycache__").exists()
+    assert sys.dont_write_bytecode is False
+
 
 def test_planned_changes_match_excel_generator_with_inactive_and_ambiguous_master():
-    helpers = runpy.run_path(
-        str(Path(__file__).resolve().parents[2] / "scripts/check_next_mp_parity.py")
-    )
+    helpers = runpy.run_path(str(SCRIPT))
     plan = [
         {
             "FAMILIA": "Familia QA",
