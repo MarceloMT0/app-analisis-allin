@@ -1,4 +1,5 @@
 import { expect, test, type Page } from './officeFixture';
+import { deferResponse } from './navigationHelpers';
 import type { Detail } from '../src/api';
 
 async function detailFixture(page: Page, publication: string | null) {
@@ -51,7 +52,34 @@ async function detailFixture(page: Page, publication: string | null) {
       },
     }),
   );
+  return data;
 }
+
+test('scheduled vehicle replaces its pending notice with a retryable error and then its history', async ({
+  page,
+}) => {
+  const data = await detailFixture(page, 'qa-run');
+  const pending = deferResponse();
+  let available = false;
+  await page.route('**/preventivos/padrones/QA-001?*', async (route) => {
+    await pending.promise;
+    if (!available)
+      return route.fulfill({ status: 503, json: { detail: 'El padrón no está disponible.' } });
+    return route.fulfill({ json: data });
+  });
+  await page.goto(
+    '/app/mantenimiento/programacion?scheduleCalculation=qa-run&vehicle=QA-001&scheduleDetailTab=history',
+  );
+  const dialog = page.getByRole('dialog', { name: 'Padrón QA-001', exact: true });
+  const loading = dialog.getByText('Cargando vehículo…', { exact: true });
+  await expect(loading).toBeVisible();
+  pending.resolve();
+  await expect(dialog.getByText('El padrón no está disponible.')).toBeVisible();
+  await expect(loading).toHaveCount(0);
+  available = true;
+  await dialog.getByRole('button', { name: 'Reintentar', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'Historial de mantenimientos' })).toBeVisible();
+});
 
 test('vehicle projection explains a missing publication without requesting projected products', async ({
   page,

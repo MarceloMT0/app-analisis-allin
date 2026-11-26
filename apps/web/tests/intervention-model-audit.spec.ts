@@ -29,6 +29,11 @@ const catalog = {
 };
 
 test('the intervention selector indexes exact identities and preserves earlier catalog records', () => {
+  expect(blankWork().quantity).toBe(1);
+  const empty = indexInterventionOptions();
+  expect(empty.componentOptions).toEqual([]);
+  expect(empty.vehicleOptions).toEqual([]);
+  expect(interventionProductAvailable(item, empty)).toBe(false);
   const indexed = indexInterventionOptions(catalog);
   expect(indexed.scopes.get(interventionScopeKey(item))).toBe(scope);
   expect(indexed.componentOptions.map(({ detail }) => detail)).toEqual([
@@ -67,8 +72,21 @@ test('frequency evaluation preserves uniform zero, mixed rows and missing values
     { padron: 'QA-001', new_km: 0, repair_km: null },
     { padron: 'QA-002', new_km: 0, repair_km: 125 },
   ];
+  expect(interventionFrequencies([mixed[0]])).toEqual({
+    new: { uniform: 0, missing: false },
+    repair: { uniform: null, missing: true },
+  });
   expect(interventionFrequencies(mixed)).toEqual({
     new: { uniform: 0, missing: false },
+    repair: { uniform: null, missing: false },
+  });
+  expect(
+    interventionFrequencies([
+      { ...mixed[0], new_km: 200, repair_km: 75 },
+      { ...mixed[1], new_km: 300, repair_km: null },
+    ]),
+  ).toEqual({
+    new: { uniform: null, missing: false },
     repair: { uniform: null, missing: false },
   });
   expect(
