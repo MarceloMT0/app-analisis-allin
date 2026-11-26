@@ -1862,28 +1862,36 @@ def _apply_group_frequencies(
         )
 
 
-def _apply_group_quotas(session, actor, request, old_component, new_component, quota_changes):
+def _checked_group_quotas(session, component, expected_versions):
     old_quotas = {
         normalize_family(row.family): row
         for row in session.scalars(
             select(RepeatedOutputQuotaPolicy)
             .where(
-                RepeatedOutputQuotaPolicy.component == old_component,
+                RepeatedOutputQuotaPolicy.component == component,
                 RepeatedOutputQuotaPolicy.is_active.is_(True),
             )
             .order_by(RepeatedOutputQuotaPolicy.family)
             .with_for_update()
         )
     }
-    if request.expected_output_quota_versions is not None and {
+    if expected_versions is not None and {
         family: row.version for family, row in old_quotas.items()
-    } != {
-        normalize_family(family): version
-        for family, version in request.expected_output_quota_versions.items()
-    }:
+    } != {normalize_family(family): version for family, version in expected_versions.items()}:
         raise HTTPException(
             status_code=409, detail="Una regla de consumo cambió. Actualiza antes de guardar."
         )
+    return old_quotas
+
+
+def _apply_group_quotas(session, actor, request, old_component, new_component, quota_changes):
+    replace_quotas = "output_quota_policies" in request.model_fields_set
+    expected_versions = request.expected_output_quota_versions
+    if not replace_quotas and expected_versions is None:
+        return
+    old_quotas = _checked_group_quotas(session, old_component, expected_versions)
+    if not replace_quotas:
+        return
     for family, change in quota_changes.items():
         current_quota = old_quotas.get(family)
         if current_quota and current_quota.version != change.expected_version:
