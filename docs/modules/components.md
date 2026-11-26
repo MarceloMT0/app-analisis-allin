@@ -242,8 +242,12 @@ una ventana de respaldo; el calculo usa primero la frecuencia vigente y no agreg
 cupo. Sin politica, el componente usa 20 dias o menos o menos del 75 % de la frecuencia del codigo
 instalado. Esta seleccion es explicita: el calculo no decide que algo es liquido por contener
 palabras como aceite.
-En la corrección agrupada, omitir `output_quota_policies` conserva las políticas
-por familia y sus versiones. Enviar una lista aplica su contenido y enviar `[]`
+En la corrección agrupada del mismo componente, omitir `output_quota_policies`
+conserva las políticas por familia y sus versiones. Si se renombra el componente
+con el campo omitido, las políticas familiares vigentes conservan sus valores
+e identidad, reciben el nombre nuevo y avanzan una versión por el cambio de
+alcance. Una política de esa familia en el nombre de destino, incluso inactiva,
+rechaza el renombre con 409. Enviar una lista aplica su contenido y enviar `[]`
 desactiva las políticas familiares vigentes del componente. Si se envían las
 versiones de las políticas, se comprueban antes de guardar.
 La inicializacion controlada de los componentes liquidos ya confirmados se puede previsualizar y

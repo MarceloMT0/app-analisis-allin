@@ -1020,14 +1020,18 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   serie de kilómetros ni ejecuta lecturas por bus.
 
 - **Aplicada el 2026-11-26.** La corrección agrupada de Componentes conserva
-  las políticas familiares de consumo cuando el formulario omite la lista. Sin
-  versiones de consumo, la ruta evita la consulta con bloqueo de esas políticas.
+  las políticas familiares de consumo cuando el formulario omite la lista. Si
+  el nombre permanece y no se envían versiones, evita la consulta con bloqueo.
   En el guardado HTTP de una agrupación sintética con un cupo activo en SQLite,
   las consultas a la tabla de políticas bajaron de 2 `SELECT` y 1 `UPDATE` a
   1 `SELECT` de respuesta. Con versiones vigentes y la lista omitida, ejecuta
   2 `SELECT` y prescinde de escrituras de consumo. Una versión desactualizada
   devuelve 409 y revierte la edición. La lista vacía explícita conserva la baja
-  y el incremento de versión.
+  y el incremento de versión. En el renombre con lista omitida se reutiliza la
+  fila de cada política vigente y se audita su cambio de nombre y versión. Para
+  un cupo, el renombre ejecuta 3 `SELECT` y 1 `UPDATE` sobre la tabla de políticas,
+  el mismo conteo de la lista explícita. La detección de una clave de destino
+  ya ocupada devuelve 409 tras 2 `SELECT` y evita las escrituras de consumo.
 
 ### Capacidad y retención de pruebas (2026-11-20)
 
