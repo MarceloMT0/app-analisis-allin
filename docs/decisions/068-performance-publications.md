@@ -403,6 +403,73 @@ el índice disperso y los hechos publicados. Sumar cero a una fecha ausente es
 equivalente a omitirla en el acumulado. Versionar el lector separa el resultado
 sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura.
 
+- **Navegación y cobertura de publicaciones (2026-11-26).** Cada transición
+  reutiliza la ruta resuelta y prepara de antemano el orden de los enlaces de la
+  sección. La cobertura de datos lee los parámetros una vez y toma la primera
+  publicación aplicable. Un recorrido diferencial de 21.609 combinaciones de
+  rutas y parámetros produjo el mismo resultado. La prueba del encabezado
+  comprueba que al volver a Flota se mantienen las familias repetidas.
+
+- **Inventario de componentes del bus (2026-11-26).** La ficha cuenta los
+  estados en una pasada por componente y reutiliza los grupos si no cambian las
+  filas filtradas. Con la búsqueda vacía evita armar los campos de descripción
+  del ERP. Las pruebas verifican el orden, los estados, los empates y la
+  equivalencia entre la búsqueda habitual y su contrato con comodines. La suite
+  instrumentada de Flota pasó 28 recorridos en el corte `2dc728c`.
+
+- **Lecturas después de cambiar filtros (2026-11-26).** Programación, Trabajos
+  y las vistas de Lista, Buses e Historial de Campañas reinician la página
+  antes de leer. Al buscar desde la segunda página, cada transición pasó de
+  dos GET a uno en los escenarios sintéticos. La ficha de mantenimiento difiere
+  las consultas de selección hasta que se usa Próximo MP y conserva el alcance
+  publicado de la evidencia. Ver las pruebas [de Programación](../../apps/web/tests/maintenance-schedule-audit.spec.ts),
+  [de Trabajos](../../apps/web/tests/maintenance-work-audit.spec.ts)
+  y [de Campañas](../../apps/web/tests/maintenance-campaign-search-audit.spec.ts).
+
+- **Registro e importación (2026-11-26).** Abrir el registro de MP usa una
+  consulta de plan en lugar de dos. Cambiar de tipo usa una consulta y elegir
+  el mismo tipo conserva las excepciones. En Intervenciones se preparan
+  los índices de códigos y padrones una vez por respuesta. Elegir entradas
+  de Excel inválidas evita solicitar el catálogo y el informe formatea la
+  fecha una vez por entrada. Las pruebas comprueban las solicitudes y los
+  formularios con datos sintéticos.
+
+- **Mover códigos en el Catálogo (2026-11-26).** Mover un código ya asignado
+  evita recorrer la bandeja de sugerencias. En una muestra sintética de 25
+  filas se eliminaron los 25 pasos de búsqueda sin cambiar la solicitud para
+  un destino existente. Desasociar evita además buscar una variante. Si el
+  destino se acaba de crear, se usa su ID y versión devueltos por el servidor
+  sin esperar el refresco de la lista. Las pruebas cubren el conflicto y
+  reintento con esa misma revisión.
+
+- **Selección de componente en Análisis (2026-11-26).** Cambiar de componente
+  reúne los parámetros compatibles en una sola actualización de la URL.
+  El recorrido reproducido pasó de ocho escrituras a una al adoptar el
+  componente. Limpiar también usa una actualización y conserva el alcance
+  pertinente del ranking. Ver la [prueba de Análisis](../../apps/web/tests/analysis.spec.ts).
+
+- **Grilla y gráficos del Panel (2026-11-26).** La búsqueda prepara el patrón
+  una vez y reutiliza las identidades y grupos del catálogo. Los gráficos de
+  líneas y matrices indexan la primera celda por serie y fila, conservando el
+  orden y el primer duplicado. Coincidieron 336 combinaciones de filas, modos
+  y escalas. Las tarjetas que consultan la misma clave comparten una lectura
+  y se cancela al salir la última tarjeta que usa esa clave. El Panel reutiliza
+  también las opciones por publicación y el enlace mientras sus parámetros
+  sigan iguales. Pasaron las 80 pruebas del corte instrumentado del Panel.
+
+- **Filtros de Salidas y Repeticiones (2026-11-26).** Ambos lectores usan las
+  mismas reglas para conservar filtros repetidos al leer y editar la URL,
+  priorizar los errores y construir el destino de la evidencia. Pasaron 20
+  recorridos de ambas rutas con varias sedes, comas, valores vacíos,
+  paginación y reintentos.
+
+- **Enlace mixto del Panel, pendiente (2026-11-26).** Al abrir un enlace con
+  `componentScope`, la normalización intenta proponerlo para todas las
+  tarjetas del período. Si hay tarjetas incompatibles, se rechaza esa
+  actualización y el enlace aplica el alcance por su ruta de respaldo.
+  La siguiente comprobación es aislar las tarjetas compatibles antes de
+  proponer la actualización y comparar los filtros del mismo enlace mixto.
+
 - **Salidas repetidas (2026-11-25).** La API suma los conteos por tipo para
   obtener el total filtrado antes de paginar. Así se evita una segunda consulta
   de conteo con los mismos filtros, incluida la búsqueda en las evidencias.

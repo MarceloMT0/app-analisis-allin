@@ -302,6 +302,70 @@ se reprodujo en `cbe8501` tras actualizar los smoke. La evidencia
 consolidada permanece en `data/local/ub-mode` e incluye un
 inventario por función, cobertura por archivo y resultados dirigidos.
 
+### Continuación web del 26 de noviembre
+
+El corte intermedio `2dc728c` midió 3.463 funciones. Crapper señaló 40
+funciones de web con al menos 10, incluidas funciones auxiliares nuevas y
+lecturas cuya cobertura aún debía ampliarse. Mutator enumeró 15.248 candidatos,
+con 7.934 en líneas ejecutadas y 7.314 sin ejecución registrada. Los conteos de
+inventario no constituyen una ejecución de las mutaciones.
+
+En Flota pasaron 28 recorridos instrumentados, incluidos resultados fijados,
+restauración de filtros y un regreso desde un enlace de detalle incompleto.
+Los casos de Node comprueban formatos de API, rutas y orden de inventario. El
+recorrido de historial de navegador verifica que un borrador técnico se
+conserva al continuar editando y se descarta al autorizar el retorno.
+
+Las 28 funciones originales de Catálogo, Workspace y criterios de Alertas
+pasaron Crapper en el corte de su equipo, con un máximo de 9,2362 en sus
+fuentes. Entre los cambios, la función de entrada de la mesa bajó de 866,8202
+a 2 y el historial general del catálogo de 336,834 a 8. Se compartió el
+encabezado de Alertas que Dryer señaló en `2dc728c`.
+
+La instalación desde cero, la reversión y la nueva instalación de las 42
+migraciones pasaron en PostgreSQL 17 temporal el 26 de noviembre. Alembic
+comprobó el esquema en ambas instalaciones.
+
+La suite de Python pasó las 1.105 pruebas. La ejecución web instrumentada
+pasó 486 pruebas en `57338f5`. Los cambios web posteriores se verifican en
+sus propios cortes para poder reunir cobertura solo de fuentes idénticas.
+En Oficina también se comprobó que la confirmación del reintento provoca
+una lectura nueva y que el error de transporte muestra el aviso de revisión.
+
+La cobertura consolidada de Crapper usa las sentencias de Istanbul. Las
+campañas de Mutator registran además posiciones de ramas y funciones en
+expresiones JSX y parámetros. Se verificó que mezclar esos mapas añadía
+posiciones sin contador de sentencia y alteraba el porcentaje de Crapper.
+Los informes se reúnen según el instrumento y el archivo de origen.
+
+En `c855acd` se midieron 3.942 funciones con el mapa de sentencias.
+Las 86 funciones del inventario original quedaron bajo 10 y todas las
+funciones de la aplicación bajaron de complejidad ciclomática 10. Crapper
+señaló siete funciones auxiliares con cobertura aún sin confirmar en ese
+corte. Mutator inventarió 14.792 sitios, de los cuales 8.230 coinciden con
+líneas con ejecución registrada en el mapa de sentencias.
+Con la instrumentación exacta de Importaciones y el detalle de Programación,
+el corte `892bf8c` alcanzó cero funciones con CRAP de 10 o más. El valor más
+alto fue 9,7879.
+
+Las selecciones de Mutator de Catálogo, Workspace y criterios de Alertas
+ejecutaron 587 variantes en 19 módulos. Se detectaron 558 y se justificaron
+29 equivalentes. Las de mantenimiento, importación y operaciones ejecutaron
+184 variantes, con 182 detecciones y dos equivalentes. La comparación
+de equivalencia de esos dos casos se limita a valores que son `undefined`
+o arreglos, que son verdaderos incluso cuando están vacíos. El archivo
+`ExcelImportOperations.ts` se ejecutó completo con 31 variantes. Se
+detectaron 30 y se comprobó la equivalencia de la restante para
+objetos y valores sin dato.
+
+Se comprobó la diferencia de comportamiento de tres parecidos adicionales
+de Dryer. El historial del Catálogo traduce acciones de un plan, mientras
+la función de Campañas valida la pestaña de una ruta. El aviso de una
+operación del plan y el estado publicado del MP se leen de resultados
+diferentes. En la ficha de Flota la espera sin datos se muestra hasta tener
+un resultado, mientras Programación muestra la espera solo si la consulta
+está pendiente y puede seguir mostrando el historial tras reintentar.
+
 El recorrido web instrumentado de `5bc39af` aprobó 379 pruebas.
 Tres aserciones fallaron porque Vite inició y canceló una primera
 solicitud al montar la vista. En Ficha se pasó a verificar la
