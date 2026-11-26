@@ -1,8 +1,10 @@
+from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import date, timedelta
+from types import SimpleNamespace
 from uuid import UUID
 
-from allin_persistence import Base, liquid_distance_cache
+from allin_persistence import Base, liquid_distance_cache, liquid_windows
 from allin_persistence.liquid_distance_cache import DistanceReadCache
 from allin_persistence.liquid_models import LiquidDailyDistance
 from allin_persistence.telemetry import request_metrics
@@ -146,3 +148,58 @@ def test_cache_keeps_the_two_most_recently_accessed_publications():
         ):
             windows, _ = _read(cache, session, source, ["800"], day, day, queries=queries)
             assert windows["800"]["observed_distance_km"] == 14000 + source.int * 1000
+
+
+def test_prepared_window_cache_keeps_128_cuts_and_returns_a_copy_for_one_vehicle(monkeypatch):
+    calls = []
+    coverage = date(2026, 1, 1)
+    vehicles = [
+        {"padron": padron, "family": "QA", "units": ["GLN"], "minimum_peers": 10}
+        for padron in ("800", "801")
+    ]
+
+    def windows(_session, _source, vehicles, end, _coverage):
+        calls.append(end)
+        return {
+            vehicle["padron"]: {
+                "issues": ["Sin distancia"],
+                "distance_km": None,
+                "window_start": None,
+                "window_end": end,
+                "last_distance_ordinal": None,
+                "no_distance_in_month": True,
+            }
+            for vehicle in vehicles
+        }
+
+    monkeypatch.setattr(liquid_windows, "distance_cache", SimpleNamespace(windows=windows))
+    monkeypatch.setattr(liquid_windows, "_cache", OrderedDict())
+
+    def read(offset, padron=None):
+        return liquid_windows.window_rows(
+            None,
+            SOURCE_A,
+            {"coverage_start": coverage.isoformat()},
+            {"id": "qa", "vehicles": vehicles},
+            "GLN",
+            coverage + timedelta(days=offset),
+            only_padron=padron,
+        )
+
+    for offset in range(128):
+        read(offset)
+    assert len(calls) == 128
+    (row,) = read(0, "801")
+    assert row["padron"] == "801"
+    row["issues"].append("edición del lector")
+    assert [row["padron"] for row in read(0)] == ["800", "801"]
+    assert read(0, "801")[0]["issues"] == ["Sin distancia"]
+    assert len(calls) == 128
+
+    read(128)
+    assert len(calls) == 129
+    read(0)
+    read(128)
+    assert len(calls) == 129
+    read(1)
+    assert len(calls) == 130
