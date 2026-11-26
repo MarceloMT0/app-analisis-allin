@@ -1204,7 +1204,9 @@ def test_component_catalog_correction_frequency_history_and_undo(session_factory
         assert session.scalar(select(func.count()).select_from(RecalculationTrigger)) == 4
 
 
-def test_plan_substitutes_start_from_component_codes_and_save_per_primary(session_factory) -> None:
+def test_plan_substitutes_start_from_component_codes_and_save_per_primary(
+    session_factory, monkeypatch
+) -> None:
     with session_factory() as session:
         batch_id = session.scalar(select(ImportBatch.id))
         session.add_all(
@@ -1254,6 +1256,26 @@ def test_plan_substitutes_start_from_component_codes_and_save_per_primary(sessio
         return response.json()["activities"][0]["parts"][0]
 
     assert plan_part()["associated_codes"] == ["OIL-ALT-1"]
+    for invalid_codes in ([" oil-base "], ["OIL-ALT-1", " oil-alt-1 "], [" "]):
+        rejected = asyncio.run(
+            _request(
+                "POST",
+                "/preventivos/componentes/planes/sustitutos",
+                json={"primary_code": "OIL-BASE", "substitute_codes": invalid_codes},
+            )
+        )
+        assert rejected.status_code == 422
+        assert plan_part()["associated_codes"] == ["OIL-ALT-1"]
+
+    refresh = Session.refresh
+    actor_locks = []
+
+    def observe_actor_lock(session, instance, *args, **kwargs):
+        if isinstance(instance, Actor) and "with_for_update" in kwargs:
+            actor_locks.append(kwargs["with_for_update"])
+        return refresh(session, instance, *args, **kwargs)
+
+    monkeypatch.setattr(Session, "refresh", observe_actor_lock)
     saved = asyncio.run(
         _request(
             "POST",
@@ -1266,6 +1288,7 @@ def test_plan_substitutes_start_from_component_codes_and_save_per_primary(sessio
         )
     )
     assert saved.status_code == 200, saved.text
+    assert actor_locks == [True]
     assert saved.json()["version"] == 1
     assert plan_part()["associated_codes"] == ["OIL-ALT-2"]
     assert plan_part()["substitution_version"] == 1
@@ -1309,7 +1332,9 @@ def test_plan_substitutes_start_from_component_codes_and_save_per_primary(sessio
         )
     )
     assert removed.status_code == 200, removed.text
+    assert removed.json()["version"] == 2
     assert plan_part()["associated_codes"] == []
+    assert plan_part()["substitution_version"] == 2
     rejected = asyncio.run(
         _request(
             "POST",
