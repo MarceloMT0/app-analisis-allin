@@ -4,6 +4,7 @@ import {
   extendedCardRequest,
   extendedCardSampleLabel,
   extendedCardTimeLabel,
+  isExtendedTabular,
 } from '../src/extendedDashboardReader';
 
 const context: DashboardContext = {
@@ -83,4 +84,10 @@ test('site and date visibility follow the card contract without losing local ide
   );
   expect(extendedCardSampleLabel({ domain: 'fleet' })).toBe('buses');
   expect(extendedCardSampleLabel({ domain: 'cross' })).toBe('observaciones');
+});
+
+test('tables and timelines use the tabular reader while line charts do not', () => {
+  expect(isExtendedTabular('table')).toBe(true);
+  expect(isExtendedTabular('timeline')).toBe(true);
+  expect(isExtendedTabular('line')).toBe(false);
 });
