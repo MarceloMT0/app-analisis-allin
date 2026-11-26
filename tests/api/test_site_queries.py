@@ -207,17 +207,25 @@ def test_worker_publication_keeps_mixed_cases_and_interval_boundaries(db, monkey
         ticks = iter([100.000, 100.003, 100.005, 100.006, 100.007, 100.010, 100.012, 100.020])
         monkeypatch.setattr(sites, "perf_counter", lambda: next(ticks))
         stored_batches = []
+        attribution_batches = []
         execute = session.execute
 
         def record_batches(statement, params=None, **options):
-            if isinstance(params, list) and params and params[0].get("kind") == "site-evidence":
-                stored_batches.append(len(params))
+            if isinstance(params, list) and params:
+                first = params[0]
+                if first.get("kind") == "site-evidence":
+                    stored_batches.append(len(params))
+                elif "movement_id" in first:
+                    attribution_batches.append(len(params))
             return execute(statement, params, **options)
 
         monkeypatch.setattr(session, "execute", record_batches)
         metrics = sites.prepare_sites(session, session.get(CalculationRun, run_id), movements)
         assert stored_batches == [1, 1]
+        assert attribution_batches == [1, 1]
         assert metrics["rebuilt_evidence"] == 2
+        assert metrics["reused_domains"] == 0
+        assert metrics["status"] == "calculated"
         assert metrics["match_and_copy_evidence_ms"] == pytest.approx(3)
         assert metrics["write_evidence_ms"] == pytest.approx(3)
         assert metrics["prepare_evidence_ms"] == pytest.approx(12)

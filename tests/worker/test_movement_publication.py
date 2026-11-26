@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import UTC, date, datetime
+from itertools import cycle
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,7 @@ from allin_persistence import (
     DerivedAnalysisMovement,
     ImportBatch,
     build_session_factory,
+    sites,
 )
 from allin_persistence.models import DerivedAnalysisSite
 from allin_worker import movement_publication
@@ -62,9 +64,12 @@ def test_publish_movements_keeps_order_origin_and_site_attributions(monkeypatch)
     )
     timings = []
     insert = movement_publication.insert_movements_with_sites
+    ticks = cycle([100.0, 100.001, 100.004])
+    monkeypatch.setattr(sites, "perf_counter", lambda: next(ticks))
 
     def measured_insert(*args):
         result = insert(*args)
+        assert result[1:] == pytest.approx((1, 3))
         timings.append(result[1:])
         return result
 

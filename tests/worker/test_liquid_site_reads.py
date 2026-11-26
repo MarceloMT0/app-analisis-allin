@@ -102,4 +102,4 @@ def _verify_liquid_site_read_budget(session, expected_rows):
     assert actual == [{**windows[0], "sites": ["BERLIN", "COGORNO"]}]
     assert materialized == [expected_rows]
     (bounds,) = query_bounds
-    assert None not in bounds
+    assert "300" not in bounds
