@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import pytest
 from allin_api.routes.ficha import _prepared_detail_page, get_insufficient_outputs
-from allin_api.routes.projection import projection_vehicle
+from allin_api.routes.projection import projection_demand, projection_unresolved, projection_vehicle
 from allin_persistence import (
     Base,
     CalculationRun,
@@ -72,6 +72,7 @@ def _verify_projection_query_origins(session):
         "horizon_days": 90,
         "vehicles": vehicles,
         "demand": [],
+        "demand_periods": {"30": [{"code": "EARLY"}], "60": [{"code": "MIDDLE"}]},
         "needs": [{"need_id": f"need-{index}"} for index in range(501)],
         "unresolved": [{"need_id": "full"}],
         "unresolved_periods": {
@@ -120,13 +121,26 @@ def _verify_projection_query_origins(session):
 
     with patch.object(session, "execute", record_projection_inserts):
         assert prepare_publication(session, current)
-    assert batches == [500, 8]
+    assert batches == [500, 10]
     assert projection_query_origin(session, current.id) == current.id
     assert get_payload(session, current.id, "projection-summary") == before
+    session.add(
+        PublishedQueryData(
+            calculation_run_id=origin.id,
+            kind="projection-unresolved",
+            identity="030|000001",
+            payload={"need_id": "other-publication"},
+        )
+    )
     assert unresolved_projection_need_ids(session, current.id, 30) == ["early"]
     assert unresolved_projection_need_ids(session, current.id, 60) == ["middle"]
     assert unresolved_projection_need_ids(session, current.id, 90) == ["full"]
     assert unresolved_projection_need_ids(session, current.id, 15) == []
+    for period, code, need in [(30, "EARLY", "early"), (60, "MIDDLE", "middle")]:
+        demand = projection_demand(session, current.id, period, "", 0, 10)
+        unresolved = projection_unresolved(session, current.id, period, "", 0, 10)
+        assert demand["items"] == [{"code": code}] and demand["total"] == 1
+        assert unresolved["items"] == [{"need_id": need}] and unresolved["total"] == 1
     assert not prepare_publication(session, current)
 
     assert prepare_publication(session, unprepared)

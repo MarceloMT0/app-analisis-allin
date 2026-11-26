@@ -69,6 +69,9 @@ def test_small_outputs_are_pinned_paginated_and_preserved_by_backfill(db):
     other = request("GET", path, params={**params, "system": "OTHER"}).json()
     assert other["available"] and other["total"] == 0
     assert request("GET", path, params={**params, "limit": 101}).status_code == 422
+    assert request("GET", path, params={**params, "limit": 0}).status_code == 422
+    assert request("GET", path, params={**params, "component": ""}).status_code == 422
+    assert request("GET", path, params={**params, "offset": 0}).json()["offset"] == 0
     assert (
         request("GET", path, params={**params, "calculation_id": str(uuid4())}).status_code == 404
     )

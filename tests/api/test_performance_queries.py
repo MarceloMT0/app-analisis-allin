@@ -420,6 +420,20 @@ def test_projection_demand_periods_and_need_breakdown_are_published_pages(db):
     unresolved = request("GET", "/proyeccion/preventiva/demanda/por-resolver", params=params)
     assert unresolved.status_code == 200, unresolved.text
     assert unresolved.json()["total"] == 0
+    assert unresolved.json()["offset"] == 0
+    detail = request("GET", "/proyeccion/preventiva/vehiculos/1", params=params)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["offset"] == 0
+    assert [item["need_id"] for item in detail.json()["items"]] == ["1|MP1|12"]
+    for path in (
+        "/proyeccion/preventiva/demanda",
+        "/proyeccion/preventiva/demanda/por-resolver",
+        "/proyeccion/preventiva/vehiculos/1",
+    ):
+        assert request("GET", path, params={**params, "limit": 0}).status_code == 422
+        initial = request("GET", path, params={**params, "offset": 0})
+        assert initial.status_code == 200, initial.text
+        assert initial.json()["offset"] == 0
     assert (
         request(
             "GET", "/proyeccion/preventiva/vehiculos", params={**params, "limit": 101}

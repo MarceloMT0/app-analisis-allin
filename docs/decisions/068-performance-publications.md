@@ -918,6 +918,19 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   muchos ámbitos. La corrección usa las claves almacenadas actualmente.
   Ver [pruebas de lectura de Stock](../../tests/api/test_stock_view.py).
 
+- **Prefijos de Proyección y Ficha en PostgreSQL 17.** El lector conserva
+  el padrón exacto al consultar un detalle y usa prefijos literales para
+  cada selección publicada. En una tabla con 240.000 filas sintéticas,
+  el producto seleccionado tenía 60.000 y el período consultado 120.
+  Con colación `C`, ambas lecturas devuelven las 120 filas con un recorrido
+  de índice y siete bloques de búfer locales. La mediana pasó de 0,062 a
+  0,066 ms. Con ICU `es-PE`, el rango anterior devolvía cero filas. El
+  prefijo devuelve las 120 en 14,85 ms, con 1.115 bloques de búfer locales
+  y 60.000 filas examinadas dentro del producto. `LIKE` y `substr`
+  examinaron las mismas filas y bloques. Los ensayos de ambas colaciones
+  incluyen padrones con signos literales y sistemas con el mismo nombre
+  de componente. Ver [pruebas de consultas publicadas](../../tests/worker/test_published_projection_queries.py).
+
 - **Análisis por componente.** El total de movimientos recientes usa el
   conteo de salidas calculado por los indicadores de la misma selección. Se
   conserva el límite de 40 movimientos en la lista. Los filtros normalizan
