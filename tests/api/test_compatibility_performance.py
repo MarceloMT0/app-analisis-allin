@@ -377,3 +377,66 @@ def test_policy_writes_resolve_aliases_with_one_technical_catalog_read(db, group
         assert audit.previous_values["exclusions"] == exclusions
         assert audit.new_values["exclusions"] == []
         assert audit.new_values.get("component") == (None if grouped else "ACEITE MOTOR")
+
+
+def test_policy_write_preserves_exact_assignment_and_shared_exclusions(db):
+    factory, _, batch_id = db
+    with factory() as session:
+        batch = session.get(ImportBatch, batch_id)
+        actor = Actor(id=uuid4(), display_name="QA")
+        exclusions = [[{"attribute": "padron", "values": ["1"]}]]
+        exact = CompatibilitySubject(
+            component="ACEITE MOTOR", system="MOTOR", exclusions=exclusions
+        )
+        same_component = CompatibilitySubject(component="ACEITE MOTOR", system="FRENOS")
+        same_system = CompatibilitySubject(component="FILTRO", system="MOTOR")
+        session.add_all([actor, exact, same_component, same_system])
+        session.flush()
+        catalog = {
+            "OIL15": SimpleNamespace(effective_component="ACEITE MOTOR", effective_system="MOTOR")
+        }
+        body = {
+            "code": "OIL15",
+            "component": "ACEITE MOTOR",
+            "system": "MOTOR",
+            "alternatives": [[{"attribute": "padron", "values": ["2"]}]],
+        }
+        for overrides, error in [
+            ({"code": "MISSING"}, "no pertenece al componente y sistema"),
+            ({"system": "FRENOS"}, "no pertenece al componente y sistema"),
+            ({"component": ""}, "componente y sistema clasificados"),
+            ({"system": ""}, "componente y sistema clasificados"),
+        ]:
+            with pytest.raises(ValueError, match=error):
+                save_policy(session, batch, actor, dict(body, **overrides), catalog=catalog)
+        invalid = [[{"attribute": "padron", "values": [" "]}]]
+        for overrides in ({"alternatives": invalid}, {"alternatives": [], "exclusions": invalid}):
+            with pytest.raises(ValueError, match="padrón no puede estar vacío"):
+                save_policy(session, batch, actor, dict(body, **overrides), catalog=catalog)
+        with pytest.raises(ValueError, match="política no corresponde"):
+            save_policy(session, batch, actor, body, uuid4(), catalog)
+        with pytest.raises(ValueError, match="Selecciona una variante"):
+            save_policy(session, batch, actor, dict(body, inherit_variant=True), catalog=catalog)
+
+        result = save_policy(session, batch, actor, body, catalog=catalog)
+        assert result["subject_id"] == str(exact.id)
+        assert result["exclusions"] == exclusions
+        assert result["alternatives"] == body["alternatives"]
+        assert result["active"] is True and result["inherit_variant"] is False
+        assert result["version"] == 1
+        with pytest.raises(ValueError, match="política no corresponde"):
+            save_policy(session, batch, actor, dict(body, expected_version=1), uuid4(), catalog)
+
+        updated = save_policy(
+            session,
+            batch,
+            actor,
+            dict(body, expected_version=1, exclusions=exclusions, alternatives=[], active=False),
+            result["id"],
+            catalog,
+        )
+        assert updated["version"] == 2 and updated["active"] is False
+        assert updated["subject_version"] == result["subject_version"]
+        assert updated["exclusions"] == exclusions
+        assert updated["alternatives"] == []
+        assert session.scalars(select(CompatibilityPolicy)).one().code == "OIL15"
