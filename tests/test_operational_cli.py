@@ -17,6 +17,7 @@ import httpx
 import pytest
 from allin_persistence import (
     Actor,
+    Base,
     CalculationRun,
     CompatibilityPolicy,
     CompatibilitySubject,
@@ -29,8 +30,9 @@ from allin_persistence.performance_models import (
     CalculationInputSnapshot,
     CalculationProductReference,
 )
-from sqlalchemy import event, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session
 from test_compatibility_api import db as db
 
 
@@ -1101,11 +1103,13 @@ def test_native_https_checks_direct_routes_assets_and_permissions(load_cli, monk
         "AsyncClient",
         lambda **kw: create_client(transport=httpx.MockTransport(handle), **kw),
     )
+    times = iter((3, 5))
+    monkeypatch.setattr(command, "time", SimpleNamespace(monotonic=lambda: next(times)))
     report = {}
     run_async(command._check_native_https(False, "synthetic", report))
     assert calls.count(("GET", "/preventivos/panel")) == 11
     assert calls.count(("GET", "/assets/allin.js")) == 6
-    assert report["ten_concurrent_queries"]["status"] == "pass"
+    assert report["ten_concurrent_queries"] == {"status": "pass", "seconds": 2}
     assert report["https_assets_direct_links_auth"] == "pass"
 
 
@@ -1175,6 +1179,200 @@ def test_native_probe_has_an_inclusive_space_budget(load_cli, monkeypatch, tmp_p
     storage.free = 16 * 1024**3
     with pytest.raises(SystemExit, match=r"requiere 32 GiB libres\. Hay 16\.0 GiB"):
         command.require_probe_space(tmp_path)
+
+
+def test_native_probe_configures_an_isolated_database_and_checks_schema(
+    load_cli, monkeypatch, tmp_path
+):
+    command = load_cli("probe_native")
+    install = tmp_path / "runtime"
+    monkeypatch.setattr(command, "WORK", tmp_path)
+    monkeypatch.setattr(command, "PG", install)
+    monkeypatch.setattr(command, "ROOT", tmp_path)
+    monkeypatch.setenv("ALLIN_CONFIG_FILE", "synthetic-baseline")
+    invocations, database = [], []
+
+    def invoke(args, *, check, **kwargs):
+        assert check is True
+        invocations.append((args, kwargs))
+        if Path(args[0]).name == "initdb.exe":
+            password_file = Path(args[-1])
+            assert password_file.read_text("utf-8") == "synthetic-password"
+            password_file.unlink()
+            target = Path(args[2])
+            target.mkdir()
+            (target / "postgresql.conf").write_text("", "utf-8")
+
+    monkeypatch.setattr(command.subprocess, "run", invoke)
+    monkeypatch.setattr(command, "pg_run", lambda *args: database.append(args))
+
+    url = command._start_database("synthetic-password")
+    config = tmp_path / "postgres" / "postgresql.conf"
+    assert "port=55434" in config.read_text("utf-8")
+    assert not (tmp_path / "password.private").exists()
+    assert database == [
+        (
+            install,
+            "pg_ctl",
+            url,
+            "-D",
+            tmp_path / "postgres",
+            "-l",
+            tmp_path / "postgres.log",
+            "-w",
+            "start",
+        )
+    ]
+    command._prepare_environment(url)
+    assert command.os.environ["ALLIN_CONFIG_FILE"] == str(tmp_path / "server.env")
+    assert "DATABASE_URL=" + url in (tmp_path / "server.env").read_text("utf-8")
+    assert invocations[1:] == [
+        ([sys.executable, "-m", "alembic", "upgrade", "head"], {"cwd": tmp_path}),
+        ([sys.executable, "-m", "alembic", "check"], {"cwd": tmp_path}),
+    ]
+
+
+def test_native_probe_restores_the_expected_snapshot_and_disposes_admin_connection(
+    load_cli, monkeypatch, tmp_path
+):
+    command = load_cli("probe_native")
+    calls = []
+    url = "postgresql://localhost:55434/appallin_probe"
+    tools = tmp_path / "bin"
+    private = tmp_path / "private"
+    work = tmp_path / "work"
+    monkeypatch.setattr(command, "PG", tools)
+    monkeypatch.setattr(command, "PRIVATE", private)
+    monkeypatch.setattr(command, "WORK", work)
+
+    def create(admin_url, **kwargs):
+        assert admin_url == "postgresql://localhost:55434/postgres"
+        assert kwargs == {"isolation_level": "AUTOCOMMIT"}
+        connection = SimpleNamespace(execute=lambda statement: calls.append(str(statement)))
+        return SimpleNamespace(
+            connect=lambda: nullcontext(connection), dispose=lambda: calls.append("dispose")
+        )
+
+    def restore(*args):
+        calls.append(args)
+        return {"schema": "fixture", "counts": {"a": 0, "b": 1}}
+
+    monkeypatch.setattr(command, "create_engine", create)
+    monkeypatch.setattr(command, "restore_data", restore)
+    monkeypatch.setattr(
+        command, "print", lambda _message, *, flush: calls.append(flush), raising=False
+    )
+
+    assert command._restore_probe_snapshot(url) == {
+        "schema": "fixture",
+        "tables": 2,
+        "counts": "all_match",
+        "sources": "verified_rebased",
+    }
+    assert calls == [
+        "CREATE DATABASE appallin_probe",
+        "dispose",
+        True,
+        (
+            url,
+            tools,
+            private / "private/appAllin-Datos-Iniciales-2026-10-28.zip",
+            work / "sources",
+            work,
+        ),
+    ]
+
+
+def test_native_probe_leaves_existing_work_directory_untouched(load_cli, monkeypatch, tmp_path):
+    command = load_cli("probe_native")
+    existing = tmp_path / "probe"
+    existing.mkdir()
+    stored = existing / "report.json"
+    stored.write_text("previous probe", encoding="utf-8")
+    monkeypatch.setattr(command, "WORK", existing)
+    monkeypatch.setattr(command, "require_probe_space", lambda _: None)
+    monkeypatch.setattr(command, "_require_free_ports", lambda: None)
+    monkeypatch.setattr(command, "_start_database", lambda _: pytest.fail("existing probe reused"))
+
+    with pytest.raises(FileExistsError):
+        command.main()
+
+    assert stored.read_text("utf-8") == "previous probe"
+
+
+def test_native_probe_stock_counts_only_negative_rows_and_replays_the_packet(
+    load_cli, monkeypatch, tmp_path
+):
+    from allin_persistence.office_models import SourceCapture, StockRow, StockSnapshot
+
+    command = load_cli("probe_native")
+    engine = create_engine(f"sqlite:///{tmp_path / 'stock.db'}")
+    Base.metadata.create_all(engine)
+    captured_at = datetime(2026, 10, 28, 15, tzinfo=UTC)
+    snapshot_id, capture_id = uuid4(), uuid4()
+    with Session(engine) as db:
+        db.add(
+            SourceCapture(
+                id=capture_id,
+                identity="x" * 64,
+                source="stock",
+                target_day=captured_at.date(),
+                captured_at=captured_at,
+                manifest={},
+                packet_path=str(tmp_path / "packet"),
+            )
+        )
+        db.add(
+            StockSnapshot(
+                id=snapshot_id,
+                capture_id=capture_id,
+                captured_at=captured_at,
+                row_count=3,
+                original_sha256="y" * 64,
+                headers=[],
+            )
+        )
+        db.add_all(
+            [
+                StockRow(snapshot_id=snapshot_id, row_number=index, quantity=quantity, payload={})
+                for index, quantity in enumerate((-1, 0, 1), 1)
+            ]
+        )
+        db.commit()
+
+    accounts, ingested = [], []
+    packet = tmp_path / "packet"
+    monkeypatch.setattr(command, "ROOT", tmp_path)
+    monkeypatch.setattr(command, "WORK", tmp_path / "work")
+    monkeypatch.setattr(command, "create_engine", lambda _: engine)
+    monkeypatch.setattr("allin_api.accounts.administer", lambda _db, *args: accounts.append(args))
+
+    def stage(folder, source, path, target_day, _stamp, receipt, evidence, *, stable_seconds):
+        assert (folder, source, target_day, receipt) == (
+            tmp_path / "work" / "bridge" / "inbox",
+            "stock",
+            captured_at.date(),
+            "native-probe-stock",
+        )
+        assert path == tmp_path / "data/local/erp-preparation/downloads/stock_2026-10-28.xlsx"
+        assert evidence == {} and stable_seconds == 0
+        return packet
+
+    monkeypatch.setattr("allin_imports.captures.stage_capture", stage)
+    monkeypatch.setattr(
+        "allin_worker.office_ingestion.ingest_packet", lambda _db, data: ingested.append(data)
+    )
+
+    assert command._probe_stock("fixture", "fixture") == {
+        "snapshots": 1,
+        "rows": 3,
+        "negative_rows": 1,
+    }
+    assert ingested == [packet, packet]
+    assert accounts == [
+        ("create", "probe_admin", "fixture", "admin"),
+        ("create", "probe_reader", "fixture", "viewer"),
+    ]
 
 
 def test_electric_oil_normalization_removes_only_the_original_exclusion_once(
