@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from allin_persistence import CalculationRun
+from allin_persistence import Actor, CalculationRun, ExcelImportJob, ImportBatch, RecalculationJob
 from allin_persistence.performance_models import (
     CalculationInputSnapshot,
     CalculationProductReference,
@@ -13,6 +13,7 @@ from test_compatibility_api import request
 
 PATH = "/preventivos/publicaciones/cobertura"
 PRODUCTS = "/preventivos/publicaciones/{}/productos"
+STATE = "/preventivos/publicaciones/estado"
 
 
 def test_latest_state_and_coverage_wait_for_a_publication_timestamp(db):
@@ -30,7 +31,7 @@ def test_latest_state_and_coverage_wait_for_a_publication_timestamp(db):
                 published_at=None,
             )
         )
-    state = request("GET", "/preventivos/publicaciones/estado")
+    state = request("GET", STATE)
     assert state.status_code == 200, state.text
     assert state.json()["publications"]["preventive_status"]["calculation_id"] is None
     assert request("GET", PATH).json()["calculation_id"] is None
@@ -107,6 +108,101 @@ def test_alert_coverage_follows_its_frozen_preventive_source_not_latest(db):
     }
     # Older alert publications without a frozen source must not fall back to latest.
     assert request("GET", PATH, params={"calculation_id": incomplete_id}).status_code == 404
+
+
+def test_publication_state_reports_the_latest_import_and_an_independent_recalculation(db):
+    factory, _, batch = db
+    now = datetime.now(UTC)
+    actor, latest, recalculation = uuid4(), uuid4(), uuid4()
+    with factory.begin() as session:
+        session.add(Actor(id=actor, display_name="QA publicaciones"))
+        session.add_all(
+            [
+                ExcelImportJob(
+                    requested_by=actor,
+                    selected_files=["maestro.xlsx"],
+                    status="completed",
+                    created_at=now - timedelta(minutes=1),
+                ),
+                ExcelImportJob(
+                    id=latest,
+                    requested_by=actor,
+                    selected_files=["maestro.xlsx"],
+                    status="queued",
+                    created_at=now,
+                ),
+            ]
+        )
+    state = request("GET", STATE)
+    assert state.status_code == 200, state.text
+    assert state.json()["import"] == {"id": str(latest), "status": "queued"}
+    assert state.json()["active"] is True
+
+    with factory.begin() as session:
+        session.get(ExcelImportJob, latest).status = "ready"
+        session.add(
+            RecalculationJob(
+                id=recalculation,
+                batch_id=batch,
+                job_type="preventive_status",
+                status="pending",
+                requested_by=actor,
+            )
+        )
+    state = request("GET", STATE)
+    assert state.status_code == 200, state.text
+    assert state.json()["import"] == {"id": str(latest), "status": "ready"}
+    assert state.json()["active"] is True
+
+    with factory.begin() as session:
+        session.get(RecalculationJob, recalculation).status = "completed"
+    state = request("GET", STATE)
+    assert state.status_code == 200, state.text
+    assert state.json()["active"] is False
+
+
+def test_alert_coverage_rejects_a_frozen_source_from_another_batch(db):
+    factory, _, batch = db
+    now = datetime.now(UTC)
+    older, source, alert = uuid4(), uuid4(), uuid4()
+    with factory.begin() as session:
+        session.add(
+            ImportBatch(
+                id=older,
+                batch_key="QA ANTERIOR",
+                source_path="private",
+                status="published",
+                source_created_at=now - timedelta(days=1),
+                published_at=now - timedelta(days=1),
+                manifest={},
+            )
+        )
+        for identity, batch_id, kind in (
+            (source, older, "preventive_status"),
+            (alert, batch, "operational_alerts"),
+        ):
+            session.add(
+                CalculationRun(
+                    id=identity,
+                    batch_id=batch_id,
+                    calculation_type=kind,
+                    status="published",
+                    rules_version="qa",
+                    operations_cutoff_at=now,
+                    published_at=now,
+                )
+            )
+        session.add(
+            CalculationInputSnapshot(
+                calculation_run_id=alert,
+                signature="cross-batch",
+                payload={"preventive_run_id": str(source)},
+            )
+        )
+    assert request("GET", PATH, params={"calculation_id": source}).status_code == 200
+    response = request("GET", PATH, params={"calculation_id": alert})
+    assert response.status_code == 404, response.text
+    assert response.json()["detail"] == "La publicación de origen no está disponible."
 
 
 def test_coverage_uses_pinned_published_metadata_and_reused_analysis_without_raw_reads(db):
