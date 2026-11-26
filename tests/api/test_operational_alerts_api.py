@@ -154,8 +154,16 @@ def test_list_pinning_attention_conflict_and_no_automatic_reopen(alert_db):
     assert response.json()["persists"]
     assert request("POST", f"/alertas/{item['id']}/acciones", json=body).status_code == 409
     assert request("GET", "/alertas", params={"calculation_id": calc}).json()["total"] == 0
+    with factory() as session:
+        action = session.scalar(
+            select(AlertAction).where(AlertAction.alert_case_id == UUID(item["id"]))
+        )
+        assert action.comment == "Trabajo atendido"
+        assert action.dismissal_reason is None
     calculate_alerts(url, batch)
     newer = request("GET", "/alertas/resumen").json()["calculation_id"]
+    stale = {**body, "expected_version": response.json()["version"]}
+    assert request("POST", f"/alertas/{item['id']}/acciones", json=stale).status_code == 409
     attended = request(
         "GET", "/alertas", params={"calculation_id": newer, "view": "attended"}
     ).json()
@@ -249,6 +257,12 @@ def test_alert_history_orders_actions_and_keeps_them_with_their_case(alert_db):
         str(original_id): "in_progress",
         str(mp_id): "pending",
     }
+    attended = request("GET", "/alertas", params={"calculation_id": calc, "view": "attended"})
+    assert attended.status_code == 200, attended.text
+    assert attended.json()["items"] == []
+    searched = request("GET", "/alertas", params={"calculation_id": calc, "query": "*prueba"})
+    assert searched.status_code == 200, searched.text
+    assert [row["id"] for row in searched.json()["items"]] == [str(mp_id)]
     detail = request("GET", f"/alertas/{original_id}", params={"calculation_id": calc})
     assert detail.status_code == 200, detail.text
     assert [(row["status"], row["actor"]) for row in detail.json()["history"]] == [
@@ -501,6 +515,25 @@ def test_saved_settings_require_the_same_completed_preview(alert_db, changed, de
     assert response.status_code == 409, response.text
     assert detail in response.json()["detail"]
     assert request("GET", "/alertas/configuracion").json()["version"] == settings["version"]
+
+
+@pytest.mark.parametrize("missing", ["settings", "publication"])
+def test_component_alert_preview_requires_both_live_inputs(alert_db, missing):
+    factory, _, _, subject = alert_db
+    draft = {"thresholds": AlertThresholds().model_dump(), "subject_id": str(subject)}
+    path = "/alertas/configuracion/simular"
+    initial = request("POST", path, json=draft)
+    assert initial.status_code == 202, initial.text
+    with factory.begin() as session:
+        if missing == "settings":
+            session.delete(session.get(OperationalAlertSettings, "global"))
+        else:
+            preventive = session.scalar(
+                select(CalculationRun).where(CalculationRun.calculation_type == "preventive_status")
+            )
+            preventive.status = "failed"
+    blocked = request("POST", path, json=draft)
+    assert blocked.status_code == 503, blocked.text
 
 
 def test_dependency_deferral_groups_without_losing_the_original_trigger(db):

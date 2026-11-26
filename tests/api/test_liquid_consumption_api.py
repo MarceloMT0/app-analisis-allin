@@ -355,6 +355,8 @@ def test_search_filters_before_counts_and_pages_without_changing_peer_values(db)
     ).json()
     assert found["total"] == found["comparable_count"] == 1
     assert found["items"] == [row]
+    joined = request("GET", PREFIX + "/ranking", params={**params, "query": "1 A"}).json()
+    assert joined["items"] == [row]
     assert (
         request("GET", PREFIX + "/ranking", params={**params, "query": "*1*", "offset": 1}).json()[
             "items"
@@ -374,6 +376,53 @@ def test_search_filters_before_counts_and_pages_without_changing_peer_values(db)
         request("GET", PREFIX + "/ranking", params={**params, "query": "x" * 101}).status_code
         == 422
     )
+
+
+@pytest.mark.parametrize("boundary", ["coverage_start", "coverage_end"])
+def test_selected_liquid_requires_both_published_coverage_dates(db, boundary):
+    factory, _, batch = db
+    run = setup(factory, batch)
+    with factory.begin() as session:
+        marker = session.scalar(
+            select(PublishedQueryData).where(
+                PublishedQueryData.calculation_run_id == run,
+                PublishedQueryData.kind == "liquid-consumption-ready",
+            )
+        )
+        marker.payload = {**marker.payload, boundary: None}
+    response = request(
+        "GET",
+        PREFIX + "/ranking",
+        params={"calculation_id": str(run), "liquid_id": liquid_id(KEY), "date_to": "2026-10-28"},
+    )
+    assert response.status_code == 503, response.text
+    assert "cobertura conjunta" in response.json()["detail"]
+
+
+def test_liquid_month_and_evidence_use_inclusive_coverage_and_exact_padron(db):
+    factory, _, batch = db
+    run = setup(factory, batch, first_day=date(2026, 8, 1), last_day=date(2026, 10, 31))
+    with factory.begin() as session:
+        row = session.scalar(
+            select(LiquidOutputEvidence).where(LiquidOutputEvidence.calculation_run_id == run)
+        )
+        row.payload = {**row.payload, "issue": "Cantidad indicada en el registro"}
+    params = {"calculation_id": str(run), "liquid_id": liquid_id(KEY), "date_to": "2026-10-31"}
+    result = request("GET", PREFIX + "/padrones/1", params={**params, "months": 3})
+    assert result.status_code == 200, result.text
+    months = result.json()["items"]
+    assert months[0]["date_from"] == "2026-08-01"
+    assert months[0]["no_distance_in_month"] is True
+    assert months[-1]["partial"] is False
+    assert request("GET", PREFIX + "/padrones/9", params=params).status_code == 404
+
+    evidence_params = {**params, "date_from": "2026-10-31"}
+    evidence = request("GET", PREFIX + "/padrones/1/salidas", params=evidence_params)
+    assert evidence.status_code == 200, evidence.text
+    assert [item["issue"] for item in evidence.json()["items"]] == [
+        "Cantidad indicada en el registro"
+    ]
+    assert request("GET", PREFIX + "/padrones/9/salidas", params=evidence_params).status_code == 404
 
 
 def test_recent_calendar_outputs_keep_zeros_and_exclude_uncertain_peers(db):
