@@ -94,10 +94,10 @@ def seed(factory, batch, count=63, *, status="published", kind="preventive_statu
         "expected_multiplicity",
     ),
     [
-        ("OIL-1.N", 25, 5, 4, 2, 25, 30, 0, "Doble"),
-        ("SIN-MOVIMIENTO", 25, 5, 0, 3, None, 30, None, "Triple"),
-        ("OIL-1.N", 25, None, 4, 4, 25, None, 0, "Múltiple"),
-        ("OIL-1.N", None, 5, 4, 2, None, None, 0, "Doble"),
+        ("OIL-1.N", 25, 5, 4, 3, 25, 30, 2, "Triple"),
+        ("SIN-MOVIMIENTO", 25, 5, 0, 2, None, 30, None, "Doble"),
+        ("OIL-1.N", 25, None, 4, 4, 25, None, 2, "Múltiple"),
+        ("OIL-1.N", None, 5, 4, 2, None, None, 2, "Doble"),
     ],
 )
 def test_case_cost_deduplicates_evidence_and_prices_the_rest_of_the_order_separately(
@@ -149,6 +149,14 @@ def test_case_cost_deduplicates_evidence_and_prices_the_rest_of_the_order_separa
         same_order.movement_date = item.movement_date
         same_order.work_order = item.work_order
         same_order.estimated_cost = other_price
+        earlier = session.scalar(
+            select(DerivedAnalysisMovement).where(
+                DerivedAnalysisMovement.calculation_run_id == source,
+                DerivedAnalysisMovement.work_order == "OT-5",
+            )
+        )
+        earlier.movement_date = item.movement_date - timedelta(days=1)
+        earlier.estimated_cost = 0
         case = session.scalar(
             select(DerivedRepeatedOutputCase).where(
                 DerivedRepeatedOutputCase.calculation_run_id == calculation,
@@ -156,9 +164,19 @@ def test_case_cost_deduplicates_evidence_and_prices_the_rest_of_the_order_separa
             )
         )
         case_id = case.id
-        case.events = [{**case.events[0], "codes": [evidence_code]}] * count
+        case.start_date = earlier.movement_date
+        first_condition = "REPARADO" if evidence_code == "SIN-MOVIMIENTO" else "NUEVO"
+        first = {
+            **case.events[0],
+            "date": earlier.movement_date.isoformat(),
+            "work_order": earlier.work_order,
+            "codes": [earlier.code],
+            "condition": first_condition,
+        }
+        last = {**case.events[0], "codes": [evidence_code]}
+        case.events = [first, *([last] * (count - 1))]
         case.event_count = count
-        case.quantity_total = 0
+        case.quantity_total = 8
         case.median_quantity = median
     statements = []
 
@@ -172,6 +190,7 @@ def test_case_cost_deduplicates_evidence_and_prices_the_rest_of_the_order_separa
         with factory() as session:
             run = session.get(CalculationRun, calculation)
             rows = fact_rows(session, run, "cases", {"case_id": case_id}, None, None, None)
+            liquids = fact_rows(session, run, "liquids", {}, "2026-10-01", "2026-10-01", None)
     finally:
         event.remove(engine, "before_cursor_execute", track)
     assert len(rows) == 1
@@ -182,6 +201,10 @@ def test_case_cost_deduplicates_evidence_and_prices_the_rest_of_the_order_separa
     assert row["cost_complete"] is (expected_cost is not None)
     assert row["ratio"] == expected_ratio
     assert row["multiplicity"] == expected_multiplicity
+    assert row["condition"] == ("Mixto" if evidence_code == "SIN-MOVIMIENTO" else "NUEVO")
+    assert [(liquid["padron"], liquid["case_type"]) for liquid in liquids] == [
+        ("814", "LIQUID_OVERUSE")
+    ]
     assert len(statements) == 1
     assert DerivedRepeatedOutputCase.__tablename__ in statements[0]
 
