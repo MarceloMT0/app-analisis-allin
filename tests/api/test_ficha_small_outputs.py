@@ -41,8 +41,9 @@ def test_small_outputs_are_pinned_paginated_and_preserved_by_backfill(db):
             }
             for day in range(1, 13)
         ]
+        duplicate = dict(reversed(rows[0].items()))
         assert prepare_insufficient_outputs(
-            session, runs[0], [*rows, rows[0], {**rows[0], "padron": "2"}]
+            session, runs[0], [*rows, duplicate, {**rows[0], "padron": "2"}]
         )
         assert not prepare_insufficient_outputs(session, runs[0], [])
         # Generic read-model repair must leave captured rejection evidence intact.
