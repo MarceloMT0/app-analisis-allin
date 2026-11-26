@@ -1,6 +1,7 @@
 from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
 
+import pytest
 from allin_persistence import (
     AuditEvent,
     CalculationRun,
@@ -80,7 +81,37 @@ def seed(factory, batch, count=63, *, status="published", kind="preventive_statu
     return identity
 
 
-def test_case_cost_uses_pinned_movements_for_the_selected_vehicle(db):
+@pytest.mark.parametrize(
+    (
+        "evidence_code",
+        "evidence_price",
+        "other_price",
+        "median",
+        "count",
+        "expected_cost",
+        "expected_total",
+        "expected_ratio",
+        "expected_multiplicity",
+    ),
+    [
+        ("OIL-1.N", 25, 5, 4, 2, 25, 30, 0, "Doble"),
+        ("SIN-MOVIMIENTO", 25, 5, 0, 3, None, 30, None, "Triple"),
+        ("OIL-1.N", 25, None, 4, 4, 25, None, 0, "Múltiple"),
+        ("OIL-1.N", None, 5, 4, 2, None, None, 0, "Doble"),
+    ],
+)
+def test_case_cost_deduplicates_evidence_and_prices_the_rest_of_the_order_separately(
+    db,
+    evidence_code,
+    evidence_price,
+    other_price,
+    median,
+    count,
+    expected_cost,
+    expected_total,
+    expected_ratio,
+    expected_multiplicity,
+):
     from allin_api.dashboard_data import fact_rows
 
     factory, _, batch = db
@@ -101,7 +132,7 @@ def test_case_cost_uses_pinned_movements_for_the_selected_vehicle(db):
                 DerivedAnalysisMovement.work_order == "OT-1",
             )
         )
-        item.code, item.estimated_cost = "OIL-1.N", 25
+        item.code, item.estimated_cost = "OIL-1.N", evidence_price
         other = session.scalar(
             select(DerivedAnalysisMovement).where(
                 DerivedAnalysisMovement.calculation_run_id == source,
@@ -109,12 +140,26 @@ def test_case_cost_uses_pinned_movements_for_the_selected_vehicle(db):
             )
         )
         other.work_order, other.estimated_cost = "OT-1", 50
-        case_id = session.scalar(
-            select(DerivedRepeatedOutputCase.id).where(
+        same_order = session.scalar(
+            select(DerivedAnalysisMovement).where(
+                DerivedAnalysisMovement.calculation_run_id == source,
+                DerivedAnalysisMovement.work_order == "OT-3",
+            )
+        )
+        same_order.movement_date = item.movement_date
+        same_order.work_order = item.work_order
+        same_order.estimated_cost = other_price
+        case = session.scalar(
+            select(DerivedRepeatedOutputCase).where(
                 DerivedRepeatedOutputCase.calculation_run_id == calculation,
                 DerivedRepeatedOutputCase.padron == "805",
             )
         )
+        case_id = case.id
+        case.events = [{**case.events[0], "codes": [evidence_code]}] * count
+        case.event_count = count
+        case.quantity_total = 0
+        case.median_quantity = median
     statements = []
 
     def track(connection, cursor, statement, parameters, context, executemany):
@@ -129,7 +174,14 @@ def test_case_cost_uses_pinned_movements_for_the_selected_vehicle(db):
             rows = fact_rows(session, run, "cases", {"case_id": case_id}, None, None, None)
     finally:
         event.remove(engine, "before_cursor_execute", track)
-    assert [(row["padron"], row["cost"], row["ot_cost"]) for row in rows] == [("805", 25, 25)]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["padron"] == "805"
+    assert row["cost"] == expected_cost
+    assert row["ot_cost"] == expected_total
+    assert row["cost_complete"] is (expected_cost is not None)
+    assert row["ratio"] == expected_ratio
+    assert row["multiplicity"] == expected_multiplicity
     assert len(statements) == 1
     assert DerivedRepeatedOutputCase.__tablename__ in statements[0]
 
@@ -161,7 +213,8 @@ def test_priority_search_dates_paging_and_lazy_evidence_are_published_read_only(
         first = result.json()
         assert first["total"] == 63 and len(first["items"]) == 25
         case_counts = [
-            sql for sql in queries
+            sql
+            for sql in queries
             if "count(" in sql.lower() and "derived_repeated_output_cases" in sql
         ]
         assert len(case_counts) == 1
