@@ -856,11 +856,17 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   lotes compatibles con su límite de parámetros. Queda por medir la doble
   normalización de descripciones al preparar las huellas y los resúmenes.
 
-- **Recibos ERP y preparación de Sede por medir.** Cuando Salidas y Stock están
-  habilitados, el puente vuelve a leer los recibos ERP para cada fuente. Medir
-  una lectura conjunta que respete sus errores independientes. La firma de
-  bloques de Análisis incluye el módulo completo de Sede. Medir qué
-  publicaciones invalida un cambio que solo afecte a preparar evidencias de Sede.
+- **Lectura de recibos ERP.** Salidas y Stock comparten una lectura por archivo
+  y seleccionan por separado el último intento aplicable. Con 1.024 recibos
+  sintéticos, las lecturas ERP bajaron de 2.048 a 1.024 y la mediana de cinco
+  pasadas bajó de 543 a 320 ms. Las capturas válidas conservaron los tres
+  `SELECT` de SQLite, las identidades y los cortes. El pico mediano de memoria
+  Python fue de 3,57 MB antes y 3,56 MB después. Un inicio de seguimiento posterior
+  al corte deja Salidas pendiente y se rechaza con dos `SELECT`.
+
+- **Preparación de Sede por medir.** La firma de bloques de Análisis incluye el
+  módulo completo de Sede. Medir qué publicaciones invalida un cambio que solo
+  afecte a preparar evidencias de Sede.
 
 - **Tablas Excel.** La importación reutiliza el índice del ZIP durante la
   búsqueda de una tabla. Al buscar en la última de 500 hojas sintéticas, la
