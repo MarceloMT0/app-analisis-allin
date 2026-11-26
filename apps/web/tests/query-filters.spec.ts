@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { applyViewQuery } from '../src/queryFilters';
+import { applyViewQuery, sameReadScope } from '../src/queryFilters';
 
 test('view query patches keep exact blanks and repeated selections while clearing dependent state', () => {
   const params = new URLSearchParams(
@@ -19,4 +19,14 @@ test('view query patches keep exact blanks and repeated selections while clearin
   applyViewQuery(params, { family: [] });
   expect(params.has('family')).toBe(false);
   expect(params.has('system')).toBe(true);
+});
+
+test('previous rows are retained only when paging within the same read scope', () => {
+  const first = 'family=A&publication=current&family=B&site=&offset=0&limit=25';
+  const second = 'limit=50&family=B&publication=current&family=A&site=&offset=25';
+  expect(sameReadScope(first, second)).toBe(true);
+  expect(sameReadScope(first, second.replace('current', 'earlier'))).toBe(false);
+  expect(sameReadScope(first, second.replace('&family=A', ''))).toBe(false);
+  expect(sameReadScope(first, second.replace('&site=', ''))).toBe(false);
+  expect(sameReadScope(undefined, second)).toBe(false);
 });
