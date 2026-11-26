@@ -448,6 +448,19 @@ candidatos. Un cruce posterior confirmó 9.865 detecciones,
 205 equivalencias y 22 sustituciones inválidas. En ese punto quedaban
 4.685 abiertos.
 
+Pasaron las 1.475 pruebas de Python de `c50dbba`. El corte web de
+`5594b2c` pasó compilación, formato y las 549 pruebas en el servidor de
+desarrollo previsto por Playwright. En la vista previa de la compilación
+pasaron 544 casos. Los cinco restantes pasaron al repetirlos con el
+servidor de desarrollo, incluidos cuatro que dependen de rutas de
+fuentes y un caso de render de una gráfica.
+
+En `264ee16`, Crapper verificó 3.945 funciones por debajo de 10 y
+Mutator inventarió 14.782 candidatos. El primer cruce de ese corte
+registró 10.565 detecciones, 220 equivalencias y 22 sustituciones
+inválidas. Restaban 3.975 candidatos abiertos, incluidos 2.799 sin
+ejecución registrada para la fuente exacta y 359 supervivientes.
+
 Una campaña general posterior ejecutó 220 variantes de la API, el worker
 y Persistencia en fuentes fijadas. Hubo 149 detecciones y 71
 supervivientes. El caso de arranque que primero falló al importar
@@ -676,6 +689,27 @@ cobertura anterior. Se midieron dos consultas adicionales por clave
 primaria en una sesión nueva de SQLite, sin escrituras ni escaneo de
 hechos de Stock y Demanda. Las solicitudes que materializan o asocian
 una cobertura ya comprobaban esas dos filas.
+
+En Demanda histórica, `66cdce4` aplica a los recorridos inválidos la
+misma ventana de 90 días que usa el promedio de Proyección, anclada
+en la última lectura vigente. Las publicaciones anteriores se actualizan
+al recalcularlas y publicarlas desde el worker. La huella de la fase
+incorpora la fuente corregida. Mutator detectó 113 variantes y se
+comprobó una equivalencia en el núcleo.
+
+En Paquetes MP, `8f4db3c` reconoce los MP explícitos tras normalizar
+los espacios y conserva cada MP una sola vez por fila. Una sola fila
+puede seguir aplicando a distintos MP. Los 34 candidatos del módulo
+quedaron detectados y pasaron 96 pruebas de Paquetes, Planes y lectores.
+
+En Capturas de Oficina, `4879ae5` exige que cada comprobante diario
+corresponda a la fuente y al día de su ranura. Se reprodujo el encolado
+de un par con un archivo omitido y de un par con evidencia del día
+incorrecto. La consulta usa el mismo índice único por identidad y las
+dos lecturas se conservan. En el diagnóstico nativo, `cdfc873` reporta
+un error si la API no llega a responder con éxito después de sus
+intentos de arranque. Se verificaron rechazo, recuperación y cierre
+con procesos y certificados sintéticos.
 
 La comparación de OpenAPI entre `0f0186b` y `f7d336c` conservó las 137 rutas y
 sus esquemas. Coincidieron las 144 respuestas de la matriz HTTP sintética
