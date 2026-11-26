@@ -6,6 +6,7 @@ import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from functools import cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -47,7 +48,10 @@ def stamp(value):
 
 
 def newest(paths, field, predicate=None):
-    values = [read(path) for path in paths]
+    return _newest_receipt([read(path) for path in paths], field, predicate)
+
+
+def _newest_receipt(values, field, predicate=None):
     if predicate:
         values = [value for value in values if predicate(value)]
     if not values:
@@ -97,9 +101,9 @@ def _kilometraje_capture(root, spec, today, target):
     )
 
 
-def _erp_receipt(root, source, today):
-    receipt = newest(
-        (root / "Salidas/Control/Chrome/Ejecuciones").glob("*.json"),
+def _erp_receipt(receipts, source, today):
+    receipt = _newest_receipt(
+        receipts,
         "creado",
         lambda item: (
             item.get("modo") == "produccion" and (source == "stock" or item.get("tipo") != "stock")
@@ -111,6 +115,21 @@ def _erp_receipt(root, source, today):
     if captured_at.astimezone(LIMA).date() != today:
         raise ValueError("No hay una captura ERP verificada de hoy.")
     return receipt, captured_at
+
+
+def _erp_attempts(root, sources, today):
+    try:
+        paths = (root / "Salidas/Control/Chrome/Ejecuciones").glob("*.json")
+        receipts = [read(path) for path in paths]
+    except (OSError, ValueError) as error:
+        return dict.fromkeys(sources, error.with_traceback(None))
+    attempts = {}
+    for source in sources:
+        try:
+            attempts[source] = _erp_receipt(receipts, source, today)
+        except (KeyError, ValueError) as error:
+            attempts[source] = error.with_traceback(None)
+    return attempts
 
 
 def _verified_period_start(control_db, identity, target: date):
@@ -143,8 +162,10 @@ def _verified_period_start(control_db, identity, target: date):
     return start[0]
 
 
-def _erp_capture(root, spec, source, today, target):
-    receipt, captured_at = _erp_receipt(root, source, today)
+def _erp_capture(spec, source, target, attempt):
+    if isinstance(attempt, Exception):
+        raise attempt
+    receipt, captured_at = attempt
     receipt_id = str(receipt["id"])
     evidence = {"receipt_status": receipt["estado"], "timestamp_basis": "receipt_end"}
     if source == "stock":
@@ -160,7 +181,7 @@ def _erp_capture(root, spec, source, today, target):
             expected_rows=stock["registros"],
             expected_sha=stock["sha256"],
         )
-    if receipt.get("tipo") == "stock" or receipt.get("fin") != str(target):
+    if receipt.get("fin") != str(target):
         raise ValueError("El ultimo intento no acredita salidas hasta ayer.")
     evidence.update(
         coverage_from=_verified_period_start(spec["control_db"], spec["period_identity"], target),
@@ -181,6 +202,11 @@ def collect(config: dict, now: datetime | None = None):
     root = Path(config["automation_root"])
     results = {}
     enabled = automatic_sources(shared.parent)
+
+    @cache
+    def erp_attempts():
+        return _erp_attempts(root, set(enabled) - {"kilometraje"}, today)
+
     checked_at = now.isoformat()
     for source in SOURCES:
         if source not in enabled:
@@ -192,7 +218,7 @@ def collect(config: dict, now: datetime | None = None):
             capture = (
                 _kilometraje_capture(root, spec, today, target)
                 if source == "kilometraje"
-                else _erp_capture(root, spec, source, today, target)
+                else _erp_capture(spec, source, target, erp_attempts()[source])
             )
             packet = stage_capture(
                 shared / "inbox",

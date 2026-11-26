@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -273,3 +274,68 @@ def test_capture_days_and_receipts_use_lima_at_the_utc_day_boundary(office_sourc
     assert all(value["status"] == "verified" for value in status.values())
     assert status["kilometraje"]["target_day"] == status["salidas"]["target_day"] == "2026-10-27"
     assert status["stock"]["target_day"] == "2026-10-28"
+
+
+def test_erp_sources_share_one_read_per_receipt_and_choose_independent_attempts(
+    office_sources, monkeypatch
+):
+    from allin_worker import capture_bridge as bridge
+
+    office = office_sources
+    valid = json.loads(office.erp_receipt.read_text("utf-8"))
+    stock = office.erp_receipt.with_name("stock.json")
+    stock.write_text(
+        json.dumps({**valid, "id": "stock-only", "tipo": "stock", "creado": "2026-10-28T07:00"}),
+        "utf-8",
+    )
+    preview = office.erp_receipt.with_name("preview.json")
+    preview.write_text(
+        json.dumps({**valid, "id": "preview", "modo": "prueba", "creado": "2026-10-28T08:00"}),
+        "utf-8",
+    )
+    read, requests = bridge.read, Counter()
+
+    def observe(path):
+        requests[path] += 1
+        return read(path)
+
+    monkeypatch.setattr(bridge, "read", observe)
+    status = collect(office.config, office.now)
+
+    assert all(value["status"] == "verified" for value in status.values())
+    assert office.requests["salidas"]["receipt_id"] == "erp-receipt"
+    assert office.requests["stock"]["receipt_id"] == "stock-only"
+    assert requests == Counter((office.km_receipt, office.erp_receipt, stock, preview))
+
+
+def test_malformed_stock_attempt_timestamp_preserves_the_salidas_receipt(office_sources):
+    office = office_sources
+    valid = json.loads(office.erp_receipt.read_text("utf-8"))
+    stock = office.erp_receipt.with_name("stock.json")
+    stock.write_text(json.dumps({**valid, "tipo": "stock", "creado": "invalid"}), "utf-8")
+
+    status = collect(office.config, office.now)
+
+    assert status["kilometraje"]["status"] == status["salidas"]["status"] == "verified"
+    assert office.requests["salidas"]["receipt_id"] == "erp-receipt"
+    assert status["stock"]["status"] == "pending"
+
+
+def test_disabling_erp_preserves_km_and_never_reads_erp_receipts(office_sources, monkeypatch):
+    from allin_worker import capture_bridge as bridge
+
+    office = office_sources
+    (office.shared.parent / "automatic-sources.json").write_text(
+        '{"sources":["kilometraje"]}', "utf-8"
+    )
+    read = bridge.read
+
+    def only_km(path):
+        assert path == office.km_receipt
+        return read(path)
+
+    monkeypatch.setattr(bridge, "read", only_km)
+    status = collect(office.config, office.now)
+
+    assert status["kilometraje"]["status"] == "verified"
+    assert status["salidas"]["status"] == status["stock"]["status"] == "disabled"
