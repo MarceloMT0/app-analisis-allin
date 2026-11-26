@@ -977,7 +977,12 @@ def test_portable_probe_stops_child_when_api_never_becomes_ready(portable_probe,
         command.httpx, "get", lambda *_args, **_kw: SimpleNamespace(status_code=503)
     )
     monkeypatch.setattr(command.subprocess, "Popen", lambda *_args, **_kw: child)
-    monkeypatch.setattr(command.subprocess, "run", lambda args, **_: api_actions.append(list(args)))
+
+    def stop(args, *, check, **_options):
+        assert check is False
+        api_actions.append(list(args))
+
+    monkeypatch.setattr(command.subprocess, "run", stop)
 
     with pytest.raises(RuntimeError, match="La API de prueba no respondio"):
         command.main()
@@ -985,6 +990,132 @@ def test_portable_probe_stops_child_when_api_never_becomes_ready(portable_probe,
     assert api_actions == [["taskkill", "/PID", "123", "/T", "/F"], "wait", "dispose"]
     assert postgres == ["start", "stop"]
     assert (private / "portable-update.log").is_file()
+
+
+def test_portable_probe_selects_the_release_and_waits_for_health(portable_probe, monkeypatch):
+    command, _, _ = portable_probe
+    command.PROBE.mkdir()
+    child = SimpleNamespace(poll=lambda: None)
+    launches, pauses = [], []
+    log = object()
+    monkeypatch.setattr(
+        command.subprocess, "Popen", lambda *args, **kw: launches.append((args, kw)) or child
+    )
+    monkeypatch.setattr(command, "time", SimpleNamespace(sleep=pauses.append))
+    statuses = iter((503, 200))
+
+    def health(url, *, timeout):
+        assert url == "http://127.0.0.1:18002/health" and timeout == 1
+        return SimpleNamespace(status_code=next(statuses))
+
+    monkeypatch.setattr(command.httpx, "get", health)
+    assert command._start_api("1.2.0-probe", log) is child
+    assert json.loads((command.PROBE / "active.json").read_text("utf-8")) == {
+        "version": "1.2.0-probe"
+    }
+    assert pauses == [0.5]
+    assert len(launches) == 1 and launches[0][1]["stdout"] is launches[0][1]["stderr"] is log
+
+
+def test_portable_probe_restores_an_encrypted_copy_after_switching_releases(
+    portable_probe, monkeypatch, tmp_path
+):
+    from allin_persistence import ImportBatch, ImportedVehicle, MaintenanceRecord
+    from sqlalchemy.orm import sessionmaker
+
+    command, private, postgres = portable_probe
+    (command.PROBE / "shared" / "config").mkdir(parents=True)
+    engine = create_engine(f"sqlite:///{tmp_path / 'portable-test.db'}")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(engine)
+    now = datetime.now(UTC)
+    actor, batch = uuid4(), uuid4()
+    with factory.begin() as db:
+        db.add_all(
+            [
+                Actor(id=actor, display_name="probe_admin"),
+                Actor(id=uuid4(), display_name="other"),
+                ImportBatch(
+                    id=batch,
+                    batch_key="PORTABLE",
+                    source_path="synthetic",
+                    status="published",
+                    manifest={},
+                    source_created_at=now,
+                    published_at=now,
+                ),
+            ]
+        )
+        db.add(
+            ImportedVehicle(batch_id=batch, source_row_number=1, padron="FIXTURE", family="DEMO")
+        )
+
+    releases, stops, recovery_sql, recovered, progress = [], [], [], [], []
+
+    def release(version, _log):
+        releases.append(version)
+        return version
+
+    def pg_connection(url, *, isolation_level=None):
+        if url == "postgresql://localhost:55434/test":
+            assert isolation_level is None
+            return engine
+        assert url == "postgresql://localhost:55434/postgres" and isolation_level == "AUTOCOMMIT"
+        return SimpleNamespace(
+            connect=lambda: nullcontext(SimpleNamespace(execute=recovery_sql.append))
+        )
+
+    request_tokens = iter(str(i) for i in range(10))
+
+    def respond(message):
+        if message.url.path == "/auth/login":
+            value = next(request_tokens)
+            return httpx.Response(200, headers={"Set-Cookie": "allin_session=fixture-" + value})
+        assert message.url.path == "/preventivos/panel"
+        assert message.headers["cookie"].startswith("allin_session=fixture-")
+        return httpx.Response(200)
+
+    def export(_url, _tools, destination, _installation):
+        destination.write_bytes(b"mocked database and captures")
+        return {"counts": {"actors": 2, "maintenance": 1}}
+
+    def restore(url, _tools, archive, sources, folder):
+        assert url == "postgresql://localhost:55434/appallin_recovery_probe"
+        assert sources == folder / "sources" and folder == private / "recovery-probe"
+        recovered.append(archive.read_bytes())
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(command, "_start_api", release)
+    monkeypatch.setattr(command, "_stop_api", stops.append)
+    monkeypatch.setattr(
+        command.subprocess, "run", lambda *_args, **_kw: SimpleNamespace(returncode=1)
+    )
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(respond), **kw)
+    )
+    monkeypatch.setattr(command, "export_data", export)
+    monkeypatch.setattr(command, "restore_data", restore)
+    monkeypatch.setattr(command, "create_engine", pg_connection)
+    monkeypatch.setattr("allin_persistence.build_session_factory", lambda _: factory)
+    monkeypatch.setattr(
+        command, "print", lambda _message, *, flush=None: progress.append(flush), raising=False
+    )
+
+    command.main()
+
+    report = json.loads((private / "portable-update-report.json").read_text("utf-8"))
+    assert report["status"] == "pass" and report["encrypted_backup_restore"]["tables"] == 2
+    assert releases == stops == ["1.0.0", "1.0.1-probe", "1.0.0"]
+    assert recovered == [b"mocked database and captures"]
+    assert [str(statement) for statement in recovery_sql] == [
+        "CREATE DATABASE appallin_recovery_probe"
+    ]
+    assert progress == [True, None]
+    assert postgres == ["start", "stop"]
+    with factory() as db:
+        record = db.scalar(select(MaintenanceRecord))
+        assert (record.padron, record.created_by) == ("FIXTURE", actor)
+    engine.dispose()
 
 
 def test_native_probe_removes_the_temporary_password_when_initdb_fails(
