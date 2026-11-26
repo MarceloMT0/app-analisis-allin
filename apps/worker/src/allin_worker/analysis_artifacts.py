@@ -36,8 +36,16 @@ def _encode_movements(movements):
         return b"T" + canonical(movements)
 
 
-def _decode_movements(payload):
+def _movement_signature(raw):
+    digest = hashlib.sha256(FORMAT.encode())
+    digest.update(raw)
+    return digest.hexdigest()
+
+
+def _decode_movements(payload, signature):
     raw = gzip.decompress(payload)
+    if _movement_signature(raw) != signature:
+        raise ValueError("El contenido del bloque de Análisis no coincide con su huella.")
     if raw.startswith(b"T"):
         return decode(json.loads(raw[1:]))
     if not raw.startswith(b"J"):
@@ -71,7 +79,7 @@ class AnalysisArtifacts:
         blocks, failed = {}, set()
         for padron, signature in references.items():
             try:
-                movements = _decode_movements(payloads[signature])
+                movements = _decode_movements(payloads[signature], signature)
                 if any(movement.padron != padron for movement in movements):
                     raise ValueError("El bloque de Análisis corresponde a otro padrón.")
                 blocks[padron] = movements
@@ -137,7 +145,7 @@ class AnalysisArtifacts:
         blobs = {}
         for padron, rows in pending.items():
             raw = _encode_movements(rows)
-            signature = hashlib.sha256(FORMAT.encode() + raw).hexdigest()
+            signature = _movement_signature(raw)
             references[padron] = signature
             blobs[signature] = gzip.compress(raw, compresslevel=1, mtime=0)
         encoded = perf_counter()
