@@ -131,6 +131,33 @@ test('freshness respects pinned publication, missing dates and mobile tap with e
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
+test('moving keyboard focus outside the freshness icon closes its tooltip', async ({ page }) => {
+  await page.route('**/preventivos/publicaciones/cobertura*', (route) =>
+    route.fulfill({
+      json: {
+        calculation_id: current,
+        batch_key: 'QA',
+        salidas_through: '2026-11-04',
+        kilometraje_through: '2026-11-03',
+      },
+    }),
+  );
+
+  await page.goto('/app/flota/estado-piezas?partsCalculation=' + current);
+  const freshness = page.getByRole('button', {
+    name: 'Actualización de Salidas y Kilometraje',
+    exact: true,
+  });
+  const refresh = page.getByRole('button', { name: 'Actualizar datos', exact: true });
+  const tip = page.getByRole('tooltip');
+
+  await freshness.focus();
+  await expect(tip).toBeVisible();
+  await refresh.focus();
+  await expect(refresh).toBeFocused();
+  await expect(tip).toHaveCount(0);
+});
+
 test('coverage keeps stock capture, demand and warehouse scope distinct', async ({ page }) => {
   for (const [scope, expected] of [
     [{ kind: 'all' }, 'Todos los depósitos'],
