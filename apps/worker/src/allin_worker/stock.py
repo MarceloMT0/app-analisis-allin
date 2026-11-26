@@ -519,12 +519,12 @@ def _stock_sources(session, snapshot_id, preventive_id):
 
 
 def prepare_stock(session, snapshot_id, preventive_id):
+    stock, preventive = _stock_sources(session, snapshot_id, preventive_id)
     signature = coverage_signature(session, snapshot_id, preventive_id)
     existing = _matching_stock_coverage(session, signature)
     for run, payload in existing:
         if payload.get("preventive_calculation_id") == str(preventive_id):
             return run.id
-    stock, preventive = _stock_sources(session, snapshot_id, preventive_id)
     if existing:
         materialized, payload = existing[0]
         return _associate_stock_coverage(session, materialized, payload, preventive, signature)
