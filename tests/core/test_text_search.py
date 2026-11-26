@@ -33,7 +33,26 @@ def test_exact_identifiers_are_unchanged_and_patterns_match_individual_fields():
     assert text_search("*MOTOR*").matches_fields([None, "ACEITE MOTOR"])
     assert text_search("0108*").matches_fields(["ACEITE", "0108.N"], joined=True)
     assert text_search("ACEITE MOTOR").matches_fields(["ACEITE", "MOTOR"], joined=True)
+    assert not text_search("ACEITE MOTOR").matches_fields(["ACEITE", "MOTOR"])
     assert not text_search("ACEITE*MOTOR").matches_fields(["ACEITE", "MOTOR"], joined=True)
+
+
+def test_sql_exact_search_retains_identifier_wildcards():
+    with create_engine("sqlite://").connect() as connection:
+        identifier = literal("123")
+        exact = search_condition(identifier, "12", exact=True)
+        wildcard = search_condition(identifier, "12*", exact=True)
+        assert connection.scalar(select(literal(True)).where(exact)) is None
+        assert connection.scalar(select(literal(True)).where(wildcard)) is True
+
+
+def test_pattern_preserves_trailing_tildes_and_escaped_suffixes():
+    assert text_search("ACEITE~").matches("FILTRO ACEITE~")
+    assert not text_search("ACEITE~").matches("FILTRO ACEITE")
+    assert text_search("A~Z").matches("A~Z")
+    assert not text_search("A~Z").matches("AZ")
+    assert text_search("A*~*Z").matches("A MOTOR *Z")
+    assert not text_search("A*~*Z").matches("A MOTOR Z")
 
 
 def test_repeated_wildcards_do_not_use_backtracking():
@@ -135,3 +154,22 @@ def test_json_evidence_matches_unicode_and_unexponentiated_numeric_scalars(query
             values = cast(values, JSONB)
         condition = search_json_values_condition(values, query, session)
         assert bool(session.scalar(select(literal(True)).where(condition))) is expected
+
+
+def test_sqlite_search_functions_can_index_text_and_json_expressions():
+    with create_engine("sqlite://").begin() as connection:
+        connection.exec_driver_sql("CREATE TABLE evidence (label text, details text)")
+        connection.exec_driver_sql(
+            "CREATE INDEX ix_evidence_label ON evidence (allin_search_upper(label))"
+        )
+        connection.exec_driver_sql(
+            "CREATE INDEX ix_evidence_details ON evidence (allin_json_matches(details, 'QA*'))"
+        )
+        connection.exec_driver_sql(
+            "INSERT INTO evidence VALUES ('Motor', '[\"QA-FILTRO\"]'), ('Bomba', '[]')"
+        )
+        matched = connection.exec_driver_sql(
+            "SELECT label FROM evidence WHERE allin_search_upper(label) = 'MOTOR' "
+            "AND allin_json_matches(details, 'QA*') = 1"
+        ).scalars()
+        assert list(matched) == ["Motor"]
