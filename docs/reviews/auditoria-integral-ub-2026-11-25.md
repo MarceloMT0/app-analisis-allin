@@ -332,6 +332,10 @@ La suite de Python pasó 1.115 pruebas en el corte `0d66573` y 1.129 en
 fases y las pruebas posteriores, aprobó 1.145 pruebas en dos grupos.
 La ejecución instrumentada completa de `e6ced0c` aprobó 1.146 pruebas
 y conservó los contextos de cobertura de cada caso.
+La suite normal de `447b78f`, con el ajuste de orden UTC de Preventivos,
+aprobó sus 1.210 pruebas.
+En `ba4ec4f` pasaron 1.248 pruebas con las correcciones de Proyección y
+archivos preparados de Excel incluidas.
 La ejecución web instrumentada
 pasó 486 pruebas en `57338f5` y 511 en `75b1db2`. Los cambios web
 posteriores se verifican en sus propios cortes para reunir cobertura
@@ -409,6 +413,14 @@ incluidos los procesos hijos del verificador de paridad. Mutator inventarió
 equivalencias y dos sustituciones inválidas. Quedaban 9.446 candidatos
 abiertos, incluidos 8.360 sin ejecución para la fuente exacta, 318
 supervivientes, 756 con comprobación parcial y 12 por confirmar.
+
+El corte que incorpora la recuperación de Excel, `118490d`, mantuvo las
+3.942 funciones por debajo de CRAP 10. Inventarió 14.784 candidatos.
+Un primer cruce del registro confirmó 6.942 detecciones, 151 equivalencias
+y 20 sustituciones inválidas. Quedaban 7.671 candidatos abiertos en ese
+momento. Se repitieron después las 40 detecciones del worker que conservaban
+su cuerpo original. Las 129 variantes del cálculo de Preventivos quedaron
+detectadas en el archivo exacto de `0340856`.
 
 Una campaña general posterior ejecutó 220 variantes de la API, el worker
 y Persistencia en fuentes fijadas. Hubo 149 detecciones y 71
@@ -661,18 +673,44 @@ cubre cinco causas distintas de rechazo y el control de versión.
 Las ocho mutaciones dirigidas de esas condiciones quedaron
 detectadas.
 
+En las vistas web de Ficha y Componentes críticos se ejecutaron
+237 variantes y se comprobó la equivalencia de cinco según el contrato
+de publicación. Las demás se detectaron en pruebas de render de React
+o de los callbacks con red, caché y foco simulados. En la tarjeta de
+próximo MP se ejecutaron 103 variantes. Se detectaron 100, una fue
+equivalente para los tipos de grupos permitidos y dos no compilaban.
+La prueba de orden comprobó los empates con un algoritmo de ordenación estable.
+
 Una revisión de Excel con cabecera gzip válida y bloque comprimido
 inválido podía interrumpir la importación al recuperar filas o índices
 preparados. `118490d` vuelve al Excel en el primer caso y descarta el
 índice en el segundo. Las dos pruebas fallaron en el código previo y
 pasaron tras corregir los lectores. El grupo de Importación aprobó sus
-35 pruebas, incluyendo la conservación de fechas, horas y duraciones.
+35 pruebas, incluyendo la conservación de fechas, horas y duraciones. El módulo
+quedó con 20 detecciones y dos equivalencias de serialización interna
+comprobadas por los lectores.
 
 Pasaron las 38 pruebas de contratos. Distinguen los límites inclusivos,
 la unicidad de códigos, los tipos de alertas, las identidades de
 actividades y la tolerancia de cinco minutos en capturas de Stock. Mutator
 detectó las 53 variantes de seis módulos de contratos. Pytest con la
 fuente mutada reprodujo las nueve detecciones de Stock.
+
+Se ejecutaron 450 variantes con los casos de cobertura de la API, el worker
+y los paquetes. Se detectaron 227 y quedaron 223 supervivientes. En la
+pantalla de Compatibilidad se ejecutaron 332 variantes con Chromium y las
+respuestas HTTP de las pruebas. Se detectaron 113 y TypeScript confirmó
+10 sustituciones inválidas. Las 209 restantes siguen abiertas en esa tanda.
+
+Capturas y Carga detectaron sus 114 variantes. Las pruebas usaron archivos
+Excel sintéticos. La comprobación de Capturas mantiene un límite de 4 MiB
+al leer el inicio de una hoja. La variante que cargaba el libro completo
+asignó 10.078.436 bytes para devolver las mismas filas de ese inicio.
+Manifiestos y Tablas detectaron sus 28 variantes.
+
+En siete módulos de la web de Stock se ejecutaron 257 variantes. Se
+detectaron 256 con render de React, parámetros y callbacks. Se comprobó
+una equivalencia del valor de foco que devuelve `findIndex`.
 
 Las 21 variantes de los lectores del costo de casos y órdenes repetidas
 quedaron detectadas. Las pruebas distinguen costo de evidencia, costo de
