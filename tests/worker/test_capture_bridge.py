@@ -89,6 +89,8 @@ def test_stock_failure_does_not_invalidate_confirmed_salidas():
     assert not erp_completed(receipt, "stock")
     receipt["resultado"]["periodo_confirmado"] = False
     assert not erp_completed(receipt, "salidas")
+    receipt.update(modo="prueba", estado="completo")
+    assert not erp_completed(receipt, "salidas")
 
 
 @pytest.fixture
