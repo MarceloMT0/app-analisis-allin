@@ -3,7 +3,12 @@ from datetime import UTC, date, datetime
 import pytest
 from allin_core.source_fingerprints import SourceScopes
 from allin_persistence import Base, ImportBatch, ImportedSourceRow, build_session_factory
-from allin_persistence.erp_summary import evidence_for_codes, prepare_erp, raw_descriptions
+from allin_persistence.erp_summary import (
+    evidence_for_codes,
+    preferred_descriptions,
+    prepare_erp,
+    raw_descriptions,
+)
 from allin_persistence.performance_models import (
     ErpCodeSummary,
     ErpDescriptionSummary,
@@ -289,5 +294,49 @@ def test_erp_summary_preserves_fingerprints_for_precomputed_rows_without_codes(
                 assert evidence_for_codes(session, batch.id, ["A"]) == {}
                 assert raw_descriptions(session, batch.id, ["A"]) == {}
                 assert session.get(QueryPreparation, (batch.id, "erp")).row_count == 0
+    finally:
+        engine.dispose()
+
+
+def test_erp_preferred_descriptions_use_ranked_evidence_then_the_pinned_master():
+    engine = create_engine("sqlite://")
+    try:
+        Base.metadata.create_all(engine)
+        with build_session_factory(engine)() as session:
+            batch, _ = _import_sales(
+                session,
+                "labels",
+                [
+                    {"Codigo Producto": "A", "Descripcion": "Prioritaria"},
+                    {"Codigo Producto": "A", "Descripcion": "Prioritaria"},
+                    {"Codigo Producto": "A", "Descripcion": "Secundaria"},
+                ],
+            )
+            old, _ = _import_sales(session, "older", [{"Codigo Producto": "B"}])
+            session.add_all(
+                ImportedSourceRow(
+                    batch_id=run.id,
+                    source_alias=alias,
+                    source_row_number=source_row,
+                    payload={"Codigo Producto": code, "Descripcion ERP": label},
+                )
+                for run, alias, source_row, code, label in [
+                    (batch, "Maestro", 2, "A", "Maestro A"),
+                    (batch, "Maestro", 3, " b ", "   "),
+                    (batch, "Maestro", 4, " b ", " Maestro B "),
+                    (batch, "Maestro", 5, "B", "Segunda fila B"),
+                    (batch, "PlanComponentes", 2, "B", "Otra fuente"),
+                    (old, "Maestro", 2, "B", "Otro lote"),
+                ]
+            )
+            assert preferred_descriptions(session, batch.id, ["A", "B", "C"]) == {
+                "A": "Maestro A",
+                "B": "Maestro B",
+            }
+            assert prepare_erp(session, batch.id)
+            assert preferred_descriptions(session, batch.id, ["A", "B", "C"]) == {
+                "A": "Prioritaria",
+                "B": "Maestro B",
+            }
     finally:
         engine.dispose()
