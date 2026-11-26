@@ -3,6 +3,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4
 
+from allin_core.sites import MISSING_SITE, SITE_WAREHOUSES, site_options
 from allin_persistence import CalculationRun
 from allin_persistence.office_models import SourceCapture, StockSnapshot
 from allin_persistence.performance_models import CalculationInputSnapshot, PublishedQueryData
@@ -106,7 +107,9 @@ def test_stock_publishes_supplemental_needs_at_each_cutoff_and_keeps_known_costs
         assert ready["different_dates"] is False
         assert ready["warehouses"] == ["QA-EMPTY"]
         assert ready["families"] == ["HISTÓRICA", "PROYECTADA"]
-        assert any(site["label"] == "Sin sede asignada" for site in ready["sites"])
+        sites = {site["value"]: site["label"] for site in ready["sites"]}
+        expected_sites = {site["value"]: site["label"] for site in site_options(SITE_WAREHOUSES)}
+        assert sites == {**expected_sites, MISSING_SITE: "Sin sede asignada"}
 
 
 def test_stock_metadata_keeps_the_capture_offset_when_converting_to_office_time():
@@ -180,3 +183,11 @@ def test_stock_local_review_numbering_follows_the_shared_review_rows(db):
         assert set(local) == {prefix + "000000001", prefix + "000000002"}
         assert [local[prefix + f"{index:09}"]["code"] for index in (1, 2)] == ["P001.N", "P002.N"]
         assert all(item["reason_code"] == "partial" for item in local.values())
+        coverage = session.get(
+            PublishedQueryData, (identity, "stock-product", prefix + "000000000")
+        )
+        inventory = session.get(
+            PublishedQueryData, (identity, "stock-inventory", prefix + "000000000")
+        )
+        assert coverage.payload["code"] == "P001.N"
+        assert inventory.payload["code"] == "P000.N"
