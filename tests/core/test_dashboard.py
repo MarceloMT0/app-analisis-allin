@@ -2,7 +2,7 @@ from datetime import date, timedelta
 
 import pytest
 from allin_contracts.dashboard import CATALOG
-from allin_core.dashboard import MissingDashboardFacts, describe, recurrence, statistics
+from allin_core.dashboard import MissingDashboardFacts, describe, measure, recurrence, statistics
 from allin_core.dashboard_cross import compare_life_with_reference
 
 
@@ -21,7 +21,7 @@ def test_boxes_ignore_missing_and_keep_zero_and_exact_quantiles():
     assert statistics([None, 0, 10, 20, 30, float("nan")]) == dict(
         n=4, low=0, q1=7.5, value=15, q3=22.5, high=30
     )
-    assert statistics([None])["value"] is None
+    assert statistics([None]) == dict(n=0, low=None, q1=None, value=None, q3=None, high=None)
 
 
 def test_recurrence_groups_same_ot_codes_without_claiming_installation():
@@ -306,7 +306,7 @@ def test_coverage_distinguishes_evaluation_and_overdue_denominators(
 ):
     rows = [
         dict(evaluable=True, overdue=True),
-        dict(evaluable=True, overdue=False),
+        dict(evaluable=True),
         dict(evaluable=False, overdue=True),
     ]
     card = {**spec(), "visual": "indicator", "dimension": None, "operation": operation}
@@ -383,6 +383,7 @@ def test_scatter_uses_the_axis_contract_and_preserves_unresolved_frequency_range
         {"component": "Varias", "distance": 400, "frequency": None},
     ]
     frequencies = describe({**card, "x": "frequency"}, rows, {})
+    assert frequencies["x_unit"] == "km"
     frequency_axis = {row["component"]: row["x"] for row in frequencies["rows"]}
     assert frequency_axis == {"Única": 600, "Varias": None}
     assert "Referencias múltiples" in " ".join(frequencies["warnings"])
@@ -467,3 +468,309 @@ def test_leader_keeps_the_highest_identity_in_the_result_and_its_row():
     result = describe(card, [{"component": "A", "cost": 2}, {"component": "B", "cost": 7}], {})
     assert result["value"] == 7 and result["leader"] == "B · Sin sistema"
     assert len(result["rows"]) == 1 and result["rows"][0]["component"] == "B"
+
+
+def test_table_requires_scope_and_each_wildcard_search_to_match():
+    card = {
+        **spec(),
+        "visual": "table",
+        "dimension": None,
+        "columns": ["marker"],
+        "where": {"state": "Activo"},
+    }
+    sample = dict(
+        marker="incluida",
+        unit="L",
+        state="Activo",
+        maintenance="MP1",
+        case=3,
+        condition="Reparado",
+        component="Bomba eléctrica",
+        description="Código 10W40",
+        code=None,
+        work_order="OT-522",
+    )
+    rows = [sample] + [
+        {**sample, "marker": name, field: value}
+        for name, field, value in [
+            ("estado", "state", "Retirado"),
+            ("unidad", "unit", "GLN"),
+            ("mp", "maintenance", "MP10"),
+            ("caso", "case", 32),
+            ("condición", "condition", "Nuevo"),
+            ("búsqueda", "component", "Bomba de dirección"),
+            ("referencia", "description", "Aceite"),
+            ("ot", "work_order", "OT-950"),
+        ]
+    ]
+    filters = {
+        "unit": "L",
+        "maintenance": "MP1",
+        "case_id": 3,
+        "condition": "reparado",
+        "query": "*eléctrica*",
+        "code": "*10w*",
+        "work_order": "*522",
+    }
+
+    result = describe(card, rows, filters)
+
+    assert result["total"] == result["sample"] == 1
+    assert result["columns"] == ["marker"]
+    assert result["rows"] == [{"marker": "incluida"}]
+
+
+def test_anchored_reference_search_keeps_the_code_before_the_description():
+    card = {**spec(), "visual": "table", "dimension": None, "columns": ["code"]}
+    result = describe(
+        card,
+        [dict(code="A.N", description="Aceite"), dict(code="B.N", description="A.N")],
+        {"code": "A.*"},
+    )
+
+    assert result["rows"] == [{"code": "A.N"}]
+
+
+def test_recurrence_keeps_the_previous_conditions_and_an_ambiguous_odometer():
+    base = {"padron": "800", "component": "FILTRO", "system": "MOTOR"}
+    rows = [
+        dict(
+            base, date="2026-01-01", work_order="OT-1", code="A.N", condition="NUEVO", odometer=10
+        ),
+        dict(
+            base,
+            date="2026-01-01",
+            work_order="OT-1",
+            code="A.R",
+            condition="REPARADO",
+            odometer=15,
+        ),
+        dict(
+            base, date="2026-01-02", work_order="OT-2", code="B.N", condition="NUEVO", odometer=20
+        ),
+        dict(
+            base,
+            date="2026-01-03",
+            work_order="OT-3",
+            code="C.N",
+            condition="REPARADO",
+            odometer=25,
+        ),
+    ]
+
+    assert [
+        (row["start"], row["code"], row["condition"], row["distance"]) for row in recurrence(rows)
+    ] == [
+        ("2026-01-01", "B.N", "Mixto", None),
+        ("2026-01-02", "C.N", "NUEVO", 5),
+    ]
+
+
+def test_measures_use_valid_dates_and_evaluated_fraction():
+    rows = [{"date": "2026-02-03", "evaluated": True}, {"date": None}, {"date": "2026-01-31"}, {}]
+
+    assert measure(rows, "date", "min") == "2026-01-31"
+    assert measure(rows, "date", "max") == "2026-02-03"
+    assert measure(rows, "coverage") == 25
+    assert measure([], "coverage") is None
+
+
+@pytest.mark.parametrize("missing", ["date_from", "date_to"])
+def test_period_comparison_requires_both_dates(missing):
+    dates = {"date_from": "2026-10-01", "date_to": "2026-10-02", missing: None}
+    with pytest.raises(MissingDashboardFacts, match="período con fechas"):
+        describe(CATALOG["doc_01_comparison"], [], {}, **dates)
+
+
+def test_period_bounds_are_individually_inclusive_and_do_not_filter_cutoff_cards():
+    card = {**spec(), "visual": "indicator", "dimension": None}
+    rows = [{"date": f"2026-09-{day:02d}"} for day in range(1, 5)]
+    assert describe(card, rows, {}, date_from="2026-09-03")["value"] == 2
+    assert describe(card, rows, {}, date_to="2026-09-02")["value"] == 2
+    assert describe(card, rows, {}, date_from="2026-09-02", date_to="2026-09-02")["value"] == 1
+    assert describe({**card, "time": "cutoff"}, rows, {}, date_from="2026-09-03")["value"] == 4
+
+
+def test_case_cards_keep_existing_window_evidence_and_require_a_single_verified_unit():
+    card = CATALOG["doc_11_observed"]
+    rows = [dict(case=3, observed=8, unit="L", date="2026-04-30")]
+    dates = dict(date_from="2026-05-01", date_to="2026-05-02")
+
+    with pytest.raises(MissingDashboardFacts, match="para consultar su ventana"):
+        describe(card, rows, {}, **dates)
+    with pytest.raises(MissingDashboardFacts, match="en los filtros locales"):
+        describe(CATALOG["doc_11_ot_cost"], rows, {}, **dates)
+
+    result = describe(card, rows, {"case_id": 3}, **dates)
+    assert result["value"] == 8 and result["unit"] == "L" and result["total"] == 0
+    for unit in ("", "GLN"):
+        invalid = [dict(rows[0], unit=unit)] if not unit else [*rows, dict(rows[0], unit=unit)]
+        with pytest.raises(MissingDashboardFacts, match="unidad verificable"):
+            describe(card, invalid, {"case_id": 3}, **dates)
+
+
+def test_single_card_and_overlapping_case_costs_do_not_confuse_one_fact_with_many():
+    single = CATALOG["doc_06_reading_date"]
+    with pytest.raises(MissingDashboardFacts, match="único padrón"):
+        describe(single, [dict(padron="800"), dict(padron="801")], {})
+
+    cost = CATALOG["doc_11_ot_cost"]
+    rows = [dict(case=3, ot_cost=9)]
+    assert describe(cost, rows, {"case_id": 3})["value"] == 9
+    with pytest.raises(MissingDashboardFacts, match="no duplicar ventanas"):
+        describe(cost, rows * 2, {"case_id": 3})
+
+
+@pytest.mark.parametrize(("quantities", "total"), [([0.5], 0.5), ([0.5, 0.75], 1.25)])
+def test_quantity_indicator_uses_the_source_unit_and_keeps_fractional_totals(quantities, total):
+    card = {**spec(), "visual": "indicator", "dimension": None, "measure": "quantity"}
+    result = describe(card, [dict(unit="Kg", quantity=quantity) for quantity in quantities], {})
+
+    assert result["value"] == total and result["unit"] == "Kg"
+
+
+def test_variation_divides_by_the_absolute_previous_cost_and_reports_a_zero_base():
+    card = CATALOG["doc_02_variation"]
+    rows = [dict(date="2026-10-01", cost=-10), dict(date="2026-09-30", cost=-20)]
+    dates = dict(date_from="2026-10-01", date_to="2026-10-01")
+
+    result = describe(card, rows, {}, **dates)
+    assert result["value"] == 50
+    assert result["rows"] == [
+        {"label": "Actual", "value": -10},
+        {"label": "Anterior", "value": -20},
+    ]
+    zero = describe(card, [rows[0], {**rows[1], "cost": 0}], {}, **dates)
+    assert zero["value"] is None
+    assert "Sin base anterior comparable para calcular un porcentaje." in zero["warnings"]
+
+
+def test_history_splits_condition_only_when_the_card_measure_is_comparable():
+    rows = [dict(condition="NUEVO", distance=30), dict(condition="REPARADO", distance=10)]
+    card = {**spec(), "visual": "indicator", "dimension": None}
+    assert describe({**card, "domain": "historical"}, rows, {})["value"] == 2
+    assert describe({**card, "domain": "outputs", "measure": "distance"}, rows, {})["value"] == 40
+    one = describe(
+        {**card, "domain": "historical", "measure": "distance"}, rows, {"condition": "nuevo"}
+    )
+    assert one["value"] == 30
+
+
+@pytest.mark.parametrize(
+    ("card_id", "has_cases"), [("doc_16_family", True), ("doc_16_component", False)]
+)
+def test_cross_cards_sum_needs_and_preserve_their_distinct_scope_notices(card_id, has_cases):
+    rows = [
+        dict(family="QA", component="A", overdue_parts=1, needs=need, unit="UN") for need in (2, 3)
+    ]
+    result = describe(CATALOG[card_id], rows, {"unit": "L"})
+
+    assert result["sample"] == 2
+    assert result["rows"][0]["series"] == [
+        {"label": "overdue_parts", "value": 2},
+        {"label": "needs", "value": 5},
+    ]
+    assert any("no prueba causalidad" in warning for warning in result["warnings"])
+    assert any("casos conservan" in warning for warning in result["warnings"]) is has_cases
+
+
+def test_table_orders_by_descending_date_before_padron_and_infers_custom_columns():
+    card = {**spec(), "visual": "table", "dimension": None}
+    rows = [
+        dict(date="2026-05-01", padron="900"),
+        dict(date="2026-05-02", padron="800"),
+        dict(padron="750"),
+    ]
+    result = describe(card, rows, {})
+    assert [row["padron"] for row in result["rows"]] == ["800", "900", "750"]
+    inferred = describe(card, [{"source_note": "referencia", "other": 3}], {})
+    assert inferred["columns"] == ["source_note", "other"]
+    assert inferred["rows"] == [{"source_note": "referencia", "other": 3}]
+
+
+def test_date_scatter_keeps_only_finite_dated_points():
+    card = {**spec(), "visual": "scatter", "measure": "distance", "x": "date"}
+    result = describe(
+        card,
+        [
+            dict(date="2026-09-10", padron="800", distance=0),
+            dict(date="2026-09-11", padron="801", distance=None),
+            dict(padron="802", distance=5),
+        ],
+        {},
+    )
+
+    assert result["x_unit"] == "fecha" and result["unit"] == "km"
+    assert result["rows"] == [{"label": "800 · 2026-09-10", "x": "2026-09-10", "value": 0}]
+
+
+def test_latest_code_label_comes_from_date_ot_and_description_with_same_code_and_unit():
+    card = {**spec(), "measure": "quantity", "dimension": "code_unit"}
+    rows = [
+        dict(code="A.N", unit="L", date=day, work_order=ot, description=description, quantity=qty)
+        for day, ot, description, qty in [
+            ("2026-11-24", "OT-99", "Zeta anterior", 1),
+            ("2026-11-25", "OT-01", "Zeta otra orden", 2),
+            ("2026-11-25", "OT-02", "Alfa", 3),
+            ("2026-11-25", "OT-02", "Beta", 4),
+        ]
+    ]
+    [row] = describe(card, rows, {})["rows"]
+
+    assert row == dict(
+        code="A.N", unit="L", value=10, n=4, description="Beta", label="Beta · A.N · L"
+    )
+
+
+def test_statistics_table_uses_quartiles_and_timeline_keeps_its_raw_columns():
+    card = CATALOG["doc_04_summary"]
+    [row] = describe(card, [dict(component="A", distance=value) for value in (10, 20, 30)], {})[
+        "rows"
+    ]
+    assert (row["low"], row["q1"], row["value"], row["q3"], row["high"]) == (10, 15, 20, 25, 30)
+    timeline = {**card, "visual": "timeline", "columns": ["date", "distance"]}
+    assert describe(timeline, [dict(date="2026-05-06", distance=10)], {})["rows"] == [
+        {"date": "2026-05-06", "distance": 10}
+    ]
+
+
+def test_case_date_series_sorts_chronologically_and_preserves_series_at_top_limit():
+    card = CATALOG["doc_11_dates"]
+    rows = [
+        dict(case=c, padron="800", unit="L", date=day, observed=observed, reference=2)
+        for c, day, observed in (
+            (1, "2026-05-02", 10),
+            (2, "2026-05-01", 3),
+        )
+    ]
+    result = describe(card, rows, {"top": 2})
+    assert not any("series." in warning for warning in result["warnings"])
+    assert [(row["label"], row["value"]) for row in result["rows"]] == [
+        ("2026-05-01 · 800", 3),
+        ("2026-05-02 · 800", 10),
+    ]
+
+
+@pytest.mark.parametrize("count", [500, 501])
+def test_scatter_capacity_warning_only_reports_points_actually_omitted(count):
+    card = {**spec(), "visual": "scatter", "measure": "distance", "x": "date"}
+    result = describe(card, [dict(date="2026-05-02", distance=i) for i in range(count)], {})
+    assert len(result["rows"]) == 500 and result["total"] == count
+    assert any("Visualización limitada" in warning for warning in result["warnings"]) is (
+        count > 500
+    )
+
+
+def test_fractional_positive_costs_count_in_pareto_and_keep_zero_ahead_of_negative_cost():
+    card = {**spec(), "visual": "pareto", "measure": "cost"}
+    rows = [
+        dict(component="A", cost=0.5),
+        dict(component="Z", cost=0),
+        dict(component="C", cost=2),
+        dict(component="B", cost=-1),
+        dict(component="D", cost=None),
+    ]
+    result = describe(card, rows, {"top": 5})
+
+    assert [row["component"] for row in result["rows"]] == ["C", "A", "Z", "B", "D"]
+    assert [row["cumulative"] for row in result["rows"]] == [80, 100, 100, 100, 100]
