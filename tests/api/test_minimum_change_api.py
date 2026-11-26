@@ -4,12 +4,14 @@ from uuid import uuid4
 from allin_persistence import (
     AuditEvent,
     ComponentMinimumQuantity,
+    DerivedAnalysisMovement,
     ImportBatch,
     ImportedSourceRow,
     RecalculationJob,
 )
 from allin_persistence.minimum_change import ComponentMinimumSettings
 from sqlalchemy import func, select
+from test_analysis_outputs import seed as seed_analysis
 from test_compatibility_api import db as db
 from test_compatibility_api import request
 
@@ -154,13 +156,65 @@ def test_get_shares_highest_imported_minimum_and_supports_exact_system(db):
                 },
             )
         )
+        session.add(
+            ImportedSourceRow(
+                batch_id=batch,
+                source_alias="Maestro",
+                source_row_number=100,
+                payload={
+                    "Codigo Producto": "CABINA-QA.N",
+                    "Componente Controlado": SCOPE["component"],
+                    "Sistema": "CABINA",
+                    "Activo en Ficha": "SI",
+                },
+            )
+        )
         session.commit()
     data = request("GET", BASE, params=SCOPE).json()
     assert data["general"]["quantity"] == max(data["imported_quantities"])
     assert 10 not in data["imported_quantities"]
+    assert request("GET", BASE, params={"component": SCOPE["component"]}).status_code == 422
     empty = {**SCOPE, "system": ""}
     assert request("GET", BASE, params=empty).json()["general"]["quantity"] == 10
     saved = request("PUT", BASE, json={**empty, "quantity": "0.5", "expected_batch_key": "QA"})
     assert saved.status_code == 200, saved.text
     assert saved.json()["general"]["quantity"] == 0.5
     assert request("GET", BASE, params=SCOPE).json() == data
+
+
+def test_minimum_units_follow_only_the_published_component_and_system(db):
+    factory, _, batch = db
+    older = seed_analysis(factory, batch, 1)
+    current = seed_analysis(factory, batch, 4)
+    scope = SCOPE["component"], SCOPE["system"]
+    with factory.begin() as session:
+        previous = session.scalar(
+            select(DerivedAnalysisMovement).where(
+                DerivedAnalysisMovement.calculation_run_id == older
+            )
+        )
+        previous.code, previous.component, previous.system, previous.unit = (
+            "OIL15",
+            *scope,
+            "ANTERIOR",
+        )
+        rows = session.scalars(
+            select(DerivedAnalysisMovement)
+            .where(DerivedAnalysisMovement.calculation_run_id == current)
+            .order_by(DerivedAnalysisMovement.id)
+        ).all()
+        for row, values in zip(
+            rows,
+            (
+                ("OIL15", *scope, "LITROS-QA"),
+                ("OIL10", *scope, "UNIDADES-QA"),
+                ("OIL15", scope[0], "OTRO SISTEMA", "OTRO-SISTEMA"),
+                ("OIL15", "OTRO COMPONENTE", scope[1], "OTRO-COMPONENTE"),
+            ),
+            strict=True,
+        ):
+            row.code, row.component, row.system, row.unit = values
+
+    response = request("GET", BASE, params=SCOPE)
+    assert response.status_code == 200, response.text
+    assert response.json()["general"]["units"] == ["LITROS-QA", "UNIDADES-QA"]

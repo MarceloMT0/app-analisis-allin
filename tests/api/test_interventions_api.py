@@ -112,7 +112,7 @@ def test_work_history_filters_before_paging_and_reads_detail_without_writes(db):
                 ComponentIntervention(
                     request_id=uuid4(),
                     request_signature="0" * 64,
-                    padron="1",
+                    padron="10" if i == 33 else "1",
                     component="ACEITE MOTOR",
                     system="" if i == 31 else "MOTOR",
                     code="OIL15",
@@ -152,6 +152,7 @@ def test_work_history_filters_before_paging_and_reads_detail_without_writes(db):
     assert one_date.status_code == 200, one_date.text
     assert one_date.json()["total"] == 1 and not one_date.json()["items"][0]["is_active"]
     assert request("GET", BASE, params={"query": "*inexistente*"}).json()["total"] == 0
+    assert request("GET", BASE, params={"padron": "1"}).json()["total"] == before - 1
     assert request("GET", BASE, params={"query": "*revision*QA*"}).json()["total"] == 34
     detail = request("GET", BASE + "/registros/" + original["id"])
     assert detail.status_code == 200 and detail.json()["version"] == 1
@@ -515,7 +516,10 @@ def test_execution_accepts_today_and_exactly_two_thousand_note_characters(db):
         assert request("POST", BASE, json={**body, **changes}).status_code == 422
     saved = request("POST", BASE, json=body)
     assert saved.status_code == 201, saved.text
-    assert saved.json()["items"][0]["notes"] == body["notes"] + "\n" + item["notes"]
+    assert saved.json()["already_saved"] is False
+    row = saved.json()["items"][0]
+    assert (row["component"], row["system"]) == (ITEM["component"], ITEM["system"])
+    assert row["notes"] == body["notes"] + "\n" + item["notes"]
 
 
 def test_frequency_preview_prefers_exact_operational_or_plan_evidence(db, monkeypatch):

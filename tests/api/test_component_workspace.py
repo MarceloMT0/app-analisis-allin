@@ -47,7 +47,13 @@ def test_workspace_configuration_resolves_the_system_without_writing(db):
     }
     with factory.begin() as session:
         for i, (component, system) in enumerate(
-            (("AMBIGUO QA", "CABINA"), ("AMBIGUO QA", "MOTOR"), ("SIN SISTEMA QA", "")), 20
+            (
+                ("AMBIGUO QA", "CABINA"),
+                ("AMBIGUO QA", "MOTOR"),
+                ("SIN SISTEMA QA", ""),
+                ("SIN CONFIGURAR QA", ""),
+            ),
+            20,
         ):
             session.add(
                 ImportedSourceRow(
@@ -86,6 +92,11 @@ def test_workspace_configuration_resolves_the_system_without_writing(db):
         explicit = request("GET", path, params={"component": "AMBIGUO QA", "system": "CABINA"})
         assert explicit.status_code == 200, explicit.text
         assert explicit.json()["subject_id"] == identities["AMBIGUO QA", "CABINA"]
+        fresh = request("GET", path, params={"component": "SIN CONFIGURAR QA"})
+        assert fresh.status_code == 200, fresh.text
+        data = fresh.json()
+        assert data["subject_id"] is None and data["offset"] == 0
+        assert data["counts"] == {"all": 0, "suggested": 0, "discarded": 0}
     finally:
         event.remove(engine, "before_cursor_execute", record)
     assert not writes
