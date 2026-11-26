@@ -428,7 +428,7 @@ def _projection_line(status, projected, item, masters, select):
 def _projection_quantity_and_price(item, selected, masters, issues):
     source_quantity = item.get("quantity")
     source_unit = item.get("unit") or ""
-    target_unit = selected.unit if selected and selected.unit else source_unit
+    target_unit = selected.unit if selected is not None else source_unit
     quantity, unit, conversion, conversion_issue = _convert_quantity(
         source_quantity, source_unit, target_unit
     )
