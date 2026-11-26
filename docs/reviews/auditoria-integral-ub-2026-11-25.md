@@ -463,6 +463,12 @@ por la cardinalidad de los identificadores reservados y de los pares de
 bloques. Las 20 pruebas cubrieron también la espera durante el mantenimiento,
 las conexiones invalidadas y la reconstrucción selectiva del bloque afectado.
 
+Dos pruebas HTTP posteriores del Panel verificaron los límites inclusivos,
+la intersección de filtros, el sistema vacío y la publicación fijada.
+Detectaron 11 variantes y dejaron `scope_conditions` en CRAP 7. El worker
+detectó diez variantes de reutilización de alertas, con tres pruebas de
+huellas y rechazo de evidencia de otro lote o incompleta.
+
 Una prueba posterior reprodujo el rechazo inesperado de una caché de fases
 con un decimal inválido dentro de un artefacto gzip válido. El lector común
 ahora lo clasifica como contenido dañado. Cada ruta de lectura puede volver
@@ -474,6 +480,8 @@ el filtro de la URL. La corrección `27a8524` aplica el contrato de búsqueda a
 código, descripción y componente, antes de contar y paginar. Pasaron ocho
 pruebas HTTP. Mutator detectó los siete sitios pendientes seleccionados de
 la versión anterior y la variante del ajuste. La función quedó en CRAP 7,0957.
+La comparación de OpenAPI entre `0f0186b` y `f7d336c` conservó las 137 rutas y
+sus esquemas.
 
 Dryer señaló once pares en `1598282`. Siete corresponden a las migraciones
 históricas descritas más abajo. Tres pares coinciden en forma y responden a
