@@ -1,3 +1,4 @@
+import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -294,3 +295,25 @@ def test_verification_distinguishes_altered_bytes_and_incorrect_row_counts(tmp_p
     (folder / "capture.json").write_text(wrong_count.model_dump_json(), encoding="utf-8")
     with pytest.raises(ValueError, match="El conteo cambio"):
         captures.verify_packet(folder)
+
+
+def test_yielding_a_stock_prefix_uses_bounded_allocations(tmp_path):
+    path = tmp_path / "stock.xlsx"
+    _stock_file(path, *((f"P{index}.N", "Pieza", index) for index in range(4_000)))
+
+    was_tracing = tracemalloc.is_tracing()
+    if not was_tracing:
+        tracemalloc.start()
+    baseline = tracemalloc.get_traced_memory()[0]
+    tracemalloc.reset_peak()
+    rows = captures.stock_rows(path)
+    try:
+        number, quantity, payload = next(rows)
+    finally:
+        rows.close()
+        peak = tracemalloc.get_traced_memory()[1]
+        if not was_tracing:
+            tracemalloc.stop()
+
+    assert (number, quantity, payload["Producto"]) == (2, Decimal(0), "P0.N")
+    assert peak - baseline < 4 * 1024**2
