@@ -14,15 +14,22 @@ from allin_core.source_fingerprints import VERSION
 from allin_imports import build_batch_manifest
 from allin_persistence import (
     Actor,
+    AlertCase,
+    AuditEvent,
     Base,
     CalculationRun,
     CompatibilitySubject,
+    ComponentFrequencyOverride,
     ComponentWorkspaceSettings,
+    DerivedAlertOccurrence,
+    DerivedPreventiveStatus,
     ImportBatch,
     ImportedMaintenance,
+    ImportedSourceRow,
     MaintenanceExecutionItem,
     MaintenanceRecord,
     RecalculationJob,
+    RepeatedOutputQuotaPolicy,
 )
 from allin_persistence import compatibility as compatibility_store
 from allin_persistence.performance_models import CalculationInputSnapshot, PhaseArtifact
@@ -247,10 +254,34 @@ def test_analysis_signature_uses_effective_frequencies_without_their_rationale()
     assert worker._analysis_frequency_inputs(removed_frequency) == expected | {same_as_code: None}
 
 
-def test_workspace_output_quotas_convert_only_liquid_units(preventive_database):
+def test_workspace_output_quotas_keep_only_current_policies_and_convert_liquids(
+    preventive_database,
+):
+    cutoff = datetime(2026, 9, 3, tzinfo=UTC)
     with preventive_database.begin() as session:
         actor = Actor(id=uuid4(), display_name="QA")
         session.add(actor)
+        for component, active, effective_at in (
+            ("LEGACY", True, cutoff),
+            ("INACTIVE", False, cutoff),
+            ("FUTURE", True, cutoff + timedelta(seconds=1)),
+            ("FILTRO", True, cutoff),
+        ):
+            session.add(
+                RepeatedOutputQuotaPolicy(
+                    component=component,
+                    family="QA",
+                    policy_type="installed_units",
+                    unit="UN",
+                    quota_quantity=2,
+                    window_km=15000,
+                    reason="QA",
+                    is_active=active,
+                    updated_at=effective_at,
+                    created_by=actor.id,
+                    updated_by=actor.id,
+                )
+            )
         for component, kind, unit in (
             ("ACEITE", "liquid", "L"),
             ("LLANTA", "installed_units", "UN"),
@@ -263,6 +294,7 @@ def test_workspace_output_quotas_convert_only_liquid_units(preventive_database):
                 ComponentWorkspaceSettings(
                     subject_id=subject.id,
                     updated_by=actor.id,
+                    updated_at=cutoff,
                     consumption_policy={
                         "policy_type": kind,
                         "unit": unit,
@@ -273,13 +305,145 @@ def test_workspace_output_quotas_convert_only_liquid_units(preventive_database):
                     },
                 )
             )
-        policies = worker._output_quota_policies(
-            session, datetime.now(UTC), [SimpleNamespace(family="QA")]
-        )
+        policies = worker._output_quota_policies(session, cutoff, [SimpleNamespace(family="QA")])
     assert {(p.component, p.family): p.convert_volume_units for p in policies} == {
         ("ACEITE", "QA"): True,
         ("LLANTA", "QA"): False,
+        ("LEGACY", "QA"): False,
     }
+
+
+def test_initial_frequency_reactivates_a_missing_value_with_an_audited_version(preventive_database):
+    def plan(frequency):
+        return [
+            PlanSourceRow(
+                2,
+                {
+                    "FAMILIA": "QA",
+                    "ACTIVO_PLAN": "SI",
+                    "CODIGO_PRODUCTO": "QA.N",
+                    "TIPOS_ACTIVIDAD": "CAMBIO",
+                    "ACTIVIDADES": "CAMBIAR FILTRO",
+                    "FRECUENCIA_KM": frequency,
+                    "MP_APLICA": "MP1",
+                },
+            )
+        ]
+
+    master = [
+        PlanSourceRow(
+            3,
+            {
+                "Codigo Producto": "QA.N",
+                "Componente Controlado": "FILTRO",
+                "Sistema": "MOTOR",
+                "Activo en Ficha": "SI",
+            },
+        )
+    ]
+    with preventive_database.begin() as session:
+        assert worker._seed_current_plan_frequencies(session, plan(15000), master, []) == 1
+        frequency = session.scalars(select(ComponentFrequencyOverride)).one()
+        assert (frequency.frequency_km, frequency.is_active, frequency.version) == (15000, True, 1)
+
+        assert worker._seed_current_plan_frequencies(session, plan(20000), master, []) == 0
+        assert (frequency.frequency_km, frequency.is_active, frequency.version) == (15000, True, 1)
+
+        frequency.is_active = False
+        frequency.version = 2
+        session.flush()
+        assert worker._seed_current_plan_frequencies(session, plan(20000), master, []) == 1
+        assert (frequency.frequency_km, frequency.is_active, frequency.version) == (20000, True, 3)
+
+        changes = {audit.action: audit for audit in session.scalars(select(AuditEvent))}
+        assert set(changes) == {"frequency_seeded", "frequency_reinitialized"}
+        assert changes["frequency_seeded"].previous_values is None
+        assert changes["frequency_reinitialized"].previous_values == {
+            "frequency_km": 15000.0,
+            "active": False,
+            "version": 2,
+        }
+        assert changes["frequency_reinitialized"].new_values["version"] == 3
+        assert {audit.entity_id for audit in changes.values()} == {str(frequency.id)}
+
+
+def test_imported_source_rows_keep_the_exact_batch_alias_and_original_order(preventive_database):
+    with preventive_database.begin() as session:
+        selected = _published_batch(session, "qa-sources-current")
+        previous = _published_batch(session, "qa-sources-previous")
+        for batch, alias, row, value in (
+            (selected, "Parametros", 20, "second"),
+            (previous, "Parametros", 1, "previous batch"),
+            (selected, "Maestro", 2, "different alias"),
+            (selected, "Parametros", 3, "first"),
+        ):
+            session.add(
+                ImportedSourceRow(
+                    batch_id=batch,
+                    source_alias=alias,
+                    source_row_number=row,
+                    payload={"value": value},
+                )
+            )
+        assert worker._source_rows(session, selected, "Parametros") == [
+            {"value": "first"},
+            {"value": "second"},
+        ]
+
+
+def test_worker_persists_every_state_batch_and_only_alerts_for_operating_buses(
+    preventive_database, monkeypatch
+):
+    cutoff = date(2026, 9, 3)
+    plan = PreventivePlan({}, {})
+    statuses = [
+        worker.calculate_preventive_status(
+            padron=padron,
+            family="QA",
+            operational_status=operation,
+            readings=[],
+            maintenance_events=[],
+            plan=plan,
+            cutoff_date=cutoff,
+        )
+        for padron, operation in (
+            ("500", " operativo "),
+            ("501", "INOPERATIVO"),
+            ("502", "OPERATIVO"),
+        )
+    ]
+    packages = {result.padron: {"padron": result.padron} for result in statuses}
+    sheets = {result.padron: {"state": result.display_state} for result in statuses}
+    ticks = iter((1.0, 1.125))
+    monkeypatch.setattr(worker, "perf_counter", lambda: next(ticks))
+    monkeypatch.setattr(worker, "INSERT_CHUNK_SIZE", 2)
+
+    with preventive_database.begin() as session:
+        batch = _published_batch(session, "qa-state-publication")
+        with _publish_phases(session, batch) as phases:
+            worker._write_vehicle_status(phases, statuses, packages, sheets)
+            assert phases.metrics["write_states_and_sheets"] == {"ms": 125.0, "rows": 3}
+            assert worker._publish_alerts(session, phases.run.id, statuses) == 2
+            original = phases.run.id
+        stored = {row.padron: row for row in session.scalars(select(DerivedPreventiveStatus))}
+        assert set(stored) == set(packages)
+        for padron, row in stored.items():
+            assert row.next_maintenance_package == packages[padron]
+            assert row.vehicle_component_sheet == sheets[padron]
+
+        with _publish_phases(session, batch) as phases:
+            assert worker._publish_alerts(session, phases.run.id, statuses[:2]) == 1
+            later = phases.run.id
+        cases = {case.id: case.padron for case in session.scalars(select(AlertCase))}
+        assert set(cases.values()) == {"500", "502"}
+        assert {
+            (occurrence.calculation_run_id, cases[occurrence.alert_case_id])
+            for occurrence in session.scalars(select(DerivedAlertOccurrence))
+        } == {
+            (original, "500"),
+            (original, "502"),
+            (later, "500"),
+        }
 
 
 def test_maintenance_adapters_freeze_confirmed_rows_at_the_shared_utc_cutoff(preventive_database):
