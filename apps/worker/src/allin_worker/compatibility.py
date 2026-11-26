@@ -80,15 +80,17 @@ def prior_evaluations(session, batch_id, rules_hash, profile_signatures, policy_
     ).first()
     if previous is None or previous.payload.get("evaluation_rules") != rules_hash:
         return {}
+    previous_profiles = previous.payload.get("profile_evaluation")
+    previous_policies = previous.payload.get("policy_evaluation")
+    if not isinstance(previous_profiles, dict) or not isinstance(previous_policies, dict):
+        return {}
     same_profiles = [
         padron
         for padron, digest in profile_signatures.items()
-        if previous.payload["profile_evaluation"].get(padron) == digest
+        if previous_profiles.get(padron) == digest
     ]
     same_policies = [
-        code
-        for code, digest in policy_signatures.items()
-        if previous.payload["policy_evaluation"].get(code) == digest
+        code for code, digest in policy_signatures.items() if previous_policies.get(code) == digest
     ]
     return {
         (padron, code): payload
