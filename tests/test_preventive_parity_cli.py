@@ -1,4 +1,6 @@
 import json
+import os
+import subprocess
 import sys
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
@@ -6,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from allin_persistence import CalculationRun, DerivedPreventiveStatus
+from allin_persistence import CalculationRun, DerivedPreventiveStatus, ImportedSourceRow
 from allin_persistence.models import ImportedOdometerReading, ImportedVehicle
 from openpyxl import Workbook
 from sqlalchemy import event, select
@@ -116,13 +118,36 @@ def test_preventive_parity_cli_reports_incomplete_results_with_nonzero_status(
     assert json.loads(capsys.readouterr().out) == expected
 
 
-def test_next_mp_parity_pins_preventive_publication_after_alerts(db, tmp_path, monkeypatch, capsys):
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
-    import check_next_mp_parity as command
-
+def test_next_mp_parity_pins_preventive_publication_after_alerts(db, tmp_path):
     factory, url, batch = db
     now = datetime.now(UTC)
+    item = {
+        "system": "MOTOR",
+        "component": "ACEITE MOTOR",
+        "code": "OIL15",
+        "description": "ACEITE MOTOR 15W40",
+        "activity": "Cambiar aceite",
+        "quantity": 4,
+        "unit": "LT",
+    }
+    package = {"changes": [item], "tasks": [], "pending": []}
     with factory.begin() as session:
+        session.add(
+            ImportedSourceRow(
+                batch_id=batch,
+                source_alias="PlanComponentes",
+                source_row_number=2,
+                payload={
+                    "FAMILIA": "QA",
+                    "CODIGO_PRODUCTO": "OIL15",
+                    "MP_APLICA": "MP2",
+                    "TIPOS_ACTIVIDAD": "CAMBIO",
+                    "ACTIVIDADES": "Cambiar aceite",
+                    "CANTIDAD": 4,
+                    "UNIDAD": "LT",
+                },
+            )
+        )
         for index, kind in enumerate(("preventive_status", "operational_alerts")):
             run = CalculationRun(
                 batch_id=batch,
@@ -149,24 +174,41 @@ def test_next_mp_parity_pins_preventive_publication_after_alerts(db, tmp_path, m
                         base_state="Vencido",
                         display_state="Vencido",
                         issues=[],
-                        next_maintenance_package={"changes": [], "tasks": [], "pending": []},
+                        next_maintenance_package=package,
                     )
                 )
-    reference_file = tmp_path / "reference.py"
-    reference_file.write_text("# synthetic reference", encoding="utf-8")
-    monkeypatch.setattr(command, "LEGACY_PATH", reference_file)
-    monkeypatch.setattr(command, "get_settings", lambda: SimpleNamespace(database_url=url))
-    monkeypatch.setattr(
-        command,
-        "load_reference",
-        lambda: SimpleNamespace(
-            build_preventive_tracking=lambda *args, **kwargs: {"Seguimiento Padron": [[], []]}
-        ),
-    )
-    command.main()
-    report = json.loads(capsys.readouterr().out)
-    assert report["calculation_id"] == expected_id
-    assert report["vehicles"] == 1
+    root = Path(__file__).resolve().parents[1]
+    env = {
+        **os.environ,
+        "APP_ENV": "test",
+        "ALLIN_CONFIG_FILE": str(tmp_path / "empty.env"),
+        "DATABASE_URL": url,
+    }
+    for comparison, missing, different in (
+        (package, 0, 0),
+        (None, 1, 0),
+        ({**package, "changes": [{**item, "quantity": 7}]}, 0, 1),
+    ):
+        with factory.begin() as session:
+            record = session.scalar(select(DerivedPreventiveStatus))
+            record.next_maintenance_package = comparison
+        completed = subprocess.run(
+            [sys.executable, "scripts/check_next_mp_parity.py"],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            encoding="utf8",
+            timeout=40,
+            check=False,
+        )
+        assert completed.returncode == int(bool(missing or different)), completed.stderr
+        report = json.loads(completed.stdout)
+        assert report["calculation_id"] == expected_id
+        assert report["vehicles"] == 1
+        assert report["planned_changes"] == 1 - missing
+        assert report["missing_packages"] == missing
+        assert report["different_packages"] == different
+        assert report["additional_plan_tasks"] == report["pending_plan_codes"] == 0
 
 
 def test_component_progress_parity_uses_preventive_cutoff_and_reads_odometer_once(
