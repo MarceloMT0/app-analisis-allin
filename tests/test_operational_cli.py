@@ -853,7 +853,7 @@ def test_frequency_adaptation_keeps_the_report_and_respects_preview(
 
     def adapt(current, report):
         assert current is session
-        report.append({"component": "FILTRO"})
+        report.append({"component": "FILTRO HÍBRIDO"})
         return {"components_adapted": 1, "equal_frequencies": 3}
 
     monkeypatch.setattr(
@@ -865,14 +865,18 @@ def test_frequency_adaptation_keeps_the_report_and_respects_preview(
     monkeypatch.setattr(
         sys, "argv", ["adapt_component_frequencies.py", *(["--apply"] if apply else [])]
     )
+    if apply:
+        (tmp_path / "data/local").mkdir(parents=True)
     command.main()
 
     suffix = "applied" if apply else "preview"
     path = tmp_path / "data/local" / f"frequency-adaptation-20261102-{suffix}.json"
-    assert json.loads(path.read_text(encoding="utf-8")) == {
+    report = path.read_text(encoding="utf-8")
+    assert "FILTRO HÍBRIDO" in report
+    assert json.loads(report) == {
         "components_adapted": 1,
         "equal_frequencies": 3,
-        "changes": [{"component": "FILTRO"}],
+        "changes": [{"component": "FILTRO HÍBRIDO"}],
     }
     assert json.loads(capsys.readouterr().out)["applied"] is apply
     assert actions == ["commit" if apply else "rollback", "dispose"]

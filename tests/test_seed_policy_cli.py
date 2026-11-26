@@ -21,6 +21,7 @@ from allin_persistence import (
 )
 from allin_persistence.performance_models import RecalculationTrigger
 from sqlalchemy import event, select
+from sqlalchemy.orm import Session
 from test_compatibility_api import db as db
 
 
@@ -232,7 +233,7 @@ def test_frequency_adaptation_reads_component_scope_without_full_preventive_rows
 
 @pytest.mark.parametrize("edited_default", [None, 18000])
 def test_frequency_adaptation_keeps_effective_defaults_and_can_be_retried(
-    command_for_policy, db, edited_default
+    command_for_policy, db, edited_default, monkeypatch
 ):
     command = command_for_policy("adapt_component_frequencies")
     factory, _, batch = db
@@ -290,6 +291,15 @@ def test_frequency_adaptation_keeps_effective_defaults_and_can_be_retried(
             )
         )
 
+    locks = []
+    refresh = Session.refresh
+
+    def observe_lock(session, instance, *args, **kwargs):
+        if isinstance(instance, Actor):
+            locks.append(kwargs.get("with_for_update"))
+        return refresh(session, instance, *args, **kwargs)
+
+    monkeypatch.setattr(Session, "refresh", observe_lock)
     for count in (1, 0):
         report = []
         with factory.begin() as session:
@@ -299,13 +309,41 @@ def test_frequency_adaptation_keeps_effective_defaults_and_can_be_retried(
                 "equal_frequencies": 21,
             }
         assert len(report) == count
+    assert locks == [True, True]
 
     with factory() as session:
         settings = session.scalars(select(ComponentWorkspaceSettings)).one()
         assert settings.default_frequency_km == (edited_default or 15000)
+        assert settings.version == 2
         assert settings.frequency_exceptions == {}
         assert session.scalars(select(AuditEvent)).one().action == "frequencies_adapted"
         job = session.scalars(select(RecalculationJob)).one()
         trigger = session.scalars(select(RecalculationTrigger)).one()
         assert job.job_type == "preventive_status" and trigger.job_id == job.id
         assert (trigger.entity_type, trigger.entity_id) == ("frequency_adaptation", str(batch))
+
+
+def test_frequency_adaptation_uses_independent_default_without_published_scope(
+    command_for_policy, db
+):
+    command = command_for_policy("adapt_component_frequencies")
+    factory, _, batch = db
+    actor = uuid4()
+    with factory.begin() as session:
+        session.add(Actor(id=actor, display_name="Fixture"))
+        session.add(
+            IndependentComponentPolicy(
+                component="ACEITE MOTOR",
+                default_frequency_km=16000,
+                reason="Fixture",
+                created_by=actor,
+                updated_by=actor,
+            )
+        )
+    with factory.begin() as session:
+        session.info["actor_id"] = actor
+        base, _ = command._legacy_frequencies(session, session.get(ImportBatch, batch))
+        assert base("AUSENTE", "AUSENTE", "AUSENTE") is None
+        assert command.adapt(session, []) == {"components_adapted": 1, "equal_frequencies": 0}
+        settings = session.scalars(select(ComponentWorkspaceSettings)).one()
+        assert settings.default_frequency_km == 16000
