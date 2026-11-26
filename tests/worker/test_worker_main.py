@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from allin_persistence import stock
 from allin_worker import calculate_preventivos as calculations
-from allin_worker import main, office_ingestion, query_models
+from allin_worker import capacity, main, office_ingestion, query_models
 
 
 def test_work_uses_one_config_snapshot_per_iteration_and_prioritizes_calculation(
@@ -97,6 +97,74 @@ def test_work_uses_one_config_snapshot_per_iteration_and_prioritizes_calculation
     ]
     assert "reutilizada: old" in caplog.text and "publicado: new" in caplog.text
     assert len(reads) == 4
+
+
+def test_office_worker_waits_for_maintenance_and_capacity_before_claiming_jobs(
+    tmp_path, monkeypatch
+):
+    maintenance = tmp_path / "maintenance.json"
+    maintenance.write_text("{}", encoding="utf-8")
+    override = tmp_path / "override"
+    settings = SimpleNamespace(
+        app_env="office",
+        allin_shared_root=tmp_path,
+        allin_source_batch_root=tmp_path / "configured",
+    )
+    checks = iter((False, True))
+    calls = []
+    session = object()
+
+    class Event:
+        stopped = False
+
+        def is_set(self):
+            return self.stopped
+
+        def wait(self, interval):
+            calls.append(("wait", interval))
+            if maintenance.exists():
+                maintenance.unlink()
+            self.stopped = (
+                any(name == "job" for name, _ in calls)
+                or sum(name == "wait" for name, _ in calls) >= 3
+            )
+
+    class Session:
+        def __enter__(self):
+            return session
+
+        def __exit__(self, *_):
+            pass
+
+    def check_capacity(db, shared_root):
+        assert (db, shared_root) == (session, tmp_path)
+        available = next(checks)
+        calls.append(("capacity", available))
+        return available
+
+    monkeypatch.setattr(main, "Event", Event)
+    monkeypatch.setattr(main, "get_worker_settings", lambda: settings)
+    monkeypatch.setattr(calculations, "worker_resources", lambda _: (None, Session))
+    monkeypatch.setattr(capacity, "check_capacity", check_capacity)
+    monkeypatch.setattr(
+        main, "_process_capture", lambda _, __, root: calls.append(("capture", root))
+    )
+    monkeypatch.setattr(main, "_reconcile_stock", lambda url: calls.append(("stock", url)))
+    monkeypatch.setattr(main, "_process_job", lambda _, root: calls.append(("job", root)))
+    monkeypatch.setattr(main, "close_worker_resources", lambda: calls.append(("close", None)))
+    main.work("sqlite://", interval=2, source_root=override)
+
+    assert calls == [
+        ("wait", 2),
+        ("capacity", False),
+        ("wait", 2),
+        ("capacity", True),
+        ("capture", override),
+        ("stock", "sqlite://"),
+        ("job", override),
+        ("wait", 2),
+        ("close", None),
+    ]
 
 
 @pytest.mark.parametrize(

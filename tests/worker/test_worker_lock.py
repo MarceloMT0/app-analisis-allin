@@ -62,6 +62,17 @@ def test_unlock_failure_discards_the_connection(pooled_guard):
     guard.invalidate.assert_called_once_with()
 
 
+def test_a_connection_lost_during_work_is_not_used_to_unlock(pooled_guard):
+    engine, guard = pooled_guard.engine, pooled_guard.guard
+    guard.scalar.return_value = True
+
+    with worker_lock(engine) as acquired:
+        assert acquired is True
+        guard.invalidated = True
+
+    guard.execute.assert_not_called()
+
+
 def test_sqlite_worker_needs_no_connection_for_the_lock():
     engine = MagicMock()
     engine.dialect.name = "sqlite"

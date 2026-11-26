@@ -1,6 +1,8 @@
 from dataclasses import replace
 from datetime import UTC, date, datetime
+from types import SimpleNamespace
 
+import pytest
 from allin_core.analysis import AnalysisMovement
 from allin_persistence import (
     Base,
@@ -10,12 +12,13 @@ from allin_persistence import (
     build_session_factory,
 )
 from allin_persistence.models import DerivedAnalysisSite
+from allin_worker import movement_publication
 from allin_worker.calculate_preventivos import _analysis_row
 from allin_worker.movement_publication import movement_block_signatures, publish_movements
 from sqlalchemy import create_engine, select
 
 
-def test_publish_movements_keeps_order_origin_and_site_attributions():
+def test_publish_movements_keeps_order_origin_and_site_attributions(monkeypatch):
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine)
     factory = build_session_factory(engine)
@@ -57,6 +60,15 @@ def test_publish_movements_keeps_order_origin_and_site_attributions():
             dict(other.site_slices[0], site="MANCHAY", quantity="2", source_rows=[{"row": 3}]),
         ),
     )
+    timings = []
+    insert = movement_publication.insert_movements_with_sites
+
+    def measured_insert(*args):
+        result = insert(*args)
+        timings.append(result[1:])
+        return result
+
+    monkeypatch.setattr(movement_publication, "insert_movements_with_sites", measured_insert)
 
     def state(run):
         return session.execute(
@@ -86,6 +98,7 @@ def test_publish_movements_keeps_order_origin_and_site_attributions():
         session.flush()
 
         def write(movements, signatures, *, previous=None, site_blocks=None):
+            first_block = len(timings)
             run = CalculationRun(
                 batch_id=batch.id,
                 calculation_type="preventive_status",
@@ -108,6 +121,8 @@ def test_publish_movements_keeps_order_origin_and_site_attributions():
             run.status = "published"
             run.published_at = datetime.now(UTC)
             session.flush()
+            assert metrics["insert_movement_ms"] == sum(row[0] for row in timings[first_block:])
+            assert metrics["insert_attribution_ms"] == sum(row[1] for row in timings[first_block:])
             return run, index, metrics
 
         assert movement_block_signatures([], {}, {}, _analysis_row) == {}
@@ -132,8 +147,90 @@ def test_publish_movements_keeps_order_origin_and_site_attributions():
         assert partial_index == full_index and metrics["attributions"] == 2
         assert {row.id for row in partial_rows}.isdisjoint(row.id for row in original_rows)
         assert state(original) == original_rows
-        if engine.dialect.name == "postgresql":
-            assert metrics["rows_copied"] == 1
-            assert site_blocks == {"analysis_origin": original.id, "padrones": {"A"}}
-        else:
-            assert metrics["rows_copied"] == 0 and site_blocks == {}
+        assert metrics["rows_copied"] == 0 and site_blocks == {}
+
+
+def test_movement_signatures_distinguish_missing_and_individual_frequency_rules():
+    movement = SimpleNamespace(padron="A", code="QA.N")
+
+    def signature(frequencies):
+        return movement_block_signatures([movement], {"A": "source"}, frequencies, _analysis_row)
+
+    assert signature({}) != signature({("A", "QA.N"): None})
+    assert signature({}) != signature({"QA.N": None})
+    assert signature({("A", "QA.N"): 0, "QA.N": 100}) == signature({("A", "QA.N"): 0})
+    assert signature({("A", "QA.N"): 0}) != signature({"QA.N": 100})
+
+
+@pytest.mark.parametrize("reuse", [True, False])
+def test_postgres_movement_publication_routes_ordered_blocks_and_site_metadata(monkeypatch, reuse):
+    run = SimpleNamespace(id="current", batch_id="batch")
+    first = SimpleNamespace(padron="A", code="FILTRO")
+    second = SimpleNamespace(padron="B", code="TANQUE")
+    third = SimpleNamespace(padron="A", code="ACEITE")
+    movements = [first, second, third]
+    signatures = {"A": "kept", "B": "changed"}
+    old_signatures = {"A": "kept" if reuse else "old", "B": "old"}
+    queries = []
+    site_blocks = {"unrelated": True}
+    session = SimpleNamespace(
+        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")),
+        add=queries.append,
+    )
+
+    def previous(origin_session, product, kind):
+        assert (origin_session, product, kind) == (session, "analysis", movement_publication.MARKER)
+        return "previous", old_signatures
+
+    def reserve(origin_session, count):
+        assert (origin_session, count) == (session, 3)
+        return [101, 102, 103]
+
+    def copy(origin_session, origin, target, assignments, index):
+        assert (origin_session, origin, target) == (session, "previous", run)
+        assert assignments == ([("A", 1, 101), ("A", 2, 103)] if reuse else [])
+        if assignments:
+            index["A"].add("BERLIN")
+        return len(assignments)
+
+    def insert(origin_session, target, changed, serialize, index):
+        assert (origin_session, target, serialize) == (session, run, _analysis_row)
+        assert changed == (
+            [(102, second)] if reuse else list(zip([101, 102, 103], movements, strict=True))
+        )
+        index["B"].add("MANCHAY")
+        return 2 * len(changed), 3.0, 4.0
+
+    ticks = iter((10.0, 10.25))
+    monkeypatch.setattr(movement_publication, "previous_preventive_marker", previous)
+    monkeypatch.setattr(movement_publication, "reserve_movement_ids", reserve)
+    monkeypatch.setattr(movement_publication, "copy_movement_blocks", copy)
+    monkeypatch.setattr(movement_publication, "copy_new_movements", insert)
+    monkeypatch.setattr(movement_publication, "perf_counter", lambda: next(ticks))
+
+    index, metrics = publish_movements(
+        session, run, movements, signatures, _analysis_row, 1, site_blocks=site_blocks
+    )
+
+    assert metrics == {
+        "rows": 3,
+        "vehicles_copied": int(reuse),
+        "rows_copied": 2 if reuse else 0,
+        "attributions": 4 if reuse else 6,
+        "copy_ms": 250 if reuse else 0,
+        "insert_movement_ms": 3,
+        "insert_attribution_ms": 4,
+    }
+    expected_blocks = {"unrelated": True}
+    expected_index = {"B": {"MANCHAY"}}
+    if reuse:
+        expected_blocks.update(analysis_origin="previous", padrones={"A"})
+        expected_index["A"] = {"BERLIN"}
+    assert site_blocks == expected_blocks
+    assert index == expected_index
+    (marker,) = queries
+    assert (marker.calculation_run_id, marker.kind, marker.payload) == (
+        run.id,
+        movement_publication.MARKER,
+        signatures,
+    )
