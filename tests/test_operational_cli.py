@@ -193,6 +193,43 @@ def test_office_candidate_resolves_default_https_port(
         assert capsys.readouterr().out == ""
 
 
+@pytest.mark.parametrize("missing", ["--root", "--package"])
+def test_office_candidate_requires_both_directories(load_cli, monkeypatch, tmp_path, missing):
+    command = load_cli("preflight_config")
+    other = "--package" if missing == "--root" else "--root"
+    monkeypatch.setattr(sys, "argv", ["preflight_config.py", other, str(tmp_path)])
+    with pytest.raises(SystemExit) as result:
+        command.main()
+    assert result.value.code == 2
+
+
+@pytest.mark.parametrize(("app_env", "auth_enabled"), [("office", False), ("standalone", True)])
+def test_office_candidate_checks_mode_and_authentication_independently(
+    load_cli, monkeypatch, tmp_path, app_env, auth_enabled
+):
+    command = load_cli("preflight_config")
+    package = tmp_path / "candidate"
+    module = package / "application/apps/api/src/allin_api/config.py"
+    module.parent.mkdir(parents=True)
+    module.write_text(
+        "class Settings:\n"
+        "    def __init__(self, _env_file):\n"
+        f"        self.app_env = {app_env!r}\n"
+        f"        self.allin_auth_enabled = {auth_enabled!r}\n"
+        "        self.allin_public_origin = 'https://office.test:8443'\n",
+        encoding="utf-8",
+    )
+    root = tmp_path / "office"
+    config = root / "shared/config"
+    config.mkdir(parents=True)
+    (config / "network.json").write_text('{"origin":"https://office.test:8443"}', encoding="utf-8")
+    monkeypatch.setattr(
+        sys, "argv", ["preflight_config.py", "--root", str(root), "--package", str(package)]
+    )
+    with pytest.raises(SystemExit, match="no es compatible"):
+        command.main()
+
+
 def test_generated_dashboard_covers_each_time_scope_and_has_unique_visuals(load_cli):
     cards = load_cli("generate_dashboard_cards").CARDS
     assert len({card["id"] for card in cards}) == len(cards)
@@ -631,6 +668,88 @@ def test_office_preparation_requires_maintenance_and_records_the_preserved_relea
     printed = json.loads(capsys.readouterr().out)
     assert printed["job_id"] == report["job_id"]
     assert "changes" not in printed
+
+
+@pytest.mark.parametrize("missing", ["root", "release", "version"])
+def test_office_preparation_requires_each_release_argument(
+    load_cli, monkeypatch, tmp_path, missing
+):
+    command = load_cli("prepare_version")
+    flags = {"root": str(tmp_path), "release": str(tmp_path), "version": "1.2.0"}
+    flags.pop(missing)
+    args = [part for option, value in flags.items() for part in (f"--{option}", value)]
+    monkeypatch.setattr(sys, "argv", ["prepare_version.py", *args])
+    with pytest.raises(SystemExit) as result:
+        command.main()
+    assert result.value.code == 2
+
+
+def test_office_preparation_checks_the_worker_lock_and_adapts_by_default(load_cli, db):
+    command = load_cli("prepare_version")
+    factory, _, _ = db
+    lock_checks = []
+
+    def locked(statement):
+        lock_checks.append(str(statement))
+        return False
+
+    session = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name="postgresql")))
+    session.scalar = locked
+    with pytest.raises(RuntimeError, match="Otro worker esta activo"):
+        command.prepare(session, None, "1.2.1")
+    assert lock_checks == ["SELECT pg_try_advisory_xact_lock(856710321)"]
+
+    def adapt(session, changes):
+        assert session.info["actor_id"] == command.SYSTEM_ACTOR
+        changes.append("Frecuencia verificada")
+        return {"business_configuration": "adapted"}
+
+    with factory.begin() as session:
+        first = command.prepare(session, adapt, "1.2.1")
+        repeated = command.prepare(session, None, "1.2.1")
+    assert first["status"] == "prepared" and repeated["status"] == "already_prepared"
+    assert first["business_configuration"] == "adapted"
+    assert first["changes"] == ["Frecuencia verificada"]
+    assert repeated["job_id"] == first["job_id"]
+
+
+def test_office_preparation_imports_the_release_adaptation_and_writes_utf8(
+    load_cli, monkeypatch, tmp_path, capsys, db
+):
+    command = load_cli("prepare_version")
+    factory, url, _ = db
+    root = tmp_path / "office"
+    release = root / "releases/1.2.2"
+    module = release / "application/scripts/adapt_component_frequencies.py"
+    module.parent.mkdir(parents=True)
+    module.write_text(
+        "def adapt(session, changes):\n"
+        "    changes.append('Revisión de frecuencia')\n"
+        "    return {'business_configuration': 'adapted'}\n",
+        encoding="utf-8",
+    )
+    (root / "shared/logs").mkdir(parents=True)
+    (root / "shared/maintenance.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "prepare_version.py",
+            "--root",
+            str(root),
+            "--release",
+            str(release),
+            "--version",
+            "1.2.2",
+        ],
+    )
+    monkeypatch.setattr(command, "get_settings", lambda: SimpleNamespace(database_url=url))
+    monkeypatch.setattr(command, "build_engine", lambda _: factory.kw["bind"])
+    command.main()
+    report = (root / "shared/logs/release-1.2.2-preparation.json").read_text(encoding="utf-8")
+    assert "Revisión de frecuencia" in report
+    assert json.loads(report)["changes"] == ["Revisión de frecuencia"]
+    assert json.loads(capsys.readouterr().out)["business_configuration"] == "adapted"
 
 
 def test_reuse_checker_rejects_missing_publication_and_releases_its_lock(
