@@ -248,6 +248,7 @@ export function InterventionAnnul({ record, onClose }: { record: RecordRow; onCl
       onClose();
     },
   });
+  const blocked = annul.isPending || (annul.error instanceof ApiError && annul.error.uncertain);
   return (
     <Modal
       open
@@ -261,7 +262,7 @@ export function InterventionAnnul({ record, onClose }: { record: RecordRow; onCl
         className="form"
         onSubmit={(event) => {
           event.preventDefault();
-          annul.mutate();
+          if (!blocked) annul.mutate();
         }}
       >
         <p>
@@ -287,10 +288,7 @@ export function InterventionAnnul({ record, onClose }: { record: RecordRow; onCl
           >
             Cancelar
           </button>
-          <button
-            className="button primary"
-            disabled={annul.isPending || (annul.error instanceof ApiError && annul.error.uncertain)}
-          >
+          <button className="button primary" disabled={blocked}>
             {annul.isPending ? 'Anulando…' : 'Anular y actualizar vencimiento'}
           </button>
         </div>

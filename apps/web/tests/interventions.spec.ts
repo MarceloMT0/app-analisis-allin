@@ -387,6 +387,38 @@ test('work annulment keeps the detail and reason on conflict, with version and n
   await expect(page).toHaveURL(/workOffset=25/);
 });
 
+test('work annulment declines a second submit after an uncertain result', async ({ page }) => {
+  await mockWorks(page);
+  const endpoint = '/ficha/intervenciones/' + workRecord.id + '/anular';
+  let annulments = 0;
+  await page.route('**' + endpoint, (route) => {
+    annulments++;
+    return route.fulfill({
+      status: 503,
+      json: { detail: 'Resultado incierto. Revisa el historial.' },
+    });
+  });
+
+  await page.goto('/app/mantenimiento/trabajos?work=' + workRecord.id);
+  await page.getByRole('button', { name: 'Anular trabajo', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Anular trabajo', exact: true });
+  await dialog.getByLabel('Motivo').fill('Registro duplicado');
+  const submit = dialog.getByRole('button', { name: 'Anular y actualizar vencimiento' });
+  await submit.click();
+  await expect(dialog.getByRole('alert')).toContainText('Resultado incierto');
+  await expect(submit).toBeDisabled();
+
+  const duplicate = page
+    .waitForRequest((request) => new URL(request.url()).pathname === endpoint, { timeout: 750 })
+    .then(
+      () => true,
+      () => false,
+    );
+  await dialog.locator('form').evaluate((form: HTMLFormElement) => form.requestSubmit());
+  expect(await duplicate).toBe(false);
+  expect(annulments).toBe(1);
+});
+
 test('creates a campaign and records different work on multiple buses without ERP writes', async ({
   page,
 }) => {
