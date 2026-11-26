@@ -690,6 +690,16 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   preparación de Sede invalida una vez los bloques de Análisis cuya firma
   incluye ese módulo.
 
+- **Integridad de bloques de Análisis.** Al reutilizar un bloque, el worker
+  verifica la huella del contenido descomprimido y reconstruye los padrones
+  cuyo bloque cambió. En SQLite, el reúso de 8.192 movimientos en 128 bloques
+  conservó una consulta, los bytes y un pico mediano de memoria Python de
+  13,42 MB. Las medianas de 51,10 y 51,05 ms quedaron dentro de la dispersión
+  de siete pares. El cambio del módulo invalida una vez las firmas de entradas.
+  En la muestra de tres padrones, la primera ejecución reconstruyó los tres
+  con las mismas huellas de contenido. La siguiente conservó dos y reconstruyó
+  el único padrón que cambió.
+
 - **Costo de casos en el Panel.** Se leen movimientos de los padrones que
   coinciden con el caso o filtro publicado. Antes se cargaban los movimientos
   de todo el origen. La prueba conserva el costo de la evidencia y de la OT
