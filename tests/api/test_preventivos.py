@@ -1081,6 +1081,28 @@ def test_component_catalog_correction_frequency_history_and_undo(session_factory
     assert changed_interval.json()["interval_km"] == 18000
     assert changed_interval.json()["imported_interval_km"] == 15000
     override_version = changed_interval.json()["override_version"]
+    sequence_path = "/preventivos/componentes/planes/secuencia/intervalo"
+    sequence_scope = {
+        "family": "FAMILIA A",
+        "current_maintenance": "MP4",
+        "next_maintenance": "MP1",
+        "reason": "Prueba de revisión de intervalo.",
+        "recalculate": False,
+    }
+    for value, status in (({"expected_version": None}, 409), ({"next_maintenance": "MP2"}, 404)):
+        rejected = asyncio.run(
+            _request(
+                "POST",
+                sequence_path,
+                json={
+                    **sequence_scope,
+                    "interval_km": 19000,
+                    "expected_version": override_version,
+                    **value,
+                },
+            )
+        )
+        assert rejected.status_code == status, rejected.text
     with session_factory() as session:
         stored_interval = session.scalar(select(PlanSequenceIntervalOverride))
         assert stored_interval is not None
@@ -1120,6 +1142,31 @@ def test_component_catalog_correction_frequency_history_and_undo(session_factory
     assert restored_interval.status_code == 200, restored_interval.text
     assert restored_interval.json()["interval_km"] == 15000
     assert restored_interval.json()["override_version"] is None
+    with session_factory() as session:
+        stored_interval = session.scalar(select(PlanSequenceIntervalOverride))
+        assert not stored_interval.is_active and stored_interval.version == override_version + 1
+
+    restore_again = asyncio.run(
+        _request(
+            "POST",
+            sequence_path + "/restaurar",
+            json={**sequence_scope, "expected_version": override_version + 1},
+        )
+    )
+    assert restore_again.status_code == 404, restore_again.text
+    replaced = {**sequence_scope, "interval_km": 19000}
+    stale = asyncio.run(
+        _request("POST", sequence_path, json={**replaced, "expected_version": override_version})
+    )
+    assert stale.status_code == 409, stale.text
+    reactivated = asyncio.run(
+        _request("POST", sequence_path, json={**replaced, "expected_version": None})
+    )
+    assert reactivated.status_code == 200, reactivated.text
+    assert reactivated.json()["override_version"] == override_version + 2
+    with session_factory() as session:
+        stored_interval = session.scalars(select(PlanSequenceIntervalOverride)).one()
+        assert stored_interval.is_active and stored_interval.interval_km == 19000
     assert family_body["special_maintenances"][0]["special_maintenance"] == "MP5"
     assert family_body["activities"][0]["component"] == "ACEITE MOTOR"
     assert family_body["activities"][0]["frequency_km"] == 60000
@@ -1177,7 +1224,7 @@ def test_component_catalog_correction_frequency_history_and_undo(session_factory
             )
             == 2
         )
-        assert session.scalar(select(func.count()).select_from(AuditEvent)) == 5
+        assert session.scalar(select(func.count()).select_from(AuditEvent)) == 6
         assert session.scalar(select(func.count()).select_from(RecalculationJob)) == 1
         from allin_persistence.performance_models import RecalculationTrigger
 
@@ -1199,7 +1246,7 @@ def test_component_catalog_correction_frequency_history_and_undo(session_factory
     with session_factory() as session:
         classification = session.get(ComponentClassificationOverride, classification_id)
         assert classification.is_active is False
-        assert session.scalar(select(func.count()).select_from(AuditEvent)) == 6
+        assert session.scalar(select(func.count()).select_from(AuditEvent)) == 7
         assert session.scalar(select(func.count()).select_from(RecalculationJob)) == 1
         assert session.scalar(select(func.count()).select_from(RecalculationTrigger)) == 4
 

@@ -129,7 +129,20 @@ def create_variant(name="ACEITE 15W40"):
 
 
 def test_workspace_reads_variant_keywords_only_for_suggestions(db):
-    factory, _, _ = db
+    factory, _, batch = db
+    with factory.begin() as session:
+        session.add(
+            ImportedSourceRow(
+                batch_id=batch,
+                source_alias="Maestro",
+                source_row_number=200,
+                payload={
+                    "Codigo Producto": "SIN-CLASIFICAR.N",
+                    "Descripcion ERP": "Aceite para prueba de sugerencias",
+                    "Activo en Ficha": "SI",
+                },
+            )
+        )
     variants = [create_variant(name)["id"] for name in ("ACEITE 15W40", "ACEITE 5W30")]
     statements = []
 
@@ -147,7 +160,7 @@ def test_workspace_reads_variant_keywords_only_for_suggestions(db):
         assert not statements
         response = request("GET", BASE + "/bandeja", params=SCOPE)
         assert response.status_code == 200, response.text
-        assert len(statements) <= 1
+        assert len(statements) == 1
     finally:
         event.remove(engine, "before_cursor_execute", track)
 
