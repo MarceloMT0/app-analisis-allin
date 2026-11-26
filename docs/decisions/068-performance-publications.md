@@ -722,6 +722,15 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
 - **Firma de conciliación ERP.** Tres lecturas dentro de una ejecución
   calculan la firma de reglas una vez y reutilizan el índice. El contraste
   parcial y completo conservó las cancelaciones y sus unidades en PostgreSQL.
+  Con 1.024 órdenes sintéticas en SQLite, el reúso conservó el resultado, dos
+  `SELECT` y un pico mediano de memoria Python de 3,34 MB. Una entrada con una
+  fila inexistente se recuperó con dos `SELECT` y un `UPDATE` del índice publicado.
+  Se reconstruyó esa orden y se conservaron las otras 1.023. Como el módulo
+  participa en la firma de reglas, el primer cálculo con el cambio vuelve a
+  conciliar las órdenes de la firma anterior.
+  Queda por medir la oportunidad de compartir la lectura y decodificación del
+  mismo artefacto cuando la consulta del último índice y la del guardado eligen
+  la misma firma. El guardado debe seguir recuperando índices dañados.
 
 - **Sugerencias de variantes.** En la prueba de Maestro y ERP se transfirió
   una fila de política en lugar de nueve y dos variantes en lugar de tres.
