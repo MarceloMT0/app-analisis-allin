@@ -326,11 +326,14 @@ La instalación desde cero, la reversión y la nueva instalación de las 42
 migraciones pasaron en PostgreSQL 17 temporal el 26 de noviembre. Alembic
 comprobó el esquema en ambas instalaciones.
 
-La suite de Python pasó las 1.105 pruebas. La ejecución web instrumentada
-pasó 486 pruebas en `57338f5`. Los cambios web posteriores se verifican en
-sus propios cortes para poder reunir cobertura solo de fuentes idénticas.
-En Oficina también se comprobó que la confirmación del reintento provoca
-una lectura nueva y que el error de transporte muestra el aviso de revisión.
+La suite de Python pasó 1.115 pruebas en el corte `0d66573`. La ejecución web instrumentada
+pasó 486 pruebas en `57338f5` y 511 en `75b1db2`. Los cambios web
+posteriores se verifican en sus propios cortes para reunir cobertura
+solo de fuentes idénticas. En Oficina, un rechazo con detalle vacío se
+confundía con una confirmación y volvía a solicitar el estado de carga.
+La corrección muestra el aviso de rechazo y reserva esa lectura para
+la confirmación. Las pruebas cubren detalle con texto, vacío, no textual,
+respuesta sin JSON y error de transporte.
 
 La cobertura consolidada de Crapper usa las sentencias de Istanbul. Las
 campañas de Mutator registran además posiciones de ramas y funciones en
@@ -345,26 +348,90 @@ señaló siete funciones auxiliares con cobertura aún sin confirmar en ese
 corte. Mutator inventarió 14.792 sitios, de los cuales 8.230 coinciden con
 líneas con ejecución registrada en el mapa de sentencias.
 Con la instrumentación exacta de Importaciones y el detalle de Programación,
-el corte `892bf8c` alcanzó cero funciones con CRAP de 10 o más. El valor más
-alto fue 9,7879.
+el corte `892bf8c` alcanzó cero funciones con CRAP de 10 o más. La medición de
+`1598282` volvió a pasar en las 3.943 funciones, con complejidad ciclomática
+inferior a 10 en todos los casos y CRAP máximo de 9,7879.
 
-Las selecciones de Mutator de Catálogo, Workspace y criterios de Alertas
-ejecutaron 587 variantes en 19 módulos. Se detectaron 558 y se justificaron
-29 equivalentes. Las de mantenimiento, importación y operaciones ejecutaron
-184 variantes, con 182 detecciones y dos equivalentes. La comparación
+Mutator inventarió 14.788 candidatos en `1598282`. Al reunir la cobertura de
+sentencias y las posiciones instrumentadas de la suite web, 10.691 candidatos
+coincidieron con una línea ejecutada y 4.097 quedaron sin coincidencia, incluidos
+860 de la web. Las expresiones repartidas en varias líneas pueden ejecutarse
+aunque el contador se registre en la línea de inicio de la sentencia. Las
+campañas de ejecución de variantes registran por separado qué cambios detectan
+las pruebas.
+
+La campaña completa de Catálogo, Workspace y criterios de Alertas
+ejecutó 1.240 variantes en 19 módulos. Detectó 1.177 y comprobó 63
+equivalencias para las entradas admitidas. En Análisis y Panel se detectaron las 136
+variantes de las 19 funciones originales. En los 27 archivos de ese grupo,
+incluidos los auxiliares, se ejecutaron 929 de 1.582 candidatos, con
+909 detecciones y 20 equivalencias. Otros 653 quedaron fuera de esa campaña.
+La tanda adicional de lectores cubrió por completo los 57 candidatos de
+`DataOutputs.tsx`. Las cuatro equivalencias de la tanda corresponden a campos
+que el contrato de publicaciones siempre incluye en una respuesta exitosa.
+
+En 13 funciones originales de Flota e interfaz se ejecutaron las 82
+variantes y se detectaron 81. La fila de criticidad siempre contiene el
+botón que enfoca antes de navegar. En ese contexto se comprobó la única
+equivalencia. Se cubrieron las 15 ubicaciones sin ejecución inicial con
+pruebas de roles, foco, pestañas, enlaces y datos pendientes.
+Las 11 funciones restantes de la misma tanda se verificaron con pruebas de
+transporte, adaptadores, estado de filtros, navegación y Oficina. El último
+recorrido detectó las 11 variantes pendientes de la sesión y del manejo del
+historial, incluido el regreso aprobado mientras se limpia un borrador.
+
+La primera suite web estándar pasó 516 de 517 casos. El caso restante de
+Alertas quedó bloqueado al descargar `main.tsx` por `ERR_NO_BUFFER_SPACE`,
+antes de montar la aplicación. El caso pasó seis repeticiones aisladas
+y el archivo completo pasó sus 11 pruebas. El corte `1598282` aprobó el
+build, el formato y las 524 pruebas estándar con un solo Chromium.
+
+Las 15 funciones originales de mantenimiento, importación y operaciones
+tenían 78 variantes en sus cuerpos actuales. Se detectaron 72 y se
+documentaron seis equivalencias. Cinco detecciones se identificaron por
+agotamiento del tiempo de espera de una prueba. El cuerpo actual de
+`ImportReport` no generó variantes.
+Las selecciones adicionales ejecutaron 184 variantes, con 182 detecciones
+y dos equivalentes. La comparación
 de equivalencia de esos dos casos se limita a valores que son `undefined`
 o arreglos, que son verdaderos incluso cuando están vacíos. El archivo
 `ExcelImportOperations.ts` se ejecutó completo con 31 variantes. Se
 detectaron 30 y se comprobó la equivalencia de la restante para
 objetos y valores sin dato.
 
-Se comprobó la diferencia de comportamiento de tres parecidos adicionales
-de Dryer. El historial del Catálogo traduce acciones de un plan, mientras
-la función de Campañas valida la pestaña de una ruta. El aviso de una
-operación del plan y el estado publicado del MP se leen de resultados
-diferentes. En la ficha de Flota la espera sin datos se muestra hasta tener
-un resultado, mientras Programación muestra la espera solo si la consulta
-está pendiente y puede seguir mostrando el historial tras reintentar.
+Una tanda de pruebas sin navegador ejecutó 942 variantes generadas por
+Mutator en 43 fuentes de la web. Usó 84 pruebas sin fixtures de Playwright,
+con sus aserciones originales, sobre una copia estable. Detectó 667 y
+registró 266 que sobrevivieron a esa selección. Nueve requieren
+clasificación adicional, siete por bloqueo del cálculo de geometría y
+dos porque la sustitución mezcla operadores de TypeScript con sintaxis inválida.
+Las cifras de las campañas pueden solaparse por archivo y variante.
+
+Las pruebas HTTP del Panel comprueban la inclusión de ambos límites de fecha,
+la identidad de familia y padrón en el ranking y los filtros admitidos por
+dominio. Se detectaron las 11 variantes dirigidas a esas decisiones. En el
+archivo de agregación de tarjetas se ejecutaron sus 51 variantes. Se
+detectaron 49 y los dos valores por defecto restantes eran equivalentes
+porque el código lee otros elementos de esas tuplas.
+
+Las pruebas HTTP de Publicaciones detectaron sus 15 variantes, incluidos
+el estado de importación, el recálculo independiente y la fuente congelada
+de otro lote. El worker probó las 48 variantes de `worker_lock`, `main`,
+`movement_publication` y `phase_blocks`. Detectó 46 y comprobó las otras dos
+por la cardinalidad de los identificadores reservados y de los pares de
+bloques. Las 20 pruebas cubrieron también la espera durante el mantenimiento,
+las conexiones invalidadas y la reconstrucción selectiva del bloque afectado.
+
+Dryer señaló once pares en `1598282`. Siete corresponden a las migraciones
+históricas descritas más abajo. Los otros cuatro coinciden en forma y operan
+con reglas independientes. El historial de Catálogo traduce acciones de un
+plan y Campañas valida la pestaña de una ruta. Compatibilidad comprueba la
+versión de la edición y las condiciones de la variante en funciones separadas.
+El aviso de una operación del plan y el estado publicado del MP proceden de
+resultados diferentes. La Ficha de Flota espera hasta obtener datos y
+Programación conserva el historial previo cuando falla la lectura. Salidas y
+Repeticiones comparten el grupo de enlaces de sus detalles desde `e611eca`,
+verificado con 20 recorridos y 18 variantes detectadas.
 
 El recorrido web instrumentado de `5bc39af` aprobó 379 pruebas.
 Tres aserciones fallaron porque Vite inició y canceló una primera
@@ -430,6 +497,15 @@ También se probó el recorrido completo en una base temporal vacía de
 PostgreSQL 17. Alembic aplicó las 42 migraciones, revirtió las 42 y volvió
 a aplicarlas. Tras cada instalación comprobó que el esquema coincidía con
 los modelos de la aplicación. Todo el ensayo se hizo sobre esa base temporal.
+
+La verificación de Mutator ejecutó 657 variantes de las migraciones y de su
+configuración de Alembic. Detectó 622 mediante el esquema resultante, el
+rechazo de un caso con datos sintéticos o el SQL generado sin conexión.
+Se comprobaron 35 equivalencias. En 33, la clave primaria impone que la
+columna sea obligatoria. Las otras dos generaban el mismo SQL al cambiar
+el valor de referencia de nulabilidad en una conversión entre JSON y JSONB.
+El caso con datos sintéticos confirmó que la segunda migración rechaza una
+actualización antes de retirar alertas existentes.
 
 | Revisiones de Alembic | Similitud | Qué hace cada revisión |
 | --- | ---: | --- |
