@@ -1,16 +1,21 @@
 import gzip
+import json
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from pathlib import Path
 
+import pytest
 from allin_core import normalize_identifier, parse_decimal
 from allin_imports.excel_tables import ExcelTableRow
 from allin_imports.manifest import sha256_file
 from allin_imports.prepared_rows import (
     index_path,
+    metadata,
     prepare_rows,
     prepared_path,
     read_source_index,
     reviewed_rows,
+    temporary_path,
 )
 from allin_imports.source_specs import PREVENTIVOS_SOURCE_SPECS
 from openpyxl import Workbook
@@ -72,6 +77,16 @@ def _write_undecodable_gzip(path):
     return sha256_file(path)
 
 
+def _write_workbook(folder, spec, columns, values):
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(columns)
+    sheet.append(values)
+    sheet.add_table(Table(displayName=spec.table_name, ref=sheet.dimensions))
+    workbook.save(folder / spec.file_name)
+    workbook.close()
+
+
 def test_prepared_index_ignores_an_undecodable_file(tmp_path):
     spec = next(spec for spec in PREVENTIVOS_SOURCE_SPECS if spec.alias == "Salidas")
     digest = _write_undecodable_gzip(index_path(tmp_path, spec))
@@ -81,14 +96,8 @@ def test_prepared_index_ignores_an_undecodable_file(tmp_path):
 def test_undecodable_prepared_rows_are_read_again_from_the_workbook(tmp_path):
     spec = next(spec for spec in PREVENTIVOS_SOURCE_SPECS if spec.alias == "Maestro")
     digest = _write_undecodable_gzip(prepared_path(tmp_path, spec))
-    workbook = Workbook()
-    sheet = workbook.active
     columns = ("Codigo Producto", "Cantidad Minima Cambio")
-    sheet.append(columns)
-    sheet.append(["A.N", 1])
-    sheet.add_table(Table(displayName=spec.table_name, ref="A1:B2"))
-    workbook.save(tmp_path / spec.file_name)
-    workbook.close()
+    _write_workbook(tmp_path, spec, columns, ("A.N", 1))
 
     with reviewed_rows(tmp_path, spec, "origin", digest) as reviewed:
         headings, rows = reviewed
@@ -96,3 +105,43 @@ def test_undecodable_prepared_rows_are_read_again_from_the_workbook(tmp_path):
         assert list(rows) == [
             ExcelTableRow(2, {"Codigo Producto": "A.N", "Cantidad Minima Cambio": 1})
         ]
+
+
+def test_prepared_review_uses_the_workbook_when_its_cached_files_are_links(tmp_path, monkeypatch):
+    spec = next(spec for spec in PREVENTIVOS_SOURCE_SPECS if spec.alias == "Salidas")
+    columns = ("Codigo Producto",)
+    _write_workbook(tmp_path, spec, columns, ("A.N",))
+    hashes = {}
+    cached = ExcelTableRow(2, {"Codigo Producto": "cached"})
+    with prepare_rows(tmp_path, spec, "origin", hashes, columns, [cached]) as rows:
+        assert list(rows) == [cached]
+
+    cached_files = {prepared_path(tmp_path, spec), index_path(tmp_path, spec)}
+    real_symlink = Path.is_symlink
+    monkeypatch.setattr(Path, "is_symlink", lambda path: path in cached_files or real_symlink(path))
+    assert read_source_index(tmp_path, spec, "origin", hashes[spec.alias]["index"]) == {}
+    with reviewed_rows(tmp_path, spec, "origin", hashes[spec.alias]) as reviewed:
+        headings, rows = reviewed
+        assert tuple(headings) == columns
+        assert list(rows) == [ExcelTableRow(2, {"Codigo Producto": "A.N"})]
+
+
+def test_temporary_review_path_remains_reserved_until_the_writer_releases_it(tmp_path):
+    with temporary_path(tmp_path) as path:
+        assert path.is_file()
+        path.write_text("review", encoding="utf-8")
+        assert path.read_text(encoding="utf-8") == "review"
+    assert not path.exists()
+
+
+def test_reviewed_rows_reject_a_prepared_record_with_a_missing_cell(tmp_path):
+    spec = next(spec for spec in PREVENTIVOS_SOURCE_SPECS if spec.alias == "Maestro")
+    path = prepared_path(tmp_path, spec)
+    columns = ["Codigo Producto", "Cantidad Minima Cambio"]
+    with gzip.open(path, "wt", encoding="utf-8") as stream:
+        stream.write(json.dumps([metadata(spec, "origin"), columns]) + "\n")
+        stream.write(json.dumps([2, ["A.N"]]) + "\n")
+    with reviewed_rows(tmp_path, spec, "origin", sha256_file(path)) as reviewed:
+        assert tuple(reviewed[0]) == tuple(columns)
+        with pytest.raises(ValueError, match="zip"):
+            list(reviewed[1])
