@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
 
@@ -245,7 +246,14 @@ def test_review_reuses_only_the_latest_completed_report_for_the_same_base_and_re
         assert excel_imports._previous_review(session, base) == {}
 
 
-def test_review_compares_only_the_previous_batch_dates_for_the_same_source(db):
+@pytest.mark.parametrize(
+    ("text_day", "previous_sales"),
+    [("2026-09-03", "2026-09-04"), ("2026-09-05", "2026-09-05")],
+    ids=["latest-serial", "latest-timestamp"],
+)
+def test_review_compares_only_the_previous_batch_dates_for_the_same_source(
+    db, text_day, previous_sales
+):
     factory, _, batch = db
     now = datetime.now(UTC)
     with factory.begin() as session:
@@ -274,7 +282,7 @@ def test_review_compares_only_the_previous_batch_dates_for_the_same_source(db):
                 )
             )
         for row, scope, alias, day in (
-            (101, batch, "Salidas", "2026-09-03T04:00:00"),
+            (101, batch, "Salidas", text_day + "T04:00:00"),
             (102, batch, "Flota", "2026-09-07"),
             (103, foreign.id, "Salidas", "2026-09-08"),
             (104, batch, "Salidas", to_excel(date(2026, 9, 4)) + 0.5),
@@ -299,10 +307,10 @@ def test_review_compares_only_the_previous_batch_dates_for_the_same_source(db):
         excel_imports._compare_source_dates(session, base, report)
         assert [table["previous_last_valid_date"] for table in report["tables"]] == [
             "2026-09-02",
-            "2026-09-04",
+            previous_sales,
             None,
         ]
-        assert report["warnings"] == ["Salidas: la ultima fecha retrocede desde 2026-09-04."]
+        assert report["warnings"] == [f"Salidas: la ultima fecha retrocede desde {previous_sales}."]
         no_valid_rows = {"tables": [{"source": "Salidas", "last_valid_date": None}], "warnings": []}
         excel_imports._compare_source_dates(session, base, no_valid_rows)
         assert no_valid_rows["warnings"] == []
@@ -356,8 +364,106 @@ def test_review_reads_the_compatible_published_sales_dates_without_raw_rows(db):
         assert len(statements) == 1 and "import_odometer_readings" in statements[0]
 
 
+def test_review_reuses_valid_unchanged_tables_and_only_parallelizes_a_changed_daily_pair(
+    tmp_path, monkeypatch
+):
+    import shutil
+    from concurrent.futures import ThreadPoolExecutor
+
+    from allin_imports import upload
+    from openpyxl import load_workbook
+
+    previous, current = (tmp_path / name for name in ("previous", "current"))
+    previous.mkdir()
+    current.mkdir()
+    _sources(previous)
+    for path in previous.glob("*.xlsx"):
+        shutil.copyfile(path, current / path.name)
+    original = build_batch_manifest(previous)
+    inspected = upload.inspect_sources(previous, {})
+    previous_report = {
+        **inspected,
+        "tables": [
+            {**row, "invalid_rows": 1} if row["source"] == "Flota" else row
+            for row in inspected["tables"]
+        ],
+    }
+    calls = []
+
+    class ReviewThreads(ThreadPoolExecutor):
+        def __init__(self, max_workers, *, mp_context):
+            super().__init__(max_workers=max_workers)
+
+    def inspect(*args, **kwargs):
+        calls.append((kwargs["parallel_daily"], set(kwargs["reused_tables"])))
+        return upload.inspect_sources(*args, **kwargs)
+
+    monkeypatch.setattr(excel_imports, "inspect_sources", inspect)
+    monkeypatch.setattr(upload, "ProcessPoolExecutor", ReviewThreads)
+    sales = "BD_SalidasERP.xlsx"
+    _km(current / KM, [(date(2026, 9, 2), "500", 1100)])
+    first = excel_imports._inspect_review(
+        current, [KM, sales], build_batch_manifest(current), original, {}, previous_report
+    )
+    assert calls[0][0] is False
+    assert {"Salidas"} <= calls[0][1]
+    assert {"Kilometraje", "Flota"}.isdisjoint(calls[0][1])
+    assert "Kilometraje" in first["_prepared_rows"] and "Salidas" not in first["_prepared_rows"]
+
+    book = load_workbook(current / sales)
+    quantity = next(cell.column for cell in book.active[1] if cell.value == "Cantidad")
+    book.active.cell(2, quantity).value = 5
+    book.save(current / sales)
+    book.close()
+    manifest = build_batch_manifest(current)
+    second = excel_imports._inspect_review(
+        current, [KM, sales], manifest, original, {}, previous_report
+    )
+    assert calls[1][0] is True
+    assert {"Kilometraje", "Salidas", "Flota"}.isdisjoint(calls[1][1])
+    assert {"Kilometraje", "Salidas"} <= second["_prepared_rows"].keys()
+    excel_imports._inspect_review(
+        current, [KM, sales, "BD_Flota_Allin.xlsx"], manifest, original, {}, previous_report
+    )
+    assert calls[2][0] is False
+
+
+def test_excel_worker_polls_one_job_with_skip_locked_and_respects_advisory_lock(
+    db, tmp_path, monkeypatch
+):
+    from sqlalchemy import event
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.orm import Session
+
+    factory, _, _ = db
+    engine = factory.kw["bind"]
+    monkeypatch.setattr(excel_imports, "worker_resources", lambda _: (engine, factory))
+    statements = []
+
+    def observe(state):
+        statements.append(
+            " ".join(str(state.statement.compile(dialect=postgresql.dialect())).split())
+        )
+
+    @contextmanager
+    def busy(_engine):
+        yield False
+
+    event.listen(Session, "do_orm_execute", observe)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(excel_imports, "worker_lock", busy)
+            assert excel_imports.process_next_excel_import("sqlite://", tmp_path) is False
+        assert statements == []
+        assert excel_imports.process_next_excel_import("sqlite://", tmp_path) is False
+    finally:
+        event.remove(Session, "do_orm_execute", observe)
+    claims = [statement for statement in statements if statement.startswith("SELECT ")]
+    assert len(claims) == 1 and "FOR UPDATE SKIP LOCKED" in claims[0]
+
+
 @pytest.mark.parametrize("warning", [False, True])
-def test_office_pair_reuses_review_and_publication_after_restart(env, warning):
+def test_office_pair_reuses_review_and_publication_after_restart(env, monkeypatch, warning):
     import json
     from datetime import timedelta
     from zoneinfo import ZoneInfo
@@ -415,6 +521,17 @@ def test_office_pair_reuses_review_and_publication_after_restart(env, warning):
     if warning:
         assert _latest(factory) == original_id
         return
+    calculate = excel_imports.calculate_preventivos
+
+    def verify_loaded_captures(database_url, batch_id):
+        with factory() as session:
+            captures = session.scalars(select(SourceCapture)).all()
+            assert {capture.source for capture in captures} == {"kilometraje", "salidas"}
+            assert {capture.status for capture in captures} == {"loaded"}
+            assert all(capture.loaded_at is not None for capture in captures)
+        return calculate(database_url, batch_id)
+
+    monkeypatch.setattr(excel_imports, "calculate_preventivos", verify_loaded_captures)
     assert excel_imports.process_next_excel_import(url, root)
     process_office_ingestion(url, shared, root)
     assert _latest(factory) != original_id
@@ -692,8 +809,13 @@ def test_parallel_review_matches_sequential_and_recovers_after_failure(tmp_path,
     assert not list(parallel.glob(".review-*"))
 
 
-def test_partial_upload_preview_atomic_publication_and_operations_preserved(env, monkeypatch):
+def test_partial_upload_preview_atomic_publication_and_operations_preserved(
+    env, monkeypatch, caplog
+):
     root, url, factory, old_id, _ = env
+    clock = iter((1.0, 1.125, 2.0, 2.250))
+    monkeypatch.setattr(excel_imports, "perf_counter", lambda: next(clock))
+    caplog.set_level("INFO", logger="allin.worker.performance")
     before_hash = hashlib.sha256((root / "initial" / KM).read_bytes()).hexdigest()
     job_id = _upload(env, [(date(2026, 9, 1), "500", 1000), (date(2026, 9, 2), "500", 1100)])
     assert excel_imports.process_next_excel_import(url, root)
@@ -701,6 +823,7 @@ def test_partial_upload_preview_atomic_publication_and_operations_preserved(env,
     assert job["status"] == "ready", job
     km = next(table for table in job["report"]["tables"] if table["source"] == "Kilometraje")
     assert km["last_valid_date"] == "2026-09-02"
+    assert km["previous_row_count"] == 21
     assert len([file for file in job["report"]["files"] if file["origin"] == "previous"]) == 6
     assert (
         request("POST", f"/{job_id}/confirmar", json={"complete_sources": False}).status_code == 422
@@ -729,6 +852,8 @@ def test_partial_upload_preview_atomic_publication_and_operations_preserved(env,
             2026, 9, 2
         )
     assert hashlib.sha256((root / "initial" / KM).read_bytes()).hexdigest() == before_hash
+    assert "stage=review ms=125.00 status=ready" in caplog.text
+    assert "stage=import ms=250.00" in caplog.text
     assert not excel_imports.process_next_excel_import(url, root)
 
 
@@ -824,6 +949,45 @@ def test_crash_after_publication_recovers_without_duplicate_import(env, monkeypa
     with factory() as session:
         assert session.scalar(select(func.count()).select_from(ImportBatch)) == 2
         assert session.scalar(select(func.count()).select_from(CalculationRun)) == 2
+
+
+def test_excel_restart_resumes_only_the_interrupted_job_and_its_batch(env):
+    root, url, factory, _, _ = env
+    job_id = UUID(_upload(env, [(date(2026, 9, 2), "500", 1100)]))
+    with factory.begin() as session:
+        job = session.get(ExcelImportJob, job_id)
+        job.status = "validating"
+        other = ExcelImportJob(
+            status="cancelled", requested_by=job.requested_by, selected_files=[KM]
+        )
+        session.add(other)
+        session.flush()
+        unrelated_id = other.id
+    assert excel_imports.process_next_excel_import(url, root) is True
+    assert request("GET", f"/{job_id}").json()["status"] == "ready"
+    _approve(job_id)
+    folder = job_directory(root, job_id)
+    manifest = build_batch_manifest(folder)
+    with factory.begin() as session:
+        session.get(ExcelImportJob, job_id).status = "importing"
+        batch = ImportBatch(
+            batch_key=folder.name,
+            status="importing",
+            source_created_at=manifest.created_at,
+            source_path=str(folder),
+            manifest=manifest.model_dump(mode="json"),
+        )
+        session.add(batch)
+        session.flush()
+        interrupted_id = batch.id
+    assert excel_imports.process_next_excel_import(url, root) is True
+    job = request("GET", f"/{job_id}").json()
+    assert job["status"] == "completed", job["error_message"]
+    assert job["result_batch_id"] == str(interrupted_id)
+    assert _latest(factory) == interrupted_id
+    with factory() as session:
+        assert session.get(ExcelImportJob, unrelated_id).status == "cancelled"
+        assert session.scalar(select(func.count()).select_from(ImportBatch)) == 2
 
 
 def test_old_date_requires_acknowledgement_and_changed_base_blocks(env):
