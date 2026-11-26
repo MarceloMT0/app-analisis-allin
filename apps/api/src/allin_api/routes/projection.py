@@ -110,7 +110,9 @@ def projection_summary(session: DatabaseSession, calculation_id: UUID | None = N
             "demand_count": len(data["demand"]),
             "known_cost": sum(v["known_cost"] for v in data["demand"]),
             "missing_price_events": sum(v["missing_price_events"] for v in data["demand"]),
-            "unresolved_code_events": sum(v["unresolved_code_events"] for v in data["demand"]),
+            "unresolved_code_events": sum(
+                v.get("unresolved_code_events", 0) for v in data["demand"]
+            ),
             "unresolved_count": len(data.get("unresolved", [])),
         }
     return {**summary, **metadata}
