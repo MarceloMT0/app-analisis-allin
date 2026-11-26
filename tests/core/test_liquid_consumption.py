@@ -1,16 +1,26 @@
 from datetime import date, timedelta
+from types import SimpleNamespace
 
 import pytest
 from allin_core.liquid_consumption import (
     DailyDistance,
+    DailyDistanceIndex,
     DailyQuantity,
     LiquidVehicle,
+    distance_windows,
+    evaluate_distance_windows,
     evaluate_period,
     evaluate_recent_outputs,
+    gallon_totals,
+    gallons,
     month_periods,
     period_start,
+    prepare_facts,
     rank_recent_activity,
+    rank_recent_outputs,
 )
+from allin_core.maintenance_package import PlanSourceRow
+from allin_core.repeated_outputs import OutputQuotaPolicy
 
 END = date(2026, 10, 28)
 START = date(2026, 10, 22)
@@ -87,14 +97,10 @@ def test_zero_outputs_and_self_exclusion():
 
 @pytest.mark.parametrize("unit", ["L", "LTR", "lt", "Lts.", " litros ", "LITRO", "LITRE", "ℓ"])
 def test_liter_aliases_are_converted_to_us_gallons(unit):
-    from allin_core.liquid_consumption import gallons
-
     assert gallons("3.785411784", unit) == pytest.approx(1)
 
 
 def test_unrecognized_units_are_never_assumed_to_be_volume():
-    from allin_core.liquid_consumption import gallons
-
     assert gallons(4, "UN") is None
     assert gallons(4, "") is None
     assert gallons(4, "ML") is None
@@ -102,8 +108,6 @@ def test_unrecognized_units_are_never_assumed_to_be_volume():
 
 
 def test_mixed_units_share_one_distance_and_keep_unknown_volume_for_review():
-    from allin_core.liquid_consumption import gallon_totals
-
     vehicles = [{"padron": "1", "units": ["GLN", "LTR"]}, {"padron": "2", "units": ["UN"]}]
     totals = gallon_totals(
         vehicles,
@@ -224,10 +228,7 @@ def test_multiple_distance_rows_preserve_existing_additive_semantics():
 
 def test_worker_preparation_includes_buses_without_outputs_and_keeps_net_refills():
     from allin_core.component_progress import build_component_context
-    from allin_core.liquid_consumption import prepare_facts
-    from allin_core.maintenance_package import PlanSourceRow
     from allin_core.preventive_status import OdometerReading
-    from allin_core.repeated_outputs import OutputQuotaPolicy
 
     fleet = {p: [p, "", "OPERATIVO", "A"] for p in ("1", "2", "3")}
     fleet["4"] = ["4", "", "OPERATIVO", "B"]
@@ -298,12 +299,6 @@ def test_worker_preparation_includes_buses_without_outputs_and_keeps_net_refills
     [(["GLN", "galón", "LTR"], "GLN"), (["GLN", "LTR"], ""), (["LT"], "LTR"), ([], "")],
 )
 def test_missing_liquid_units_use_the_unique_volume_mode(observed_units, expected):
-    from types import SimpleNamespace
-
-    from allin_core.liquid_consumption import prepare_facts
-    from allin_core.maintenance_package import PlanSourceRow
-    from allin_core.repeated_outputs import OutputQuotaPolicy
-
     units = [*observed_units, " ", "BAL", ""]
     context = SimpleNamespace(
         km={},
@@ -355,8 +350,6 @@ def test_missing_liquid_units_use_the_unique_volume_mode(observed_units, expecte
 
 
 def test_distance_window_boundary_and_average_instead_of_median():
-    from allin_core.liquid_consumption import distance_windows, evaluate_distance_windows
-
     vehicles = [
         {"padron": str(i), "family": "A", "minimum_peers": 10, "units": ["GLN"]} for i in range(4)
     ]
@@ -394,8 +387,6 @@ def test_distance_window_boundary_and_average_instead_of_median():
 
 
 def test_short_missing_and_invalid_distance_windows():
-    from allin_core.liquid_consumption import distance_windows, evaluate_distance_windows
-
     vehicles = [{"padron": "1", "family": "A", "minimum_peers": 1, "units": ["GLN"]}]
     short = [{"padron": "1", "day": END, "distance_km": 700, "invalid_count": 0}]
     windows = distance_windows(vehicles, short, END, START)
@@ -425,8 +416,6 @@ def test_short_missing_and_invalid_distance_windows():
 
 
 def test_compact_distance_index_preserves_windows_across_older_and_newer_cuts():
-    from allin_core.liquid_consumption import DailyDistanceIndex, distance_windows
-
     rows = [
         {
             "padron": "1",
@@ -455,3 +444,289 @@ def test_compact_distance_index_preserves_windows_across_older_and_newer_cuts():
     assert index.storage_bytes == len(rows) * 16
     with pytest.raises(ValueError, match="overlap"):
         index.extend([(END, 1, 0)])
+
+
+def test_gallon_totals_keep_confirmed_subtotal_and_mark_unverified_conversion():
+    vehicles = [dict(padron="1", units=["GLN"]), dict(padron="2", units=["BAL"])]
+    totals = gallon_totals(
+        vehicles,
+        {"1": {"distance_km": 700}},
+        [("1", "GLN", 99, 1), ("3", "LTR", "3.785411784", 0)],
+        {"1": [("GLN", 3), ("LTR", "3.785411784"), ("BAL", 100)]},
+    )
+
+    assert totals == {
+        "1": {"quantity": 4, "quantity_incomplete": 1, "distance_km": 700},
+        "2": {"quantity": 0, "quantity_incomplete": 1},
+        "3": {"quantity": 1, "quantity_incomplete": 0},
+    }
+
+
+def test_recent_comparison_uses_the_selected_bus_and_keeps_a_known_unit_issue_unknown():
+    vehicles = [
+        dict(padron="first", family="B", minimum_peers=4, units=["GLN"]),
+        dict(padron="target", family="A", minimum_peers=0, units=["GLN"]),
+    ]
+    outputs = [("target", START, "GLN", 3, "Cantidad incierta"), ("target", END, "GLN", 0.25, "")]
+    result = evaluate_recent_outputs(vehicles, "target", outputs, {START: None}, START, END)
+
+    assert result["family"] == "A"
+    assert result["items"][0]["quantity"] is None
+    assert result["items"][1]["quantity"] == 0
+    assert result["items"][-1]["quantity"] == 0.25
+    assert result["total"]["quantity"] is result["total"]["distance_km"] is None
+    assert result["total"]["fleet_quantity"] == {
+        "value": 0,
+        "sample_count": 1,
+        "minimum_samples": 1,
+    }
+
+
+def test_recent_family_mean_requires_four_comparable_buses_from_the_same_family():
+    vehicles = [dict(padron="external", family="B", minimum_peers=1, units=["GLN"])] + [
+        dict(padron=padron, family="A", minimum_peers=1, units=["GLN"])
+        for padron in ("target", "peer-1", "peer-2", "peer-3")
+    ]
+    outputs = [("target", START, "GLN", 2, ""), ("target", END, "GLN", 2, "Cantidad incierta")]
+    outputs += [
+        (padron, day, "GLN", quantity, "")
+        for padron, quantity in (("external", 100), ("peer-1", 4), ("peer-2", 8), ("peer-3", 12))
+        for day in (START, END)
+    ]
+    result = evaluate_recent_outputs(vehicles, "target", outputs, {}, START, END)
+
+    assert result["items"][0]["family_quantity"] == {
+        "value": 8,
+        "sample_count": 3,
+        "minimum_samples": 3,
+    }
+    assert result["items"][0]["fleet_quantity"]["value"] == 31
+    assert result["items"][-1]["family_quantity"] == {
+        "value": None,
+        "sample_count": 3,
+        "minimum_samples": 4,
+    }
+
+
+def test_recent_ranking_puts_fractional_confirmed_volume_before_zero_and_unknown_last():
+    vehicles = [dict(padron=p, family="A", units=["GLN"]) for p in ("known", "zero", "unknown")]
+    outputs = [("known", START, "GLN", 0.25, ""), ("unknown", START, "BAL", 9, "")]
+
+    assert [
+        (row["padron"], row["quantity"], row["rank"])
+        for row in rank_recent_outputs(vehicles, outputs)
+    ] == [
+        ("known", 0.25, 1),
+        ("zero", 0, 2),
+        ("unknown", None, None),
+    ]
+
+
+@pytest.mark.parametrize("days", [1, 365])
+def test_liquid_evaluation_includes_both_volume_boundaries_of_allowed_periods(days):
+    start = END - timedelta(days=days - 1)
+    quantities = [
+        DailyQuantity("1", start - timedelta(days=1), "GLN", 5),
+        DailyQuantity("1", start, "GLN", 0.25),
+        DailyQuantity("1", END, "GLN", 0.5),
+        DailyQuantity("1", END + timedelta(days=1), "GLN", 5),
+    ]
+    [row] = evaluate_period(
+        [LiquidVehicle("1", "A", 0)],
+        [DailyDistance("1", END, 0.5)],
+        quantities,
+        start=start,
+        end=END,
+        coverage_start=start,
+        coverage_end=END,
+        unit="GLN",
+    )
+
+    assert (row["quantity"], row["rate_per_15000_km"], row["issues"]) == (0.75, 22500, [])
+    assert row["minimum_peers"] == 1
+    assert row["fleet_rate"] == {"value": None, "sample_count": 0, "minimum_samples": 1}
+
+
+@pytest.mark.parametrize("days", [0, 366])
+def test_liquid_evaluation_rejects_empty_or_oversized_periods(days):
+    with pytest.raises(ValueError, match="entre 1 y 365"):
+        evaluate_period(
+            [],
+            [],
+            [],
+            start=END - timedelta(days=days - 1),
+            end=END,
+            coverage_start=START,
+            coverage_end=END,
+            unit="GLN",
+        )
+
+
+@pytest.mark.parametrize("invalid_km", [-1, float("nan")])
+def test_period_with_one_invalid_distance_is_not_comparable_even_with_positive_travel(invalid_km):
+    [row] = evaluate(
+        [LiquidVehicle("1", "A")],
+        [DailyDistance("1", START, 100), DailyDistance("1", END, invalid_km)],
+        [DailyQuantity("1", END, "GLN", 1)],
+    )
+
+    assert row["distance_km"] > 0
+    assert row["issues"] == ["Kilometraje inválido"]
+    assert row["rate_per_15000_km"] is None
+
+
+@pytest.mark.parametrize(
+    ("quantity", "issue", "issues"),
+    [
+        (0, "", []),
+        (0.125, "Incierto", ["Incierto"]),
+        (-1, "", ["Cantidad inválida"]),
+        (float("nan"), "", ["Cantidad inválida"]),
+    ],
+)
+def test_period_keeps_confirmed_subtotal_when_an_output_is_invalid_or_uncertain(
+    quantity, issue, issues
+):
+    [row] = evaluate(
+        [LiquidVehicle("1", "A")],
+        [DailyDistance("1", START, 15000)],
+        [DailyQuantity("1", START, "GLN", 0.25), DailyQuantity("1", END, "GLN", quantity, issue)],
+    )
+
+    assert row["quantity"] == 0.25 and row["issues"] == issues
+    assert row["rate_per_15000_km"] == (None if issues else 0.25)
+
+
+def test_period_ranks_equal_fractional_rates_by_volume_before_padron():
+    vehicles = [LiquidVehicle(p, "A", 1) for p in ("A", "B", "Z")]
+    rows = evaluate(
+        vehicles,
+        [DailyDistance(p, END, km) for p, km in (("A", 3000), ("B", 6000), ("Z", 5000))],
+        [DailyQuantity("A", END, "GLN", 0.1), DailyQuantity("B", END, "GLN", 0.2)],
+    )
+
+    assert [(row["padron"], row["rate_per_15000_km"], row["rank"]) for row in rows] == [
+        ("B", 0.5, 1),
+        ("A", 0.5, 2),
+        ("Z", 0, 3),
+    ]
+    assert rows[0]["family_difference_percent"] == 100
+
+
+def test_window_tracks_latest_movement_or_issue_at_the_first_day_of_month():
+    first = END.replace(day=1)
+    previous = first - timedelta(days=1)
+    oldest = previous - timedelta(days=1)
+    records = [
+        ("recent", first, 0.25, 0),
+        ("recent", previous, -1, 0),
+        ("recent", oldest, 15000, 0),
+        ("invalid", first, float("nan"), 0),
+        ("invalid", previous, 15000, 0),
+        ("prior", previous, 15000, 0),
+        ("zero", first, 0, 0),
+    ]
+    vehicles = [
+        dict(padron=p, family="A", minimum_peers=0, units=["GLN"])
+        for p in ("recent", "invalid", "prior", "zero")
+    ]
+    distances = [
+        dict(padron=p, day=day, distance_km=km, invalid_count=bad) for p, day, km, bad in records
+    ]
+    windows = distance_windows(vehicles, distances, END, oldest)
+
+    assert [windows[p]["no_distance_in_month"] for p in ("recent", "invalid", "prior", "zero")] == [
+        False,
+        False,
+        True,
+        True,
+    ]
+    assert [
+        windows[p]["last_distance_ordinal"] for p in ("recent", "invalid", "prior", "zero")
+    ] == [
+        first.toordinal(),
+        previous.toordinal(),
+        previous.toordinal(),
+        0,
+    ]
+    assert windows["recent"]["issues"] == windows["invalid"]["issues"] == ["Kilometraje inválido"]
+    assert windows["prior"]["issues"] == []
+    result = evaluate_distance_windows(vehicles, windows, {p: {"quantity": 0} for p in windows})
+    assert all(row["minimum_peers"] == 1 for row in result)
+
+
+def test_index_rejects_duplicate_unordered_or_overlapping_dates_without_changing_cached_rows():
+    index = DailyDistanceIndex()
+    end, middle = END, END - timedelta(days=1)
+    start = middle - timedelta(days=5)
+    index.extend([(middle, 2000, 0), (end, 13000, 0)])
+    expected = index.window(end, start)
+
+    for original in (
+        [(middle, 1, 0), (middle, 2, 0)],
+        [(start, 1, 0), (end, 1, 0), (middle, 1, 0)],
+    ):
+        with pytest.raises(ValueError, match="unique and ascending"):
+            index.extend(original)
+    for overlap in ([(end, 1, 0)], [(start, 1, 0), (middle, 1, 0)]):
+        with pytest.raises(ValueError, match="overlap"):
+            index.extend(overlap)
+    assert index.window(end, start) == expected
+    assert index.storage_bytes == 32
+
+
+def test_recent_activity_in_first_calendar_month_keeps_date_min_as_lower_bound():
+    rows = [dict(last_distance_ordinal=1, status="comparable", padron="1")]
+
+    assert rank_recent_activity(rows, date.min) == (date.min, [dict(rows[0], rank=1)])
+
+
+def test_prepared_input_facts_keep_coverage_scope_and_unique_units():
+    fleet = {"1": ["1", "", "OPERATIVO", "A"]}
+    master = [
+        PlanSourceRow(
+            2, {"Codigo Producto": "OIL", "Componente Controlado": "ACEITE", "Sistema": "MOTOR"}
+        )
+    ]
+    policy = OutputQuotaPolicy("ACEITE", "A", "liquid", "GLN", None, 15000)
+    outputs = [
+        dict(
+            _padron="1",
+            _code="OIL",
+            _fecha=END,
+            _source_row=i,
+            _ot="OT",
+            Unidad="GLN",
+            Cantidad=amount,
+        )
+        for i, amount in ((2, 0.25), (3, 0.5))
+    ]
+    after = END + timedelta(days=1)
+    context = SimpleNamespace(
+        cutoff=END,
+        liquid_net_rows=outputs,
+        km={"1": [(START, 100, 100), (END, float("nan"), 100), (after, 1, 101)]},
+    )
+    sales = [
+        PlanSourceRow(i, {"Fecha Movimiento": day, "Sede": "COGORNO"})
+        for i, day in enumerate((END, END, "inválida", after), 2)
+    ]
+
+    result = prepare_facts(context, master, fleet, [policy], sales)
+
+    key = "ACEITE\0MOTOR"
+    assert result["liquids"][key]["vehicles"]["1"]["units"] == ["GLN"]
+    assert result["quantities"] == [
+        dict(liquid_key=key, padron="1", day=END, unit="GLN", quantity=0.75, issue="")
+    ]
+    assert result["distances"] == [
+        dict(padron="1", day=START, distance_km=100, invalid_count=0),
+        dict(padron="1", day=END, distance_km=0, invalid_count=1),
+    ]
+    assert (result["coverage_start"], result["coverage_end"]) == (END, END)
+    for partial_context, partial_sales in (
+        (SimpleNamespace(cutoff=END, liquid_net_rows=outputs, km={}), sales),
+        (context, []),
+    ):
+        partial = prepare_facts(partial_context, master, fleet, [policy], partial_sales)
+        assert partial["coverage_start"] is partial["coverage_end"] is None
