@@ -1048,6 +1048,18 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
 
 ### Oportunidades pendientes
 
+- **Caché de tarjeta y Sede en Análisis.** `analysis_panel.card` atiende
+  `GET /analisis/panel/tarjeta` y `routes.analysis.site_options` atiende
+  `GET /analisis/sedes`. Ambos lectores usan `cached_publication_read` y
+  devuelven un diccionario con la clave `calculation_id`. El decorador
+  comprueba ese identificador como atributo y ambas lecturas vuelven a
+  ejecutar sus consultas. En SQLite sintético, dos solicitudes idénticas
+  ejecutaron 4 consultas cada una para la tarjeta histórica y 3 cada una
+  para Sede. El resumen tipado registró una carga de caché con 9 consultas
+  y un acierto posterior con 2. Evaluar que el decorador acepte la clave
+  del diccionario cuando coincide con la publicación solicitada y conserve
+  la copia profunda al guardar y recuperar. Una referencia mutable
+  compartida permitiría que una respuesta altere las siguientes.
 - **Historial de Stock del formato anterior.** `public.published_query_data` ocupa
   62,91 GiB, incluidos 10,19 GiB de su clave primaria. Las diez publicaciones
   antiguas registran 48.944.873 filas en conjunto. En una muestra física del 0,10%,
