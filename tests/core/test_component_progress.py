@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from allin_core import erp_events as erp
+from allin_core.component_management import IndependentComponentPolicy
 from allin_core.component_progress import (
     RecordedComponentChange,
     apply_change_minimums_to_context,
@@ -78,6 +79,8 @@ def context(
     readings=None,
     cutoff=date(2026, 9, 2),
     recorded=None,
+    *,
+    liquid_scope=None,
 ):
     return build_component_context(
         plans or [plan()],
@@ -95,6 +98,7 @@ def context(
         },
         cutoff,
         recorded,
+        output_interval_families=liquid_scope,
     )
 
 
@@ -104,8 +108,8 @@ def item():
     ).changes[0]
 
 
-def progress(ctx, target=None):
-    return item_progress(target or item(), "QA", "QA-1", ctx)["progress"]
+def progress(ctx, target=None, **options):
+    return item_progress(target or item(), "QA", "QA-1", ctx, **options)["progress"]
 
 
 def test_incremental_vehicle_context_matches_rebuild_and_discards_removed_evidence():
@@ -751,3 +755,475 @@ def test_nonfinite_imported_frequency_never_reaches_erp_events():
     result = erp.build_salidas_eventos(sources, {"QA-1": ["QA-1", "", "", "QA"]}, {})
     assert result[2][0][11:13] == ["", erp.TXT_SIN_FRECUENCIA]
     assert result[3][("FILTRO", "MOTOR")][2] == 0
+
+
+def test_plan_frequency_precedes_independent_policy_and_keeps_its_provenance():
+    policy = IndependentComponentPolicy("Filtro", 200)
+    policies = {"FILTRO": policy}
+    planned = replace(context(), independent_policies=policies)
+    assert progress(planned, allow_independent=True)["frequency_source_rows"] == [2]
+    assert progress(planned, allow_independent=True)["frequency_km"] == 100
+
+    absent = replace(context(plans=[plan(FRECUENCIA_KM=None)]), independent_policies=policies)
+    assert progress(absent)["frequency_km"] is None
+    assert (
+        progress(replace(absent, independent_policies={}), allow_independent=True)["frequency_km"]
+        is None
+    )
+    independent = progress(absent, allow_independent=True)
+    assert (
+        independent["frequency_km"],
+        independent["frequency_source"],
+        independent["percent"],
+    ) == (
+        200,
+        "Control independiente",
+        75,
+    )
+    assert independent["frequency_source_rows"] == []
+
+    not_applicable = replace(
+        absent, independent_policies={"FILTRO": replace(policy, restrict_codes_by_family=True)}
+    )
+    unavailable = progress(not_applicable, allow_independent=True)
+    assert unavailable["reason"] == "Código no válido para la familia del vehículo."
+    assert unavailable["evidence"]["source_rows"] == [2]
+    assert unavailable["frequency_km"] is unavailable["distance_km"] is None
+
+
+@pytest.mark.parametrize("frequency", [0.0, float("inf"), float("nan"), None])
+def test_explicit_unresolved_operational_frequency_retains_erp_evidence_without_falling_back(
+    frequency,
+):
+    ctx = replace(
+        context(),
+        operational_frequencies={
+            ("QA-1", "FILTER.N"): (frequency, "Referencia vigente sin resolver")
+        },
+    )
+
+    result = progress(ctx)
+
+    assert result["frequency_source"] == "Referencia vigente sin resolver"
+    assert result["frequency_source_rows"] == []
+    assert result["frequency_km"] is result["percent"] is None
+    assert result["over_plan"] is False
+    assert result["evidence"]["source_rows"] == [2]
+    if frequency is None:
+        assert result["reason"] == "Referencia vigente sin resolver"
+        assert result["distance_km"] is None
+    else:
+        assert result["reason"] == "Sin frecuencia válida en el plan familiar."
+        assert result["distance_km"] == 150
+
+
+def test_plan_component_frequency_evidence_uses_sorted_rows_of_the_active_references():
+    plans = [
+        plan(9, CODIGO_PRODUCTO="OTHER.N"),
+        plan(4, CODIGO_PRODUCTO="ALTERNATE.N"),
+        plan(3, CODIGO_PRODUCTO="OTHER.N", ACTIVO_PLAN="NO"),
+        plan(5, CODIGO_PRODUCTO="OTHER.N", TIPOS_ACTIVIDAD="INSPECCION"),
+    ]
+    masters = [
+        master(),
+        master(3, **{"Codigo Producto": "OTHER.N"}),
+        master(4, **{"Codigo Producto": "ALTERNATE.N"}),
+    ]
+
+    result = progress(context(plans=plans, masters=masters))
+
+    assert result["frequency_km"] == 100
+    assert result["frequency_source"] == "Plan familiar por componente uniforme"
+    assert result["frequency_source_rows"] == [4, 9]
+
+
+def _confirmed_change(**changes):
+    return RecordedComponentChange(
+        **{
+            "maintenance_record_id": "confirmacion",
+            "plan_source_row": 7,
+            "padron": "QA-1",
+            "performed_on": date(2026, 9, 1),
+            "work_order": "QA-OT",
+            "odometer_km": 1000,
+            "code": "FILTER.N",
+            "component": "Filtro",
+            "system": "Motor",
+            "quantity": 1,
+            "unit": "UN",
+            **changes,
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("date_, odometer, ot, source"),
+    [
+        (date(2026, 8, 31), 1100, "ZZ-APP", "erp_evidence"),
+        (date(2026, 9, 1), 990, "ZZ-APP", "erp_evidence"),
+        (date(2026, 9, 1), 1000, "AA-APP", "erp_evidence"),
+        (date(2026, 9, 1), 1000, "QA-OT", "app_confirmation"),
+        (date(2026, 9, 1), 1000, "ZZ-APP", "app_confirmation"),
+    ],
+)
+def test_latest_replacement_compares_date_odometer_then_ot_and_prefers_app_on_exact_tie(
+    date_, odometer, ot, source
+):
+    recorded = _confirmed_change(performed_on=date_, odometer_km=odometer, work_order=ot)
+
+    assert progress(context(recorded=[recorded]))["evidence"]["kind"] == source
+
+
+def test_replacement_of_another_code_at_cutoff_ignores_future_or_unclassified_changes():
+    newer = _confirmed_change(
+        maintenance_record_id="otro código",
+        performed_on=date(2026, 9, 2),
+        code="OTHER.N",
+        odometer_km=1100,
+        work_order="",
+        unit="",
+        quantity=None,
+    )
+    ctx = context(
+        recorded=[
+            _confirmed_change(),
+            newer,
+            replace(newer, performed_on=date(2026, 9, 3)),
+            replace(newer, component="", odometer_km=1150),
+        ]
+    )
+
+    assert set(ctx.recorded_component) == {("QA-1", "FILTRO", "MOTOR")}
+    assert ctx.recorded_component[("QA-1", "FILTRO", "MOTOR")] == newer
+    result = item_progress(item(), "QA", "QA-1", ctx)
+    evidence = result["progress"]["evidence"]
+    assert evidence["codes"] == ["OTHER.N"]
+    assert evidence["work_order"] is evidence["unit"] is evidence["quantity"] is None
+    assert evidence["maintenance_record_id"] == "otro código"
+    assert result["progress"]["distance_km"] == 50
+    assert any("otro código: OTHER.N" in warning for warning in result["warnings"])
+
+
+def test_zero_cutoff_odometer_is_missing_progress_but_positive_fractional_km_are_usable():
+    first, cutoff = date(2026, 9, 1), date(2026, 9, 2)
+    readings = [OdometerReading(first, 0.25, 1), OdometerReading(cutoff, 0.5, 2)]
+    usable = progress(context(readings=readings, plans=[plan(FRECUENCIA_KM=0.5)]))
+    assert (
+        usable["distance_km"],
+        usable["percent"],
+        usable["remaining_km"],
+        usable["over_plan"],
+    ) == (0.5, 100, 0, False)
+
+    zero = progress(context(readings=[readings[0], OdometerReading(cutoff, -0.25, 2)]))
+    assert zero["distance_km"] is zero["percent"] is None
+    assert zero["reason"] == "El kilometraje del último cambio o del corte no es utilizable."
+    assert zero["evidence"]["odometer_km"] == 0.25
+
+
+def test_erp_evidence_keeps_source_rows_and_refuses_to_pick_one_of_two_units():
+    ctx = context(
+        sales=[
+            sale(9, Unidad="L", **{"Orden Mantenimiento": ""}),
+            sale(4, Unidad="", **{"Unidad Medida": "GLN", "Orden Mantenimiento": ""}),
+        ]
+    )
+
+    evidence = progress(ctx)["evidence"]
+
+    assert evidence["work_order"] is evidence["unit"] is None
+    assert evidence["source_rows"] == [4, 9]
+    assert evidence["quantity"] == 2
+
+
+def test_erp_replacement_classification_can_be_ambiguous_independently_of_planned_code():
+    ctx = context(
+        sales=[sale(**{"Codigo Producto": "OTHER.N"})],
+        masters=[
+            master(),
+            master(3, **{"Codigo Producto": "OTHER.N"}),
+            master(4, **{"Codigo Producto": "OTHER.N", "Sistema": "Hidráulico"}),
+        ],
+    )
+
+    result = progress(ctx)
+
+    assert result["evidence"]["codes"] == ["OTHER.N"]
+    assert result["reason"] == "La clasificación del último evento requiere revisión."
+    assert result["percent"] is None
+
+
+def test_enriched_package_keeps_blank_inspections_separate_and_reports_the_reading_at_cutoff():
+    task = asdict(item())
+    tasks = [
+        {**task, "activity": "   ", "source_row": 3},
+        {**task, "activity": "", "source_row": 4},
+        {**task, "activity": "Revisar   filtro", "source_row": 5},
+    ]
+    days = [date(2026, 8, 31), date(2026, 9, 1), date(2026, 9, 2), date(2026, 9, 3)]
+    readings = [
+        OdometerReading(day, km, i)
+        for i, (day, km) in enumerate(zip(days, [900, 100, 150, 500], strict=True))
+    ]
+    result = enrich_package(
+        {"family": "QA", "changes": [], "pending": [], "tasks": tasks},
+        "QA-1",
+        context(readings=readings),
+    )
+
+    assert [group["title"] for group in result["inspection_groups"]] == [
+        "Actividad no indicada",
+        "Actividad no indicada",
+        "Revisar filtro",
+    ]
+    assert [group["references"][0]["source_row"] for group in result["inspection_groups"]] == [
+        3,
+        4,
+        5,
+    ]
+    assert (result["cutoff_odometer_km"], result["last_reading_date"]) == (1150, "2026-09-02")
+
+
+@pytest.mark.parametrize("first, latest", [("10", "11"), ("OT-A", "OT-B")])
+def test_latest_erp_replacement_compares_ot_identifiers_on_the_same_day(first, latest):
+    ctx = context(
+        sales=[
+            sale(2, **{"Orden Mantenimiento": first}),
+            sale(3, **{"Orden Mantenimiento": latest}),
+        ]
+    )
+
+    assert progress(ctx)["evidence"]["work_order"] == latest
+    assert progress(ctx)["evidence"]["source_rows"] == [3]
+
+
+def test_partial_minimum_keeps_original_context_when_unchanged_and_rejects_unpaired_master_rows():
+    original = [master()]
+    plans, sales = [plan()], [sale()]
+    fleet = {"QA-1": ["QA-1", "", "Operativo", "QA"]}
+    readings = {"QA-1": [OdometerReading(date(2026, 9, 2), 1000, 1)]}
+    baseline = build_component_context(plans, original, sales, fleet, readings, date(2026, 9, 2))
+
+    assert (
+        apply_change_minimums_to_context(
+            baseline, plans, original, original, sales, fleet, readings
+        )
+        is baseline
+    )
+    with pytest.raises(ValueError, match="zip"):
+        apply_change_minimums_to_context(baseline, plans, original, [], sales, fleet, readings)
+
+
+def test_erp_evidence_uses_a_single_original_unit_from_the_legacy_unit_column():
+    result = progress(context(sales=[sale(Unidad="", **{"Unidad Medida": "GLN"})]))
+
+    assert result["evidence"]["unit"] == "GLN"
+
+
+def test_app_confirmation_keeps_the_first_plan_row_and_prefers_exact_code_at_equal_marker():
+    record = _confirmed_change(maintenance_record_id="record-a")
+    other_code = replace(record, maintenance_record_id="record-z", code="OTHER.N")
+    ctx = context(recorded=[record, replace(record, plan_source_row=8), other_code])
+
+    assert ctx.recorded_component[("QA-1", "FILTRO", "MOTOR")].code == "OTHER.N"
+    evidence = progress(ctx)["evidence"]
+    assert evidence["maintenance_record_id"] == "record-a"
+    assert evidence["plan_source_row"] == 7
+    assert evidence["codes"] == ["FILTER.N"]
+
+
+def test_unclassified_plan_item_shows_review_without_inventing_evidence():
+    result = progress(context(), replace(item(), component=""))
+
+    assert result["evidence"] is result["distance_km"] is None
+    assert result["distance_label"] == "Revisar"
+    assert result["reason"] == "La clasificación de la pieza requiere revisión."
+
+
+def test_valid_progress_keeps_one_decimal_and_does_not_add_a_mixed_activity_warning():
+    selected = replace(item(), activity="Revisar delantero y posterior", description="Zapata POST.")
+    result = item_progress(selected, "QA", "QA-1", context(plans=[plan(FRECUENCIA_KM=400)]))
+
+    assert result["progress"]["percent"] == 37.5
+    assert not any("mixta" in warning or "posición" in warning for warning in result["warnings"])
+
+
+def _manual_change(**fields):
+    return {
+        "id": "synthetic-intervention",
+        "padron": "QA-1",
+        "component": "FILTRO",
+        "system": "MOTOR",
+        "performed_on": "2026-09-02",
+        "odometer_km": 1100,
+        "life_km": 100,
+        "condition": "new",
+        "code": "",
+        "campaign_name": "",
+        "notes": "Trabajo externo",
+        "updated_at": "2026-09-02",
+        **fields,
+    }
+
+
+def test_external_replacement_can_match_the_erp_marker_without_claiming_the_previous_code():
+    replacement = _manual_change(performed_on="2026-09-01", odometer_km=1000)
+    result = progress(replace(context(), interventions=[replacement]))
+
+    assert result["frequency_source"] == "Reemplazo externo"
+    assert result["frequency_source_rows"] == []
+    assert result["distance_km"] == 150
+    assert result["evidence"]["condition"] == "Nuevo externo"
+    assert result["evidence"]["codes"] == []
+    assert result["evidence"]["resolution"] == "Intervención sin salida ERP"
+    assert result["evidence"]["base_frequency_km"] is None
+
+
+@pytest.mark.parametrize(
+    ("readings", "odometer", "reason", "distance"),
+    [
+        ([], 0, "Falta kilometraje válido posterior a la intervención.", None),
+        ([(2, 0)], 0, "Falta kilometraje válido posterior a la intervención.", None),
+        ([(2, 0.75)], 0.75, "", 0),
+        ([(1, 1000)], 1000, "Falta kilometraje hasta la fecha de la intervención.", None),
+    ],
+)
+def test_intervention_retains_evidence_and_checks_odometer_and_reading_day(
+    readings, odometer, reason, distance
+):
+    records = [OdometerReading(date(2026, 9, day), km, day) for day, km in readings]
+    intervention = _manual_change(odometer_km=odometer, condition="repair")
+    ctx = replace(context(readings=records, sales=[]), interventions=[intervention])
+
+    result = progress(ctx)
+
+    assert (result["reason"], result["distance_km"]) == (reason, distance)
+    assert result["evidence"]["kind"] == "manual_intervention"
+    assert result["evidence"]["codes"] == []
+    assert result["evidence"]["condition"] == "Reparado"
+
+
+def test_intervention_keeps_classification_under_review_even_with_a_valid_odometer():
+    ctx = replace(context(), interventions=[_manual_change()], ambiguous_codes={"FILTER.N"})
+
+    result = progress(ctx)
+
+    assert result["evidence"]["kind"] == "manual_intervention"
+    assert result["distance_km"] is None
+    assert result["reason"] == "La clasificación de la pieza requiere revisión."
+
+
+def test_liquid_quantity_flags_only_nontrivial_cancellations_with_no_unit():
+    issue = "Anulación sin unidad; cantidad neta no confirmada."
+    rows = [
+        sale(2, Unidad="L", Cantidad=0.5, **{"Orden Mantenimiento": "INCIERTA"}),
+        sale(
+            3,
+            Unidad="",
+            Cantidad=-0.25,
+            **{"Orden Mantenimiento": "INCIERTA", "Descripcion Formulario": "ANULACION"},
+        ),
+        sale(4, Unidad="L", Cantidad=0.75, **{"Orden Mantenimiento": "CONOCIDA"}),
+        sale(
+            5,
+            Unidad="",
+            Cantidad=-0.25,
+            **{
+                "Orden Mantenimiento": "CONOCIDA",
+                "Descripcion Formulario": "ANULACION",
+                "Unidad Medida": "L",
+            },
+        ),
+        sale(6, Unidad="L", Cantidad=0.5, **{"Orden Mantenimiento": "TOLERANCIA"}),
+        sale(
+            7,
+            Unidad="",
+            Cantidad=1e-6,
+            **{"Orden Mantenimiento": "TOLERANCIA", "Descripcion Formulario": "ANULACION"},
+        ),
+        sale(8, Unidad="", Cantidad=0.5, **{"Orden Mantenimiento": "SIN UNIDAD"}),
+    ]
+    ctx = context(sales=rows, liquid_scope={("FILTRO", "QA")})
+
+    assert {key[2]: amounts for key, amounts in ctx.output_interval_quantities.items()} == {
+        "INCIERTA": [{"unit": "L", "quantity": 0.5, "issue": issue}],
+        "CONOCIDA": [{"unit": "L", "quantity": 0.5, "issue": ""}],
+        "TOLERANCIA": [{"unit": "L", "quantity": 0.5, "issue": ""}],
+        "SIN UNIDAD": [{"unit": "", "quantity": 0.5, "issue": ""}],
+    }
+    assert [event[1] for event in ctx.output_interval_events] == [
+        "CONOCIDA",
+        "INCIERTA",
+        "SIN UNIDAD",
+        "TOLERANCIA",
+    ]
+    assert ctx.historical_events == []
+
+
+def test_liquid_refill_builds_only_a_direct_event_without_expanding_a_kit():
+    masters = [
+        master(GrupoComponente="Kit"),
+        master(
+            3,
+            **{
+                "Codigo Producto": "KIT.N",
+                "Componente Controlado": "Kit",
+                "GrupoComponente": "Kit",
+                "EXPANDE_GRUPO": "SI",
+            },
+        ),
+    ]
+    ctx = context(
+        masters=masters,
+        sales=[sale(5, Cantidad=0.25, **{"Codigo Producto": "KIT.N"})],
+        liquid_scope={("FILTRO", "QA"), ("KIT", "QA")},
+    )
+
+    assert ctx.historical_events == []
+    assert [(row[3], row[6], row[5]) for row in ctx.output_interval_events] == [
+        ("KIT.N", "Kit", 0.25)
+    ]
+
+
+def test_incremental_liquid_merge_orders_by_original_unit_before_date():
+    scope = {("FILTRO", "QA")}
+    rebuilt = context(
+        sales=[
+            sale(6, Unidad="L"),
+            sale(7, Unidad="", **{"Unidad Medida": "GLN", "Fecha Movimiento": "2026-09-02"}),
+        ],
+        liquid_scope=scope,
+    )
+
+    merged = merge_context_vehicles(context(sales=[]), rebuilt, set())
+
+    assert [row["_source_row"] for row in merged.liquid_net_rows] == [7, 6]
+    assert merged.output_interval_quantities == {
+        ("QA-1", "2026-09-01", "QA-OT", "FILTRO", "MOTOR"): [
+            {"unit": "L", "quantity": 1, "issue": ""}
+        ],
+        ("QA-1", "2026-09-02", "QA-OT", "FILTRO", "MOTOR"): [
+            {"unit": "GLN", "quantity": 1, "issue": ""}
+        ],
+    }
+
+
+def test_context_builds_operational_and_liquid_events_without_materializing_unused_facts(
+    monkeypatch,
+):
+    materialized = []
+    build_events = erp.build_salidas_eventos
+
+    def observe_build(*args, **kwargs):
+        result = build_events(*args, **kwargs)
+        raw, pending, _, _, analysis, _, _ = result
+        materialized.append((len(raw), len(pending), len(analysis)))
+        return result
+
+    monkeypatch.setattr(erp, "build_salidas_eventos", observe_build)
+
+    ctx = context(sales=[sale()], liquid_scope={("FILTRO", "QA")})
+
+    assert [row[1] for row in ctx.historical_events] == ["QA-OT"]
+    assert [row[1] for row in ctx.output_interval_events] == ["QA-OT"]
+    assert materialized == [(0, 0, 0), (0, 0, 0)]
