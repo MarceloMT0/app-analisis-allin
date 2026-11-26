@@ -13,6 +13,13 @@ def test_manifest_rejects_incomplete_batch(tmp_path: Path) -> None:
         build_batch_manifest(tmp_path)
 
 
+@pytest.mark.parametrize("operation", [build_batch_manifest, load_and_verify_batch_manifest])
+def test_manifest_reports_a_missing_batch_directory(tmp_path: Path, operation) -> None:
+    missing_batch = tmp_path / "missing-batch"
+    with pytest.raises(FileNotFoundError, match="missing-batch"):
+        operation(missing_batch)
+
+
 def test_manifest_hashes_complete_batch(tmp_path: Path) -> None:
     for index, file_name in enumerate(PILOT_SOURCE_FILENAMES):
         (tmp_path / file_name).write_bytes(f"source-{index}".encode())
