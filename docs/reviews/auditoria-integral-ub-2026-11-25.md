@@ -461,6 +461,17 @@ registró 10.565 detecciones, 220 equivalencias y 22 sustituciones
 inválidas. Restaban 3.975 candidatos abiertos, incluidos 2.799 sin
 ejecución registrada para la fuente exacta y 359 supervivientes.
 
+Pasaron las 1.544 pruebas de Python de `264ee16` y las 1.565 del
+corte `cd37e39` con cobertura por prueba, repartidas en seis grupos.
+En `9b567cd`, el inventario de 14.780 candidatos registró 11.158
+detecciones, 229 equivalencias y 22 sustituciones inválidas. Quedaban
+3.371 abiertos en ese cruce.
+
+El corte web `8d4091b` pasó compilación, formato y las 550 pruebas de
+Playwright. En `35d10d6`, Crapper verificó las 3.946 funciones por debajo
+de 10. En ese inventario Mutator registró 11.406 detecciones,
+239 equivalencias y 22 sustituciones inválidas. Restaban 3.113 candidatos.
+
 Una campaña general posterior ejecutó 220 variantes de la API, el worker
 y Persistencia en fuentes fijadas. Hubo 149 detecciones y 71
 supervivientes. El caso de arranque que primero falló al importar
@@ -710,6 +721,27 @@ dos lecturas se conservan. En el diagnóstico nativo, `cdfc873` reporta
 un error si la API no llega a responder con éxito después de sus
 intentos de arranque. Se verificaron rechazo, recuperación y cierre
 con procesos y certificados sintéticos.
+
+`01fb21e` excluye el rótulo de clasificación pendiente al inferir
+frecuencias iniciales. La prueba del worker pasó de registrar dos
+frecuencias y auditorías a una correspondiente a la clasificación
+explícita. En Ficha, `9b567cd` conserva la frecuencia operativa exacta
+del código planificado aunque exista un control independiente para
+otra familia. `35d10d6` aplica el mismo alcance al aviso de frecuencia
+en Catálogo. Se verificaron los casos en el núcleo y en los lectores.
+
+Intervenciones podía enviar una segunda anulación al intentar enviar
+el formulario tras una respuesta incierta. `8d4091b` aplica la misma
+guarda al formulario y al botón. Pasaron diez pruebas instrumentadas,
+incluidos el rechazo de un segundo envío y el reintento tras un conflicto.
+
+La API y el worker de Excel comparten el selector de lote base desde
+`1bf191b`. Con fechas empatadas, ambos usan el mismo desempate y el
+worker sigue consultando una sola clave primaria. `f292686` compara
+fechas de Salidas usando la evidencia publicada o las fechas y seriales
+distintos de lotes heredados. Con 8.192 filas sintéticas en SQLite y
+PostgreSQL, la ruta de legado devolvió tres candidatos y la ruta de
+evidencia publicada resolvió la fecha con una consulta.
 
 La comparación de OpenAPI entre `0f0186b` y `f7d336c` conservó las 137 rutas y
 sus esquemas. Coincidieron las 144 respuestas de la matriz HTTP sintética
