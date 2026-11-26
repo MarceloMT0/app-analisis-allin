@@ -121,7 +121,9 @@ function ImportFileHeading({ limit }: { limit?: number }) {
   return (
     <div className="import-section-heading">
       <h2>Archivos a actualizar</h2>
-      <span>.xlsx · hasta {number((limit || fallbackFileLimit) / bytesPerMegabyte)} MB por archivo</span>
+      <span>
+        .xlsx · hasta {number((limit || fallbackFileLimit) / bytesPerMegabyte)} MB por archivo
+      </span>
     </div>
   );
 }
