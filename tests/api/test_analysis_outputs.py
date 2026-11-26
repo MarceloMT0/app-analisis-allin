@@ -54,6 +54,85 @@ def seed(factory, batch_id, count=63):
         return run.id
 
 
+def test_analysis_snapshots_filter_exact_days_and_keep_signed_quantities_and_costs(db):
+    factory, _, batch = db
+    run = seed(factory, batch, 5)
+    with factory.begin() as session:
+        rows = session.scalars(select(DerivedAnalysisMovement).order_by(DerivedAnalysisMovement.id))
+        for row, (family, padron, component, system, when, unit, quantity, cost) in zip(
+            rows,
+            [
+                ("QA", "101", "FILTRO", "MOTOR", date(2026, 9, 30), "GLN", 2.5, 0),
+                ("QA", "102", "FILTRO", "MOTOR", date(2026, 9, 30), "", 3, None),
+                ("QB", "102", "FILTRO", "MOTOR", date(2026, 10, 1), "GLN", -1, 7),
+                ("QA", "101", "FILTRO", "CABINA", date(2026, 10, 1), "UN", 40, 40),
+                ("QB", "101", "BOMBA", "CABINA", date(2026, 10, 2), "UN", 70, 70),
+            ],
+            strict=True,
+        ):
+            row.family, row.padron, row.component, row.system = family, padron, component, system
+            row.movement_date, row.movement_month = when, when.isoformat()[:7]
+            row.unit, row.quantity, row.estimated_cost = unit, quantity, cost
+
+    def read(path, **filters):
+        response = request(
+            "GET", "/analisis/" + path, params={"calculation_id": str(run), **filters}
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    scope = {"component": "FILTRO", "system": "MOTOR"}
+    general = read("general", **scope, ranking_dimension="padron", ranking_metric="cost")
+    assert general["kpis"] == {
+        "outputs": 3,
+        "quantity": 4.5,
+        "estimated_cost": 7.0,
+        "priced_outputs": 2,
+        "unpriced_outputs": 1,
+        "affected_vehicles": 2,
+        "affected_families": 2,
+        "affected_systems": 1,
+        "affected_components": 1,
+        "erp_codes": 3,
+        "latest_movement_date": "2026-10-01",
+    }
+    assert [(item["label"], item["estimated_cost"]) for item in general["ranking"]] == [
+        ("102", 7.0),
+        ("101", 0.0),
+    ]
+    assert [(row["month"], row["outputs"], row["quantity"]) for row in general["evolution"]] == [
+        ("2026-09", 2, 5.5),
+        ("2026-10", 1, -1),
+    ]
+    same_day = read("general", **scope, date_from="2026-09-30", date_to="2026-09-30", padron="101")
+    assert same_day["kpis"]["outputs"] == 1 and same_day["kpis"]["estimated_cost"] == 0
+    empty = read("general", **scope, family="ausente")
+    assert empty["kpis"]["estimated_cost"] is None
+    assert all(value in (0, None) for value in empty["kpis"].values())
+    assert empty["evolution"] == empty["ranking"] == []
+
+    detail = read("componentes", **scope, condition=" nuevo ")
+    assert detail["selection_required"] is False and detail["recent_total"] == 3
+    assert detail["kpis"]["estimated_cost"] == 7.0
+    assert detail["kpis"]["priced_outputs"] == 2 and detail["kpis"]["unpriced_outputs"] == 1
+    assert {row["unit"]: row["quantity"] for row in detail["quantities_by_unit"]} == {
+        "GLN": 1.5,
+        "SIN UNIDAD": 3,
+    }
+    assert [row["unit"] for row in detail["recent_movements"]] == ["GLN", "SIN UNIDAD", "GLN"]
+    exact_unit = read("componentes", **scope, unit=" gln ", family="QB")
+    assert exact_unit["recent_total"] == 1 and exact_unit["recent_movements"][0]["quantity"] == -1
+    pick = read("componentes")
+    assert pick["selection_required"] is True and pick["recent_total"] == 0
+    assert all(value in (0, None) for value in pick["kpis"].values())
+    inferred = read("componentes", component=" BOMBA ")
+    assert inferred["system"] == "CABINA" and inferred["recent_total"] == 1
+    assert (
+        request("GET", "/analisis/componentes", params={"component": "FILTRO"}).status_code == 422
+    )
+    assert request("GET", "/analisis/componentes", params={"system": "MOTOR"}).status_code == 422
+
+
 def test_outputs_filters_before_paging_exact_sort_wildcards_and_read_only(db):
     factory, _, batch = db
     engine = factory.kw["bind"]
