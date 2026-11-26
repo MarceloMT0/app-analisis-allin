@@ -563,6 +563,13 @@ Quedaban 467 casos en la API, el worker o los paquetes de Python al
 consolidar el corte. Las rondas siguientes incorporan las correcciones
 de ERP y de la revisión manual de Stock sobre sus nuevas huellas.
 
+La suite normal de la web pasó las 553 pruebas de `509b54f`, repartidas
+en cuatro grupos de 139, 138, 138 y 138. Cada grupo pasó compilación y
+formato. El commit actualiza la expectativa del filtro de casos al nombre
+que recibe la API. Un fallo anterior de Chromium al cargar un módulo y
+la expectativa modificada pasaron dos repeticiones aisladas antes de la
+ronda completa.
+
 Una campaña general posterior ejecutó 220 variantes de la API, el worker
 y Persistencia en fuentes fijadas. Hubo 149 detecciones y 71
 supervivientes. El caso de arranque que primero falló al importar

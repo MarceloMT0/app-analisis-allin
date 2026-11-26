@@ -26,6 +26,8 @@ from pydantic import ValidationError
         ("https://office:8443", True, False, False, False),
         ("http://office/app", False, True, True, False),
         ("http://user@office", False, True, True, False),
+        ("https:///", True, False, True, False),
+        ("https://user:sample@office", True, False, True, False),
         ("http://office?redirect=other", False, True, True, False),
         ("http://office#part", False, True, True, False),
         ("https://office:abc", True, False, True, False),
@@ -48,6 +50,19 @@ def test_office_http_requires_explicit_exception_and_keeps_authentication(
     else:
         with pytest.raises(ValidationError):
             Settings(_env_file=None, **values)
+
+
+def test_local_environment_keeps_its_own_access_configuration():
+    local = Settings(
+        _env_file=None,
+        app_env="analisis-base",
+        allin_auth_enabled=False,
+        allin_public_origin="http://localhost",
+        allin_cookie_secure=False,
+        allin_allow_office_http=False,
+    )
+    assert local.app_env == "analisis-base"
+    assert local.allin_auth_enabled is False
 
 
 def test_alembic_preserves_percent_encoded_connection_url(monkeypatch):
