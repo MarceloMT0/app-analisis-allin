@@ -773,6 +773,15 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   patrón por render para una búsqueda no vacía. Coincidieron 21 recorridos
   sintéticos, incluidos comodines, tildes y selecciones activas.
 
+- **Paridad de próximo MP.** El comando pasa un diccionario de flota vacío
+  a la referencia versionada. Esta consulta usa PlanComponentes, Maestro y
+  PlanSecuencia, con listas vacías de salidas y eventos. En una muestra
+  sintética de 309 padrones, el diccionario pasó de 309 entradas y 6.576 B
+  de tamaño superficial a cero entradas y 64 B. Los 309 paquetes se
+  generaron con una guarda que falla ante cualquier acceso al diccionario.
+  Los informes JSON coincidieron byte a byte y los códigos de salida
+  fueron 0, 1 y 1 para paridad, paquete ausente y paquete distinto.
+
 - **Compatibilidad técnica.** Se agrupan por clave las etiquetas, opciones
   de catálogo y declaraciones de código que consultan el editor y los
   resultados. Queda por medir su latencia con conjuntos representativos.

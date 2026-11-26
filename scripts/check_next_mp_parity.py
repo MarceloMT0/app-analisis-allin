@@ -47,7 +47,7 @@ def expected_packages(reference, sources, vehicles):
     output = reference.build_preventive_tracking(
         sources,
         fleet,
-        {row[0]: row for row in fleet},
+        {},  # The reference receives no ERP movements or maintenance history here.
         {},
         preventive,
         net_outputs=[],
