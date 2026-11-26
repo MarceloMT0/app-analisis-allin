@@ -1,3 +1,6 @@
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import UUID
 from zipfile import ZipFile
 
 import pytest
@@ -42,4 +45,64 @@ def test_excel_archive_rejects_an_uploaded_file_above_its_compressed_limit(tmp_p
     path.write_bytes(b"oversized for this test")
     monkeypatch.setattr(upload, "MAX_FILE_BYTES", 5)
     with pytest.raises(ValueError, match="superior a 64 MB"):
+        upload.validate_archive(path)
+
+
+def test_job_directory_resolves_a_uuid_under_the_requested_root(tmp_path):
+    job_id = UUID("360cb428-e36d-42ac-b493-2d6635848176")
+    root = tmp_path / "uploads"
+    assert upload.job_directory(root, job_id) == root.resolve() / f"import-{job_id}"
+
+
+@pytest.mark.parametrize("reason", ["link", "parent"])
+def test_job_directory_rejects_a_link_or_a_directory_outside_the_root(
+    tmp_path, monkeypatch, reason
+):
+    job_id = UUID("360cb428-e36d-42ac-b493-2d6635848176")
+    root = tmp_path / "uploads"
+    candidate = root / f"import-{job_id}"
+    if reason == "link":
+        monkeypatch.setattr(Path, "is_symlink", lambda path: path == candidate)
+    else:
+        resolve = Path.resolve
+        monkeypatch.setattr(
+            Path,
+            "resolve",
+            lambda path, **kwargs: (
+                tmp_path / "other" / path.name if path == candidate else resolve(path, **kwargs)
+            ),
+        )
+
+    with pytest.raises(ValueError, match="carpeta de importacion no es segura"):
+        upload.job_directory(root, job_id)
+
+
+def test_excel_archive_accepts_the_exact_compressed_and_uncompressed_limits(tmp_path, monkeypatch):
+    path = tmp_path / "upload.xlsx"
+    body = b"fixture"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("xl/workbook.xml", body)
+
+    monkeypatch.setattr(upload, "MAX_FILE_BYTES", path.stat().st_size)
+    monkeypatch.setattr(upload, "MAX_UNCOMPRESSED_BYTES", len(body))
+    assert upload.validate_archive(path) is None
+
+
+def test_excel_archive_bounds_entry_count_and_rejects_encrypted_metadata(tmp_path, monkeypatch):
+    path = tmp_path / "upload.xlsx"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("xl/workbook.xml", b"fixture")
+
+    # Supply only archive metadata so the count boundary needs no large ZIP fixture.
+    entry = SimpleNamespace(file_size=1, flag_bits=0, filename="xl/workbook.xml")
+    entries = [entry] * 10_000
+    monkeypatch.setattr(ZipFile, "infolist", lambda _: entries)
+    assert upload.validate_archive(path) is None
+    entries.append(entry)
+    with pytest.raises(ValueError, match="limite de contenido descomprimido"):
+        upload.validate_archive(path)
+
+    entries.pop()
+    entry.flag_bits = 1
+    with pytest.raises(ValueError, match="No se admiten archivos cifrados"):
         upload.validate_archive(path)
