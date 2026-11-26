@@ -556,3 +556,14 @@ def test_projection_shows_missing_mp_as_root_issue():
     result = project(package, master, statuses=[missing])
     assert result["vehicles"][0]["issues"] == ["MP_NO_PROYECTABLE"]
     assert not result["demand"]
+
+
+def test_projection_keeps_the_date_when_the_next_mp_has_no_component_package():
+    _, master = sources()
+    package = {"564": {"status": "no_package", "changes": []}}
+    result = project(package, master)
+    vehicle = result["vehicles"][0]
+    assert vehicle["projected_date"] == "2026-03-13"
+    assert vehicle["within_horizon"]
+    assert vehicle["issues"] == ["MP_SIN_PAQUETE_COMPONENTES"]
+    assert vehicle["lines"] == result["needs"] == result["demand"] == []
