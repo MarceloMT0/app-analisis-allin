@@ -12,9 +12,43 @@ from test_component_progress import context, item
 
 def test_odometer_reference_never_invents_missing_or_invalid_readings():
     day = date(2026, 10, 1)
-    assert odometer_reference(0, day, day)["odometer_km"] == 0
-    for total, reading in [(None, None), (-1, day), (float("nan"), day), (1, date(2026, 10, 2))]:
-        assert odometer_reference(total, reading, day)["odometer_km"] is None
+    prior = date(2026, 9, 30)
+    assert odometer_reference(0, day, day) == dict(odometer_km=0, reading_date=day, exact_date=True)
+    assert odometer_reference(100_000_000, prior, day) == dict(
+        odometer_km=100_000_000, reading_date=prior, exact_date=False
+    )
+    for total, reading in [
+        (None, None),
+        (-1, day),
+        (100_000_001, day),
+        (float("nan"), day),
+        (1, date(2026, 10, 2)),
+    ]:
+        assert odometer_reference(total, reading, day) == dict(
+            odometer_km=None, reading_date=None, exact_date=False
+        )
+
+
+def test_explicit_renewal_accepts_the_positive_fraction_and_inclusive_maximum():
+    assert renewal_life(None, "repair", 0.5) == 0.5
+    assert renewal_life(None, "new", 10_000_000) == 10_000_000
+    for invalid in (0, -1, 10_000_001, float("inf")):
+        with pytest.raises(ValueError, match="Indica una vida válida en km"):
+            renewal_life(15000, "repair", invalid)
+
+
+def test_historical_adaptation_keeps_different_and_unknown_code_values():
+    general, exceptions = adapt_frequencies(
+        {
+            "A": {"X": 100, "Y": 100, "Z": 100},
+            "B": {"X": 200, "Y": None, "Z": 100},
+            "C": {"X": 200, "Y": 100},
+        }
+    )
+    assert general == 100
+    assert exceptions == {"B": {"X": 200, "Y": None}, "C": {"X": 200}}
+    assert adapt_frequencies({"D": {"X": None}, "E": {}}) == (None, {"D": {"X": None}})
+    assert adapt_frequencies({"F": {"X": 200, "Y": 100}}) == (100, {"F": {"X": 200}})
 
 
 def intervention(**values):
