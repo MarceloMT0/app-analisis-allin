@@ -570,6 +570,14 @@ el filtro de la URL. La corrección `27a8524` aplica el contrato de búsqueda a
 código, descripción y componente, antes de contar y paginar. Pasaron ocho
 pruebas HTTP. Mutator detectó los siete sitios pendientes seleccionados de
 la versión anterior y la variante del ajuste. La función quedó en CRAP 7,0957.
+En Proyección, una salida ERP sin unidad o con unidades mezcladas
+podía alimentar una necesidad con la unidad del plan. El ajuste
+`6098d0f` conserva el código y la evidencia, deja la necesidad en
+Por resolver y omite la cantidad resuelta y el costo. La cantidad
+y unidad del plan siguen disponibles como contexto HTTP. Pasaron
+38 pruebas. Mutator ejecutó los 111 sitios del módulo, con 107
+detecciones, tres equivalencias demostradas y una muestra pendiente.
+La firma de Proyección, Selección e Histórico incluye el módulo corregido.
 La comparación de OpenAPI entre `0f0186b` y `f7d336c` conservó las 137 rutas y
 sus esquemas. Coincidieron las 144 respuestas de la matriz HTTP sintética
 de Análisis, Ficha, Preventivos y Stock.
@@ -590,6 +598,12 @@ texto de los puntos, los umbrales de ancho, el teclado y el cambio de
 tamaño cuando la figura aún no existe.
 Las pruebas del lector ampliado detectaron sus 15 variantes, incluidas
 las que distinguen tablas, cronologías y gráficos de líneas.
+El lector ampliado, la evolución mensual, los filtros de tarjeta y
+el detalle de Repeticiones se verificaron separadamente. En Alertas
+operativas se ejecutaron 148 variantes, con 137 detectadas, siete
+equivalentes y cuatro sustituciones con sintaxis inválida. Las pruebas
+comprobaron el HTML renderizado y ejecutaron las acciones de guardado
+y publicación con respuestas de red y caché simuladas.
 El cálculo diario del Panel avisaba de un recorte aunque hubiera
 devuelto todos los períodos, cuando había exactamente 500. En
 `f2af445` el aviso aparece al omitir períodos. Pasaron 39 pruebas y
@@ -646,6 +660,24 @@ los alias mediante HTTP, verifica la identidad guardada y
 cubre cinco causas distintas de rechazo y el control de versión.
 Las ocho mutaciones dirigidas de esas condiciones quedaron
 detectadas.
+
+Una revisión de Excel con cabecera gzip válida y bloque comprimido
+inválido podía interrumpir la importación al recuperar filas o índices
+preparados. `118490d` vuelve al Excel en el primer caso y descarta el
+índice en el segundo. Las dos pruebas fallaron en el código previo y
+pasaron tras corregir los lectores. El grupo de Importación aprobó sus
+35 pruebas, incluyendo la conservación de fechas, horas y duraciones.
+
+Pasaron las 38 pruebas de contratos. Distinguen los límites inclusivos,
+la unicidad de códigos, los tipos de alertas, las identidades de
+actividades y la tolerancia de cinco minutos en capturas de Stock. Mutator
+detectó las 53 variantes de seis módulos de contratos. Pytest con la
+fuente mutada reprodujo las nueve detecciones de Stock.
+
+Las 21 variantes de los lectores del costo de casos y órdenes repetidas
+quedaron detectadas. Las pruebas distinguen costo de evidencia, costo de
+la última orden, campos desconocidos, multiplicidad, razón y límites
+inclusivos del filtro de líquidos.
 
 ## Correcciones comprobadas
 
