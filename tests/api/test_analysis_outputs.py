@@ -100,6 +100,12 @@ def test_analysis_snapshots_filter_exact_days_and_keep_signed_quantities_and_cos
         ("102", 7.0),
         ("101", 0.0),
     ]
+    costs = read("componentes", **scope, ranking_dimension="code", ranking_metric="cost")
+    assert [(item["label"], item["estimated_cost"]) for item in costs["ranking"]] == [
+        ("OIL-002.N", 7.0),
+        ("OIL-000.N", 0.0),
+        ("OIL-001.N", None),
+    ]
     assert [(row["month"], row["outputs"], row["quantity"]) for row in general["evolution"]] == [
         ("2026-09", 2, 5.5),
         ("2026-10", 1, -1),
@@ -113,8 +119,17 @@ def test_analysis_snapshots_filter_exact_days_and_keep_signed_quantities_and_cos
 
     detail = read("componentes", **scope, condition=" nuevo ")
     assert detail["selection_required"] is False and detail["recent_total"] == 3
-    assert detail["kpis"]["estimated_cost"] == 7.0
-    assert detail["kpis"]["priced_outputs"] == 2 and detail["kpis"]["unpriced_outputs"] == 1
+    assert detail["kpis"] == {
+        "outputs": 3,
+        "estimated_cost": 7.0,
+        "priced_outputs": 2,
+        "unpriced_outputs": 1,
+        "affected_vehicles": 2,
+        "affected_families": 2,
+        "erp_codes": 3,
+        "latest_movement_date": "2026-10-01",
+    }
+    assert detail["units"] == ["GLN"]
     assert {row["unit"]: row["quantity"] for row in detail["quantities_by_unit"]} == {
         "GLN": 1.5,
         "SIN UNIDAD": 3,
@@ -125,6 +140,10 @@ def test_analysis_snapshots_filter_exact_days_and_keep_signed_quantities_and_cos
     pick = read("componentes")
     assert pick["selection_required"] is True and pick["recent_total"] == 0
     assert all(value in (0, None) for value in pick["kpis"].values())
+    assert read("componentes", component="SIN SISTEMA")["selection_required"] is True
+    empty_detail = read("componentes", **scope, family="ausente")
+    assert empty_detail["selection_required"] is False and empty_detail["recent_total"] == 0
+    assert all(value in (0, None) for value in empty_detail["kpis"].values())
     inferred = read("componentes", component=" BOMBA ")
     assert inferred["system"] == "CABINA" and inferred["recent_total"] == 1
     assert (
