@@ -4,6 +4,7 @@ import struct
 import zipfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from cryptography.exceptions import InvalidTag
@@ -57,11 +58,31 @@ def test_backup_reader_accepts_an_authenticated_empty_block(tmp_path):
     assert target.read_bytes() == b""
 
 
-def test_machine_protected_key_roundtrip():
+def test_machine_protected_key_roundtrip(monkeypatch):
+    native = office.ctypes.windll
+    protection_flags = []
+
+    def unprotect(*args):
+        protection_flags.append(args[5])
+        return native.crypt32.CryptUnprotectData(*args)
+
+    monkeypatch.setattr(
+        office.ctypes,
+        "windll",
+        SimpleNamespace(
+            crypt32=SimpleNamespace(
+                CryptProtectData=native.crypt32.CryptProtectData,
+                CryptUnprotectData=unprotect,
+            ),
+            kernel32=native.kernel32,
+        ),
+    )
     key = AESGCM.generate_key(bit_length=256)
     protected = office.protect(key)
     assert protected != key
     assert office.protect(protected, decrypt=True) == key
+    # Preserve the Windows API flags used to read existing office backups.
+    assert protection_flags == [0]
 
 
 def test_office_archive_extracts_and_verifies_synthetic_data(tmp_path):
