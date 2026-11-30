@@ -1116,8 +1116,8 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   5,13 GiB. Validar las otras publicaciones y medir una restauración compactada
   antes de aplicar el cambio. En «Por revisar», separar las ramas de revisión
   local y global y acotar sus claves aprovechó el índice actual. Tres consultas
-  conservaron conteo, contenido y orden. Falta comprobar el comportamiento
-  con la configuración regional de Windows y bajo carga comparable.
+  conservaron conteo, contenido y orden. La validación de Windows se describe
+  en la entrada siguiente. Queda pendiente el contraste bajo carga comparable.
   Ver [auditoría de almacenamiento](../reviews/storage-audit-2026-11-30.md).
 - **Lectura de Stock y copia compactada.** «Por revisar» combina las ramas
   local y global con `UNION ALL` y acota el índice por los ordinales que
@@ -1125,8 +1125,17 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   En la copia, el verificador compartió únicamente los bloques globales con
   JSON y ordinales idénticos en todos los ámbitos de cada horizonte. Conservó
   los resultados locales, las publicaciones y sus referencias. La prueba
-  encontró 46.288.047 copias idénticas en diez publicaciones. El instalador
-  actualiza las estadísticas de PostgreSQL después de una restauración inicial.
+  encontró 46.288.047 copias idénticas en los 30 horizontes de diez publicaciones.
+  PostgreSQL 17 en Windows (`Spanish_Spain.1252`) restauró 69 tablas y reconstruyó
+  sus índices y restricciones. El tamaño lógico bajó de 84,72 a 33,01 GiB.
+  `alembic check` pasó y coincidieron las huellas de 270 páginas de Stock y
+  de las necesidades calculadas para los tres horizontes del corte reciente.
+  En tres pares alternados, las medianas de carga de entradas y cálculo de
+  necesidades fueron 11,83 s en Docker y 13,92 s en PostgreSQL nativo de
+  Windows con la copia de pruebas comprimida por NTFS. Ambas pruebas usaron
+  el mismo código de cálculo. Queda pendiente medir el recálculo completo en
+  un entorno comparable. El instalador actualiza las estadísticas tras la
+  restauración inicial.
   Ver [instalación 1.3.1](../deployment/INSTALAR-1.3.1.md).
 - **Publicación de Vida histórica.** La escritura tomó entre 35,36 y 41,18 s
   tras ordenar solo las claves, una reducción entre 4,9 % y 5,4 % en ensayos pareados.
