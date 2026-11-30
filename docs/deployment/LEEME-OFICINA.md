@@ -1,5 +1,8 @@
 # appAllin: candidato Windows para oficina
 
+Para instalar la versión 1.3.1 con la copia compactada, sigue
+[INSTALAR-1.3.1.md](INSTALAR-1.3.1.md).
+
 Para instalar la versión 1.3.0 desde cero con los datos trasladados desde otra PC,
 sigue [INSTALAR-1.3.0.md](INSTALAR-1.3.0.md).
 

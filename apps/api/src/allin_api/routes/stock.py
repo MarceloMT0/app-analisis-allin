@@ -12,7 +12,8 @@ from allin_persistence.published_queries import published_identity_prefix
 from allin_persistence.stock import stock_origin, stock_publication, stock_scope_key
 from allin_persistence.text_search import search_condition, search_fields_condition
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, select, union_all
+from sqlalchemy.orm import aliased
 
 from allin_api.routes.preventivos import DatabaseSession
 
@@ -125,19 +126,29 @@ def stock_review_scope_exists(metadata, warehouse, sector):
 def _published_stock_scope(session, f, kind):
     scope = stock_scope_key(f["scope_warehouse"], f["sector"])
     prefix = f"{f['horizon']:03}|{scope}|"
-    location = and_(P.kind == kind, published_identity_prefix(session, prefix))
-    if kind == "stock-review" and stock_review_scope_exists(
-        f["metadata"], f["scope_warehouse"], f["sector"]
-    ):
-        horizon_prefix = f"{f['horizon']:03}|"
-        location = or_(
-            location,
-            and_(
-                P.kind == "stock-review-global",
-                published_identity_prefix(session, horizon_prefix),
-            ),
-        )
-    return location
+    return and_(P.kind == kind, published_identity_prefix(session, prefix))
+
+
+def _review_prefix(session, prefix):
+    condition = published_identity_prefix(session, prefix)
+    if session.get_bind().dialect.name == "postgresql":
+        # Ordinals are zero-padded ASCII digits. Keep the exact prefix predicate.
+        max_digits = P.__table__.c.identity.type.length - len(prefix)
+        return and_(condition, P.identity.between(prefix + "0", prefix + "9" * max_digits))
+    return condition
+
+
+def _review_rows(session, f):
+    scope = stock_scope_key(f["scope_warehouse"], f["sector"])
+    horizon = f"{f['horizon']:03}|"
+    local = and_(P.kind == "stock-review", _review_prefix(session, horizon + scope + "|"))
+    local_rows = statement(session, f, "stock-review", location=local)
+    if not stock_review_scope_exists(f["metadata"], f["scope_warehouse"], f["sector"]):
+        return local_rows, P
+    shared = and_(P.kind == "stock-review-global", _review_prefix(session, horizon))
+    shared_rows = statement(session, f, "stock-review", location=shared)
+    model = aliased(P, union_all(local_rows, shared_rows).subquery())
+    return select(model), model
 
 
 def _inventory_filters(stmt, f):
@@ -150,8 +161,9 @@ def _inventory_filters(stmt, f):
     return stmt
 
 
-def statement(session, f, kind):
-    location = _published_stock_scope(session, f, kind)
+def statement(session, f, kind, *, location=None):
+    if location is None:
+        location = _published_stock_scope(session, f, kind)
     stmt = select(P).where(P.calculation_run_id == f["origin"], location)
     if f["query"].strip():
         stmt = stmt.where(
@@ -298,11 +310,10 @@ def review(
     offset: int = Query(0, ge=0),
     limit: int = Query(25, ge=1, le=25),
 ):
+    rows, model = _review_rows(session, f)
     return page(
         session,
-        statement(session, f, "stock-review").order_by(
-            case((P.kind == "stock-review-global", 0), else_=1), P.identity
-        ),
+        rows.order_by(case((model.kind == "stock-review-global", 0), else_=1), model.identity),
         f["metadata"],
         offset,
         limit,

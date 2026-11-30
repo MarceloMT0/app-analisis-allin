@@ -1109,6 +1109,25 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   referencias del lector. Validar todas las filas por publicación, horizonte y
   ámbito, incluidos orden y paginación, antes de sustituir o archivar datos.
   Medir por separado el espacio reutilizable de PostgreSQL y el devuelto al host.
+- **Contraste de almacenamiento de Stock del 2026-11-30.** La tabla principal
+  y sus índices ocupan 63,58 GiB de 84,72 GiB de la base. En las tres ventanas
+  de la mayor publicación antigua, coincidieron 5.998.668 revisiones globales
+  repetidas con su equivalente del ámbito general. Las tuplas sumaron
+  5,13 GiB. Validar las otras publicaciones y medir una restauración compactada
+  antes de aplicar el cambio. En «Por revisar», separar las ramas de revisión
+  local y global y acotar sus claves aprovechó el índice actual. Tres consultas
+  conservaron conteo, contenido y orden. Falta comprobar el comportamiento
+  con la configuración regional de Windows y bajo carga comparable.
+  Ver [auditoría de almacenamiento](../reviews/storage-audit-2026-11-30.md).
+- **Lectura de Stock y copia compactada.** «Por revisar» combina las ramas
+  local y global con `UNION ALL` y acota el índice por los ordinales que
+  genera Stock. Mantiene el filtro exacto de prefijo, el orden y las páginas.
+  En la copia, el verificador compartió únicamente los bloques globales con
+  JSON y ordinales idénticos en todos los ámbitos de cada horizonte. Conservó
+  los resultados locales, las publicaciones y sus referencias. La prueba
+  encontró 46.288.047 copias idénticas en diez publicaciones. El instalador
+  actualiza las estadísticas de PostgreSQL después de una restauración inicial.
+  Ver [instalación 1.3.1](../deployment/INSTALAR-1.3.1.md).
 - **Publicación de Vida histórica.** La escritura tomó entre 35,36 y 41,18 s
   tras ordenar solo las claves, una reducción entre 4,9 % y 5,4 % en ensayos pareados.
   Para ahorrar la copia de 250.586 de 267.999 intervalos por referencia,

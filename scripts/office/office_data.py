@@ -471,6 +471,8 @@ def restore_initial_data(url, bin_dir, archive, source_root, work_root, owner_co
         restore_url.render_as_string(hide_password=False), bin_dir, archive, source_root, work_root
     )
     _assign_restored_objects(application.database, application.username, owner)
+    with psycopg.connect(dbname=application.database, **owner, autocommit=True) as db:
+        db.execute("ANALYZE")
     return manifest
 
 
