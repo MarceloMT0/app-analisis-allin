@@ -15,7 +15,9 @@ from ctypes import wintypes
 from datetime import UTC, datetime
 from pathlib import Path
 
+import psycopg
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from psycopg import sql
 from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.engine import make_url
 
@@ -207,36 +209,63 @@ def _copy_import_sources(db, folder):
 
 
 def _copy_capture_packets(db, folder):
+    from allin_imports.captures import CaptureManifest
+    from allin_imports.upload import job_directory
     from allin_persistence.office_models import SourceCapture
 
-    for identity, packet_path, packet_manifest in db.execute(
+    manual = {}
+    for capture_id, identity, packet_path, packet_manifest, job_id in db.execute(
         select(
+            SourceCapture.id,
             SourceCapture.identity,
             SourceCapture.packet_path,
             SourceCapture.manifest,
+            SourceCapture.job_id,
         )
     ):
-        from allin_imports.captures import CaptureManifest
-
+        evidence = packet_manifest.get("evidence") or {}
+        if (
+            job_id is not None
+            and "source" not in packet_manifest
+            and packet_manifest.get("file_name") == "stock.xlsx"
+            and evidence.get("timestamp_basis") == "operator_declared"
+        ):
+            original = Path(packet_path) / "stock.xlsx"
+            packet = job_directory(folder / "sources", job_id)
+            packet.mkdir(parents=True, exist_ok=True)
+            destination = packet / original.name
+            _verify_capture_file(original, packet_manifest["sha256"])
+            if not destination.exists():
+                shutil.copyfile(original, destination)
+            _verify_capture_file(destination, packet_manifest["sha256"])
+            manual[str(capture_id)] = packet.name
+            continue
         validated = CaptureManifest.model_validate(packet_manifest)
         if validated.identity != identity:
             raise ValueError("Identidad de captura incoherente.")
-        original = Path(packet_path) / packet_manifest["file_name"]
-        if digest(original) != packet_manifest["sha256"]:
-            raise ValueError("Una captura referenciada fue alterada; respaldo detenido.")
+        original = Path(packet_path) / validated.file_name
+        _verify_capture_file(original, validated.sha256)
         packet_copy = folder / "shared/bridge/inbox" / identity
         packet_copy.mkdir(parents=True)
         shutil.copyfile(original, packet_copy / validated.file_name)
-        if digest(packet_copy / validated.file_name) != validated.sha256:
-            raise ValueError("La captura cambio al respaldarla.")
+        _verify_capture_file(packet_copy / validated.file_name, validated.sha256)
         (packet_copy / "capture.json").write_text(validated.model_dump_json(indent=2), "utf-8")
+    return manual
+
+
+def _verify_capture_file(path, expected):
+    if path.is_symlink() or digest(path) != expected:
+        raise ValueError("Una captura referenciada fue alterada; respaldo detenido.")
 
 
 def _dump_snapshot(db, url, bin_dir, folder):
     snapshot, tables, metadata = _prepare_export(db)
     sources, pending = _copy_import_sources(db, folder)
     if "source_captures" in tables:
-        _copy_capture_packets(db, folder)
+        manual = _copy_capture_packets(db, folder)
+        if manual:
+            pending = list(dict.fromkeys([*pending, *manual.values()]))
+            metadata["manual_stock_captures"] = manual
     pg_run(
         bin_dir,
         "pg_dump",
@@ -319,7 +348,7 @@ def _restore_import_sources(db, folder, manifest, source_root):
         shutil.copytree(folder / "sources" / name, target)
 
 
-def _restore_bridge(db, folder, work_root):
+def _restore_bridge(db, folder, work_root, manual=None):
     if not (folder / "shared/bridge").exists():
         return
     target_bridge = work_root / "bridge"
@@ -329,6 +358,8 @@ def _restore_bridge(db, folder, work_root):
     from allin_persistence.office_models import SourceCapture
 
     for capture_id, identity in db.execute(select(SourceCapture.id, SourceCapture.identity)):
+        if manual and str(capture_id) in manual:
+            continue
         packet = (target_bridge / "inbox" / identity).resolve()
         if packet.parent != (target_bridge / "inbox").resolve():
             raise ValueError("Identidad de captura no permitida.")
@@ -341,6 +372,20 @@ def _restore_bridge(db, folder, work_root):
         values = json.loads(bridge_config.read_text("utf-8-sig"))
         values["shared_root"] = str(target_bridge.resolve())
         bridge_config.write_text(json.dumps(values, indent=2), "utf-8")
+
+
+def _restore_manual_stock(db, source_root, manifest):
+    restored_jobs = set(manifest.get("pending_sources", []))
+    for capture_id, name in manifest.get("manual_stock_captures", {}).items():
+        if name not in restored_jobs:
+            raise ValueError("Falta el trabajo original de la captura manual.")
+        target = (source_root / name).resolve()
+        if target.parent != source_root.resolve() or not (target / "stock.xlsx").is_file():
+            raise ValueError("Falta el archivo original de la captura manual.")
+        db.execute(
+            text("UPDATE source_captures SET packet_path=:path WHERE id=:id"),
+            {"path": str(target), "id": capture_id},
+        )
 
 
 def _restore_private_folders(folder, work_root):
@@ -379,11 +424,54 @@ def restore_data(url, bin_dir, archive: Path, source_root: Path, work_root: Path
             with engine.begin() as db:
                 _validate_restored_counts(db, manifest["counts"])
                 _restore_import_sources(db, folder, manifest, source_root)
-                _restore_bridge(db, folder, work_root)
+                _restore_bridge(db, folder, work_root, manifest.get("manual_stock_captures"))
+                _restore_manual_stock(db, source_root, manifest)
                 _restore_private_folders(folder, work_root)
             return manifest
     finally:
         engine.dispose()
+
+
+def _assign_restored_objects(name, username, owner):
+    # Extensions need the cluster owner. Application objects belong to its normal account.
+    with psycopg.connect(dbname=name, **owner) as db:
+        objects = db.execute(
+            "SELECT c.relname,c.relkind FROM pg_class c "
+            "JOIN pg_namespace n ON n.oid=c.relnamespace "
+            "WHERE n.nspname='public' AND c.relkind IN ('r','p','S','v','m') AND NOT EXISTS "
+            "(SELECT 1 FROM pg_depend d WHERE d.classid='pg_class'::regclass "
+            "AND d.objid=c.oid AND d.deptype='e') "
+            "ORDER BY CASE WHEN c.relkind='S' THEN 1 ELSE 0 END,c.relname"
+        ).fetchall()
+        for object_name, kind in objects:
+            command = {"S": "SEQUENCE", "v": "VIEW", "m": "MATERIALIZED VIEW"}.get(kind, "TABLE")
+            db.execute(
+                sql.SQL("ALTER {} {} OWNER TO {}").format(
+                    sql.SQL(command),
+                    sql.Identifier("public", object_name),
+                    sql.Identifier(username),
+                )
+            )
+
+
+def restore_initial_data(url, bin_dir, archive, source_root, work_root, owner_config):
+    application = make_url(url)
+    admin = json.loads(owner_config.read_text("utf-8-sig"))
+    port = application.port or 5432
+    if application.host not in {"127.0.0.1", "localhost"} or port != admin["port"]:
+        raise ValueError("La instalacion inicial requiere la BD local creada por el instalador.")
+    owner = {
+        "host": application.host,
+        "port": port,
+        "user": admin.get("owner_user", "allin_owner"),
+        "password": admin["owner_password"],
+    }
+    restore_url = application.set(username=owner["user"], password=owner["password"])
+    manifest = restore_data(
+        restore_url.render_as_string(hide_password=False), bin_dir, archive, source_root, work_root
+    )
+    _assign_restored_objects(application.database, application.username, owner)
+    return manifest
 
 
 def backup(root: Path, bin_dir: Path, url: str, reason="daily"):
@@ -483,6 +571,7 @@ def main():
     parser.add_argument("--file", type=Path)
     parser.add_argument("--pg-bin", type=Path, required=True)
     parser.add_argument("--root", type=Path, default=Path(r"C:\AppAllin"))
+    parser.add_argument("--owner-config", type=Path)
     parser.add_argument("--recovery-file", type=Path)
     parser.add_argument("--reason", choices=["daily", "preupdate"], default="daily")
     args = parser.parse_args()
@@ -493,13 +582,17 @@ def main():
     elif args.command == "export":
         export_data(settings.database_url, args.pg_bin, args.file)
     elif args.command == "restore":
-        restore_data(
+        restore_args = (
             settings.database_url,
             args.pg_bin,
             args.file,
             settings.allin_source_batch_root,
             args.root / "shared",
         )
+        if args.owner_config:
+            restore_initial_data(*restore_args, args.owner_config)
+        else:
+            restore_data(*restore_args)
     else:
         print(json.dumps(backup(args.root, args.pg_bin, settings.database_url, args.reason)))
 

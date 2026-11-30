@@ -240,7 +240,7 @@ def test_office_copies_capture_with_verified_identity_and_checksum(tmp_path):
         row_count=1,
         evidence={},
     )
-    rows = [(record.identity, source, record.model_dump(mode="json"))]
+    rows = [(UUID(int=6), record.identity, source, record.model_dump(mode="json"), None)]
     db = SimpleNamespace(execute=lambda _: rows)
 
     folder = tmp_path / "export"
@@ -253,6 +253,42 @@ def test_office_copies_capture_with_verified_identity_and_checksum(tmp_path):
     payload.write_bytes(b"damaged source")
     with pytest.raises(ValueError, match="captura referenciada fue alterada"):
         office._copy_capture_packets(db, folder)
+
+
+def test_office_relocates_manual_stock_with_its_original_import(tmp_path):
+    original = tmp_path / "original"
+    original.mkdir()
+    payload = original / "stock.xlsx"
+    payload.write_bytes(b"synthetic manual upload")
+    capture_id, job_id = UUID(int=1), UUID(int=2)
+    record = {
+        "file_name": payload.name,
+        "sha256": office.digest(payload),
+        "evidence": {"timestamp_basis": "operator_declared"},
+    }
+    folder = tmp_path / "export"
+    database = SimpleNamespace(execute=lambda _: [(capture_id, "manual", original, record, job_id)])
+    manual = office._copy_capture_packets(database, folder)
+    job_name = f"import-{job_id}"
+    assert office._copy_capture_packets(database, folder) == manual == {str(capture_id): job_name}
+    assert not (folder / "shared").exists()
+
+    target = tmp_path / "restored" / "sources"
+    calls = []
+    restored = SimpleNamespace(
+        execute=lambda statement, params: calls.append((str(statement), params))
+    )
+    manifest = {"sources": [], "pending_sources": [job_name], "manual_stock_captures": manual}
+    office._restore_import_sources(restored, folder, manifest, target)
+    office._restore_manual_stock(restored, target, manifest)
+
+    assert (target / job_name / payload.name).read_bytes() == payload.read_bytes()
+    assert calls == [
+        (
+            "UPDATE source_captures SET packet_path=:path WHERE id=:id",
+            {"path": str(target / job_name), "id": str(capture_id)},
+        )
+    ]
 
 
 def test_office_recovers_bridge_and_private_files_into_fresh_destinations(tmp_path):

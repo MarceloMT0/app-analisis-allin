@@ -14,7 +14,7 @@ from allin_api.config import Settings
 from allin_persistence import Actor
 from allin_persistence.office_models import LocalAccount, LoginSession
 from dotenv import set_key
-from office_data import digest, restore_data
+from office_data import _assign_restored_objects, digest, restore_data
 from psycopg import sql
 from sqlalchemy import create_engine, delete, select
 from sqlalchemy.engine import make_url
@@ -127,29 +127,6 @@ def _create_staging_database(p, old_url, name, owner):
             )
         )
     return state
-
-
-def _assign_restored_objects(name, username, owner):
-    # Contrib extensions need the cluster owner. Application objects remain owned
-    # by the existing non-superuser; never REASSIGN OWNED across other databases.
-    with psycopg.connect(dbname=name, **owner) as db:
-        objects = db.execute(
-            "SELECT c.relname,c.relkind FROM pg_class c "
-            "JOIN pg_namespace n ON n.oid=c.relnamespace "
-            "WHERE n.nspname='public' AND c.relkind IN ('r','p','S','v','m') AND NOT EXISTS "
-            "(SELECT 1 FROM pg_depend d WHERE d.classid='pg_class'::regclass "
-            "AND d.objid=c.oid AND d.deptype='e') "
-            "ORDER BY CASE WHEN c.relkind='S' THEN 1 ELSE 0 END,c.relname"
-        ).fetchall()
-        for object_name, kind in objects:
-            command = {"S": "SEQUENCE", "v": "VIEW", "m": "MATERIALIZED VIEW"}.get(kind, "TABLE")
-            db.execute(
-                sql.SQL("ALTER {} {} OWNER TO {}").format(
-                    sql.SQL(command),
-                    sql.Identifier("public", object_name),
-                    sql.Identifier(username),
-                )
-            )
 
 
 def _copy_office_accounts(current_url, new_url):

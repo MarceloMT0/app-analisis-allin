@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory=$true)][string]$RecoveryKeyFile,
     [Parameter(Mandatory=$true)][string]$OneDriveBackupFolder,
     [int]$ApiPort=8002,[int]$DatabasePort=5434,[int]$HttpsPort=8443,
-    [switch]$Recovery
+    [switch]$Recovery,[switch]$PreserveData
 )
 . (Join-Path $PSScriptRoot 'Office.Common.ps1')
 Assert-Administrator
@@ -70,14 +70,19 @@ Write-Utf8 (Join-Path $shared 'config\server.env') $envText
 Remove-Item -LiteralPath (Join-Path $shared 'config\database-url.private') -Force
 Write-Utf8 (Join-Path $shared 'config\network.json') (@{api_port=$ApiPort;https_port=$HttpsPort;database_port=$DatabasePort;origin=$origin} | ConvertTo-Json)
 Write-Utf8 (Join-Path $shared 'config\backup.json') (@{onedrive_restricted_folder=$OneDriveBackupFolder} | ConvertTo-Json)
-Invoke-Checked $python @((Join-Path $Root 'tools\office_data.py'),'restore','--pg-bin',$pg,'--root',$Root,'--file',$InitialData)
+if ($PreserveData) {
+    Write-Utf8 (Join-Path $shared 'automatic-sources.json') '{"sources":["kilometraje","salidas"]}'
+}
+Invoke-Checked $python @((Join-Path $Root 'tools\office_data.py'),'restore','--pg-bin',$pg,'--root',$Root,'--file',$InitialData,'--owner-config',(Join-Path $shared 'config\database-admin.json'))
 $maintenance=Join-Path $shared 'maintenance.json'
 Write-Utf8 $maintenance (@{version=$manifest.version;reason='initial_preparation'} | ConvertTo-Json)
 Push-Location (Join-Path $release 'application')
 try {
     Invoke-Checked $python @('-m','alembic','upgrade','head')
     Invoke-Checked $python @('-m','alembic','check')
-    Invoke-Checked $python @((Join-Path $release 'tools\prepare_version.py'),'--root',$Root,'--release',$release,'--version',$manifest.version)
+    if (-not $PreserveData) {
+        Invoke-Checked $python @((Join-Path $release 'tools\prepare_version.py'),'--root',$Root,'--release',$release,'--version',$manifest.version)
+    }
 } finally { Pop-Location }
 $keyCommand='key-init'
 if ($Recovery) { $keyCommand='key-import' }

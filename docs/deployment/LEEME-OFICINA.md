@@ -1,5 +1,8 @@
 # appAllin: candidato Windows para oficina
 
+Para instalar la versión 1.3.0 desde cero con los datos trasladados desde otra PC,
+sigue [INSTALAR-1.3.0.md](INSTALAR-1.3.0.md).
+
 Entrega 1.2.0 con BD elegida por el usuario: seguir
 [ACTUALIZAR-1.2.0.md](ACTUALIZAR-1.2.0.md). Usa una BD nueva y conserva la anterior;
 la política automática se limita a salidas y kilometraje.

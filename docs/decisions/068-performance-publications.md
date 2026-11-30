@@ -414,6 +414,13 @@ Actualiza la entrada existente cuando cambie su estado o la evidencia. Mantén l
 datos reales y las trazas en el almacenamiento privado y usa cifras agregadas en
 la memoria.
 
+- **Instalación desde una publicación completa.** En una instalación nueva con
+  `-PreserveData`, PostgreSQL recupera las tablas publicadas y verifica sus
+  conteos, y Alembic comprueba el esquema. El instalador omite la adaptación
+  de frecuencias y el encolado inicial de Preventivos porque la copia ya
+  incluye los resultados de ese corte. La duración y el espacio real de la
+  restauración completa se comprueban en la laptop de destino.
+
 El cambio de criterio de [Consumo de líquidos](092-liquid-missing-km.md) conserva
 el índice disperso y los hechos publicados. Sumar cero a una fecha ausente es
 equivalente a omitirla en el acumulado. Versionar el lector separa el resultado

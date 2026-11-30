@@ -1,5 +1,5 @@
 {
-  "schema": "0039_alert_query_indexes",
-  "compatible_from": ["0030_excepciones_frecuencia", "0033_stock_snapshots", "0034_liquid_consumption", "0035_component_interventions", "0036_intervention_quantity", "0037_alert_settings", "0038_operational_alerts", "0039_alert_query_indexes"],
-  "code_rollback_schemas": ["0039_alert_query_indexes"]
+  "schema": "0042_component_plan_settings",
+  "compatible_from": ["0030_excepciones_frecuencia", "0033_stock_snapshots", "0034_liquid_consumption", "0035_component_interventions", "0036_intervention_quantity", "0037_alert_settings", "0038_operational_alerts", "0039_alert_query_indexes", "0040_movement_sites", "0041_component_tracking", "0042_component_plan_settings"],
+  "code_rollback_schemas": ["0042_component_plan_settings"]
 }
