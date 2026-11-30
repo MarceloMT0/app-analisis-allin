@@ -136,8 +136,8 @@ def test_office_worker_waits_for_maintenance_and_capacity_before_claiming_jobs(
         def __exit__(self, *_):
             pass
 
-    def check_capacity(db, shared_root):
-        assert (db, shared_root) == (session, tmp_path)
+    def check_capacity(db, shared_root, *, operational):
+        assert (db, shared_root, operational) == (session, tmp_path, True)
         available = next(checks)
         calls.append(("capacity", available))
         return available

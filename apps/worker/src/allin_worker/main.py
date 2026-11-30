@@ -23,7 +23,7 @@ def _processing_paused(database_url, settings):
 
     _, factory = worker_resources(database_url)
     with factory() as session:
-        return not check_capacity(session, settings.allin_shared_root)
+        return not check_capacity(session, settings.allin_shared_root, operational=True)
 
 
 def _process_capture(database_url, settings, source_root):

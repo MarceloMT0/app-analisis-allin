@@ -108,3 +108,61 @@ un ensayo aparte si el espacio sigue siendo un problema después de Stock.
 Pasaron 44 pruebas dirigidas de Stock, publicación histórica y reutilización de
 Preventivos. La compactación integral y sus tiempos se comprobarían como parte
 del ensayo en una copia.
+
+## Reserva para importar y recalcular en oficina
+
+El worker usa el máximo entre 16 GiB y dos veces el tamaño de PostgreSQL más
+8 GiB. En la copia de 33,01 GiB, ese control pide 74,03 GiB libres antes de
+tomar un trabajo de oficina. La estimación de crecimiento del informe de
+capacidad registra tamaños cuando cambia el lote publicado. Para dimensionar
+el trabajo conviene medir también el pico de archivos temporales y WAL y el
+crecimiento producido por recálculos del mismo lote.
+
+`Actualizar.ps1` usa el mismo control antes de respaldar y preparar una versión.
+El respaldo puede mantener al mismo tiempo el ZIP original, el cifrado y el
+ZIP descifrado de verificación, además de los respaldos que ya estaban en el
+disco. El reemplazo de datos tiene su propia comprobación de capacidad. Separar
+los controles permite evaluar cuánto espacio requiere el trabajo habitual y
+calcular el de mantenimiento según los archivos y volúmenes que usa.
+
+### Ensayo en PostgreSQL 17 nativo de Windows
+
+Se reprodujo el paso del lote publicado el 14 al del 18 de noviembre de 2026
+con los Excel reales de Kilometraje y Salidas. La carga creó un lote de
+1.107.079 filas y recalculó 309 buses. Se conservó la configuración de
+durabilidad de oficina (`wal_level=replica`, `fsync=on` y `full_page_writes=on`).
+La base temporal incluyó las tablas originales y 976.137 filas de consulta
+necesarias para el corte de partida. Se omitió el resto del historial de
+consultas preparadas para que la prueba cupiera en esta PC.
+
+El pico es el incremento máximo observado en las carpetas de datos, WAL y
+fuentes desde el inicio de la etapa. La revisión usó 0,05 GiB adicionales, la
+importación llegó a 0,50 GiB adicionales y el recálculo diario llegó a 2,17 GiB
+adicionales sobre lo que ya ocupaba la importación. El flujo de punta a punta,
+incluidas Alertas, Compatibilidad y 335.948 filas nuevas de Stock, alcanzó
+**2,76 GiB adicionales**. Después quedaron 2,39 GiB de crecimiento en la base
+y 0,05 GiB en fuentes. El WAL en disco alcanzó 1,00 GiB en total y los
+temporales de PostgreSQL ocuparon hasta 0,17 GiB en simultáneo.
+
+El recálculo completo del mismo lote y sus trabajos posteriores alcanzaron
+**1,93 GiB adicionales** y dejaron 1,51 GiB más en la base. Al ejecutar ambos
+flujos seguidos, el pico fue **4,54 GiB adicionales** desde el inicio. El uso
+permanente aumentó 3,90 GiB en la base y 0,05 GiB en fuentes. El recálculo
+normal y el completo produjeron el mismo estado de los 309 buses, las mismas
+941 filas de resumen de Vida histórica, la misma proyección y las mismas 291
+ocurrencias de Alertas MP comparadas. Stock reutilizó las 335.948 filas de la
+publicación diaria después del recálculo completo. Para reproducir la cola,
+se repuso el estado de los episodios de Alertas del corte más reciente en la
+copia de prueba y se comprobó que la solicitud agrupada tenía un sucesor
+completado. El informe de bytes queda en `data/local/capacidad-oficina-20261130/`.
+
+**Reserva operativa de Allin 1.3.2.** Los 16 GiB libres para
+iniciar trabajos de oficina dejan margen frente al pico combinado de 4,54 GiB.
+Con la base de 33,01 GiB, 55 GiB libres antes de instalar dejan espacio inicial
+para el programa, las fuentes y ese margen. La prueba completa en destino
+debe incluir todo el historial de consultas y el tamaño real de sus fuentes.
+La validación previa a una actualización mantiene el cálculo de mantenimiento,
+unos 74,03 GiB libres con este corte. Los respaldos usan su espacio de trabajo.
+El crecimiento de 2,44 GiB de esta carga consume capacidad para publicaciones
+posteriores. Medir los siguientes lotes y los recálculos del mismo lote antes
+de estimar el espacio de varias semanas.

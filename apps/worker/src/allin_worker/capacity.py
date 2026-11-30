@@ -1,4 +1,4 @@
-"""Conservative publication/backup reserve and measured daily growth forecast."""
+"""Disk reserves for office work and maintenance, with a daily growth forecast."""
 
 import json
 import shutil
@@ -8,6 +8,9 @@ from pathlib import Path
 from allin_persistence import ImportBatch
 from allin_persistence.publications import latest_batch_statement
 from sqlalchemy import text
+
+GIB = 1024**3
+OPERATIONAL_RESERVE = 16 * GIB
 
 
 def _valid_sample(sample):
@@ -31,7 +34,7 @@ def _read_samples(report_path):
     return [sample for sample in samples if _valid_sample(sample)]
 
 
-def check_capacity(db, shared: Path) -> bool:
+def check_capacity(db, shared: Path, *, operational: bool = False) -> bool:
     shared.mkdir(parents=True, exist_ok=True)
     report_path = shared / "capacity.json"
     samples = _read_samples(report_path)
@@ -43,7 +46,7 @@ def check_capacity(db, shared: Path) -> bool:
     samples = samples[-91:]
     growth = max(0, samples[-1]["bytes"] - samples[-2]["bytes"]) if len(samples) > 1 else None
     free = shutil.disk_usage(shared).free
-    reserve = max(16 * 1024**3, size * 2 + 8 * 1024**3)
+    reserve = OPERATIONAL_RESERVE if operational else max(OPERATIONAL_RESERVE, size * 2 + 8 * GIB)
     report = {
         "checked_at": datetime.now(UTC).isoformat(),
         "database_bytes": size,

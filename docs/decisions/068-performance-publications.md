@@ -1137,6 +1137,17 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   un entorno comparable. El instalador actualiza las estadísticas tras la
   restauración inicial.
   Ver [instalación 1.3.1](../deployment/INSTALAR-1.3.1.md).
+- **Reserva de disco para operación de oficina.** El ensayo nativo en Windows
+  con 309 buses y las fuentes reales de KM y Salidas registró picos adicionales
+  de 2,76 GiB para importar, recalcular y publicar el flujo diario y de 1,93 GiB
+  para repetir el recálculo completo. En secuencia, el pico adicional fue
+  4,54 GiB. Coincidieron estado de buses, Vida histórica, Proyección y Alertas
+  MP en los grupos comprobados. Stock reutilizó la cobertura diaria. En 1.3.2,
+  el worker y la entrada de oficina aplican 16 GiB libres antes de tomar trabajo.
+  El actualizador conserva la estimación de mantenimiento. Queda validar el
+  historial completo en la laptop de destino y registrar los recálculos del
+  mismo lote en la previsión de crecimiento.
+  Ver [ensayo de capacidad](../reviews/storage-audit-2026-11-30.md#reserva-para-importar-y-recalcular-en-oficina).
 - **Publicación de Vida histórica.** La escritura tomó entre 35,36 y 41,18 s
   tras ordenar solo las claves, una reducción entre 4,9 % y 5,4 % en ensayos pareados.
   Para ahorrar la copia de 250.586 de 267.999 intervalos por referencia,

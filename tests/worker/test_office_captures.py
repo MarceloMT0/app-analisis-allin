@@ -37,7 +37,7 @@ def office_database(tmp_path, monkeypatch):
     Base.metadata.create_all(engine)
     factory = build_session_factory(engine)
     monkeypatch.setattr(office_ingestion, "worker_resources", lambda _: (engine, factory))
-    monkeypatch.setattr(office_ingestion, "check_capacity", lambda *_: True)
+    monkeypatch.setattr(office_ingestion, "check_capacity", lambda *_, **__: True)
     shared = tmp_path / "shared"
     shared.mkdir()
     sources = tmp_path / "sources"
@@ -169,7 +169,7 @@ def test_office_preserves_a_verified_pair_while_publication_is_blocked(
             session.flush()
             active = job.id
     elif blocked == "capacity":
-        monkeypatch.setattr(office_ingestion, "check_capacity", lambda *_: False)
+        monkeypatch.setattr(office_ingestion, "check_capacity", lambda *_, **__: False)
     elif blocked == "disabled-source":
         (shared / "automatic-sources.json").write_text(
             json.dumps({"sources": ["kilometraje"]}), "utf-8"
@@ -233,7 +233,7 @@ def test_office_leaves_inbox_packets_untouched_until_work_can_resume(
 
         monkeypatch.setattr(office_ingestion, "worker_lock", busy)
     else:
-        monkeypatch.setattr(office_ingestion, "check_capacity", lambda *_: False)
+        monkeypatch.setattr(office_ingestion, "check_capacity", lambda *_, **__: False)
 
     assert office_ingestion.process_office_ingestion("sqlite://", shared, sources) is False
     with factory() as session:
@@ -316,7 +316,7 @@ def test_office_stops_before_daily_pair_when_an_inbox_packet_lacks_capacity(
     _write_daily_status(shared, target, packets)
     pending = _daily_packet(shared, "kilometraje", target - timedelta(days=1))
     capacity = iter((False, True))
-    monkeypatch.setattr(office_ingestion, "check_capacity", lambda *_: next(capacity))
+    monkeypatch.setattr(office_ingestion, "check_capacity", lambda *_, **__: next(capacity))
 
     assert office_ingestion.process_office_ingestion("sqlite://", shared, sources) is False
     assert next(capacity) is True
@@ -442,7 +442,8 @@ def test_capture_sync_reads_only_unsynchronized_captures_in_one_query(office_dat
     engine = factory.kw["bind"]
     capacity_checks = []
 
-    def observe_capacity(_session, root):
+    def observe_capacity(_session, root, *, operational):
+        assert operational
         capacity_checks.append(root)
         return True
 
@@ -613,7 +614,7 @@ def test_office_worker_pauses_all_background_jobs_at_capacity_limit(tmp_path, mo
         ),
     )
     monkeypatch.setattr(calculations, "worker_resources", lambda _: (None, session))
-    monkeypatch.setattr(capacity, "check_capacity", lambda *args: False)
+    monkeypatch.setattr(capacity, "check_capacity", lambda *_, **__: False)
     monkeypatch.setattr(main, "run_next_job", forbidden)
     monkeypatch.setattr(main, "process_next_excel_import", forbidden)
     monkeypatch.setattr(main, "close_worker_resources", lambda: None)

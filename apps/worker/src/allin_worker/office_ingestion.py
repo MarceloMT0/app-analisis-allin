@@ -166,7 +166,7 @@ def _ingest_inbox(db, shared, enabled):
         if db.scalar(select(SourceCapture.id).where(SourceCapture.identity == folder.name)):
             continue
         # Keep space for a new complete publication, plus a local recovery copy.
-        if not check_capacity(db, shared):
+        if not check_capacity(db, shared, operational=True):
             return False
         try:
             policy_manifest = CaptureManifest.model_validate_json(
@@ -244,7 +244,7 @@ def _enqueue_daily_pair(db, shared, source_root, pair):
     ):
         return False
     base = latest_batch(db)
-    if base is None or not check_capacity(db, shared):
+    if base is None or not check_capacity(db, shared, operational=True):
         return False
     _create_daily_review(db, source_root, base.id, pair)
     db.commit()
@@ -261,7 +261,7 @@ def process_office_ingestion(database_url: str, shared: Path, source_root: Path)
             return False
         with factory() as db:
             if _synchronize(db):
-                check_capacity(db, shared)
+                check_capacity(db, shared, operational=True)
             db.commit()
             if not _ingest_inbox(db, shared, enabled):
                 return False

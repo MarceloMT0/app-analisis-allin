@@ -163,6 +163,22 @@ def test_capacity_blocks_below_the_floor_and_prediction_ignores_size_reduction(
     assert report["database_forecast_90_days_bytes"] == 2 * GIB
 
 
+@pytest.mark.parametrize("operational", [True, False])
+def test_office_work_and_maintenance_use_their_respective_disk_reserves(
+    db, tmp_path, monkeypatch, operational
+):
+    factory, _ = db
+    expected = (16 if operational else 74) * GIB
+    with factory() as session:
+        measured = _MeasuredPostgresSize(session, 33 * GIB)
+        _free_space(monkeypatch, expected - 1)
+        assert not capacity.check_capacity(measured, tmp_path, operational=operational)
+        _free_space(monkeypatch, expected)
+        assert capacity.check_capacity(measured, tmp_path, operational=operational)
+
+    assert _report(tmp_path)["required_reserve_bytes"] == expected
+
+
 def test_capacity_creates_the_shared_directory_and_keeps_checking_when_history_is_unreadable(
     db, tmp_path, monkeypatch
 ):
