@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, Check, LoaderCircle, Plus, Search } from 'lucide-react';
 import { api, date, type ControlledComponentDetail, type ControlledComponentPanel } from './api';
@@ -33,6 +33,7 @@ import { navigate, useViewState } from './navigation';
 import { DetailFrame } from './DetailFrame';
 import { searchHint } from './textSearch';
 import { sameReadScope } from './queryFilters';
+import { canWrite } from './session';
 import { visibleWorkspaceInbox } from './workspaceInboxScope';
 import { directWorkspaceScope, groupWorkspaceCodes } from './workspaceCodeGroups';
 import {
@@ -111,6 +112,7 @@ function useWorkspaceLocation(page: boolean) {
 type WorkspaceLocation = ReturnType<typeof useWorkspaceLocation>;
 
 function useWorkspaceOverlays() {
+  const optionsTriggerId = useId();
   const [dragging, setDragging] = useState<string | null>(null),
     [hover, setHover] = useState('');
   const [editor, setEditor] = useState<Editor | null>(null),
@@ -129,6 +131,7 @@ function useWorkspaceOverlays() {
     setEditor,
     dialog,
     setDialog,
+    optionsTriggerId,
     variantEditor,
     setVariantEditor,
     componentRule,
@@ -883,6 +886,7 @@ function WorkspaceProductTools({
   data: ControlledComponentDetail;
 }) {
   const { location, reads, writes, overlays, props } = model;
+  const batchKey = reads.configuration?.batch_key;
   return (
     <div className="cw-toolbar cw-product-tools">
       <label className="cw-search">
@@ -905,9 +909,33 @@ function WorkspaceProductTools({
       >
         <Plus size={16} /> Código
       </button>
-      <WorkspaceMenu label="Opciones del componente">
+      <WorkspaceMenu label="Opciones del componente" triggerId={overlays.optionsTriggerId}>
         <button onClick={() => overlays.setEditor('name')}>Editar componente</button>
         <button onClick={() => overlays.setDialog({ type: 'keywords' })}>Palabras clave</button>
+        <button
+          disabled={
+            !canWrite() ||
+            writes.busy ||
+            !batchKey ||
+            !data.group.codes.length ||
+            data.group.systems.length > 1
+          }
+          onClick={() => {
+            if (!batchKey) return;
+            overlays.setDialog({
+              type: 'detach-all',
+              selection: {
+                component: data.group.component,
+                system: reads.system,
+                expected_batch_key: batchKey,
+                expected_codes: data.group.codes,
+                classification_versions: data.classification_versions,
+              },
+            });
+          }}
+        >
+          Desasociar todos los códigos
+        </button>
         <button onClick={() => overlays.setDialog({ type: 'history' })}>Historial</button>
         {props.component === 'ACEITE MOTOR' && (
           <button onClick={() => overlays.setProposalsOpen(true)}>Propuestas de aceite</button>
@@ -1185,11 +1213,22 @@ function PunctualWorkspaceDialogs({ model }: { model: WorkspaceModel }) {
       workspace={configuration}
       variants={variants}
       policies={policies}
+      optionsTriggerId={overlays.optionsTriggerId}
       onPatch={writes.patch}
+      onDetach={(selection) =>
+        api('/componentes/agrupados/desasociar-codigos', {
+          method: 'POST',
+          body: JSON.stringify(selection),
+        })
+      }
       onClose={() => setDialog(null)}
       onKeyword={(variant) => setDialog({ type: 'keywords', variant })}
       onMove={writes.move}
-      onSaved={() => writes.refresh('Cambios guardados.')}
+      onSaved={() =>
+        writes.refresh(
+          dialog.type === 'detach-all' ? 'Códigos movidos a Sin clasificar.' : 'Cambios guardados.',
+        )
+      }
     />
   );
 }

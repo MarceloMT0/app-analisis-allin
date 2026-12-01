@@ -489,6 +489,74 @@ async function selectComponent(page: Page, name: string) {
   await page.getByRole('option', { name, exact: true }).click();
 }
 
+test('detach all confirms the full component even when the search shows one code', async ({
+  page,
+}, testInfo) => {
+  const writes = await fixture(page);
+  const detachments: unknown[] = [];
+  await page.route('**/preventivos/componentes/agrupados/desasociar-codigos', (route) => {
+    detachments.push(route.request().postDataJSON());
+    return route.fulfill({ json: { detached: 2 } });
+  });
+  await page.route('**/preventivos/componentes/agrupados/detalle?*', (route) =>
+    detachments.length
+      ? route.fulfill({
+          json: {
+            group: { ...controlledGroup, codes: [] },
+            codes: [],
+            classification_versions: {},
+            frequencies: [],
+            available_families: [],
+            output_quota_policies: [],
+          },
+        })
+      : route.fallback(),
+  );
+  await page.goto(
+    '/app/catalogo/componentes/detalle?entity_component=ACEITE+MOTOR&entity_system=SISTEMAS+GENERALES',
+  );
+  const board = page.getByRole('region', { name: 'En este componente' });
+  const codes = board.locator('[data-code]');
+  await expect(codes).toHaveCount(2);
+  await page.getByRole('textbox', { name: 'Buscar código o producto' }).fill(item.code);
+  await expect(codes).toHaveCount(1);
+
+  const menu = page.getByLabel('Opciones del componente', { exact: true });
+  const detach = page.getByRole('button', { name: 'Desasociar todos los códigos', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Desasociar todos los códigos', exact: true });
+  await menu.click();
+  await detach.click();
+  await expect(dialog).toContainText('Los 2 códigos pasarán a Sin clasificar');
+  await expect(dialog.getByRole('button', { name: 'Cancelar', exact: true })).toBeFocused();
+  await dialog.screenshot({ path: testInfo.outputPath('confirmation-desktop.png') });
+  const desktop = page.viewportSize()!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await dialog.screenshot({ path: testInfo.outputPath('confirmation-mobile.png') });
+  await page.setViewportSize(desktop);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(menu).toBeFocused();
+  expect(detachments).toHaveLength(0);
+
+  await menu.click();
+  await detach.click();
+  await dialog.getByRole('button', { name: 'Desasociar todos', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(detachments).toEqual([
+    {
+      component: controlledGroup.component,
+      system: controlledGroup.system,
+      expected_batch_key: 'QA',
+      expected_codes: controlledGroup.codes,
+      classification_versions: { '0109.0012.N': null, '2801.0011.N': null },
+    },
+  ]);
+  expect(writes).toHaveLength(0);
+  await expect(board).toContainText('0 en uso · 0 fuera de uso');
+  await menu.click();
+  await expect(detach).toBeDisabled();
+});
+
 test('oil proposals load on demand, recover from a failed read and open the exact catalog code', async ({
   page,
 }) => {

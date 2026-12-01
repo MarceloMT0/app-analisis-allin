@@ -1,7 +1,15 @@
 import { MoreHorizontal } from 'lucide-react';
 import type { ReactNode } from 'react';
 
-export function WorkspaceMenu({ label, children }: { label: string; children: ReactNode }) {
+export function WorkspaceMenu({
+  label,
+  children,
+  triggerId,
+}: {
+  label: string;
+  children: ReactNode;
+  triggerId?: string;
+}) {
   return (
     <details
       className="cw-menu"
@@ -16,7 +24,7 @@ export function WorkspaceMenu({ label, children }: { label: string; children: Re
           });
       }}
     >
-      <summary className="icon-button" aria-label={label}>
+      <summary id={triggerId} className="icon-button" aria-label={label}>
         <MoreHorizontal size={19} />
       </summary>
       <div

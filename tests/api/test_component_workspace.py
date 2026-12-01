@@ -8,6 +8,7 @@ from allin_persistence import (
     RepeatedOutputQuotaPolicy,
 )
 from allin_persistence.component_workspace import operational_frequencies
+from allin_persistence.performance_models import RecalculationTrigger
 from sqlalchemy import event, select
 from test_compatibility_api import db as db
 from test_compatibility_api import request
@@ -527,3 +528,104 @@ def test_last_code_can_be_detached_without_losing_the_component_container(db, co
     assert response.status_code == 200, response.text
     assert response.json()["group"]["codes"] == []
     assert read()["settings"]["default_frequency_km"] == (15000 if configured else None)
+
+
+def test_detach_all_codes_validates_the_selection_and_preserves_configuration(db):
+    path = "/preventivos/componentes/agrupados/desasociar-codigos"
+    change(action="frequency", frequency_km=15000)
+    variant = create_variant()
+    moved = request(
+        "POST",
+        BASE + "/mover",
+        json={
+            **SCOPE,
+            "code": "OIL15",
+            "variant_id": variant["id"],
+            "variant_expected_version": variant["version"],
+        },
+    )
+    assert moved.status_code == 200, moved.text
+    inactive = request("PATCH", "/preventivos/componentes/OIL10/estado", json={"active": False})
+    assert inactive.status_code == 200, inactive.text
+    detail_path = "/preventivos/componentes/agrupados/detalle"
+    detail_params = {"component": SCOPE["component"]}
+    before = request("GET", detail_path, params=detail_params).json()
+    selection = {
+        **SCOPE,
+        "expected_batch_key": "QA",
+        "expected_codes": before["group"]["codes"],
+        "classification_versions": before["classification_versions"],
+    }
+    for stale in (
+        {"expected_batch_key": "OLD"},
+        {"system": "CABINA"},
+        {"expected_codes": ["OIL15"]},
+        {"classification_versions": {"OIL15": 99}},
+    ):
+        assert request("POST", path, json={**selection, **stale}).status_code == 409
+    assert request("GET", detail_path, params=detail_params).json() == before
+
+    response = request("POST", path, json=selection)
+    assert response.status_code == 200, response.text
+    assert response.json() == {"detached": 3}
+    assert request("POST", path, json=selection).status_code == 409
+    after = request("GET", detail_path, params=detail_params).json()
+    assert after["group"]["codes"] == []
+    assert after["group"]["system"] == SCOPE["system"]
+    assert read()["settings"]["default_frequency_km"] == 15000
+
+    factory, _, _ = db
+    with factory() as session:
+        saved_policy = session.scalar(
+            select(CompatibilityPolicy).where(CompatibilityPolicy.code == "OIL15")
+        )
+        assert str(saved_policy.variant_id) == variant["id"]
+        triggers = list(
+            session.scalars(
+                select(RecalculationTrigger)
+                .join(RecalculationJob, RecalculationJob.id == RecalculationTrigger.job_id)
+                .where(
+                    RecalculationJob.job_type == "preventive_status",
+                    RecalculationTrigger.entity_id == f"controlled:{saved_policy.subject_id}",
+                )
+            )
+        )
+        assert len(triggers) == 1
+    for code in selection["expected_codes"]:
+        item = request("GET", f"/preventivos/componentes/{code}").json()["item"]
+        assert item["status"] == "unclassified"
+        assert item["effective_component"] == item["effective_system"] == ""
+        assert item["is_active"] == (code != "OIL10")
+
+
+def test_detach_all_codes_handles_a_large_component_without_a_system(db):
+    factory, _, batch = db
+    component = "SIN SISTEMA QA"
+    codes = [f"QA-{index:04d}" for index in range(501)]
+    with factory.begin() as session:
+        session.add_all(
+            ImportedSourceRow(
+                batch_id=batch,
+                source_alias="Maestro",
+                source_row_number=20 + index,
+                payload={"Codigo Producto": code, "Componente Controlado": component},
+            )
+            for index, code in enumerate(codes)
+        )
+    response = request(
+        "POST",
+        "/preventivos/componentes/agrupados/desasociar-codigos",
+        json={
+            "component": component,
+            "system": "",
+            "expected_batch_key": "QA",
+            "expected_codes": codes,
+            "classification_versions": dict.fromkeys(codes),
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {"detached": len(codes)}
+    after = request(
+        "GET", "/preventivos/componentes/agrupados/detalle", params={"component": component}
+    ).json()
+    assert after["group"]["codes"] == after["group"]["systems"] == []

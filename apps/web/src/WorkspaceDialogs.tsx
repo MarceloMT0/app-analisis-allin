@@ -7,11 +7,20 @@ import { workspaceApi, type WorkspaceData, type WorkspacePatch } from './compone
 import { Empty, ErrorBox, Modal } from './ui';
 import { useComponentHistory } from './useComponentHistory';
 
-export type WorkspaceDialog = {
-  type: 'new' | 'rename' | 'delete' | 'move' | 'keywords' | 'all-keywords' | 'history';
-  variant?: ComponentVariant;
-  code?: string;
+type DetachSelection = {
+  component: string;
+  system: string;
+  expected_batch_key: string;
+  expected_codes: string[];
+  classification_versions: ControlledComponentDetail['classification_versions'];
 };
+export type WorkspaceDialog =
+  | {
+      type: 'new' | 'rename' | 'delete' | 'move' | 'keywords' | 'all-keywords' | 'history';
+      variant?: ComponentVariant;
+      code?: string;
+    }
+  | { type: 'detach-all'; selection: DetachSelection; variant?: never; code?: never };
 type DialogProps = {
   dialog: WorkspaceDialog;
   component: string;
@@ -20,7 +29,9 @@ type DialogProps = {
   workspace: WorkspaceData;
   variants: ComponentVariant[];
   policies: CompatibilityPolicy[];
+  optionsTriggerId: string;
   onPatch: (change: WorkspacePatch) => Promise<unknown>;
+  onDetach: (selection: DetachSelection) => Promise<unknown>;
   onClose: () => void;
   onKeyword: (variant?: ComponentVariant) => void;
   onMove: (code: string, destination: string | ComponentVariant) => Promise<unknown>;
@@ -132,7 +143,7 @@ function useVariantWriter(props: DialogProps) {
 
 function useDialogSave(props: DialogProps, draft: DialogDraft) {
   const write = useVariantWriter(props);
-  const { dialog, policies, onMove, onSaved, onClose } = props;
+  const { dialog, policies, onMove, onSaved, onClose, onDetach } = props;
   return useMutation({
     mutationFn: async () => {
       switch (dialog.type) {
@@ -140,6 +151,8 @@ function useDialogSave(props: DialogProps, draft: DialogDraft) {
           return writeKeywords(props, draft.keywords.pending());
         case 'delete':
           return deleteVariant(dialog.variant!, policies);
+        case 'detach-all':
+          return onDetach(dialog.selection);
         case 'move':
           return draft.destination === 'new'
             ? write(draft.name)
@@ -399,6 +412,7 @@ const titles: Record<WorkspaceDialog['type'], string> = {
   new: 'Nueva variante',
   rename: 'Cambiar nombre',
   delete: 'Eliminar variante',
+  'detach-all': 'Desasociar todos los códigos',
   move: 'Mover',
   history: 'Historial',
   keywords: 'Palabras clave',
@@ -407,6 +421,7 @@ const titles: Record<WorkspaceDialog['type'], string> = {
 const saveLabels: Partial<Record<WorkspaceDialog['type'], string>> = {
   new: 'Crear variante',
   delete: 'Eliminar variante',
+  'detach-all': 'Desasociar todos',
   move: 'Mover código',
   keywords: 'Guardar palabras clave',
 };
@@ -437,6 +452,15 @@ function DialogContent({
       return <VariantName draft={draft} focus />;
     case 'delete':
       return <DeleteNotice props={props} />;
+    case 'detach-all': {
+      const count = props.dialog.selection.expected_codes.length;
+      return (
+        <p>
+          {count === 1 ? 'El código pasará' : `Los ${count} códigos pasarán`} a{' '}
+          <strong>Sin clasificar</strong>. El componente seguirá en el catálogo.
+        </p>
+      );
+    }
     case 'move':
       return <MoveDestination props={props} draft={draft} />;
     case 'keywords':
@@ -458,15 +482,22 @@ function DialogButtons({
   pending: boolean;
 }) {
   const type = props.dialog.type;
+  const detachAll = type === 'detach-all';
   const readOnly = type === 'all-keywords' || type === 'history';
   const blocked = pending || (type === 'keywords' && !draft.keywords.dirty);
   return (
     <div className="cw-inline-actions">
-      <button type="button" className="button secondary" disabled={pending} onClick={props.onClose}>
+      <button
+        type="button"
+        className="button secondary"
+        autoFocus={detachAll}
+        disabled={pending}
+        onClick={props.onClose}
+      >
         {readOnly ? 'Cerrar' : 'Cancelar'}
       </button>
       {!readOnly && (
-        <button className="button primary" disabled={blocked}>
+        <button className={detachAll ? 'button danger' : 'button primary'} disabled={blocked}>
           {pending ? 'Guardando…' : saveLabels[type] || 'Guardar'}
         </button>
       )}
@@ -487,13 +518,14 @@ export function WorkspaceDialogs(props: DialogProps) {
       layer={1}
       busy={save.isPending}
       onClose={onClose}
+      returnFocusId={dialog.type === 'detach-all' ? props.optionsTriggerId : undefined}
       wide={dialog.type === 'history'}
     >
       <form
         className="cw-form cw-punctual-form"
         onSubmit={(event) => {
           event.preventDefault();
-          save.mutate();
+          if (!save.isPending) save.mutate();
         }}
       >
         <DialogContent props={props} draft={draft} busy={save.isPending} />

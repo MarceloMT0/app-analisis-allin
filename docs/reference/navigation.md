@@ -161,6 +161,8 @@ Las tarjetas de variantes muestran sus codigos y una zona Directamente en el com
 recibe los que no tienen variante. La busqueda filtra sin cambiar asociaciones. El
 arrastre y la opcion Mover a comparten la misma operacion; Desasociar devuelve el codigo
 a Sin clasificar. Eliminar variante conserva los codigos en el componente.
+En Opciones del componente, Desasociar todos los códigos pide confirmar el total
+del componente y los mueve juntos a Sin clasificar.
 
 En Productos y uso el check En uso guarda la disponibilidad. Fuera de uso permanece
 visible y permite reactivacion; no hay seleccion multiple. El catalogo general mantiene

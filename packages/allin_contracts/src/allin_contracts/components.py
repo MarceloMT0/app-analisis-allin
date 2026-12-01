@@ -407,6 +407,14 @@ class ControlledComponentCorrectionWrite(BaseModel):
         return value.strip()
 
 
+class ControlledComponentDetachCodesWrite(BaseModel):
+    component: str = Field(min_length=1, max_length=300)
+    system: str = Field(max_length=300)
+    expected_batch_key: str = Field(min_length=1, max_length=300)
+    expected_codes: list[str] = Field(min_length=1)
+    classification_versions: dict[str, int | None]
+
+
 class FrequencyCorrectionWrite(BaseModel):
     family: str = Field(min_length=1, max_length=200)
     frequency_km: float = Field(gt=0, le=10_000_000)

@@ -1082,6 +1082,14 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   entre el inicio de la eliminación y su verificación. Se trabajó sobre archivos
   regulares en rutas verificadas y se retiraron los directorios una vez vacíos.
 
+### Operación masiva de Componentes (2026-12-01)
+
+- Desasociar todos los códigos valida el grupo una sola vez, aplica las
+  clasificaciones en una transacción y encola un conjunto de recálculos por
+  componente. La escritura devuelve el total aplicado y el cliente actualiza
+  las consultas visibles. Las correcciones de clasificación se coordinan con
+  un bloqueo transaccional de PostgreSQL desde la validación hasta el guardado.
+
 ### Oportunidades pendientes
 
 - **Caché de tarjeta y Sede en Análisis.** `analysis_panel.card` atiende

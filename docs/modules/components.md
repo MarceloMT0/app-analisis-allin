@@ -286,6 +286,10 @@ codigos directamente pertenecientes al componente.
 La asociacion es explicita, sin deducir equivalencias ni viscosidades desde textos.
 Agregar un codigo permite seleccionar variante en el mismo guardado atomico.
 
+En **Opciones del componente**, **Desasociar todos los códigos** muestra el total
+antes de confirmar. Al guardar, todos pasan a **Sin clasificar**, aunque la búsqueda
+muestre solo algunos. El componente y sus variantes siguen disponibles.
+
 DEC-067 incorpora la mesa aprobada del HTML v7: Sin clasificar a la izquierda y
 variantes opcionales a la derecha. Todas las sugerencias aparecen una vez por codigo,
 con destinos rapidos; varias coincidencias de variante requieren elegir un destino.

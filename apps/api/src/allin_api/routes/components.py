@@ -35,6 +35,7 @@ from allin_contracts.components import (
     CodeVariantOptionRead,
     CodeVariantOptionsRead,
     ComponentCodeStateWrite,
+    ControlledComponentDetachCodesWrite,
 )
 from allin_core import (
     ComponentCatalogItem,
@@ -393,7 +394,7 @@ def _controlled_group_rows(
                 ControlledComponentGroupRead(
                     component=subject.component,
                     system=subject.system,
-                    systems=[subject.system],
+                    systems=[subject.system] if subject.system else [],
                     codes=[],
                     families=[],
                     issues=[],
@@ -1586,6 +1587,14 @@ def _editable_group(session, batch, old_component, new_component):
     return current_group, items
 
 
+def _check_group_membership(current, expected_codes):
+    if current != {normalized_code(code) for code in expected_codes}:
+        raise HTTPException(
+            status_code=409,
+            detail="Los códigos del componente cambiaron. Vuelve a abrirlo antes de guardar.",
+        )
+
+
 def _checked_component_codes(session, request, current_group, items):
     desired_codes = [normalized_code(value) for value in request.codes]
     if any(not value for value in desired_codes) or len(set(desired_codes)) != len(desired_codes):
@@ -1595,12 +1604,7 @@ def _checked_component_codes(session, request, current_group, items):
     added = desired - current
     if added and added.intersection(inactive_codes(session)):
         raise HTTPException(422, "Un código inactivo no puede agregarse. Reactívalo primero.")
-    expected = {normalized_code(value) for value in request.expected_codes}
-    if current != expected:
-        raise HTTPException(
-            status_code=409,
-            detail="Los códigos del componente cambiaron. Vuelve a abrirlo antes de guardar.",
-        )
+    _check_group_membership(current, request.expected_codes)
     items_by_code = {item.code: item for item in items}
     unknown = sorted(desired - set(items_by_code))
     if unknown:
@@ -1662,12 +1666,8 @@ def _independent_control(session, batch, request, new_component, desired, items_
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-def _checked_suggested_codes(
-    request, current, desired, items_by_code, old_component, new_component
-):
-    expected_versions = {
-        normalized_code(code): version for code, version in request.classification_versions.items()
-    }
+def _check_classification_versions(versions, current, desired, items_by_code):
+    expected_versions = {normalized_code(code): version for code, version in versions.items()}
     if any(
         items_by_code[code].classification_version != expected_versions.get(code)
         for code in current | (desired & expected_versions.keys())
@@ -1676,6 +1676,12 @@ def _checked_suggested_codes(
             status_code=409,
             detail="Una clasificación cambió. Vuelve a abrir el componente antes de guardar.",
         )
+
+
+def _checked_suggested_codes(
+    request, current, desired, items_by_code, old_component, new_component
+):
+    _check_classification_versions(request.classification_versions, current, desired, items_by_code)
     required = {normalized_code(code) for code in request.require_unclassified_codes}
     if not required.issubset(desired) or any(
         items_by_code[code].effective_component for code in required
@@ -1766,9 +1772,8 @@ def _reassign_equivalent_codes(session, actor, record, items_by_code, modificati
 
 
 def _reclassify_group_codes(
-    session, actor, request, current, desired, required, items_by_code, new_component, new_system
+    session, actor, reason, current, desired, required, items_by_code, new_component, new_system
 ):
-    _, _, active_records = _active_rules(session)
     modifications = {code: (new_component, new_system) for code in (required or desired)} | {
         code: ("", "") for code in current - desired
     }
@@ -1779,6 +1784,11 @@ def _reclassify_group_codes(
         if assignment
         != (items_by_code[code].effective_component, items_by_code[code].effective_system)
     }
+    _apply_group_classifications(session, actor, modifications, items_by_code, reason)
+
+
+def _apply_group_classifications(session, actor, modifications, items_by_code, reason):
+    _, _, active_records = _active_rules(session)
     touched_records = {
         record.id: record
         for code in modifications
@@ -1787,9 +1797,7 @@ def _reclassify_group_codes(
     covered: set[str] = set()
     for record in touched_records.values():
         covered.update(
-            _reassign_equivalent_codes(
-                session, actor, record, items_by_code, modifications, request.reason
-            )
+            _reassign_equivalent_codes(session, actor, record, items_by_code, modifications, reason)
         )
     for code, assignment in modifications.items():
         if code in covered:
@@ -1801,7 +1809,7 @@ def _reclassify_group_codes(
             component=assignment[0],
             system=assignment[1],
             equivalent_codes=[],
-            reason=request.reason,
+            reason=reason,
         )
 
 
@@ -1972,18 +1980,23 @@ def _sync_compatibility_subject(
                 previous_subject,
                 {"component": new_component, "system": new_system, "version": subject.version},
             )
-    if (
-        not desired
-        and session.scalar(
-            select(CompatibilitySubject.id).where(
-                CompatibilitySubject.component == new_component,
-                CompatibilitySubject.system == new_system,
-            )
+    if not desired:
+        _ensure_empty_component_subject(session, new_component, new_system)
+
+
+def _ensure_empty_component_subject(session, component, system) -> UUID:
+    subject_id = session.scalar(
+        select(CompatibilitySubject.id).where(
+            CompatibilitySubject.component == component,
+            CompatibilitySubject.system == system,
         )
-        is None
-    ):
-        session.add(CompatibilitySubject(component=new_component, system=new_system, exclusions=[]))
-        session.flush()
+    )
+    if subject_id is not None:
+        return subject_id
+    subject = CompatibilitySubject(component=component, system=system, exclusions=[])
+    session.add(subject)
+    session.flush()
+    return subject.id
 
 
 def _apply_group_variants(session, batch, actor, request, desired, new_component, new_system):
@@ -2026,11 +2039,19 @@ def _apply_group_variants(session, batch, actor, request, desired, new_component
             raise HTTPException(409 if "versión" in str(exc).lower() else 422, str(exc)) from exc
 
 
+def _lock_catalog_classifications(session: Session) -> None:
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(
+            select(func.pg_advisory_xact_lock(func.hashtext("catalog_classifications")))
+        )
+
+
 @router.post("/agrupados/correccion", response_model=ControlledComponentDetailRead)
 def save_controlled_component(
     request: ControlledComponentCorrectionWrite,
     session: DatabaseSession,
 ) -> ControlledComponentDetailRead:
+    _lock_catalog_classifications(session)
     batch = _latest_batch(session)
     if request.expected_batch_key is not None and request.expected_batch_key != batch.batch_key:
         raise HTTPException(
@@ -2056,7 +2077,7 @@ def save_controlled_component(
     _reclassify_group_codes(
         session,
         actor,
-        request,
+        request.reason,
         current,
         desired,
         required,
@@ -2094,6 +2115,39 @@ def save_controlled_component(
         )
     session.commit()
     return _controlled_detail(session, batch, new_component)
+
+
+@router.post("/agrupados/desasociar-codigos")
+def detach_controlled_component_codes(
+    request: ControlledComponentDetachCodesWrite,
+    session: DatabaseSession,
+) -> dict[str, int]:
+    _lock_catalog_classifications(session)
+    actor = _ensure_actor(session)
+    session.refresh(actor, with_for_update=True)
+    batch = _latest_batch(session)
+    if batch.batch_key != request.expected_batch_key:
+        raise HTTPException(409, "Las fuentes cambiaron. Vuelve a abrir el componente.")
+    component = normalized_component(request.component)
+    system = normalized_component(request.system)
+    group, items = _editable_group(session, batch, component, component)
+    if group.system != system or len(group.systems) > 1:
+        raise HTTPException(409, "El sistema del componente cambió. Vuelve a abrirlo.")
+    current = set(group.codes)
+    _check_group_membership(current, request.expected_codes)
+    items_by_code = {item.code: item for item in items}
+    _check_classification_versions(request.classification_versions, current, set(), items_by_code)
+    _apply_group_classifications(
+        session,
+        actor,
+        dict.fromkeys(sorted(current), ("", "")),
+        items_by_code,
+        "Desasociar todos los códigos",
+    )
+    subject_id = _ensure_empty_component_subject(session, component, system)
+    _enqueue(session, batch, actor, f"controlled:{subject_id}")
+    session.commit()
+    return {"detached": len(current)}
 
 
 @router.patch("/{code}/estado", response_model=ComponentDetailRead)
@@ -2247,6 +2301,7 @@ def save_component_correction(
     request: ComponentCorrectionWrite,
     session: DatabaseSession,
 ) -> ComponentDetailRead:
+    _lock_catalog_classifications(session)
     batch = _latest_batch(session)
     normalized = normalized_code(code)
     # Refuse accidental creation for a mistyped URL; equivalent codes may still be new.
@@ -2312,9 +2367,11 @@ def undo_component_correction(
     request: ComponentUndoWrite,
     session: DatabaseSession,
 ) -> dict[str, bool]:
+    classification = kind == "classification"
+    if classification:
+        _lock_catalog_classifications(session)
     batch = _latest_batch(session)
     actor = _ensure_actor(session)
-    classification = kind == "classification"
     model, serialize = (
         (ComponentClassificationOverride, _classification_snapshot)
         if classification
