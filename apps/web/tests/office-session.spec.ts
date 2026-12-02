@@ -22,7 +22,11 @@ test('exige acceso y muestra el perfil de consulta', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'appAllin' })).toBeVisible();
   await page.getByLabel('Usuario', { exact: true }).fill('consulta');
   await page.getByLabel('Contraseña', { exact: true }).fill('example-password');
-  await page.getByRole('button', { name: 'Ingresar', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Iniciar sesión', exact: true })).toHaveCSS(
+    'min-height',
+    '48px',
+  );
+  await page.getByRole('button', { name: 'Iniciar sesión', exact: true }).click();
   await expect(page.getByLabel('Sesión de oficina')).toContainText('Solo consulta');
   await expect(page.getByRole('button', { name: 'Cerrar sesión' })).toBeVisible();
   await page.getByText('Actualización de datos', { exact: true }).click();
@@ -39,14 +43,53 @@ test('la oficina muestra el error del último intento de ingresar', async ({ pag
     route.fulfill({ status: 403, json: { detail: 'Acceso rechazado' } }),
   );
   await page.goto('/app');
-  await expect(page.getByText('Inicia sesión con tu cuenta.')).toBeVisible();
+  await expect(page.getByRole('alert')).toBeEmpty();
   await page.getByLabel('Usuario', { exact: true }).fill('qa-denied');
   await page.getByLabel('Contraseña', { exact: true }).fill('synthetic-password');
-  await page.getByRole('button', { name: 'Ingresar', exact: true }).click();
+  await page.getByRole('button', { name: 'Iniciar sesión', exact: true }).click();
   await expect(
     page.getByText('No se pudo completar el acceso. Inténtalo más tarde.'),
   ).toBeVisible();
   await expect(page.getByLabel('Sesión de oficina')).toHaveCount(0);
+});
+
+test('el acceso pendiente evita duplicados y muestra un rechazo 401 distinto del estado inicial', async ({
+  page,
+}) => {
+  let requests = 0;
+  let finish = () => {};
+  const reply = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  await page.route('**/auth/me', (route) =>
+    route.fulfill({ status: 401, json: { detail: 'Inicia sesión' } }),
+  );
+  await page.route('**/auth/login', async (route) => {
+    requests++;
+    await reply;
+    await route.fulfill({ status: 401, json: { detail: 'Credenciales rechazadas' } });
+  });
+  await page.goto('/app');
+  await expect(page.getByRole('alert')).toBeEmpty();
+  await page.getByLabel('Usuario', { exact: true }).fill('qa-denied');
+  await page.getByLabel('Contraseña', { exact: true }).fill('synthetic-password');
+  const submit = page.getByRole('button', { name: 'Iniciar sesión', exact: true });
+  await submit.evaluate((button: HTMLButtonElement) => {
+    button.click();
+    button.click();
+  });
+  try {
+    await expect(page.getByRole('button', { name: 'Iniciando sesión…' })).toBeDisabled();
+    await expect.poll(() => requests).toBe(1);
+  } finally {
+    finish();
+  }
+  await expect(page.getByRole('alert')).toHaveText(
+    'Usuario o contraseña incorrectos. Revisa tus datos e inténtalo de nuevo.',
+  );
+  await expect(submit).toBeEnabled();
+  await expect(page.getByLabel('Usuario', { exact: true })).toHaveValue('qa-denied');
+  expect(requests).toBe(1);
 });
 
 test('la oficina informa un cambio de contraseña rechazado y mantiene el formulario', async ({

@@ -1098,6 +1098,15 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   conjunto de códigos. La selección de varios códigos lee intervalos del
   componente y sistema exactos y limita la consulta a los códigos elegidos.
 
+### Acceso de oficina (2026-12-02)
+
+- El formulario conserva una referencia de intento pendiente además del estado
+  visible. Un doble clic inmediato envía una sola solicitud de autenticación,
+  evitando repetir innecesariamente la verificación de contraseña. Al resolver
+  la solicitud se habilita de nuevo el botón y se distingue un rechazo 401 del
+  estado inicial. La prueba de navegador comprueba el conteo y el mensaje sin
+  usar cuentas ni datos de oficina.
+
 ### Oportunidades pendientes
 
 - **Caché de tarjeta y Sede en Análisis.** `analysis_panel.card` atiende

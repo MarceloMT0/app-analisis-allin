@@ -83,6 +83,11 @@ y los cinco apartados antes de abrir el firewall. No hay registro publico de cue
 El modo desarrollo sin autenticacion se conserva solo para uso local de desarrollo;
 el instalador de oficina siempre activa cuentas, cookies seguras y origen HTTPS.
 
+El acceso usa el botón «Iniciar sesión», muestra «Iniciando sesión…» mientras
+espera la respuesta e impide reenviar el mismo intento. Un rechazo de credenciales
+se muestra expresamente y conserva los campos para corregirlos; no se presenta
+como si fuera el estado inicial de la página.
+
 ## 3. Capturas y respaldo diario
 
 Copia `tools\bridge.example.json` a una ubicacion privada de configuracion y completa

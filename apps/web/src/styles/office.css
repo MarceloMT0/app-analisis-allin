@@ -19,6 +19,45 @@
   border: 1px solid #aebbc6;
   border-radius: 6px;
 }
+.office-login button[type='submit'] {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  margin-top: 1.5rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid #095e42;
+  border-radius: 8px;
+  background: #0b7653;
+  color: white;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.office-login button[type='submit']:hover {
+  background: #095e42;
+}
+.office-login button[type='submit']:focus-visible {
+  outline: 3px solid #c55427;
+  outline-offset: 3px;
+}
+.office-login button[type='submit']:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+.office-login p[role='alert']:not(:empty) {
+  margin-top: 1rem;
+  padding: 0.75rem;
+  border: 1px solid #e3b4b0;
+  border-radius: 6px;
+  background: #fff1f0;
+  color: #8f211b;
+}
+@media (max-width: 480px) {
+  .office-login {
+    margin: 8vh 1rem;
+    padding: 1.5rem;
+  }
+}
 .office-session {
   position: sticky;
   top: 0;

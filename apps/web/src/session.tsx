@@ -20,7 +20,12 @@ async function auth(path: string, data?: object): Promise<Session> {
     headers: { 'Content-Type': 'application/json', ...sessionHeaders() },
     body: data ? JSON.stringify(data) : undefined,
   });
-  if (response.status === 401) throw new Error('Inicia sesión con tu cuenta.');
+  if (response.status === 401)
+    throw new Error(
+      path === 'login'
+        ? 'Usuario o contraseña incorrectos. Revisa tus datos e inténtalo de nuevo.'
+        : 'Inicia sesión con tu cuenta.',
+    );
   if (!response.ok) throw new Error('No se pudo completar el acceso. Inténtalo más tarde.');
   const result = (await response.json()) as Session;
   if (path === 'me' && typeof result.enabled !== 'boolean')
@@ -207,10 +212,15 @@ function useSessionHeight(enabled: boolean) {
 function useSessionActions() {
   const client = useQueryClient();
   const [error, setError] = useState('');
+  const [signingIn, setSigningIn] = useState(false);
+  const loginPending = useRef(false);
 
   async function login(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (loginPending.current) return;
     const form = new FormData(event.currentTarget);
+    loginPending.current = true;
+    setSigningIn(true);
     setError('');
     try {
       const result = await auth('login', {
@@ -222,6 +232,9 @@ function useSessionActions() {
       client.setQueryData(['session'], result);
     } catch (reason) {
       setError((reason as Error).message);
+    } finally {
+      loginPending.current = false;
+      setSigningIn(false);
     }
   }
 
@@ -245,24 +258,32 @@ function useSessionActions() {
       setError((reason as Error).message);
     }
   }
-  return { error, login, logout, changePassword };
+  return { error, signingIn, login, logout, changePassword };
 }
 
 function LoginPrompt({
   login,
   error,
+  busy,
 }: {
   login: (event: FormEvent<HTMLFormElement>) => Promise<void>;
   error?: string;
+  busy: boolean;
 }) {
   return (
     <main className="office-login">
       <h1>appAllin</h1>
       <p>Accede con tu cuenta de oficina.</p>
-      <form onSubmit={login}>
+      <form onSubmit={login} aria-busy={busy}>
         <label>
           Usuario
-          <input name="username" autoComplete="username" required maxLength={80} />
+          <input
+            name="username"
+            placeholder="administrador"
+            autoComplete="username"
+            required
+            maxLength={80}
+          />
         </label>
         <label>
           Contraseña
@@ -274,7 +295,9 @@ function LoginPrompt({
             maxLength={200}
           />
         </label>
-        <button type="submit">Ingresar</button>
+        <button type="submit" disabled={busy}>
+          {busy ? 'Iniciando sesión…' : 'Iniciar sesión'}
+        </button>
       </form>
       <p role="alert">{error}</p>
     </main>
@@ -340,7 +363,16 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
   const bar = useSessionHeight(Boolean(query.data?.enabled));
   if (query.isPending) return <main className="office-login">Conectando con appAllin…</main>;
   if (query.isError)
-    return <LoginPrompt login={actions.login} error={actions.error || query.error.message} />;
+    return (
+      <LoginPrompt
+        login={actions.login}
+        busy={actions.signingIn}
+        error={
+          actions.error ||
+          (query.error.message === 'Inicia sesión con tu cuenta.' ? undefined : query.error.message)
+        }
+      />
+    );
   if (!query.data.enabled) return children;
   return (
     <>
