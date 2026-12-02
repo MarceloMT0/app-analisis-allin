@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronRight, History, RefreshCw } from 'lucide-react';
 import { appApi, date, number } from './api';
 import { useLocation, useViewActive } from './navigation';
@@ -11,7 +11,7 @@ import type {
   HistoricalLifePanel,
   HistoricalSummary,
 } from './historicalLifeApi';
-import { HistoricalPicker } from './HistoricalPicker';
+import { HistoricalPicker, historicalIdentity, type HistoricalIdentity } from './HistoricalPicker';
 import { QuantityRates } from './HistoricalLife';
 import { FleetHistoricalFilters } from './FleetHistoricalFilters';
 import { HistoricalHeadline, HistoricalConditionComparison } from './FleetHistoricalSummary';
@@ -44,13 +44,26 @@ function historicalGrouping(raw: string | null): HistoricalGrouping {
 
 function historyLocation(location: string) {
   const params = new URL(location, window.location.origin).searchParams;
+  const systems = params.getAll('system');
+  const components = params.getAll('component').map((component, index) => ({
+    component: component.trim().toUpperCase(),
+    system: (systems[index] ?? '').trim().toUpperCase(),
+  }));
   return {
     params,
     calculation: params.get('historyCalculation') || '',
-    component: params.get('component') || '',
-    system: params.get('system') || '',
+    component: components[0]?.component || '',
+    system: (systems[0] || '').trim().toUpperCase(),
+    components: [...new Map(components.map((item) => [historicalIdentity(item), item])).values()],
     family: params.get('family') || '',
-    code: params.get('code') || '',
+    codes: [
+      ...new Set(
+        params
+          .getAll('code')
+          .map((code) => code.trim().toUpperCase())
+          .filter(Boolean),
+      ),
+    ].sort(),
     sites: params.getAll('site'),
     condition: historicalCondition(params.get('condition')),
     group: historicalGrouping(params.get('groupBy')),
@@ -61,10 +74,10 @@ function historyLocation(location: string) {
 type Filters = ReturnType<typeof historyLocation>;
 
 function makeReportRequest(filters: Filters, calculation: string, offset: number, reset = false) {
-  const { component, system, family, code, condition } = filters;
+  const { component, system, family, codes, condition } = filters;
   return historyRequest({
     calculation_id: calculation,
-    ...(reset ? emptySelection : { component, system, family, code, condition }),
+    ...(reset ? emptySelection : { component, system, family, code: codes, condition }),
     site: filters.sites,
     group_by: filters.group,
     offset: String(offset),
@@ -74,15 +87,29 @@ function makeReportRequest(filters: Filters, calculation: string, offset: number
 
 function useHistoricalReport(filters: Filters) {
   const request = makeReportRequest(filters, filters.calculation, filters.offset);
-  return useQuery({
+  const query = useQuery({
     queryKey: ['historical-life', 'fleet', request],
-    queryFn: ({ signal }) =>
-      appApi<HistoricalLifePanel>('/analisis/vida-historica?' + request, { signal }),
-    placeholderData: (previous, previousQuery) =>
-      sameReadScope(previousQuery?.queryKey.at(-1), request) ? previous : undefined,
+    queryFn: async ({ signal }) => ({
+      request,
+      panel: await appApi<HistoricalLifePanel>('/analisis/vida-historica?' + request, { signal }),
+    }),
+    placeholderData: (previous) =>
+      previous?.panel.calculation_id === filters.calculation ? previous : undefined,
     staleTime: Infinity,
     retry: false,
   });
+  const source = query.data;
+  const previousParams = new URLSearchParams(source?.request);
+  return {
+    ...query,
+    data: source?.panel,
+    sameComponent:
+      (previousParams.get('component') || '') === filters.component &&
+      (previousParams.get('system') || '') === filters.system,
+    sameScope: Boolean(
+      source && (!query.isPlaceholderData || sameReadScope(source.request, request)),
+    ),
+  };
 }
 
 type Report = ReturnType<typeof useHistoricalReport>;
@@ -110,7 +137,11 @@ function usePinReport(filters: Filters, report: Report) {
   useEffect(() => {
     if (filters.calculation || !data?.calculation_id || placeholder) return;
     const request = makeReportRequest(filters, data.calculation_id, filters.offset);
-    client.setQueryData(['historical-life', 'fleet', request], data, { updatedAt });
+    client.setQueryData(
+      ['historical-life', 'fleet', request],
+      { request, panel: data },
+      { updatedAt },
+    );
     updateHistoryQuery({ historyCalculation: data.calculation_id }, false);
   }, [filters, data, placeholder, updatedAt, client]);
 }
@@ -128,7 +159,7 @@ function useHistoryRefresh(filters: Filters, failedSelection: boolean) {
       const next = await appApi<HistoricalLifePanel>('/analisis/vida-historica?' + request);
       if (!active.current) return;
       const pinned = makeReportRequest(filters, next.calculation_id, 0, failedSelection);
-      client.setQueryData(['historical-life', 'fleet', pinned], next);
+      client.setQueryData(['historical-life', 'fleet', pinned], { request: pinned, panel: next });
       updateHistoryQuery({
         ...(failedSelection
           ? { component: null, system: null, family: null, code: null, condition: null }
@@ -213,14 +244,21 @@ function HistoryErrors({
   );
 }
 
-function chooseHistoryComponent(
-  item: { component: string; system: string },
-  refreshState: RefreshState,
-) {
-  refreshState.setRefreshError(null);
+function chooseHistoryComponents(items: HistoricalIdentity[], filters: Filters) {
+  const current = historicalIdentity(filters);
+  const active = items.find((item) => historicalIdentity(item) === current);
+  const ordered = active ? [active, ...items.filter((item) => item !== active)] : items;
+  writeHistoryComponents(ordered, !active);
+}
+
+function writeHistoryComponents(items: HistoricalIdentity[], activeChanged: boolean) {
   updateHistoryQuery(
-    { component: item.component, system: item.system, family: null, code: null, condition: null },
-    true,
+    {
+      component: items.map((item) => item.component),
+      system: items.map((item) => item.system),
+      ...(activeChanged ? { family: null, code: null } : {}),
+    },
+    activeChanged,
     true,
   );
 }
@@ -238,28 +276,115 @@ function HistoryControls({
 }) {
   const data = report.data;
   const options = data?.component_options ?? picker.data?.component_options ?? [];
-  const { component, system, calculation, sites, family, code, condition, group, offset } = filters;
+  const { component, system, calculation, sites, family, codes, condition, group, offset } =
+    filters;
+  const selected = filters.components.filter((item) =>
+    options.some((option) => historicalIdentity(option) === historicalIdentity(item)),
+  );
+  const filtersMatch = data && !data.selection_required && report.sameComponent;
   return (
     <div className="history-controls-panel">
       <HistoricalPicker
         value={{ component, system }}
         options={options}
+        multiple={{
+          selected,
+          onChange: (items) => {
+            refreshState.setRefreshError(null);
+            chooseHistoryComponents(items, filters);
+          },
+        }}
         disabled={refreshState.refreshing || !options.length}
-        onChange={(item) => chooseHistoryComponent(item, refreshState)}
       />
-      {data && !data.selection_required && (
+      {filtersMatch && (
         <FleetHistoricalFilters
           data={data}
           calculation={calculation}
           sites={sites}
           family={family}
-          code={code}
+          codes={codes}
           condition={condition}
           group={group}
           offset={offset}
         />
       )}
     </div>
+  );
+}
+
+function HistoryComponentComparison({ filters, report }: { filters: Filters; report: Report }) {
+  const selected = [...filters.components].sort((a, b) =>
+    historicalIdentity(a).localeCompare(historicalIdentity(b)),
+  );
+  const active = historicalIdentity(filters);
+  const activeSummary =
+    report.sameScope && !filters.codes.length && !filters.family ? report.data?.summary : undefined;
+  const reports = useQueries({
+    queries: selected.map((item) => {
+      const request = historyRequest({
+        ...item,
+        calculation_id: filters.calculation,
+        condition: filters.condition,
+        site: filters.sites,
+        include_options: 'false',
+        limit: '1',
+      });
+      return {
+        queryKey: ['historical-life', 'comparison', request],
+        queryFn: ({ signal }: { signal: AbortSignal }) =>
+          appApi<HistoricalLifePanel>('/analisis/vida-historica?' + request, { signal }),
+        enabled:
+          Boolean(filters.calculation) && !(activeSummary && historicalIdentity(item) === active),
+        staleTime: Infinity,
+        retry: false,
+      };
+    }),
+  });
+  return (
+    <section className="history-component-comparison" aria-label="Comparación de componentes">
+      <h2>Comparación de componentes</h2>
+      <p>Todas las familias y códigos. Elige un componente para ver su detalle.</p>
+      <ul>
+        {selected.map((item, index) => {
+          const id = historicalIdentity(item);
+          const result = reports[index];
+          const summary = (id === active && activeSummary) || result.data?.summary;
+          return (
+            <li key={id}>
+              <button
+                type="button"
+                aria-pressed={id === active}
+                onClick={() => {
+                  if (id !== active)
+                    writeHistoryComponents(
+                      [
+                        item,
+                        ...filters.components.filter((entry) => historicalIdentity(entry) !== id),
+                      ],
+                      true,
+                    );
+                }}
+              >
+                <strong>{item.component}</strong>
+                <small>{item.system || 'Sin sistema'}</small>
+                {summary ? (
+                  <>
+                    <span>{historicalMedian(summary.median_km)}</span>
+                    <small>
+                      {summary.metric_kind === 'output_interval'
+                        ? 'Intervalo entre salidas'
+                        : 'Duración observada'}
+                    </small>
+                  </>
+                ) : (
+                  <small>{result.isError ? 'Historial no disponible' : 'Consultando…'}</small>
+                )}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 
@@ -276,11 +401,22 @@ function openHistoryGroup(item: HistoricalSummary, all = false) {
   );
 }
 
-function GroupName({ item, group }: { item: HistoricalSummary; group: HistoricalGrouping }) {
+function GroupName({
+  item,
+  group,
+  description,
+}: {
+  item: HistoricalSummary;
+  group: HistoricalGrouping;
+  description?: string;
+}) {
   return (
     <span className="history-group-name">
-      <strong>{group === 'code' ? item.code : item.family || 'Toda la flota'}</strong>
+      <strong>
+        {group === 'code' ? description || item.code : item.family || 'Toda la flota'}
+      </strong>
       <small>
+        {description && `${item.code} · `}
         {labels[item.condition]}
         {group === 'family_code' && item.code ? ` · ${item.code}` : ''}
       </small>
@@ -318,21 +454,25 @@ function GroupMeasurements({ item, minimum }: { item: HistoricalSummary; minimum
 function HistoryGroup({
   item,
   group,
+  description,
   minimum,
   busy,
 }: {
   item: HistoricalSummary;
   group: HistoricalGrouping;
+  description?: string;
   minimum: number;
   busy: boolean;
 }) {
+  const title = description?.trim();
+  const codeDescription = title !== item.code ? title : undefined;
   return (
     <li>
       <button
         type="button"
         className="history-group-card"
         disabled={busy}
-        aria-label={`Ver intervalos ${item.family || 'flota'} ${item.code || 'todos los códigos'} ${labels[item.condition]}`}
+        aria-label={`Ver intervalos ${codeDescription || item.family || 'flota'} ${item.code || 'todos los códigos'} ${labels[item.condition]}`}
         onClick={(event) => {
           event.currentTarget.focus();
           if (!busy) openHistoryGroup(item);
@@ -341,7 +481,7 @@ function HistoryGroup({
         <span className="history-group-icon">
           <History size={23} aria-hidden="true" />
         </span>
-        <GroupName item={item} group={group} />
+        <GroupName item={item} group={group} description={codeDescription} />
         <GroupMeasurements item={item} minimum={minimum} />
         <ChevronRight size={18} aria-hidden="true" />
       </button>
@@ -382,6 +522,7 @@ function HistoryGroups({
             key={scopeKey(item)}
             item={item}
             group={group}
+            description={group === 'code' ? data.code_descriptions?.[item.code] : undefined}
             busy={busy}
             minimum={data.minimum_intervals}
           />
@@ -439,27 +580,27 @@ function HistoryMethod({ data }: { data: HistoricalLifePanel }) {
 }
 
 function HistoryNotes({ data, group }: { data: HistoricalLifePanel; group: HistoricalGrouping }) {
+  const count = data.summary.unattributed_intervals;
+  if (group === 'family' || !count) return null;
   return (
-    <>
-      {data.summary.metric_kind === 'output_interval' && (
-        <p className="history-note">
-          En líquidos, el intervalo incluye cambios y rellenos; no mide su duración ni el consumo
-          real.
-        </p>
-      )}
-      {group !== 'family' && data.summary.unattributed_intervals > 0 && (
-        <div className="notice">
-          {number(data.summary.unattributed_intervals)} intervalos con varios códigos solo pueden
-          consultarse por familia, sin atribuirlos a un código.
-        </div>
-      )}
-    </>
+    <div className="notice">
+      <span>
+        Hubo días en que una misma salida de almacén registró dos o más códigos del mismo
+        componente.{' '}
+        {count === 1
+          ? 'Ese intervalo solo aparece'
+          : `Los ${number(count)} intervalos asociados a esas salidas solo aparecen`}{' '}
+        en <strong>Por familia</strong> y {count === 1 ? 'queda' : 'quedan'} fuera de{' '}
+        <strong>Por código</strong>.
+      </span>
+    </div>
   );
 }
 
 function HistoryResults({ filters, report }: { filters: Filters; report: Report }) {
   const data = report.data;
-  if (!data) return report.isError ? null : <Empty title="Consultando historial…" />;
+  if (!data || !report.sameScope)
+    return report.isError ? null : <Empty title="Consultando historial…" />;
   if (data.selection_required)
     return <Empty title="Elige un componente para comenzar">Busca por nombre o sistema.</Empty>;
   const blocked = report.isPlaceholderData || report.isError;
@@ -532,6 +673,9 @@ export default function FleetHistorical() {
         picker={picker}
         refreshState={refreshState}
       />
+      {filters.components.length > 1 && (
+        <HistoryComponentComparison filters={filters} report={report} />
+      )}
       <HistoryResults filters={filters} report={report} />
       <HistoryIntervalDialog filters={filters} report={report} />
     </section>

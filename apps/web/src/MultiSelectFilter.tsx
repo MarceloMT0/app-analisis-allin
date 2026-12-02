@@ -12,6 +12,7 @@ type MultiSelectProps = {
   emptyLabel: string;
   options: FilterOption[];
   selected: string[];
+  selectionLabel?: string;
   onChange: (values: string[]) => void;
 };
 
@@ -117,6 +118,7 @@ export function MultiSelectFilter({
   emptyLabel,
   options,
   selected,
+  selectionLabel,
   onChange,
 }: MultiSelectProps) {
   const { open, setOpen, root, trigger } = useFilterPopover();
@@ -153,7 +155,7 @@ export function MultiSelectFilter({
         onClick={() => setOpen(!open)}
       >
         <span id={id + '-value'} title={selection}>
-          {selection}
+          {selectionLabel ?? selection}
         </span>
         <ChevronDown size={16} />
       </button>

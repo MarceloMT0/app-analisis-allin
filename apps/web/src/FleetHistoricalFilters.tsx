@@ -1,5 +1,6 @@
-import { BusFront, Layers, SlidersHorizontal, Tag } from 'lucide-react';
+import { BusFront, Layers, SlidersHorizontal } from 'lucide-react';
 import { FilterToolbar } from './FilterToolbar';
+import { MultiSelectFilter } from './MultiSelectFilter';
 import { historyConditionLabels } from './fleetHistoricalLabels';
 import { updateHistoryQuery } from './fleetHistoricalQuery';
 import type {
@@ -9,10 +10,9 @@ import type {
 } from './historicalLifeApi';
 import { SiteFilter } from './SiteFilter';
 
-function historyFilterChips(family: string, code: string, condition: HistoricalCondition) {
+function historyFilterChips(family: string, codes: string[], condition: HistoricalCondition) {
   return [
     { key: 'family', label: 'Familia', value: family },
-    { key: 'code', label: 'Código', value: code },
     {
       key: 'condition',
       label: 'Condición',
@@ -23,7 +23,15 @@ function historyFilterChips(family: string, code: string, condition: HistoricalC
     .map((selection) => ({
       ...selection,
       remove: () => updateHistoryQuery({ [selection.key]: null }),
-    }));
+    }))
+    .concat(
+      codes.map((code) => ({
+        key: `code:${code}`,
+        label: 'Código',
+        value: code,
+        remove: () => updateHistoryQuery({ code: codes.filter((value) => value !== code) }),
+      })),
+    );
 }
 
 export function FleetHistoricalFilters({
@@ -31,7 +39,7 @@ export function FleetHistoricalFilters({
   calculation,
   sites,
   family,
-  code,
+  codes,
   condition,
   group,
   offset,
@@ -40,12 +48,12 @@ export function FleetHistoricalFilters({
   calculation: string;
   sites: string[];
   family: string;
-  code: string;
+  codes: string[];
   condition: HistoricalCondition;
   group: HistoricalGrouping;
   offset: number;
 }) {
-  const chips = historyFilterChips(family, code, condition);
+  const chips = historyFilterChips(family, codes, condition);
   return (
     <FilterToolbar className="history-filters" additionalSelections={chips}>
       <SiteFilter
@@ -82,21 +90,21 @@ export function FleetHistoricalFilters({
           ))}
         </select>
       </label>
-      <label>
-        <span className="history-icon-label">
-          <Tag size={16} aria-hidden="true" />
-          Código ERP
-        </span>
-        <select
-          value={code}
-          onChange={(event) => updateHistoryQuery({ code: event.target.value || null })}
-        >
-          <option value="">Todos los códigos</option>
-          {data.codes.map((value) => (
-            <option key={value}>{value}</option>
-          ))}
-        </select>
-      </label>
+      <div className="history-code-filter">
+        <MultiSelectFilter
+          label="Códigos ERP"
+          emptyLabel="Todos los códigos"
+          options={data.codes.map((value) => ({
+            value,
+            label: data.code_descriptions?.[value]
+              ? `${value} · ${data.code_descriptions[value]}`
+              : value,
+          }))}
+          selected={codes}
+          selectionLabel={codes.length > 1 ? `${codes.length} códigos seleccionados` : undefined}
+          onChange={(code) => updateHistoryQuery({ code })}
+        />
+      </div>
       <label>
         <span className="history-icon-label">
           <Layers size={16} aria-hidden="true" />

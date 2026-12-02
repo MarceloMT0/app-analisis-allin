@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Cog } from 'lucide-react';
+import { Check, ChevronDown, Cog, Square, SquareCheck } from 'lucide-react';
 import { useMemo } from 'react';
 import { SearchPickerInput, useActivePickerOption, useSearchPicker } from './SearchPickerControls';
 import { textSearch } from './textSearch';
@@ -7,12 +7,33 @@ export type HistoricalIdentity = { component: string; system: string };
 export const historicalIdentity = (item: HistoricalIdentity) =>
   JSON.stringify([item.component, item.system]);
 
+type HistoricalPickerProps = {
+  value: HistoricalIdentity;
+  options: HistoricalIdentity[];
+  disabled: boolean;
+  emptyLabel?: string;
+  searchLabel?: string;
+} & (
+  | {
+      onChange: (item: HistoricalIdentity) => void;
+      multiple?: undefined;
+    }
+  | {
+      onChange?: never;
+      multiple: {
+        selected: HistoricalIdentity[];
+        onChange: (items: HistoricalIdentity[]) => void;
+      };
+    }
+);
+
 function HistoricalChoice({
   item,
   id,
   selected,
   active,
   emptyLabel,
+  multiple,
   onMove,
   onChoose,
 }: {
@@ -21,6 +42,7 @@ function HistoricalChoice({
   selected: boolean;
   active: boolean;
   emptyLabel: string;
+  multiple: boolean;
   onMove: () => void;
   onChoose: () => void;
 }) {
@@ -32,6 +54,9 @@ function HistoricalChoice({
       id={id}
       aria-selected={selected}
       className={active ? 'active' : ''}
+      onMouseDown={(event) => {
+        if (multiple) event.preventDefault();
+      }}
       onMouseMove={onMove}
       onClick={onChoose}
     >
@@ -39,7 +64,15 @@ function HistoricalChoice({
         <strong>{item.component || emptyLabel}</strong>
         <small>{item.system}</small>
       </span>
-      {selected && <Check size={17} />}
+      {multiple ? (
+        selected ? (
+          <SquareCheck size={17} aria-hidden="true" />
+        ) : (
+          <Square size={17} aria-hidden="true" />
+        )
+      ) : (
+        selected && <Check size={17} aria-hidden="true" />
+      )}
     </button>
   );
 }
@@ -51,14 +84,8 @@ export function HistoricalPicker({
   disabled,
   emptyLabel = 'Seleccionar componente',
   searchLabel = 'Buscar componente histórico',
-}: {
-  value: HistoricalIdentity;
-  options: HistoricalIdentity[];
-  onChange: (item: HistoricalIdentity) => void;
-  disabled: boolean;
-  emptyLabel?: string;
-  searchLabel?: string;
-}) {
+  multiple,
+}: HistoricalPickerProps) {
   const picker = useSearchPicker(40);
   const { id, open, query, limit } = picker;
   const filtered = useMemo(() => {
@@ -70,8 +97,15 @@ export function HistoricalPicker({
   const visible = filtered.slice(0, limit);
   const selected = useActivePickerOption(id, open, picker.active, visible.length);
   const current = historicalIdentity(value);
+  const selectedItems = new Set(multiple?.selected.map(historicalIdentity) ?? [current]);
   function choose(item: HistoricalIdentity) {
-    onChange(item);
+    if (multiple) {
+      const identity = historicalIdentity(item);
+      const kept = multiple.selected.filter((entry) => historicalIdentity(entry) !== identity);
+      multiple.onChange(selectedItems.has(identity) ? kept : [...kept, item]);
+      return;
+    }
+    onChange?.(item);
     picker.close(true);
   }
   return (
@@ -83,7 +117,7 @@ export function HistoricalPicker({
     >
       <span id={`${id}-label`} className="filter-label history-icon-label">
         <Cog size={16} aria-hidden="true" />
-        Componente controlado
+        {multiple ? 'Componentes controlados' : 'Componente controlado'}
       </span>
       <button
         ref={picker.trigger}
@@ -98,8 +132,12 @@ export function HistoricalPicker({
         onClick={() => (open ? picker.close() : picker.show())}
       >
         <span id={`${id}-value`}>
-          {value.component || emptyLabel}
-          {value.component && <small>{value.system}</small>}
+          {multiple && multiple.selected.length > 1
+            ? `${multiple.selected.length} componentes seleccionados`
+            : value.component || emptyLabel}
+          {value.component && (!multiple || multiple.selected.length <= 1) && (
+            <small>{value.system}</small>
+          )}
         </span>
         <ChevronDown size={18} />
       </button>
@@ -118,7 +156,12 @@ export function HistoricalPicker({
             onMove={picker.setActive}
             onSelect={(index) => choose(visible[index])}
           />
-          <div id={`${id}-options`} role="listbox" aria-label={searchLabel}>
+          <div
+            id={`${id}-options`}
+            role="listbox"
+            aria-label={searchLabel}
+            aria-multiselectable={multiple ? true : undefined}
+          >
             {visible.map((item, index) => {
               const identity = historicalIdentity(item);
               return (
@@ -126,9 +169,10 @@ export function HistoricalPicker({
                   id={`${id}-${index}`}
                   key={identity}
                   item={item}
-                  selected={identity === current}
+                  selected={selectedItems.has(identity)}
                   active={selected === index}
                   emptyLabel={emptyLabel}
+                  multiple={Boolean(multiple)}
                   onMove={() => picker.setActive(index)}
                   onChoose={() => choose(item)}
                 />

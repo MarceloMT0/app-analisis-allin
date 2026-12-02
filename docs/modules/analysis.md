@@ -184,7 +184,7 @@ dashboard legacy. La vida historica tiene su propio contrato y apartado, descrit
 ## Vida historica (DEC-057)
 
 `historical-life-v5` es una consulta independiente por Componente Controlado + Sistema.
-La ruta de interfaz es `/app/analisis/vida-historica`; Salidas por componente ofrece un
+La ruta de interfaz es `/app/flota/estado-piezas/historico`; Salidas por componente ofrece un
 acceso contextual que conserva esa identidad. La mediana no reemplaza las frecuencias vigentes.
 La condicion ERP se comparte con los otros modulos y sigue DEC-058 (`erp-condition-v2`).
 
@@ -271,15 +271,21 @@ mismo corte publicado que las estadisticas.
 
 `GET /analisis/vida-historica` recibe `component`, `system`, una `family`, un `code`, una
 `condition` (`GLOBAL`, `NUEVO`, `REPARADO`), `group_by`
-(`family`, `code`, `family_code`) y paginacion. Familia y codigo tienen seleccion unica para
-consultar estadisticas previamente publicadas; las demas vistas conservan su multiseleccion.
+(`family`, `code`, `family_code`) y paginacion. Familia tiene selección única.
+El selector de códigos admite varias opciones e incluye la descripción ERP cuando
+está disponible en el lote publicado. Para varios códigos se repite `code` y la
+mediana usa la unión de sus intervalos publicados, con cada intervalo una sola vez.
+El selector de componentes permite comparar varios pares de componente y sistema.
+Cada par tiene su propia mediana y se puede abrir su detalle para filtrar sus códigos.
 La API mantiene `GENERAL` y `NO RESUELTA` por compatibilidad de consultas previas; la nueva
 publicacion y el filtro visual usan la regla de DEC-058.
-La API solo selecciona los resumenes del scope, no reconstruye eventos ni calcula estadisticas.
+La API reutiliza los resúmenes publicados para ámbitos completos y calcula las
+estadísticas de filtros combinados sobre intervalos publicados. Conserva los límites
+y la validez de cada intervalo.
 El desglose por codigo omite eventos multicodigo y lo informa; el modo Familia los conserva.
 
 `GET /analisis/vida-historica/intervalos` exige `calculation_id`, componente y sistema;
-permite familia, codigo, condicion, `valid` y paginacion de hasta 100 filas. El detalle conserva
+permite familia, uno o varios códigos, condición, `valid` y paginación de hasta 100 filas. El detalle conserva
 el calculo original aun si se publica otro mientras esta abierto. La pantalla ofrece mediana,
 frecuencia vigente/rango, muestra, comparacion por condicion y dialogo con OT/fechas/km de
 ambas salidas; los filtros permanecen en la URL. Todas las consultas son de solo lectura.
@@ -289,10 +295,13 @@ publicación para permitir otro componente.
 
 La propuesta de imagen usa datos ilustrativos. La implementacion consulta datos publicados.
 La mediana historica no confirma vida fisica ni modifica automaticamente la frecuencia.
+El icono de información junto a la mediana de líquidos explica qué salidas cuenta el intervalo.
 Se reutiliza el calculo estadistico historico del XLSM, con diferencias intencionales de calidad
 detalladas en `../reference/excel-equivalence.md`; no declara paridad completa con ese panel.
 
 La entrada usa desglose por familia y ofrece desglose opcional por codigo, con orden por mayor muestra.
+En «Por código», cada fila muestra la descripción ERP como título si está disponible
+y el código junto a la condición debajo. Si falta la descripción, el código es el título.
 La comparacion lista solo grupos con intervalos completos (validos o excluidos); las
 referencias de codigos con un unico evento siguen disponibles en los filtros y resumen.
 

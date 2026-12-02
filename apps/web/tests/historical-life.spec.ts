@@ -31,7 +31,7 @@ async function fixture(page: Page, outputInterval = false, paginated = false) {
       });
     const summary = (condition = 'GLOBAL') => ({
       family: url.searchParams.get('family') || '',
-      code: url.searchParams.get('code') || '',
+      code: url.searchParams.getAll('code').length === 1 ? url.searchParams.get('code') : '',
       condition,
       metric_kind: outputInterval ? 'output_interval' : 'observed_life',
       quantity_rates: outputInterval
@@ -141,6 +141,7 @@ async function fixture(page: Page, outputInterval = false, paginated = false) {
         component_options: components,
         families: ['FAMILIA QA'],
         codes: ['ALT.N', 'ALT.R'],
+        code_descriptions: { 'ALT.N': 'Alternador nuevo', 'ALT.R': 'Alternador reparado' },
         condition,
         group_by: url.searchParams.get('group_by') || 'family',
         cutoff_date: '2026-09-30',
@@ -159,7 +160,7 @@ test('selects a component without a system and opens its interval evidence', asy
     route.fulfill({ json: { sites: [{ value: 'CENTRAL', label: 'CENTRAL' }] } }),
   );
   await page.goto('/app/flota/estado-piezas/historico');
-  const picker = page.getByRole('button', { name: 'Componente controlado', exact: true });
+  const picker = page.getByRole('button', { name: 'Componentes controlados', exact: true });
   await picker.click();
   await page.getByRole('option', { name: 'ABRAZADERA QA' }).click();
   await expect(picker).toContainText('ABRAZADERA QA');
@@ -192,7 +193,7 @@ test('an invalid history link still lets the user choose a different component',
   await page.goto('/app/flota/estado-piezas/historico?component=OBSOLETO&system=OTRO');
   const error = page.getByText('No hay historial publicado para ese componente y sistema.');
   await expect(error).toHaveCount(1);
-  const picker = page.getByRole('button', { name: 'Componente controlado', exact: true });
+  const picker = page.getByRole('button', { name: 'Componentes controlados', exact: true });
   await picker.click();
   await page.getByRole('option', { name: /ALTERNADOR/ }).click();
   await expect(page.getByRole('heading', { name: 'Por familia', exact: true })).toBeVisible();
@@ -267,7 +268,7 @@ test('canonical history preserves filters and opens excluded evidence with keybo
   ).toBeVisible();
   await expect(page.getByText('Elige un componente para comenzar')).toBeVisible();
   expect(reads.filter((url) => url.searchParams.has('calculation_id'))).toHaveLength(0);
-  await page.getByRole('button', { name: 'Componente controlado', exact: true }).click();
+  await page.getByRole('button', { name: 'Componentes controlados', exact: true }).click();
   const search = page.getByRole('combobox', { name: 'Buscar componente histórico', exact: true });
   await search.fill('*alter*');
   await search.press('ArrowDown');
@@ -278,14 +279,14 @@ test('canonical history preserves filters and opens excluded evidence with keybo
     .selectOption('family_code');
   await page.getByRole('combobox', { name: 'Condición', exact: true }).selectOption('REPARADO');
   await page.getByRole('combobox', { name: 'Familia', exact: true }).selectOption('FAMILIA QA');
-  await page.getByRole('combobox', { name: 'Código ERP', exact: true }).selectOption('ALT.R');
+  const codes = page.getByRole('button', { name: 'Códigos ERP', exact: true });
+  await codes.click();
+  await page.getByRole('checkbox', { name: 'ALT.R · Alternador reparado', exact: true }).check();
   await page.reload();
   await expect(page.getByRole('combobox', { name: 'Condición', exact: true })).toHaveValue(
     'REPARADO',
   );
-  await expect(page.getByRole('combobox', { name: 'Código ERP', exact: true })).toHaveValue(
-    'ALT.R',
-  );
+  await expect(codes).toContainText('ALT.R · Alternador reparado');
   const trigger = page.getByRole('button', { name: 'Ver intervalos FAMILIA QA ALT.R Reparado' });
   await trigger.press('Enter');
   const dialog = page.getByRole('dialog', { name: 'Intervalos · ALTERNADOR', exact: true });
@@ -301,6 +302,23 @@ test('canonical history preserves filters and opens excluded evidence with keybo
   await page.getByRole('button', { name: 'Quitar Familia: FAMILIA QA', exact: true }).click();
   await expect(page).not.toHaveURL(/[?&](code|family)=/);
   expect(writes).toEqual([]);
+});
+
+test('groups by code headline the ERP description and keep the code with its condition', async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.goto('/app/flota/estado-piezas/historico?component=ALTERNADOR&system=ELÉCTRICO');
+  await page.getByRole('combobox', { name: 'Desglosar por', exact: true }).selectOption('code');
+  const group = page.getByRole('button', {
+    name: 'Ver intervalos Alternador nuevo ALT.N Nuevo',
+    exact: true,
+  });
+  const name = group.locator('.history-group-name');
+  await expect(name.locator('strong')).toHaveText('Alternador nuevo');
+  await expect(name.locator('small')).toHaveText('ALT.N · Nuevo');
+  await group.click();
+  await expect(page.getByRole('dialog', { name: 'Intervalos · ALTERNADOR' })).toBeVisible();
 });
 
 test('canonical history and nested interval evidence fit narrow screens', async ({ page }) => {
@@ -327,12 +345,88 @@ test('canonical history and nested interval evidence fit narrow screens', async 
   }
 });
 
+test('history compares several components and filters interval evidence by several described codes', async ({
+  page,
+}, testInfo) => {
+  await fixture(page);
+  const evidence: URL[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === '/analisis/vida-historica/intervalos') evidence.push(url);
+  });
+  await page.goto('/app/flota/estado-piezas/historico?component=ALTERNADOR&system=ELÉCTRICO');
+  const components = page.getByRole('button', { name: 'Componentes controlados', exact: true });
+  await components.click();
+  await page.getByRole('option', { name: 'ABRAZADERA QA' }).click();
+  await expect(page.getByRole('option', { name: /ALTERNADOR/, selected: true })).toBeVisible();
+  await expect(page.getByRole('option', { name: 'ABRAZADERA QA', selected: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  const comparison = page.getByRole('region', { name: 'Comparación de componentes', exact: true });
+  await expect(comparison.getByRole('button', { name: /ABRAZADERA QA/ })).toContainText('38');
+  await expect(comparison.getByRole('button', { name: /ALTERNADOR/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await page.screenshot({ path: testInfo.outputPath('comparison-desktop.png') });
+
+  const codes = page.getByRole('button', { name: 'Códigos ERP', exact: true });
+  await codes.click();
+  const search = page.getByRole('searchbox', { name: 'Buscar opciones de Códigos ERP' });
+  await search.fill('*reparado*');
+  await expect(page.getByRole('checkbox', { name: /Alternador nuevo/ })).toHaveCount(0);
+  await page.getByRole('checkbox', { name: 'ALT.R · Alternador reparado' }).check();
+  await search.clear();
+  await page.getByRole('checkbox', { name: 'ALT.N · Alternador nuevo' }).check();
+  await expect(page.getByRole('checkbox', { name: /Alternador reparado/ })).toBeChecked();
+  await page.screenshot({ path: testInfo.outputPath('codes-desktop.png') });
+  await page.keyboard.press('Escape');
+  await page.reload();
+  expect(new URL(page.url()).searchParams.getAll('code')).toEqual(['ALT.N', 'ALT.R']);
+  expect(new URL(page.url()).searchParams.getAll('system')).toEqual(['ELÉCTRICO', '']);
+  await expect(components).toContainText('2 componentes seleccionados');
+  await page.getByRole('button', { name: 'Ver todos los intervalos', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Intervalos · ALTERNADOR' })).toContainText(
+    '2 códigos seleccionados',
+  );
+  expect(evidence.at(-1)?.searchParams.getAll('code')).toEqual(['ALT.N', 'ALT.R']);
+  await page.keyboard.press('Escape');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: /^Filtros/ }).click();
+  await codes.click();
+  await expect(page.getByRole('checkbox', { name: /Alternador reparado/ })).toBeChecked();
+  await expect(codes).toContainText('2 códigos seleccionados');
+  await page.getByRole('checkbox', { name: /Alternador reparado/ }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath('codes-mobile.png') });
+  const choices = await page.getByRole('group', { name: 'Opciones de Códigos ERP' }).boundingBox();
+  expect(choices!.x).toBeGreaterThanOrEqual(0);
+  expect(choices!.x + choices!.width).toBeLessThanOrEqual(390);
+  await page.keyboard.press('Escape');
+  await comparison.getByRole('button', { name: /ABRAZADERA QA/ }).click();
+  expect(new URL(page.url()).searchParams.getAll('component')).toEqual([
+    'ABRAZADERA QA',
+    'ALTERNADOR',
+  ]);
+  await expect(page).not.toHaveURL(/[?&]code=/);
+});
+
 test('liquid intervals retain unit-specific rates and distinguish movements from lifetime', async ({
   page,
 }) => {
   const writes = await fixture(page, true);
   await page.goto('/app/analisis/vida-historica?component=ALTERNADOR&system=ELÉCTRICO');
   await expect(page.getByText('Intervalo entre salidas · mediana', { exact: true })).toBeVisible();
+  const help = page.getByRole('button', { name: 'Cómo se cuentan los intervalos de líquidos' });
+  const note = page.getByRole('tooltip').filter({ hasText: 'cambios y rellenos' });
+  await expect(note).toBeHidden();
+  await help.hover();
+  await expect(note).toBeVisible();
+  await page.getByRole('heading', { name: 'Vida histórica de componentes' }).hover();
+  await expect(note).toBeHidden();
+  await help.focus();
+  await expect(note).toBeVisible();
+  await help.press('Escape');
+  await expect(note).toBeHidden();
   await page.getByText('Salidas por recorrido', { exact: true }).click();
   const quantities = page.locator('.historical-quantity-panel');
   await expect(quantities.getByText('75 LT/15.000 km', { exact: true })).toBeVisible();

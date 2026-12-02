@@ -1,4 +1,5 @@
-import { BusFront, Gauge, History, Sparkles, Wrench } from 'lucide-react';
+import { BusFront, Gauge, History, Info, Sparkles, Wrench } from 'lucide-react';
+import { useId, useRef, useState } from 'react';
 import { number } from './api';
 import {
   historicalFrequency,
@@ -11,18 +12,63 @@ import type {
   HistoricalLifePanel,
   HistoricalSummary,
 } from './historicalLifeApi';
+import { useOutsidePointer } from './useOutsidePointer';
+
+function LiquidIntervalLabel() {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLSpanElement>(null);
+  const id = useId();
+  useOutsidePointer(open, root, setOpen);
+  return (
+    <span
+      className="history-icon-label history-liquid-label"
+      ref={root}
+      onPointerLeave={() => {
+        if (!root.current?.contains(document.activeElement)) setOpen(false);
+      }}
+      onBlur={() => setOpen(false)}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') setOpen(false);
+      }}
+    >
+      <History size={18} aria-hidden="true" />
+      <span>Intervalo entre salidas · mediana</span>
+      <button
+        type="button"
+        className="icon-button history-liquid-info"
+        aria-label="Cómo se cuentan los intervalos de líquidos"
+        aria-describedby={open ? id : undefined}
+        onPointerEnter={(event) => {
+          if (event.pointerType !== 'touch') setOpen(true);
+        }}
+        onFocus={() => setOpen(true)}
+        onClick={() => setOpen(true)}
+      >
+        <Info size={16} aria-hidden="true" />
+      </button>
+      {open && (
+        <span id={id} className="history-liquid-tip" role="tooltip">
+          En líquidos, el intervalo incluye cambios y rellenos. Muestra los kilómetros entre salidas
+          de almacén. La duración y el consumo real del líquido requieren otras mediciones.
+        </span>
+      )}
+    </span>
+  );
+}
 
 export function HistoricalHeadline({ data }: { data: HistoricalLifePanel }) {
   const { summary } = data;
   return (
     <div className="history-summary">
       <div>
-        <span className="history-icon-label">
-          <History size={18} aria-hidden="true" />
-          {summary.metric_kind === 'output_interval'
-            ? 'Intervalo entre salidas · mediana'
-            : 'Duración observada · mediana'}
-        </span>
+        {summary.metric_kind === 'output_interval' ? (
+          <LiquidIntervalLabel />
+        ) : (
+          <span className="history-icon-label">
+            <History size={18} aria-hidden="true" />
+            Duración observada · mediana
+          </span>
+        )}
         <strong>{historicalMedian(summary.median_km)}</strong>
         <small>
           {number(summary.valid_intervals)} intervalos válidos · mínimo {data.minimum_intervals}

@@ -67,6 +67,7 @@ class HistoricalLifePanelRead(BaseModel):
     component_options: list[AnalysisComponentOptionRead]
     families: list[str]
     codes: list[str]
+    code_descriptions: dict[str, str] = Field(default_factory=dict)
     condition: HistoricalCondition
     group_by: HistoricalGrouping
     cutoff_date: date

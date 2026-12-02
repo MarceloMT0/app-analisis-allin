@@ -13,6 +13,7 @@ from allin_persistence import (
     DerivedHistoricalLifeInterval,
     DerivedHistoricalLifeSnapshot,
     ImportBatch,
+    ImportedSourceRow,
     build_session_factory,
 )
 from allin_persistence.performance_models import CalculationProductReference
@@ -42,6 +43,7 @@ def historical_database():
                 row_count=0,
             )
         )
+        session.flush()
         session.add(
             CalculationRun(
                 id=run_id,
@@ -234,6 +236,95 @@ def test_historical_comparisons_and_exclusions_use_exact_groups(historical_datab
     ]
 
 
+def test_multi_code_summary_and_detail_use_the_same_exact_observations(historical_database):
+    factory, run_id, batch_id = historical_database
+    model = DerivedHistoricalLifeInterval
+    with factory.begin() as session:
+        session.add(
+            ImportedSourceRow(
+                batch_id=batch_id,
+                source_alias="Maestro",
+                source_row_number=2,
+                payload={"Codigo Producto": "ALT.N", "Descripcion ERP": "Alternador nuevo"},
+            )
+        )
+        snapshot = session.scalar(
+            select(DerivedHistoricalLifeSnapshot).where(
+                DerivedHistoricalLifeSnapshot.calculation_run_id == run_id,
+                DerivedHistoricalLifeSnapshot.component == "ALTERNADOR",
+                DerivedHistoricalLifeSnapshot.system == "ELECTRICO",
+            )
+        )
+        payload = snapshot.payload
+        repaired = HistoricalLifeSummaryRead(
+            family="FAMILIA A",
+            code="ALT.R",
+            frequency_min_km=30000,
+            frequency_max_km=35000,
+            missing_references=1,
+        ).model_dump()
+        snapshot.payload = {**payload, "summaries": [*payload["summaries"], repaired]}
+        sample = session.scalar(select(model).where(model.system == "ELECTRICO", model.valid))
+        for code, padron, distance, condition in (
+            ("ALT.N", "500", 30000, "NUEVO"),
+            ("ALT.R", "500", 40000, "REPARADO"),
+            ("ALT.R", "501", 60000, "REPARADO"),
+            ("", "501", 90000, "REPARADO"),
+        ):
+            session.add(
+                model(
+                    **{
+                        field: getattr(sample, field)
+                        for field in (
+                            "calculation_run_id",
+                            "batch_id",
+                            "component",
+                            "system",
+                            "family",
+                            "start_date",
+                            "end_date",
+                            "start_km",
+                            "valid",
+                            "issue",
+                            "evidence",
+                        )
+                    },
+                    code=code,
+                    padron=padron,
+                    condition=condition,
+                    end_km=10000 + distance,
+                    distance_km=distance,
+                )
+            )
+    params = {
+        "calculation_id": str(run_id),
+        "component": "ALTERNADOR",
+        "system": "ELECTRICO",
+        "family": "FAMILIA A",
+        "code": ["ALT.N", "alt.r", "alt.n"],
+    }
+    path = "/analisis/vida-historica"
+    response = request(path, params)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    summary = body["summary"]
+    assert summary["median_km"] == 35000
+    assert summary["valid_intervals"] == 4
+    assert summary["excluded_intervals"] == 1
+    assert summary["affected_vehicles"] == 2
+    assert summary["unattributed_intervals"] == 0
+    assert summary["frequency_min_km"] == 30000
+    assert summary["frequency_max_km"] == 40000
+    assert summary["missing_references"] == 1
+    assert body["code_descriptions"] == {"ALT.N": "Alternador nuevo"}
+    assert "SIN-INTERVALOS.N" in body["codes"]
+    grouped = request(path, {**params, "group_by": "family_code"}).json()
+    assert {row["code"] for row in grouped["items"]} == {"ALT.N", "ALT.R"}
+    detail = request(path + "/intervalos", {**params, "valid": "true"}).json()
+    assert detail["total"] == summary["valid_intervals"]
+    assert {row["code"] for row in detail["items"]} == {"ALT.N", "ALT.R"}
+
+
 def test_site_summary_keeps_global_and_specific_intervals_disjoint(historical_database):
     from allin_persistence.models import DerivedSiteMembership
     from allin_persistence.performance_models import PublishedQueryData
@@ -269,6 +360,9 @@ def test_site_summary_keeps_global_and_specific_intervals_disjoint(historical_da
     assert global_summary["valid_intervals"] == 1 and global_summary["excluded_intervals"] == 0
     selected = request(path, dict(**params, family="FAMILIA A", code="ALT.N", condition="NUEVO"))
     assert selected.json()["summary"]["valid_intervals"] == 1
+    multiple = request(path, dict(**params, family="FAMILIA A", code=["ALT.N", "ALT.R"]))
+    assert multiple.json()["summary"]["valid_intervals"] == 1
+    assert multiple.json()["summary"]["excluded_intervals"] == 0
     assert (
         request(path, dict(**params, family="FAMILIA B")).json()["summary"]["valid_intervals"] == 0
     )

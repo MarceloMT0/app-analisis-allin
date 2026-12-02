@@ -46,6 +46,7 @@ export interface HistoricalLifePanel {
   component_options: { component: string; system: string }[];
   families: string[];
   codes: string[];
+  code_descriptions?: Record<string, string>;
   condition: HistoricalCondition;
   group_by: HistoricalGrouping;
   cutoff_date: string;

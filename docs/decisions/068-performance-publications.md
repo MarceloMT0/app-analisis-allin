@@ -1090,6 +1090,14 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   las consultas visibles. Las correcciones de clasificación se coordinan con
   un bloqueo transaccional de PostgreSQL desde la validación hasta el guardado.
 
+### Filtros de Vida histórica (2026-12-01)
+
+- Las comparaciones por componente reutilizan los resúmenes publicados y
+  omiten las opciones de selección en sus consultas. El detalle obtiene
+  descripciones del resumen ERP del lote o del Maestro, en una consulta por
+  conjunto de códigos. La selección de varios códigos lee intervalos del
+  componente y sistema exactos y limita la consulta a los códigos elegidos.
+
 ### Oportunidades pendientes
 
 - **Caché de tarjeta y Sede en Análisis.** `analysis_panel.card` atiende

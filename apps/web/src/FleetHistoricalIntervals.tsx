@@ -145,7 +145,7 @@ function readIntervals(
     component: panel.component,
     system: panel.system,
     family: scope.family,
-    code: scope.code,
+    code: scope.code || params.getAll('code'),
     condition: scope.condition,
     site: params.getAll('site'),
     valid: status === 'all' ? '' : String(status === 'valid'),
@@ -351,12 +351,16 @@ export function Intervals({
   const interval = params.get('historyInterval');
   const selected = query.data?.items.find((item) => String(item.id) === interval);
   const start = useRef<HTMLDivElement>(null);
+  const selectedCodes = params.getAll('code').filter(Boolean);
+  const codeLabel =
+    scope.code ||
+    (selectedCodes.length ? `${selectedCodes.length} códigos seleccionados` : 'Todos los códigos');
   return (
     <>
       <Modal
         open
         title={`Intervalos · ${panel.component}`}
-        description={`${scope.family || 'Toda la flota'} · ${scope.code || 'Todos los códigos'} · ${labels[scope.condition]}`}
+        description={`${scope.family || 'Toda la flota'} · ${codeLabel} · ${labels[scope.condition]}`}
         onClose={close}
         wide
         layer={1}
