@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import {
   catalog,
+  cardVisual,
   cardVisualType,
   unavailableDomain,
   type CardFilter,
@@ -33,10 +34,15 @@ import {
 import type { Tile } from './analysisDashboardLayout';
 import { Modal } from './ui';
 import { searchHint } from './textSearch';
+import { costFormatter } from './analysisCost';
 import {
+  containerChoiceDescription,
+  containerChoiceTitle,
   containerChoices,
   containerPreview,
   containerScopeLabel,
+  isOutputLeader,
+  outputLeaderVariants,
   sharedContainerScope,
   type ContainerCategory,
 } from './analysisContainerChoices';
@@ -145,12 +151,19 @@ function ContainerTypeSelector({ state }: { state: PickerState }) {
   if (from && !changeType)
     return (
       <div className="container-picker-type">
-        <span className="container-type-pill">
-          <TypeIcon size={18} aria-hidden="true" />
-          {containerTypes[type].label}
+        <span className="container-type-current">
+          <TypeIcon size={24} aria-hidden="true" />
+          <span>
+            <small>Tipo de contenido</small>
+            <strong>{containerTypes[type].label}</strong>
+          </span>
         </span>
-        <button className="text-button" onClick={unlockType}>
-          <ArrowRightLeft size={15} /> Cambiar tipo
+        <button
+          type="button"
+          className="button secondary container-change-type"
+          onClick={unlockType}
+        >
+          <ArrowRightLeft size={18} aria-hidden="true" /> Cambiar tipo
         </button>
       </div>
     );
@@ -190,7 +203,7 @@ function ContainerToolbar({ state }: { state: PickerState }) {
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               title={searchHint}
-              placeholder="Buscar contenido…"
+              placeholder="Buscar en el catálogo…"
               autoFocus
             />
           </span>
@@ -283,7 +296,7 @@ function ContainerChoice({
       className="container-content-option"
     >
       <span className="container-option-title">
-        <strong>{catalog[id].title}</strong>
+        <strong>{containerChoiceTitle(id)}</strong>
         {current && <small className="container-option-badge">Actual</small>}
         {chosen && <Check size={18} aria-hidden="true" />}
       </span>
@@ -303,6 +316,11 @@ function ContainerChoicesInCategory({
 }) {
   const { type, query, count, categories, from, next, selectCard } = state;
   const scope = sharedContainerScope(active.cards);
+  const isOccupied = (id: Kind) => id !== from && occupied.has(id);
+  const leaders = active.cards.filter(isOutputLeader);
+  const firstLeader = leaders[0];
+  const selectedLeader = next && leaders.includes(next) ? next : null;
+  const leader = selectedLeader ?? leaders.find((id) => !isOccupied(id)) ?? firstLeader;
   return (
     <>
       <div className="container-picker-category-heading">
@@ -313,20 +331,165 @@ function ContainerChoicesInCategory({
         </small>
       </div>
       <div className="container-picker-options">
-        {active.cards.map((id) => (
-          <ContainerChoice
-            key={id}
-            id={id}
-            current={id === from}
-            chosen={id === next}
-            present={id !== from && occupied.has(id)}
-            chart={type === 'chart'}
-            sharedScope={scope}
-            selectCard={selectCard}
-          />
-        ))}
+        {active.cards.map((id) => {
+          const grouped = isOutputLeader(id);
+          if (grouped && id !== firstLeader) return null;
+          const choice = grouped ? leader : id;
+          return (
+            <ContainerChoice
+              key={id}
+              id={choice}
+              current={choice === from}
+              chosen={choice === next}
+              present={isOccupied(choice)}
+              chart={type === 'chart'}
+              sharedScope={scope}
+              selectCard={selectCard}
+            />
+          );
+        })}
       </div>
     </>
+  );
+}
+
+const previewLeaderLabels: Partial<Record<Kind, string>> = {
+  doc_01_leader_padron: 'Padrón 205',
+  doc_01_leader_component: 'Filtro de aceite',
+  doc_01_leader_family: 'Bus urbano',
+  doc_01_leader_system: 'Motor',
+  doc_01_leader_code: 'Código 2801.001',
+  doc_01_leader_month: 'Abril 2026',
+};
+
+const previewRows = [
+  { label: 'Grupo A', value: 42 },
+  { label: 'Grupo B', value: 31 },
+  { label: 'Grupo C', value: 18 },
+];
+const formatPreviewCost = costFormatter(2, '');
+
+function indicatorExample(id: Kind) {
+  if (id === 'latest') return '24/04/2026';
+  return ['cost', 'average', 'ot_cost'].includes(catalog[id].field) ? formatPreviewCost(42) : '42';
+}
+
+function ContainerExample({ id }: { id: Kind }) {
+  const type = containerType(id);
+  switch (type) {
+    case 'indicator': {
+      const leader = previewLeaderLabels[id];
+      const value = indicatorExample(id);
+      return (
+        <div className="container-example-indicator">
+          <strong>{leader || value}</strong>
+          {leader && <small>{value} salidas</small>}
+        </div>
+      );
+    }
+    case 'chart': {
+      const visual = cardVisual(id);
+      const vertical = ['line', 'columns', 'histogram', 'scatter', 'waterfall'].includes(visual);
+      return (
+        <div className={'container-example-chart' + (vertical ? ' vertical' : '')}>
+          {previewRows.map(({ label, value }) => (
+            <div key={label} className="container-example-mark">
+              <span>{label}</span>
+              <meter min={0} max={50} value={value} aria-label={label} />
+            </div>
+          ))}
+        </div>
+      );
+    }
+    case 'table':
+      return (
+        <table className="container-example-table">
+          <thead>
+            <tr>
+              <th>Grupo</th>
+              <th>Valor</th>
+            </tr>
+          </thead>
+          <tbody>
+            {previewRows.map(({ label, value }) => (
+              <tr key={label}>
+                <td>{label}</td>
+                <td>{value}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      );
+    case 'timeline':
+      return (
+        <ul className="container-example-timeline">
+          <li>
+            <time dateTime="2026-04-08">08 abr.</time> Primer evento
+          </li>
+          <li>
+            <time dateTime="2026-04-16">16 abr.</time> Segundo evento
+          </li>
+          <li>
+            <time dateTime="2026-04-24">24 abr.</time> Tercer evento
+          </li>
+        </ul>
+      );
+  }
+}
+
+function ContainerThumbnail({ id }: { id: Kind }) {
+  const Icon = containerIcons[containerType(id)];
+  return (
+    <figure className="container-thumbnail">
+      <figcaption>
+        <strong>Vista previa</strong>
+        <small>Datos de ejemplo</small>
+      </figcaption>
+      <div className="container-example">
+        <div className="container-example-title">
+          <Icon size={15} aria-hidden="true" />
+          <strong>{containerChoiceTitle(id)}</strong>
+        </div>
+        <ContainerExample id={id} />
+      </div>
+    </figure>
+  );
+}
+
+function ContainerDetail({ state, occupied }: { state: PickerState; occupied: ReadonlySet<Kind> }) {
+  const { next, from, type, selectCard } = state;
+  return (
+    <aside className="container-picker-detail" aria-label="Detalle del contenido">
+      {next ? (
+        <>
+          <h3>{containerChoiceTitle(next)}</h3>
+          <p aria-live="polite" aria-atomic="true">
+            {containerChoiceDescription(next)}
+          </p>
+          {isOutputLeader(next) && (
+            <label>
+              Ver por
+              <select value={next} onChange={(event) => selectCard(event.target.value as Kind)}>
+                {outputLeaderVariants.map(({ id, label }) => (
+                  <option key={id} value={id} disabled={id !== from && occupied.has(id)}>
+                    {label}
+                    {id !== from && occupied.has(id) ? ' · Ya visible' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <small>
+            {type === 'chart' && `${cardVisualType(next)} · `}
+            {containerScopeLabel(next)}
+          </small>
+          {unavailableDomain(next) && <p>Requiere datos no publicados.</p>}
+          <ContainerThumbnail id={next} />
+        </>
+      ) : (
+        <p>Elige un contenido para ver su detalle.</p>
+      )}
+    </aside>
   );
 }
 
@@ -346,6 +509,7 @@ function ContainerResults({ state, tiles }: { state: PickerState; tiles: Tile[] 
         {!count && <p>Sin coincidencias para esta búsqueda.</p>}
         {active && <ContainerChoicesInCategory state={state} active={active} occupied={occupied} />}
       </section>
+      <ContainerDetail state={state} occupied={occupied} />
     </div>
   );
 }
@@ -381,12 +545,8 @@ function ContainerReview({ state, filter }: { state: PickerState; filter: CardFi
   const { from, next, preview, error } = state;
   return (
     <div className="container-picker-review" aria-live="polite">
-      <strong>{next ? 'Seleccionado: ' + catalog[next].title : 'Elige un contenido'}</strong>
-      <small>
-        <Check size={15} aria-hidden="true" />
-        La publicación y los filtros globales se mantienen.
-      </small>
-      <ContainerTransfer from={from} next={next} filter={filter} />
+      {next && <strong>{catalog[next].title}</strong>}
+      {from !== next && <ContainerTransfer from={from} next={next} filter={filter} />}
       {preview.growth && (
         <p>
           Requiere {preview.growth.w} × {preview.growth.h} celdas. Se ampliará el espacio y solo se

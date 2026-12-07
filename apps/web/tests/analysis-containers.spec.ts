@@ -16,6 +16,17 @@ import {
 import { initial, parseLayout, collides } from '../src/analysisDashboardLayout';
 import { dashboardView, dashboardViews } from '../src/analysisDashboardViews';
 import { unavailableDomain } from '../src/analysisCardCatalog';
+import { containerChoiceDescription } from '../src/analysisContainerChoices';
+import descriptions from '../src/analysisContainerDescriptions.json' with { type: 'json' };
+
+test('every catalog option has a short explanation', () => {
+  expect(Object.keys(descriptions).sort()).toEqual([...kinds].sort());
+  for (const id of kinds) {
+    const explanation = containerChoiceDescription(id);
+    expect(explanation.trim(), id).not.toBe('');
+    expect(explanation, id).not.toBe(catalog[id].title);
+  }
+});
 
 test('all contents have one of four container types and v1 geometry is preserved on replacement', () => {
   expect(Object.keys(containerTypes)).toHaveLength(4);
@@ -353,7 +364,7 @@ test('saving a replaced draft commits compatible filters together and supports s
         JSON.stringify({ outputs: { condition: 'NUEVO', componentScope: '["FILTRO",""]' } }),
       ),
   );
-  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  await page.getByRole('button', { name: 'Editar distribución', exact: true }).click();
   await page.getByRole('button', { name: 'Cambiar contenido de Movimientos', exact: true }).click();
   await choose(page, 'Buses con salidas');
   await page.getByRole('button', { name: 'Aplicar contenido', exact: true }).click();
@@ -376,7 +387,7 @@ test('canceling customization restores filters of existing cards', async ({ page
   await fixture(page, [initial[0]]);
   const savedFilters = JSON.stringify({ outputs: { condition: 'NUEVO' } });
   await page.goto(root + '&cardFilters=' + encodeURIComponent(savedFilters));
-  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  await page.getByRole('button', { name: 'Editar distribución', exact: true }).click();
   await page.getByRole('button', { name: 'Quitar todos los filtros locales' }).click();
   await expect(page.getByText('Hay filtros en 1 tarjetas')).toHaveCount(0);
   expect(new URL(page.url()).searchParams.get('cardFilters')).toBe(savedFilters);
@@ -392,10 +403,14 @@ test('adding a typed container only fetches selected content after applying it',
   const { reads, writes } = await fixture(page, []);
   await page.goto(root);
   await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
-  await page
-    .getByRole('button', { name: 'Añadir contenedor: Tablas y matrices', exact: true })
-    .click();
+  await page.getByRole('button', { name: 'Añadir contenido', exact: true }).click();
+  await page.getByRole('button', { name: /^Tablas y matrices/ }).click();
   await choose(page, 'Identificación del bus');
+  const preview = page.getByRole('figure', { name: /Vista previa/ });
+  await expect(preview.getByRole('table')).toBeVisible();
+  await expect(page.getByRole('complementary', { name: 'Detalle del contenido' })).toContainText(
+    'Lista el padrón, placa, familia, marca, año, combustible y estado de cada bus.',
+  );
   expect(reads.filter((r) => r.pathname.endsWith('/elemento'))).toHaveLength(0);
   await page.getByRole('button', { name: 'Añadir contenedor', exact: true }).click();
   await expect(page.locator('[data-widget=doc_06_identity]')).toBeVisible();
@@ -466,7 +481,7 @@ test('explicit type changes preview size and filter removal; editing can cancel 
         JSON.stringify({ outputs: { componentScope: '["FILTRO",""]', condition: 'NUEVO' } }),
       ),
   );
-  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  await page.getByRole('button', { name: 'Editar distribución', exact: true }).click();
   await page.getByRole('button', { name: 'Cambiar contenido de Movimientos', exact: true }).click();
   await page.getByRole('button', { name: 'Cambiar tipo', exact: true }).click();
   await page.getByRole('button', { name: /Tablas y matrices/ }).click();
@@ -494,12 +509,22 @@ test('all four add types, wildcard selection, and storage failure keep the old l
 }) => {
   await fixture(page);
   await page.goto(root);
+  const original = await page.evaluate((key) => localStorage.getItem(key), storage);
   await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  await expect(page.locator('[data-widget]')).toHaveCount(0);
+  const add = page.getByRole('button', { name: 'Añadir contenido', exact: true });
+  await expect(add).toHaveCount(1);
+  await add.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Añadir contenedor', exact: true });
   for (const type of Object.values(containerTypes))
-    await expect(
-      page.getByRole('button', { name: 'Añadir contenedor: ' + type.label, exact: true }),
-    ).toBeVisible();
+    await expect(dialog.getByRole('button', { name: new RegExp('^' + type.label) })).toBeVisible();
+  await choose(page, 'Buses con salidas');
+  await dialog.getByRole('button', { name: 'Añadir contenedor', exact: true }).click();
+  await expect(page.locator('[data-widget=buses]')).toBeVisible();
+  await expect(add).toHaveCount(1);
+  expect(await page.evaluate((key) => localStorage.getItem(key), storage)).toBe(original);
   await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
+  await page.getByRole('button', { name: 'Descartar y salir', exact: true }).click();
   await page.getByRole('button', { name: 'Cambiar contenido de Movimientos', exact: true }).click();
   await page.getByRole('searchbox', { name: 'Buscar contenido' }).fill('*buses*salidas*');
   await page.getByRole('button', { name: /^Buses con salidas/ }).click();
@@ -543,6 +568,10 @@ test('category navigation mounts only its contents and searches across all categ
   ).toBeVisible();
   await expect(result.getByRole('button', { name: /^Buses con salidas/ })).toHaveCount(0);
   const elementReads = reads.filter((r) => r.pathname.endsWith('/elemento')).length;
+  await choose(page, 'Costo por salida valorizada');
+  const detail = page.getByRole('complementary', { name: 'Detalle del contenido' });
+  await expect(detail).toContainText('Las salidas sin precio quedan fuera del promedio.');
+  await expect(detail.getByRole('figure', { name: /Vista previa/ })).toContainText(/S\/\s*42/);
   await page.getByRole('searchbox', { name: 'Buscar contenido' }).fill('*buses*salidas*');
   await expect(result.getByRole('button', { name: /^Buses con salidas/ })).toBeVisible();
   await result.getByRole('button', { name: /^Buses con salidas/ }).click();
@@ -558,6 +587,46 @@ test('category navigation mounts only its contents and searches across all categ
   expect(
     await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).widgets[0].id, storage),
   ).toBe('outputs');
+});
+
+test('output leaders share a detail control while applying the original selected content', async ({
+  page,
+}) => {
+  const { reads } = await fixture(page, [
+    initial[0],
+    { ...initial[1], id: 'doc_01_leader_component' },
+  ]);
+  await page.goto(root);
+  await page.getByRole('button', { name: 'Cambiar contenido de Movimientos', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Cambiar contenido', exact: true });
+  await expect(dialog.locator('.container-type-current')).toContainText('Indicadores');
+  const leader = dialog.getByRole('button', { name: 'Mayor número de salidas', exact: true });
+  await expect(leader).toHaveCount(1);
+  const search = dialog.getByRole('searchbox', { name: 'Buscar contenido' });
+  const detail = dialog.getByRole('complementary', { name: 'Detalle del contenido' });
+  const dimension = detail.getByRole('combobox', { name: 'Ver por', exact: true });
+  const initialReads = reads.filter((read) => read.pathname.endsWith('/elemento')).length;
+  await search.fill('*mayor*salidas*mes*');
+  await leader.click();
+  await expect(detail.getByRole('figure', { name: /Vista previa/ })).toContainText('Abril 2026');
+  await expect(dimension).toHaveValue('doc_01_leader_month');
+  await expect(detail).toContainText('qué mes tuvo más salidas');
+  await expect(dimension.locator('option[value="doc_01_leader_component"]')).toHaveAttribute(
+    'disabled',
+    '',
+  );
+  await search.clear();
+  await dimension.selectOption('doc_01_leader_padron');
+  await expect(detail.getByRole('figure', { name: /Vista previa/ })).toContainText('Padrón 205');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await dimension.selectOption('doc_01_leader_family');
+  await expect(detail).toContainText('qué familia tuvo más salidas');
+  await expect(detail.getByRole('figure', { name: /Vista previa/ })).toContainText('Bus urbano');
+  expect(reads.filter((read) => read.pathname.endsWith('/elemento'))).toHaveLength(initialReads);
+  await dialog.getByRole('button', { name: 'Aplicar contenido', exact: true }).click();
+  await expect(page.locator('[data-widget=doc_01_leader_family]')).toBeAttached();
+  const saved = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), storage);
+  expect(saved.widgets[0]).toEqual({ ...initial[0], id: 'doc_01_leader_family' });
 });
 
 test('mobile category selection and filter details remain accessible without nested scrollbars', async ({
@@ -662,7 +731,7 @@ test('customizing a sector view protects its draft and saves explicitly as perso
   await page.goto(root + '&dashboardView=maintenance');
   const selector = page.getByRole('combobox', { name: 'Vista', exact: true });
   const original = await page.evaluate((key) => localStorage.getItem(key), storage);
-  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  await page.getByRole('button', { name: 'Editar distribución', exact: true }).click();
   await page
     .getByRole('button', { name: 'Quitar ' + catalog.doc_07_vencido.title, exact: true })
     .click();
@@ -673,7 +742,7 @@ test('customizing a sector view protects its draft and saves explicitly as perso
   await selector.selectOption('supplies');
   await page.getByRole('button', { name: 'Descartar y salir', exact: true }).click();
   expect(await page.evaluate((key) => localStorage.getItem(key), storage)).toBe(original);
-  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  await page.getByRole('button', { name: 'Editar distribución', exact: true }).click();
   await page.getByRole('button', { name: 'Guardar distribución', exact: true }).click();
   await expect(selector).toHaveValue('personal');
   expect(

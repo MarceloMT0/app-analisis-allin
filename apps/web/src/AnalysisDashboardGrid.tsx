@@ -1,7 +1,6 @@
 import {
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -11,25 +10,18 @@ import {
   BarChart3,
   BusFront,
   ChartNoAxesCombined,
-  ChevronRight,
   CircleDollarSign,
-  Gauge,
   Grip,
   Layers3,
   MoveDiagonal2,
   Plus,
   Repeat2,
-  Table2,
-  CalendarDays,
   ArrowRightLeft,
   X,
 } from 'lucide-react';
-import { createPortal } from 'react-dom';
 import {
   change,
   compact,
-  defaultTile,
-  kinds,
   minimum,
   reorder,
   titles,
@@ -37,15 +29,8 @@ import {
   type Tile,
 } from './analysisDashboardLayout';
 import './styles/analysis-dashboard-grid.css';
-import {
-  catalog,
-  groups,
-  cardVisualType,
-  visualTypes,
-  unavailableDomain,
-} from './analysisCardCatalog';
-import { textSearch, searchHint } from './textSearch';
-import { containerType, containerTypes, type ContainerType } from './analysisContainers';
+import { catalog } from './analysisCardCatalog';
+import { containerType, containerTypes } from './analysisContainers';
 
 const icons = {
   outputs: BarChart3,
@@ -60,15 +45,12 @@ type Gesture = {
   pointerId: number;
   id: Kind;
   resize: boolean;
-  palette: boolean;
   base: Tile[];
   tile: Tile;
   startX: number;
   startY: number;
   grabX: number;
   grabY: number;
-  pointerX: number;
-  pointerY: number;
   moved: boolean;
   inside: boolean;
   preview: Tile[];
@@ -413,7 +395,6 @@ function useLeavingTiles(tiles: Tile[], reduced: boolean) {
 type GestureRefs = {
   active: React.RefObject<Gesture | null>;
   frame: React.RefObject<number>;
-  clickBlocked: React.RefObject<boolean>;
   setGesture: (gesture: Gesture | null) => void;
 };
 
@@ -427,23 +408,21 @@ function useGestureState(editing: boolean, announce: GridAnnounce) {
   const [gesture, setGesture] = useState<Gesture | null>(null);
   const active = useRef<Gesture | null>(null);
   const frame = useRef(0);
-  const clickBlocked = useRef(false);
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
   useEffect(() => {
-    if (!editing && active.current) clearGridGesture({ active, frame, clickBlocked, setGesture });
+    if (!editing && active.current) clearGridGesture({ active, frame, setGesture });
   }, [editing]);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || !active.current) return;
       event.preventDefault();
-      clickBlocked.current = active.current.palette;
-      clearGridGesture({ active, frame, clickBlocked, setGesture });
+      clearGridGesture({ active, frame, setGesture });
       announce('Movimiento cancelado');
     };
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
   }, [announce]);
-  return { gesture, active, frame, clickBlocked, setGesture };
+  return { gesture, active, frame, setGesture };
 }
 
 type GridGestureContext = GestureRefs & {
@@ -463,24 +442,20 @@ function newGridGesture(
   width: number,
   base: Tile[],
   resize: boolean,
-  palette: boolean,
 ): Gesture {
   const geometry = rectOf(tile, width);
   return {
     pointerId: event.pointerId,
     id: tile.id,
     resize,
-    palette,
     base,
-    tile: { ...tile },
+    tile,
     startX: event.clientX,
     startY: event.clientY,
-    grabX: palette ? geometry.w / 2 : event.clientX - bounds.left - geometry.x,
-    grabY: palette ? 24 : event.clientY - bounds.top - geometry.y,
-    pointerX: event.clientX,
-    pointerY: event.clientY,
+    grabX: event.clientX - bounds.left - geometry.x,
+    grabY: event.clientY - bounds.top - geometry.y,
     moved: false,
-    inside: !palette,
+    inside: true,
     preview: base,
     floating: geometry,
   };
@@ -491,9 +466,8 @@ function startGridGesture(
   event: GridPointer,
   tile: Tile,
   resize = false,
-  palette = false,
 ) {
-  const { active, editing, positioned, canvas, width, tiles, setGesture, announce } = context;
+  const { active, editing, positioned, canvas, width, tiles, setGesture } = context;
   if (!editing || !positioned || event.button !== 0 || active.current || !canvas.current) return;
   event.preventDefault();
   event.currentTarget.setPointerCapture(event.pointerId);
@@ -505,13 +479,9 @@ function startGridGesture(
     width,
     base,
     resize,
-    palette,
   );
   active.current = gesture;
   setGesture({ ...gesture });
-  if (palette && !base.some((item) => item.id === tile.id)) {
-    announce('Arrastra ' + titles[tile.id] + ' y suelta dentro de la parrilla');
-  }
 }
 
 function pointerInside(bounds: DOMRect, x: number, y: number) {
@@ -534,14 +504,13 @@ function floatingTile(gesture: Gesture, bounds: DOMRect, width: number, x: numbe
 }
 
 function projectGridGesture(gesture: Gesture, width: number) {
-  const { base, id, tile, floating, resize } = gesture;
+  const { base, id, floating, resize } = gesture;
   if (!gesture.inside) return base;
-  const tiles = base.some((item) => item.id === id) ? base : [...base, tile];
   const step = gridStep(width);
   const patch = resize
     ? { w: Math.round((floating.w + 16) / step), h: Math.round((floating.h + 16) / 72) }
     : { x: Math.round(floating.x / step), y: Math.round(floating.y / 72) };
-  return change(tiles, id, patch);
+  return change(base, id, patch);
 }
 
 function autoScrollGrid(y: number) {
@@ -560,8 +529,6 @@ function moveGridGesture(context: GridGestureContext, event: GridPointer) {
   if (!gesture || !canvas.current) return;
   const bounds = canvas.current.getBoundingClientRect();
   const { clientX: x, clientY: y } = event;
-  gesture.pointerX = x;
-  gesture.pointerY = y;
   gesture.moved ||= Math.hypot(x - gesture.startX, y - gesture.startY) > 4;
   gesture.inside = pointerInside(bounds, x, y);
   gesture.floating = floatingTile(gesture, bounds, width, x, y);
@@ -576,7 +543,6 @@ function finishGridGesture(context: GridGestureContext, event: GridPointer) {
   if (!gesture) return;
   moveGridGesture(context, event);
   clearGridGesture(context);
-  context.clickBlocked.current = gesture.palette && gesture.moved && event.type === 'pointerup';
   if (event.type !== 'pointercancel' && gesture.inside && gesture.moved) {
     context.onChange(compact(gesture.preview));
     context.announce(
@@ -598,7 +564,6 @@ function cancelGridGesture(context: GridGestureContext, event: React.KeyboardEve
   event.stopPropagation();
   event.preventDefault();
   clearGridGesture(context);
-  context.clickBlocked.current = true;
   context.announce('Movimiento cancelado');
 }
 
@@ -612,19 +577,6 @@ const gridArrows: Record<string, [number, number]> = {
 function removeGridTile(context: GridGestureContext, id: Kind) {
   context.onChange(compact(context.tiles.filter((tile) => tile.id !== id)));
   context.announce(titles[id] + ' quitada');
-}
-
-function addGridTile(context: GridGestureContext, id: Kind) {
-  const { tiles, onChange, announce } = context;
-  if (tiles.some((tile) => tile.id === id)) return;
-  const tile = defaultTile(id);
-  onChange(
-    compact([
-      ...tiles,
-      { ...tile, x: 0, y: Math.max(0, ...tiles.map((entry) => entry.y + entry.h)) },
-    ]),
-  );
-  announce(titles[id] + ' añadida');
 }
 
 function applyGridKey(context: GridGestureContext, event: GridKey, tile: Tile, resize = false) {
@@ -648,257 +600,6 @@ function applyGridKey(context: GridGestureContext, event: GridKey, tile: Tile, r
   const item = next.find((item) => item.id === tile.id)!;
   context.announce(
     `${titles[tile.id]}: columna ${item.x + 1}, fila ${item.y + 1}, tamaño ${item.w} por ${item.h}`,
-  );
-}
-
-type PaletteGroup = { group: string; count: number; series: Map<string, Kind[]> };
-
-function searchPalette(query: string) {
-  const match = textSearch(query, { words: true, ignoreAccents: true });
-  const matching = new Map<string, PaletteGroup>();
-  for (const id of kinds) {
-    const { group } = catalog[id];
-    const type = cardVisualType(id);
-    if (!match(`${titles[id]} ${group} ${type}`)) continue;
-    const entry = matching.get(group) || { group, count: 0, series: new Map<string, Kind[]>() };
-    const series = entry.series.get(type) || [];
-    series.push(id);
-    entry.series.set(type, series);
-    entry.count++;
-    matching.set(group, entry);
-  }
-  return groups.flatMap((group) => {
-    const entry = matching.get(group);
-    return entry ? [entry] : [];
-  });
-}
-
-function usePaletteState(editing: boolean) {
-  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
-  const [search, setSearch] = useState('');
-  const results = useMemo(() => (editing ? searchPalette(search) : []), [editing, search]);
-  function toggle(group: string, open: boolean) {
-    if (search) return;
-    setOpenGroups((previous) =>
-      previous[group] === open ? previous : { ...previous, [group]: open },
-    );
-  }
-  return { search, setSearch, openGroups, results, toggle };
-}
-
-const paletteContainerIcons = {
-  indicator: Gauge,
-  chart: BarChart3,
-  table: Table2,
-  timeline: CalendarDays,
-};
-
-function PaletteContainerActions({ add }: { add: (type: ContainerType) => void }) {
-  return (
-    <div
-      className="dashboard-container-actions"
-      role="group"
-      aria-label="Añadir por tipo de contenedor"
-    >
-      {(Object.keys(containerTypes) as ContainerType[]).map((type) => {
-        const Icon = paletteContainerIcons[type];
-        return (
-          <button
-            key={type}
-            className="button secondary"
-            aria-label={'Añadir contenedor: ' + containerTypes[type].label}
-            onClick={() => add(type)}
-          >
-            <Icon size={15} />
-            {containerTypes[type].singular}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-function paletteScope(id: Kind) {
-  const { time, source } = catalog[id];
-  if (unavailableDomain(id)) return 'Requiere datos no publicados';
-  if (time === 'horizon') return 'Horizonte futuro';
-  if (time === 'cutoff') return 'Estado al corte';
-  if (source === 'projection') return 'Horizonte futuro';
-  if (['preventive', 'parts', 'composition'].includes(source)) return 'Estado al corte';
-  return 'Período seleccionado';
-}
-
-function placePaletteTile(context: GridGestureContext, id: Kind, present: boolean) {
-  if (context.clickBlocked.current) {
-    context.clickBlocked.current = false;
-    return;
-  }
-  if (!present) addGridTile(context, id);
-}
-
-function PaletteTile({
-  id,
-  tile,
-  context,
-}: {
-  id: Kind;
-  tile?: Tile;
-  context: GridGestureContext;
-}) {
-  const present = Boolean(tile);
-  const Icon = icons[id as keyof typeof icons] || Layers3;
-  return (
-    <div className={'dashboard-palette-item' + (present ? ' present' : '')}>
-      <button
-        className="dashboard-palette-drag"
-        aria-label={(present ? 'Ubicar ' : 'Añadir ') + titles[id]}
-        onPointerDown={(event) =>
-          startGridGesture(context, event, tile || defaultTile(id), false, true)
-        }
-        onClick={() => placePaletteTile(context, id, present)}
-        title="Arrastra esta tarjeta a la parrilla"
-      >
-        <Icon size={21} />
-        <span>
-          <strong>{titles[id]}</strong>
-          <small>{paletteScope(id)}</small>
-        </span>
-        <Grip size={15} />
-      </button>
-      <label>
-        <input
-          type="checkbox"
-          checked={present}
-          aria-label={'Mostrar ' + titles[id]}
-          onChange={() => (present ? removeGridTile(context, id) : addGridTile(context, id))}
-        />
-        <span>{present ? 'Visible' : 'Añadir'}</span>
-      </label>
-    </div>
-  );
-}
-
-type PaletteContext = { context: GridGestureContext; byId: Map<Kind, Tile> };
-
-function PaletteType({
-  cards,
-  type,
-  group,
-  context,
-  byId,
-}: PaletteContext & { cards: Kind[]; type: string; group: string }) {
-  const TypeIcon =
-    type === 'Indicadores'
-      ? Gauge
-      : type === 'Gráficos de barras'
-        ? BarChart3
-        : ChartNoAxesCombined;
-  return (
-    <details
-      className="dashboard-palette-type"
-      role="group"
-      aria-label={type + ' de ' + group}
-      open
-    >
-      <summary>
-        <ChevronRight className="dashboard-type-chevron" size={14} aria-hidden="true" />
-        <TypeIcon size={15} aria-hidden="true" />
-        <span>{type}</span>
-        <small>{cards.length}</small>
-      </summary>
-      {cards.map((id) => (
-        <PaletteTile key={id} id={id} tile={byId.get(id)} context={context} />
-      ))}
-    </details>
-  );
-}
-
-function PaletteCategory({
-  group,
-  count,
-  series,
-  open,
-  toggle,
-  context,
-  byId,
-}: PaletteContext & PaletteGroup & { open: boolean; toggle: (value: boolean) => void }) {
-  return (
-    <details
-      className="dashboard-palette-group"
-      open={open}
-      onToggle={(event) => toggle(event.currentTarget.open)}
-    >
-      <summary>
-        <ChevronRight size={16} aria-hidden="true" />
-        <span>{group}</span>
-        <small>{count}</small>
-      </summary>
-      {open &&
-        visualTypes.map((type) => {
-          const cards = series.get(type);
-          return cards ? (
-            <PaletteType
-              key={type}
-              cards={cards}
-              type={type}
-              group={group}
-              context={context}
-              byId={byId}
-            />
-          ) : null;
-        })}
-    </details>
-  );
-}
-
-function DashboardPalette({
-  state,
-  context,
-  onAddContainer,
-}: {
-  state: ReturnType<typeof usePaletteState>;
-  context: GridGestureContext;
-  onAddContainer: (type: ContainerType) => void;
-}) {
-  const { search, setSearch, openGroups, results, toggle } = state;
-  const { tiles, positioned } = context;
-  const byId = useMemo(() => new Map(tiles.map((tile) => [tile.id, tile])), [tiles]);
-  return (
-    <aside className="dashboard-widget-palette" aria-label="Elegir tarjetas">
-      <header>
-        <strong>Tarjetas</strong>
-        <span>
-          {tiles.length} de {kinds.length}
-        </span>
-      </header>
-      <p>Marca las que quieres mostrar. Arrástralas para ubicarlas.</p>
-      <PaletteContainerActions add={onAddContainer} />
-      <label className="dashboard-palette-search">
-        Buscar tarjeta
-        <input
-          type="search"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          title={searchHint}
-          placeholder="Nombre, categoría o tipo…"
-        />
-      </label>
-      {results.map((entry) => (
-        <PaletteCategory
-          key={entry.group}
-          {...entry}
-          context={context}
-          byId={byId}
-          open={Boolean(search || openGroups[entry.group])}
-          toggle={(open) => toggle(entry.group, open)}
-        />
-      ))}
-      <small className="dashboard-edit-hint">
-        {positioned
-          ? 'Arrastra desde la cabecera. Usa la esquina para cambiar el tamaño.'
-          : 'Usa Subir y Bajar para ordenar.'}
-      </small>
-    </aside>
   );
 }
 
@@ -1003,8 +704,10 @@ function DashboardCanvas({
   context,
   leaving,
   reduced,
+  addButton,
   ...cards
 }: CardCallbacks & {
+  addButton: ReactNode;
   viewport: ReturnType<typeof useGridViewport>;
   gesture: Gesture | null;
   context: GridGestureContext;
@@ -1014,60 +717,40 @@ function DashboardCanvas({
   const { positioned, editing } = context;
   const { size, canvas, widthChanged } = viewport;
   const { visible, ids, rows } = dashboardCanvasTiles(context.tiles, gesture, leaving, editing);
+  const empty = !ids.size;
   return (
     <div
       ref={canvas}
       className={
-        'dashboard-grid' + (positioned ? ' spatial' : ' flow') + (editing ? ' is-editing' : '')
+        'dashboard-grid' +
+        (positioned ? ' spatial' : ' flow') +
+        (editing ? ' is-editing' : '') +
+        (empty ? ' is-empty' : '')
       }
-      style={dashboardCanvasStyle(positioned, size, rows)}
+      style={empty ? undefined : dashboardCanvasStyle(positioned, size, rows)}
       aria-label={editing ? 'Parrilla de tarjetas' : 'Tarjetas de análisis'}
     >
-      {editing && positioned && (
-        <div className="dashboard-canvas-label" aria-hidden="true">
-          Arrastra aquí tus tarjetas
-        </div>
-      )}
       {positioned && <GridSnap gesture={gesture} width={size.canvas} />}
-      {!ids.size && (
-        <p className="dashboard-empty-grid">Elige una tarjeta o arrástrala desde la paleta.</p>
-      )}
-      {visible.map((tile) => (
-        <WorkspaceTile
-          key={tile.id}
-          {...cards}
-          tile={tile}
-          context={context}
-          gesture={gesture}
-          leaving={!ids.has(tile.id)}
-          widthChanged={widthChanged}
-          reduced={reduced}
-        />
-      ))}
+      {empty &&
+        (editing ? (
+          addButton
+        ) : (
+          <p className="dashboard-empty-grid">Aún no hay tarjetas en esta distribución.</p>
+        ))}
+      {(!editing || !empty) &&
+        visible.map((tile) => (
+          <WorkspaceTile
+            key={tile.id}
+            {...cards}
+            tile={tile}
+            context={context}
+            gesture={gesture}
+            leaving={!ids.has(tile.id)}
+            widthChanged={widthChanged}
+            reduced={reduced}
+          />
+        ))}
     </div>
-  );
-}
-
-function PaletteGhost({ gesture }: { gesture: Gesture | null }) {
-  if (!gesture?.palette || gesture.inside || !gesture.moved) return null;
-  return createPortal(
-    <div
-      className="dashboard-palette-ghost"
-      style={{ left: gesture.pointerX - 100, top: gesture.pointerY - 24 }}
-    >
-      <Plus size={20} />
-      {titles[gesture.id]}
-    </div>,
-    document.body,
-  );
-}
-
-function dashboardWorkspaceClass(editing: boolean, width: number) {
-  return (
-    'dashboard-workspace' +
-    (editing ? ' customizing' : '') +
-    (width < 600 ? ' palette-small' : '') +
-    (width >= 1000 ? ' palette-aside' : '')
   );
 }
 
@@ -1081,15 +764,25 @@ export function AnalysisDashboardGrid({
   tiles: Tile[];
   editing: boolean;
   onChange: (tiles: Tile[]) => void;
-  onAddContainer: (type: ContainerType) => void;
+  onAddContainer: () => void;
 }) {
   const viewport = useGridViewport(editing);
   const { size, root, canvas } = viewport;
   const [announcement, announce] = useState('');
   const gestureState = useGestureState(editing, announce);
-  const palette = usePaletteState(editing);
   const reduced = useGridReducedMotion();
   const leaving = useLeavingTiles(tiles, reduced);
+  const addButton = (
+    <button
+      type="button"
+      className="button secondary dashboard-add-content"
+      autoFocus={editing && tiles.length === 0}
+      onClick={onAddContainer}
+    >
+      <Plus size={20} aria-hidden="true" />
+      Añadir contenido
+    </button>
+  );
   const context = {
     ...gestureState,
     editing,
@@ -1103,25 +796,23 @@ export function AnalysisDashboardGrid({
   return (
     <div
       ref={root}
-      className={dashboardWorkspaceClass(editing, size.outer)}
+      className="dashboard-workspace"
       onPointerMove={(event) => moveGridGesture(context, event)}
       onPointerUp={(event) => finishGridGesture(context, event)}
       onPointerCancel={(event) => finishGridGesture(context, event)}
       onLostPointerCapture={(event) => loseGridGesture(context, event)}
       onKeyDown={(event) => cancelGridGesture(context, event)}
     >
+      {editing && tiles.length > 0 && <div className="dashboard-add-toolbar">{addButton}</div>}
       <DashboardCanvas
         {...cards}
+        addButton={addButton}
         viewport={viewport}
         gesture={gestureState.gesture}
         context={context}
         leaving={leaving}
         reduced={reduced}
       />
-      {editing && (
-        <DashboardPalette state={palette} context={context} onAddContainer={onAddContainer} />
-      )}
-      <PaletteGhost gesture={gestureState.gesture} />
       <p className="sr-only" aria-live="polite">
         {announcement}
       </p>

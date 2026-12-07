@@ -14,21 +14,25 @@ programación) y Repuestos (demanda preventiva/histórica, costo conocido y pend
 **Mi distribución** conserva el diseño local existente. Cambiar plantilla no lo
 sobrescribe ni altera publicación o filtros. `dashboardView=fleet|maintenance|supplies`
 conserva la selección en la URL; sin parámetro se abre Mi distribución.
-Personalizar una plantilla, o cambiar su contenido, crea un borrador: Guardar lo
-conserva como Mi distribución y Cancelar vuelve a la plantilla. Cambiar vista con
-un borrador pendiente usa la protección existente. Las plantillas no fijan filtros
+**Personalizar** abre un borrador vacío y **Editar distribución** parte de las
+tarjetas visibles. Cambiar el contenido de una plantilla también crea un
+borrador. Guardar lo conserva como Mi distribución y Cancelar vuelve a la vista
+de origen. Cambiar vista con un borrador pendiente usa la protección existente. Las plantillas no fijan filtros
 ocultos ni convierten costos conocidos en presupuesto total; cada lector mantiene
 su período, corte u horizonte. Ver [entrega](../reviews/analysis-sector-views-2026-11-12.md).
 
 La cabecera de cada tarjeta permite **Cambiar contenido** dentro de cuatro tipos:
 Indicadores, Gráficos, Tablas y matrices, y Cronologías y calendarios. Cambiar tipo
-es explícito. Personalizar ofrece añadir por tipo, conservando la paleta por
-categoría/visualización y la distribución v1. Los gráficos se pueden buscar por
+es explícito. En el borrador, **+ Añadir contenido** abre el mismo selector y
+ofrece los cuatro tipos. La distribución mantiene el formato v1. Los gráficos se pueden buscar por
 Comparación, Evolución, Composición y cobertura, Distribución o Relación.
-El selector organiza categorías en una columna izquierda y contenidos compactos
-a la derecha, con selección y acciones al pie. En móvil usa un desplegable de
-categoría. La búsqueda con `*` cruza categorías y muestra conteos; evita repetir
-el tipo y el período en cada opción cuando son comunes.
+El selector destaca el tipo en la cabecera, junto a **Cambiar tipo**. Organiza
+las categorías a la izquierda, la lista de contenidos al centro y el detalle
+de la selección a la derecha. En móvil, la categoría usa un desplegable y el
+detalle sigue a la lista. **Mayor número de salidas** reúne seis indicadores
+existentes en **Ver por**. La búsqueda con `*` cruza categorías y encuentra
+cada variante por su nombre. El detalle explica en lenguaje sencillo qué cuenta,
+compara o lista cada opción y muestra una miniatura con datos de ejemplo.
 El reemplazo preserva geometría y filtros compatibles; avisa si necesita ampliar
 el espacio o retirar filtros locales. En consulta se guarda localmente al aplicar;
 en edición forma parte del borrador protegido. Ver [DEC-086](../decisions/086-analysis-container-types.md).
@@ -66,8 +70,10 @@ períodos relativos. Los lectores independientes se activan por tarjetas visible
 ocultarlas cancela las solicitudes que dejaron de necesitarse. No cambian publicación
 por foco o invalidación. Cada consulta secundaria tiene reintento independiente.
 
-La rejilla usa doce columnas, filas de 56 px y separación de 16 px. Personalizar
-permite mover, redimensionar, añadir y quitar sin duplicados. Guardar, cancelar y
+La rejilla usa doce columnas, filas de 56 px y separación de 16 px. El editor
+permite mover, redimensionar, añadir y quitar sin duplicados. Si se empieza en
+blanco, los filtros de las tarjetas anteriores se descartan al guardar el nuevo
+diseño. El período, la publicación y los filtros globales se conservan. Guardar, cancelar y
 restaurar operan sobre borrador protegido. Flechas, Supr y Escape tienen equivalencia
 de teclado y anuncios. En consulta, debajo de 960 px se deriva una representación de
 seis columnas; debajo de 600 px, una columna. El editor mantiene doce columnas desde
@@ -75,10 +81,8 @@ seis columnas; debajo de 600 px, una columna. El editor mantiene doce columnas d
 ofrece Subir/bajar y selección de tarjetas. Cambiar de ancho por sí solo no sobrescribe
 la geometría canónica.
 
-El editor dispone de una paleta lateral (superior cuando falta ancho) con casillas
-para elegir tarjetas visibles. Admite arrastrarlas directamente a la parrilla,
-también cuando ya están presentes. Toda la cabecera mueve; el tirador visible de la
-esquina redimensiona. Se muestra el encaje previsto y las vecinas se apartan mediante
+Las tarjetas añadidas aparecen en la parrilla. Toda la cabecera permite moverlas
+y el tirador visible de la esquina permite redimensionarlas. Se muestra el encaje previsto y las vecinas se apartan mediante
 un resorte; al soltar se compactan. Los gestos fuera, Escape, pérdida de captura y
 `pointercancel` cancelan sin alterar el borrador anterior al gesto. React conserva el
 contenido; referencias y `requestAnimationFrame` actualizan la geometría animada,

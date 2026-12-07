@@ -15,8 +15,34 @@ import {
 } from './analysisContainers';
 import { defaultTile, type Tile } from './analysisDashboardLayout';
 import { textSearch } from './textSearch';
+import descriptions from './analysisContainerDescriptions.json' with { type: 'json' };
 
 export type ContainerCategory = { group: string; cards: Kind[] };
+
+export const outputLeaderVariants = [
+  { id: 'doc_01_leader_padron', label: 'Padrón' },
+  { id: 'doc_01_leader_component', label: 'Componente' },
+  { id: 'doc_01_leader_family', label: 'Familia' },
+  { id: 'doc_01_leader_system', label: 'Sistema' },
+  { id: 'doc_01_leader_code', label: 'Producto' },
+  { id: 'doc_01_leader_month', label: 'Mes' },
+] as const;
+
+const outputLeaderTitle = 'Mayor número de salidas';
+
+export function isOutputLeader(id: Kind | null) {
+  return outputLeaderVariants.some((variant) => variant.id === id);
+}
+
+export function containerChoiceTitle(id: Kind) {
+  return isOutputLeader(id) ? outputLeaderTitle : catalog[id].title;
+}
+
+const choiceDescriptions: Record<Kind, string> = descriptions;
+
+export function containerChoiceDescription(id: Kind) {
+  return choiceDescriptions[id];
+}
 
 function matchesChoice(
   id: Kind,

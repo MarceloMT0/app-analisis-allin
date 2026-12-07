@@ -1107,6 +1107,17 @@ sin generar filas sintéticas, invalidar fases de hechos ni repetir su escritura
   estado inicial. La prueba de navegador comprueba el conteo y el mensaje sin
   usar cuentas ni datos de oficina.
 
+### Selector de contenido del Panel de análisis (2026-12-07)
+
+- El detalle de la selección usa el catálogo y las reglas de compatibilidad
+  locales. Las seis variantes de Mayor número de salidas comparten una fila
+  de selección y cada variante conserva su lector, que se activa al aplicar.
+  La miniatura usa ejemplos locales y no añade solicitudes. El borrador vacío
+  no monta lectores de tarjetas hasta añadir contenido. Al retirar la paleta
+  lateral, el catálogo solo se recorre al abrir el selector.
+  Las explicaciones de las opciones viajan con el selector diferido y se
+  consultan por ID únicamente para el detalle seleccionado.
+
 ### Oportunidades pendientes
 
 - **Caché de tarjeta y Sede en Análisis.** `analysis_panel.card` atiende

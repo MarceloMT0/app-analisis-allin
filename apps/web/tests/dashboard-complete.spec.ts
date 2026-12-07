@@ -673,7 +673,7 @@ for (const visual of ['table', 'matrix', 'bars', 'timeline']) {
       ).toBe(true);
     }
     await page.setViewportSize({ width: 1440, height: 950 });
-    await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+    await page.getByRole('button', { name: 'Editar distribución', exact: true }).click();
     const resize = card.getByRole('button', { name: /Cambiar tamaño/ });
     await resize.focus();
     await resize.press('ArrowDown');

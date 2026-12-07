@@ -9,7 +9,7 @@ import { usePublicationState } from './publicationState';
 import { HistoricalPicker } from './HistoricalPicker';
 import { ErrorBox, Modal } from './ui';
 import { initial, titles, parseLayout, type Tile, type Kind } from './analysisDashboardLayout';
-import { containerType, containerTypes, type ContainerType } from './analysisContainers';
+import { containerType, containerTypes } from './analysisContainers';
 import type { ContainerSelection, ContainerSaveError } from './AnalysisContainerPicker';
 import { catalog, type CardFilters } from './analysisCardCatalog';
 import { AnalysisDashboardGrid } from './AnalysisDashboardGrid';
@@ -190,9 +190,10 @@ function saveDashboardLayout(layout: DashboardLayoutState, sessionOnly = false) 
   }
 }
 
-function startDashboardEditor(layout: DashboardLayoutState) {
-  layout.setDraft(structuredClone(layout.tiles));
-  layout.setDraftFilters(null);
+function startDashboardEditor(layout: DashboardLayoutState, blank: boolean) {
+  layout.setDraft(blank ? [] : structuredClone(layout.tiles));
+  layout.setDraftFilters(blank ? { locals: {}, legacyScope: null } : null);
+  layout.setSaveError('');
   layout.setEditing(true);
   layout.setNotice('');
 }
@@ -332,9 +333,19 @@ function DashboardHeader({
           <RefreshCw size={17} /> Actualizar datos
         </button>
         {!layout.editing && (
-          <button className="button primary" onClick={() => startDashboardEditor(layout)}>
-            Personalizar
-          </button>
+          <>
+            {layout.tiles.length > 0 && (
+              <button
+                className="button secondary"
+                onClick={() => startDashboardEditor(layout, false)}
+              >
+                Editar distribución
+              </button>
+            )}
+            <button className="button primary" onClick={() => startDashboardEditor(layout, true)}>
+              Personalizar
+            </button>
+          </>
         )}
       </div>
     </header>
@@ -375,7 +386,7 @@ function DashboardViewSelector({
           <small>
             {layout.editing
               ? 'Al guardar, se conservará como Mi distribución.'
-              : 'Puedes personalizarla. Tu distribución guardada se conserva hasta que decidas guardar cambios.'}
+              : 'Puedes editar esta plantilla y guardarla como Mi distribución.'}
           </small>
         )}
       </div>
@@ -545,7 +556,7 @@ function DashboardWorkspaceGrid({
       tiles={layout.tiles}
       editing={layout.editing}
       onChange={layout.setDraft}
-      onAddContainer={(type: ContainerType) => layout.setPicker({ from: null, type })}
+      onAddContainer={() => layout.setPicker({ from: null, type: 'indicator' })}
       onReplaceContainer={(id) => selectDashboardContainer(layout, id)}
       content={(tile, height) => (
         <AnalysisDashboardCard

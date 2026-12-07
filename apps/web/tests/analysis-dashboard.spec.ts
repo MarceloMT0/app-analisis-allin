@@ -1,8 +1,26 @@
 import { test, expect, type Page } from './officeFixture';
-import { kinds, catalog, cardVisualType } from '../src/analysisCardCatalog';
+import { catalog, type Kind } from '../src/analysisCardCatalog';
+import { containerType, containerTypes } from '../src/analysisContainers';
 import { deferResponse } from './navigationHelpers';
-const countType = (group: string, type: string) =>
-  kinds.filter((id) => catalog[id].group === group && cardVisualType(id) === type).length;
+
+async function chooseContent(page: Page, id: Kind, query = catalog[id].title) {
+  await page.getByRole('button', { name: 'Añadir contenido', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Añadir contenedor', exact: true });
+  await dialog
+    .getByRole('button', { name: new RegExp('^' + containerTypes[containerType(id)].label) })
+    .click();
+  await dialog.getByRole('searchbox', { name: 'Buscar contenido' }).fill(query);
+  await dialog
+    .getByRole('navigation', { name: 'Categorías de contenido' })
+    .getByRole('button')
+    .filter({ has: page.getByText(catalog[id].group, { exact: true }) })
+    .click();
+  await dialog
+    .locator('.container-content-option')
+    .filter({ has: page.getByText(catalog[id].title, { exact: true }) })
+    .click();
+  await dialog.getByRole('button', { name: 'Añadir contenedor', exact: true }).click();
+}
 
 const A = '00000000-0000-4000-8000-000000000001';
 const B = '00000000-0000-4000-8000-000000000002';
@@ -395,7 +413,7 @@ test('keyboard layout, guard, save, reload, cancel, empty layout and corruption 
 }) => {
   await fixture(page);
   await page.goto(root);
-  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  await page.getByRole('button', { name: 'Editar distribución', exact: true }).click();
   const handle = page.getByRole('button', { name: 'Mover Movimientos', exact: true });
   await handle.focus();
   await handle.press('ArrowDown');
@@ -411,7 +429,7 @@ test('keyboard layout, guard, save, reload, cancel, empty layout and corruption 
   expect(JSON.parse(saved!).widgets).toHaveLength(5);
   await page.reload();
   await expect(page.locator('[data-widget]')).toHaveCount(5);
-  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  await page.getByRole('button', { name: 'Editar distribución', exact: true }).click();
   await page.getByRole('button', { name: 'Restaurar diseño inicial' }).click();
   await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
   await page.getByRole('button', { name: 'Descartar y salir' }).click();
@@ -465,7 +483,7 @@ test('isolated retry, pinned until explicit refresh, selected missing options an
       throw new Error('blocked');
     };
   });
-  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  await page.getByRole('button', { name: 'Editar distribución', exact: true }).click();
   await page.getByRole('button', { name: 'Quitar Movimientos', exact: true }).click();
   await page.getByRole('button', { name: 'Guardar distribución' }).click();
   await expect(page.getByRole('alert')).toContainText('No se pudo guardar');
@@ -478,7 +496,7 @@ test('pointer gesture outside and Escape cancel only the gesture; small layouts 
 }) => {
   await fixture(page);
   await page.goto(root);
-  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  await page.getByRole('button', { name: 'Editar distribución', exact: true }).click();
   const handle = page.getByRole('button', { name: 'Mover Movimientos', exact: true });
   await handle.scrollIntoViewIfNeeded();
   const cancelledPosition = async () =>
@@ -512,7 +530,7 @@ test('pointer gesture outside and Escape cancel only the gesture; small layouts 
   }
 });
 
-test('successful drag and resize, palette, month drill and readonly local customization', async ({
+test('successful drag and resize, adding content, month drill and readonly local customization', async ({
   page,
 }) => {
   const { reads, writes } = await fixture(page);
@@ -520,7 +538,7 @@ test('successful drag and resize, palette, month drill and readonly local custom
     route.fulfill({ json: { enabled: true, role: 'viewer', username: 'consulta' } }),
   );
   await page.goto(root);
-  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  await page.getByRole('button', { name: 'Editar distribución', exact: true }).click();
   const handle = page.getByRole('button', { name: 'Mover Movimientos', exact: true });
   const start = (await handle.boundingBox())!;
   await page.mouse.move(start.x + 8, start.y + 8);
@@ -531,11 +549,7 @@ test('successful drag and resize, palette, month drill and readonly local custom
     .getByRole('button', { name: 'Cambiar tamaño de Movimientos', exact: true })
     .press('ArrowRight');
   await page.getByRole('button', { name: 'Quitar Salidas repetidas', exact: true }).click();
-  await page
-    .locator('.dashboard-palette-group summary')
-    .filter({ hasText: 'Repeticiones y casos' })
-    .click();
-  await page.getByRole('checkbox', { name: 'Mostrar Salidas repetidas', exact: true }).check();
+  await chooseContent(page, 'repeated');
   await expect(page.locator('[data-widget=repeated]')).toBeVisible();
   await page.getByRole('button', { name: 'Guardar distribución' }).click();
   const layout = JSON.parse((await page.evaluate((k) => localStorage.getItem(k), storage)) || '{}');
@@ -562,36 +576,28 @@ test('successful drag and resize, palette, month drill and readonly local custom
   expect(writes).toEqual([]);
 });
 
-test('palette pointer drop, visible snap, pointer resize and whole header drag work on a laptop', async ({
+test('an added card supports snapping, pointer resize and whole header drag on a laptop', async ({
   page,
 }) => {
   const { writes } = await fixture(page);
   await page.setViewportSize({ width: 1200, height: 1200 });
   await page.goto(root);
-  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
-  await page
-    .locator('.dashboard-palette-group summary')
-    .filter({ hasText: 'Salidas de repuestos' })
-    .click();
-  await expect(
-    page.getByRole('checkbox', { name: 'Mostrar Buses de mayor impacto' }),
-  ).toBeChecked();
-  await page.getByRole('checkbox', { name: 'Mostrar Buses de mayor impacto' }).uncheck();
+  await page.getByRole('button', { name: 'Editar distribución', exact: true }).click();
+  await page.getByRole('button', { name: 'Quitar Buses de mayor impacto', exact: true }).click();
   await expect(page.locator('[data-widget=vehicles]')).toHaveCount(0);
-  const source = page.getByRole('button', { name: 'Añadir Buses de mayor impacto', exact: true });
-  const palette = (await source.boundingBox())!;
-  const canvas = page.getByLabel('Parrilla de tarjetas'),
-    bounds = (await canvas.boundingBox())!;
-  await page.mouse.move(palette.x + palette.width / 2, palette.y + palette.height / 2);
+  await chooseContent(page, 'vehicles');
+  const source = page.getByRole('button', { name: 'Mover Buses de mayor impacto', exact: true });
+  await source.scrollIntoViewIfNeeded();
+  const card = (await source.boundingBox())!;
+  await page.mouse.move(card.x + card.width / 2, card.y + card.height / 2);
   await page.mouse.down();
-  await page.mouse.move(bounds.x + 350, bounds.y + 70, { steps: 14 });
+  await page.mouse.move(card.x + card.width / 2 + 150, card.y + card.height / 2 - 80, {
+    steps: 14,
+  });
   await expect(page.locator('[data-snap=vehicles]')).toBeVisible();
   await expect(page.locator('[data-widget=vehicles].is-moving')).toBeVisible();
   await page.mouse.up();
   await expect(page.locator('[data-snap]')).toHaveCount(0);
-  await expect(
-    page.getByRole('checkbox', { name: 'Mostrar Buses de mayor impacto' }),
-  ).toBeChecked();
   const output = page.locator('[data-widget=outputs]'),
     resize = output.getByRole('button', { name: 'Cambiar tamaño de Movimientos', exact: true });
   await resize.scrollIntoViewIfNeeded();
@@ -628,7 +634,7 @@ test('neighbours animate toward their slot and reduced motion places them withou
 }) => {
   await fixture(page);
   await page.goto(root);
-  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  await page.getByRole('button', { name: 'Editar distribución', exact: true }).click();
   const header = page
     .locator('[data-widget=outputs]')
     .getByRole('heading', { name: 'Movimientos', exact: true });
@@ -696,7 +702,7 @@ test('compact header choices support keyboard and never drag a card or reload un
       (url) => url.pathname.endsWith('/ranking') && url.searchParams.get('dimension') === 'padron',
     ).length,
   ).toBe(1);
-  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  await page.getByRole('button', { name: 'Editar distribución', exact: true }).click();
   const before = await page
     .locator('[data-widget]')
     .evaluateAll((nodes) =>
@@ -826,16 +832,10 @@ test('family restrictions keep an already selected bus and custom periods keep t
 test('new catalog, saved geometry and explicit current versus future scopes', async ({ page }) => {
   const { reads, writes } = await fixture(page);
   await page.goto(root);
-  await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
-  const search = page.getByRole('searchbox', { name: 'Buscar tarjeta' });
-  for (const [pattern, name] of [
-    ['*estado*MP*', 'Estado de los MP'],
-    ['*necesidades*proyectadas*', 'Necesidades proyectadas'],
-    ['*intervalos*históricos*', 'Intervalos históricos válidos'],
-  ]) {
-    await search.fill(pattern);
-    await page.getByRole('checkbox', { name: 'Mostrar ' + name, exact: true }).check();
-  }
+  await page.getByRole('button', { name: 'Editar distribución', exact: true }).click();
+  await chooseContent(page, 'preventive', '*estado*MP*');
+  await chooseContent(page, 'demand', '*necesidades*proyectadas*');
+  await chooseContent(page, 'historical', '*intervalos*históricos*');
   await page.getByRole('button', { name: 'Guardar distribución' }).click();
   await expect(page.locator('[data-widget]')).toHaveCount(9);
   await expect(page.locator('[data-widget=preventive]')).toContainText('Al corte');
@@ -1002,7 +1002,8 @@ test('editing an old component bookmark preserves other scopes and saves a draft
     exact: true,
   });
   const closeCost = () => costDialog.getByRole('button', { name: 'Listo', exact: true }).click();
-  const customize = () => page.getByRole('button', { name: 'Personalizar', exact: true }).click();
+  const customize = () =>
+    page.getByRole('button', { name: 'Editar distribución', exact: true }).click();
   const save = () =>
     page.getByRole('button', { name: 'Guardar distribución', exact: true }).click();
   const conditions = (condition: string) =>
@@ -1220,7 +1221,7 @@ test('invalid local filters never broaden a query and remain removable', async (
   await expect(page.locator('[data-widget=outputs]')).toContainText('125');
 });
 
-test('expanded panel and palette fit desktop, tablet and phone with usable local filters', async ({
+test('expanded panel and blank editor fit desktop, tablet and phone with usable local filters', async ({
   page,
 }) => {
   await fixture(page);
@@ -1242,16 +1243,15 @@ test('expanded panel and palette fit desktop, tablet and phone with usable local
       .toBe(true);
     await page.getByRole('dialog').getByRole('button', { name: 'Cerrar', exact: true }).click();
   }
-  await page.setViewportSize({ width: 1440, height: 1000 });
   await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
-  await page
-    .locator('.dashboard-palette-group summary')
-    .filter({ hasText: 'Demanda de repuestos' })
-    .click();
-  await page.screenshot({
-    path: process.cwd() + '/../../data/local/dashboard-expansion/palette-1440.png',
-    fullPage: true,
-  });
+  for (const width of [1440, 1024, 390, 320]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await expect(page.locator('[data-widget]')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Añadir contenido', exact: true })).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      .toBe(true);
+  }
 });
 
 test('malformed inherited scope is actionable without a render error or unfiltered reads', async ({
@@ -1298,82 +1298,30 @@ test('dashboard options can retry, recover the current publication and reject re
   expect(reads.some((url) => url.pathname.endsWith('/resumen'))).toBe(false);
 });
 
-test('palette groups each category by visual type and searches types with wildcards', async ({
+test('starting blank and saving replaces the old layout and its local filters', async ({
   page,
 }) => {
   await fixture(page);
-  await page.goto(root);
+  await page.goto(
+    root +
+      '?' +
+      new URLSearchParams({
+        analysisCalculation: A,
+        family: 'VW',
+        cardFilters: JSON.stringify({ outputs: { condition: 'NUEVO' } }),
+      }),
+  );
+  const original = await page.evaluate((key) => localStorage.getItem(key), storage);
   await page.getByRole('button', { name: 'Personalizar', exact: true }).click();
-  await page
-    .locator('.dashboard-palette-group summary')
-    .filter({ hasText: 'Salidas de repuestos' })
-    .click();
-  const indicators = page.getByRole('group', {
-    name: 'Indicadores de Salidas de repuestos',
-    exact: true,
-  });
-  const bars = page.getByRole('group', {
-    name: 'Gráficos de barras de Salidas de repuestos',
-    exact: true,
-  });
-  const evolution = page.getByRole('group', {
-    name: 'Gráficos de columnas y líneas de Salidas de repuestos',
-    exact: true,
-  });
-  await expect(indicators.getByRole('checkbox')).toHaveCount(
-    countType('Salidas de repuestos', 'Indicadores'),
-  );
-  await expect(bars.getByRole('checkbox')).toHaveCount(
-    countType('Salidas de repuestos', 'Gráficos de barras'),
-  );
-  await expect(evolution.getByRole('checkbox')).toHaveCount(
-    countType('Salidas de repuestos', 'Gráficos de columnas y líneas'),
-  );
-  const indicatorHeader = indicators.locator(':scope > summary');
-  await indicatorHeader.click();
-  await expect(indicators).not.toHaveAttribute('open', '');
-  await expect(
-    indicators.getByRole('checkbox', { name: 'Mostrar Movimientos', exact: true }),
-  ).toBeHidden();
-  await expect(
-    bars.getByRole('checkbox', { name: 'Mostrar Impacto por familia', exact: true }),
-  ).toBeVisible();
-  await expect(page.locator('[data-widget=outputs]')).toBeVisible();
-  await indicatorHeader.focus();
-  await indicatorHeader.press('Enter');
-  await expect(indicators).toHaveAttribute('open', '');
-  await expect(
-    indicators.getByRole('checkbox', { name: 'Mostrar Movimientos', exact: true }),
-  ).toBeChecked();
-  await indicatorHeader.press('Space');
-  await expect(indicators).not.toHaveAttribute('open', '');
-  await indicatorHeader.press('Space');
-  await expect(indicators).toHaveAttribute('open', '');
-  await page
-    .locator('.dashboard-palette-group summary')
-    .filter({ hasText: 'Costos referenciales' })
-    .click();
-  await expect(
-    page
-      .getByRole('group', { name: 'Indicadores de Costos referenciales', exact: true })
-      .getByRole('checkbox'),
-  ).toHaveCount(countType('Costos referenciales', 'Indicadores'));
-  await expect(
-    page.getByRole('group', { name: 'Gráficos de barras de Costos referenciales', exact: true }),
-  ).toHaveCount(1);
-  await page.getByRole('searchbox', { name: 'Buscar tarjeta' }).fill('*barras*');
-  await expect(
-    page.getByRole('complementary', { name: 'Elegir tarjetas' }).getByRole('checkbox'),
-  ).toHaveCount(
-    kinds.filter((id) =>
-      (catalog[id].title + ' ' + cardVisualType(id)).toLowerCase().includes('barras'),
-    ).length,
-  );
-  await expect(
-    page.getByRole('group', { name: 'Indicadores de Salidas de repuestos', exact: true }),
-  ).toHaveCount(0);
-  await page.getByRole('checkbox', { name: 'Mostrar Impacto por familia', exact: true }).check();
+  await expect(page.getByText(/^Hay filtros en/)).toHaveCount(0);
+  await chooseContent(page, 'families', '*impacto*familia*');
+  expect(await page.evaluate((key) => localStorage.getItem(key), storage)).toBe(original);
   await page.getByRole('button', { name: 'Guardar distribución', exact: true }).click();
+  await page.reload();
+  await expect(page.locator('[data-widget]')).toHaveCount(1);
   await expect(page.locator('[data-widget=families]')).toBeVisible();
-  await expect(page.locator('[data-widget]')).toHaveCount(7);
+  const params = new URL(page.url()).searchParams;
+  expect(params.get('cardFilters')).toBeNull();
+  expect(params.get('analysisCalculation')).toBe(A);
+  expect(params.getAll('family')).toEqual(['VW']);
 });
